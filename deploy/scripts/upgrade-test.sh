@@ -70,7 +70,7 @@ cleanup() {
 trap cleanup EXIT
 
 bring_up() {
-  dc up -d --wait db redis minio
+  dc up -d --wait db redis
   dc run --rm --no-deps api alembic -c packages/db/alembic.ini upgrade head
   dc up -d --wait
 }

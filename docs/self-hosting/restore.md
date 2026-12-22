@@ -7,8 +7,7 @@ overwrites the target database.
 
 ## Prerequisites
 
-- A backup directory containing `postgres.dump` (and optionally `minio/` and
-  `specs/`).
+- A backup directory containing `postgres.dump` (and optionally `specs/`).
 - The **matching `.env`** — specifically the `SECRET_KEY` that was in effect
   when the backup was taken. Without it the BYOK secrets vault cannot be
   decrypted and integrations will fail even though every row restores cleanly.
@@ -59,24 +58,13 @@ existing objects before recreating them from the dump.
    allocator, which reads the documents, starts again at `SPEC-1` and hands out
    keys that are already in use.
 
-4. **Restore MinIO artifacts.** The script does not cover these; re-upload the
-   mirrored bucket from the backup:
-
-   ```bash
-   docker compose -f deploy/docker-compose.yml cp \
-     ./backups/<UTC-timestamp>/minio minio:/tmp/minio-restore
-   docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
-     'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" \
-      && mc mirror --overwrite /tmp/minio-restore local/forge-artifacts'
-   ```
-
-5. **Bring the application tier up** (it was held back until data was in place):
+4. **Bring the application tier up** (it was held back until data was in place):
 
    ```bash
    docker compose -f deploy/docker-compose.yml up -d
    ```
 
-6. **Apply any pending migrations.** If the backup predates the running image,
+5. **Apply any pending migrations.** If the backup predates the running image,
    the schema may need to move forward (this is also the seam between restore and
    [upgrade.md](upgrade.md)):
 
@@ -101,12 +89,7 @@ docker compose -f deploy/docker-compose.yml exec -T db \
    union all select 'tasks', count(*) from tasks
    union all select 'retrieval_chunks', count(*) from retrieval_chunks;"
 
-# 3. Artifacts are present
-docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
-  'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" \
-   && mc ls --recursive local/forge-artifacts | head'
-
-# 4. Spec documents are back, and a known spec reads through the API rather
+# 3. Spec documents are back, and a known spec reads through the API rather
 #    than merely existing on disk
 docker compose -f deploy/docker-compose.yml exec -T api \
   sh -c 'ls "${SCF_SPEC_ROOT:-/srv/scf/specs}"'

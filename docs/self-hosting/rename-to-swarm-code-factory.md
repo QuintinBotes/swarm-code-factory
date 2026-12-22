@@ -70,7 +70,7 @@ kept, and a later change will need a migration or a staged rollout.
 
 - Every `FORGE_*` environment variable was kept at first. They are now `SCF_*`, and the old
   names are still read until 0.2.0: see [Compatibility aliases due for removal](#compatibility-aliases-due-for-removal).
-- The Compose defaults for the database, MinIO, volumes and data paths changed later, with a
+- The Compose defaults for the database, volumes and data paths changed later, with a
   migration: see [Data names](#data-names).
 - The Helm chart's object names, values keys and datastore names changed later; a release
   installed before keeps its names with one values file. See [Helm](#helm) below.
@@ -169,8 +169,7 @@ The chart now names everything after `scf`. A new install gets:
 | Documented release and namespace | `forge` | `scf` |
 | The settings block in values | `forge:` (`forge.domain`, ...) | `scf:` (`scf.domain`, ...) |
 | Bundled Postgres role and database, `externalDatabase.user` / `database` | `forge` | `scf` |
-| MinIO bucket, `externalObjectStore.bucket` | `forge` | `scf` |
-| Default `POSTGRES_PASSWORD` and `MINIO_ROOT_USER` in `secrets.data` | `forge` | `scf` |
+| Default `POSTGRES_PASSWORD` in `secrets.data` | `forge` | `scf` |
 | Secret and CA mounts | `/etc/forge/secrets`, `/etc/forge/db-ca` | `/etc/scf/secrets`, `/etc/scf/db-ca` |
 | RuntimeClasses | `forge-gvisor`, `forge-kata-fc` | `scf-gvisor`, `scf-kata-fc` |
 | Sandbox node label and taint key | `forge.dev/sandbox-runtime` | `scf.dev/sandbox-runtime` |
@@ -186,8 +185,8 @@ helm upgrade forge deploy/helm/swarm-code-factory -n forge \
   -f deploy/helm/swarm-code-factory/values-pre-rename.yaml -f my-values.yaml
 ```
 
-It sets `nameOverride: forge` and the old Postgres role and database, bucket and default
-passwords. With it the upgrade renders the same object names, selectors, claims and
+It sets `nameOverride: forge` and the old Postgres role and database and default
+password. With it the upgrade renders the same object names, selectors, claims and
 connection settings as before (the chart tests check this). Without it the chart refuses the
 upgrade: it finds the release's `forge` Deployments and names this file. The check uses
 `lookup`, so it does not run under `helm template` or a client-side dry run, or in tools that
@@ -322,7 +321,6 @@ upgrading, or keep the old names with the settings in the last column.
 | Postgres user and database (Compose) | `forge`, `forge` | `scf`, `scf` (password default `scf`) | `POSTGRES_USER=forge`, `POSTGRES_DB=forge` (and your `POSTGRES_PASSWORD`) |
 | Worktrees volume | `forge_repos` | `scf_repos` | `SCF_WORKTREE_VOLUME=forge_repos` |
 | Specs volume | `<project>_forge-specs` | `<project>_scf-specs` | none: copy it |
-| MinIO root user | `forge` | `scf` | `MINIO_ROOT_USER=forge` |
 | Data paths in the images | `/srv/forge/...` | `/srv/scf/...` | none needed: `/srv/forge` is a link to `/srv/scf` until 0.2.0, so a setting or a git worktree that names the old path still works |
 | Default mirrors directory (outside Compose and Helm) | `/var/lib/forge/mirrors` | `/var/lib/scf/mirrors` | none needed: the old one is used while only it exists, until 0.2.0 |
 | Sandbox egress network, secret key file | `forge_sandbox_egress`, `forge_secret_key` | `scf_*` | none needed: Compose creates them; they hold no data |
@@ -345,9 +343,6 @@ deploy/scripts/migrate-names.sh postgres "$(docker compose -f deploy/docker-comp
 - `postgres` renames the role and the database in place. Temporal's databases are owned by the
   role and follow it. It sets the role's password to `$POSTGRES_PASSWORD`, so export the value
   your `.env` sets. It refuses while anything but itself is connected.
-- MinIO reads its root user and password at start. If your `.env` sets neither, the defaults
-  change from `forge` and `forge-change-me` to `scf` and `scf-change-me`. Either set the old
-  values in `.env`, or change them with `mc admin user` before upgrading.
 
 **The dev stack.** `scripts/dev.sh up` runs the same steps for the dev project:
 - It copies every `forge-dev_*` volume to `scf-dev_*`, and `forge-specs` to `scf-specs`.
@@ -355,7 +350,7 @@ deploy/scripts/migrate-names.sh postgres "$(docker compose -f deploy/docker-comp
   made by hand, which wins over the `forge-dev` one.
 - It renames the role and database when the dev env file does not pin the old user.
 
-**Helm.** The chart's Postgres and MinIO names are covered in [Helm](#helm). Its mounts moved
+**Helm.** The chart's Postgres names are covered in [Helm](#helm). Its mounts moved
 to `/srv/scf` and `/etc/scf`; the volumes behind them are the same claims.
 
 ## Agent-facing names
