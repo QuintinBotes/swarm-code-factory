@@ -5,6 +5,7 @@ On Postgres: the append-only triggers and the foreign keys are the database's.
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -12,7 +13,6 @@ from typing import Any
 
 import pytest
 from alembic import command
-from celery.exceptions import Retry
 from sqlalchemy import (
     Engine,
     Table,
@@ -25,7 +25,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.engine import make_url
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.settings import get_settings
@@ -39,8 +39,10 @@ from scf_db.models.enums import RunStatus, UserRole
 from scf_db.testing import seed_workspace
 from scf_db.workspace_tables import owned_by, owned_tables
 from scf_worker import workspace_deletion
+from scf_worker.celery_app import RELIABILITY
 from scf_worker.workspace_deletion import (
     DeletionRunningError,
+    OutOfTimeError,
     delete_workspace,
     sweep_deleted,
     workspace_dirs,
@@ -73,7 +75,7 @@ def migrated(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Eng
         config = build_alembic_config(url.render_as_string(hide_password=False))
         command.upgrade(config, "head")
         # Down and up again, for a database older than the models (the baseline is them).
-        command.downgrade(config, "0096_repair_items")
+        command.downgrade(config, "0104_external_run_delivery")
         assert len(_audit_keys(engine)) == 4
         command.upgrade(config, "head")
         assert _audit_keys(engine) == []
@@ -135,9 +137,13 @@ def _rows(engine: Engine, table: Table, workspace_id: uuid.UUID) -> list[Any]:
         return [tuple(map(str, row)) for row in rows]
 
 
-def _delete(engine: Engine, workspace_id: uuid.UUID, dirs: list[Path] | None = None) -> Any:
+def _delete(
+    engine: Engine, workspace_id: uuid.UUID, dirs: list[Path] | None = None, seconds: float = 240
+) -> Any:
     factory = sessionmaker(bind=engine, class_=Session)
-    return delete_workspace(factory, workspace_id, dirs or [], actor_label="user:a@x.test")
+    return delete_workspace(
+        factory, workspace_id, dirs or [], seconds=seconds, actor_label="user:a@x.test"
+    )
 
 
 def test_every_owned_table_is_emptied_and_the_other_workspace_is_untouched(
@@ -225,7 +231,7 @@ def test_a_deletion_whose_connection_is_lost_starts_over(
     gone = two[0][0]
     directory = tmp_path / str(gone)
     directory.mkdir()
-    before = {t.name: _rows(db, t, gone) for t in owned_tables()}
+    before = {t.name: _rows(db, t, gone) for t in owned_tables() if t.name not in AUDIT_TABLES}
 
     def killed(*_: Any) -> None:
         with db.connect() as connection:
@@ -241,37 +247,59 @@ def test_a_deletion_whose_connection_is_lost_starts_over(
         patch.setattr(workspace_deletion, "_remove", killed)
         with pytest.raises(DBAPIError):
             _delete(db, gone, [directory])
-    assert {t.name: _rows(db, t, gone) for t in owned_tables()} == before
+    assert {name: _rows(db, Base.metadata.tables[name], gone) for name in before} == before
     assert _delete(db, gone, [directory])  # delivered again
     assert not directory.exists()
 
 
-def test_the_copy_that_finds_a_deletion_running_looks_again_later(
+def test_the_copy_that_finds_a_deletion_running_looks_until_it_ends(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def running(*_: Any, **__: Any) -> None:
-        raise DeletionRunningError
+    """Through the task itself: Celery gives up after three retries unless told otherwise."""
+    looks: list[int] = []
 
-    asked: dict[str, Any] = {}
-
-    def retry(**options: Any) -> Exception:
-        asked.update(options)
-        return Retry()
+    def running(*_: Any, **__: Any) -> dict[str, int]:
+        looks.append(1)
+        if len(looks) < 10:
+            raise DeletionRunningError
+        return {"task": 1}
 
     monkeypatch.setattr(workspace_deletion, "delete_workspace", running)
     monkeypatch.setattr(workspace_deletion, "create_session_factory", lambda: None)
     monkeypatch.setattr(workspace_deletion, "workspace_dirs", lambda _: [])
-    monkeypatch.setattr(workspace_deletion.delete_workspace_task, "retry", retry)
-    with pytest.raises(Retry):
-        workspace_deletion.delete_workspace_task(str(uuid.uuid4()))
-    assert (asked["countdown"], asked["max_retries"]) == (600, None)
+    result = workspace_deletion.delete_workspace_task.apply([str(uuid.uuid4())])
+    assert len(looks) == 10
+    assert result.get() == {"task": 1}
 
 
-def test_it_does_not_delay_the_redelivery_of_other_tasks() -> None:
-    from scf_worker.syncer import sync_source_task
+def test_it_keeps_to_the_ordinary_task_limit() -> None:
+    """A longer one would hold up inserts, and the redelivery of every lost task."""
+    task = workspace_deletion.delete_workspace_task
+    assert task.time_limit == RELIABILITY.task_time_limit
+    assert task.soft_time_limit == RELIABILITY.task_soft_time_limit
 
-    own = workspace_deletion.delete_workspace_task.time_limit
-    assert own <= sync_source_task.time_limit
+
+@pytest.mark.parametrize("stuck", ["statement", "between"])
+def test_one_that_needs_too_long_changes_nothing_and_says_so(
+    db: Engine, two: list[Seeded], monkeypatch: pytest.MonkeyPatch, stuck: str
+) -> None:
+    gone = two[0][0]
+    before = {t.name: _rows(db, t, gone) for t in owned_tables() if t.name not in AUDIT_TABLES}
+
+    def slow(session: Session, *_: Any) -> None:
+        if stuck == "statement":  # Postgres itself has to end it
+            session.execute(text("SELECT pg_sleep(30)"))
+        time.sleep(1.1)
+
+    monkeypatch.setattr(workspace_deletion, "allow_erasing", slow)
+    with pytest.raises((OperationalError, OutOfTimeError)):
+        _delete(db, gone, seconds=1)
+    assert {name: _rows(db, Base.metadata.tables[name], gone) for name in before} == before
+    with Session(db) as session:
+        [entry] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "workspace.deletion_failed")
+        )
+    assert entry.workspace_id == gone and "SCF_TASK_SOFT_TIME_LIMIT" in entry.details["reason"]
 
 
 def test_it_is_refused_while_work_is_unfinished(

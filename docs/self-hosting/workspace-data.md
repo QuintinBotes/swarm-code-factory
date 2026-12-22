@@ -22,10 +22,14 @@ worker deletes (`202`):
 - its spec files, knowledge sync checkouts, repository mirrors and dependency caches.
 
 The rows go in one transaction that ends only after the files are gone. If the
-deletion fails, the workspace is still there: ask for it again. If the worker stops
-meanwhile, the deletion starts over by itself, after up to 70 minutes. It has an hour, and
-until it ends, whatever adds data to this workspace waits for it. The largest one we
-timed, 1.2 million rows, took seconds.
+deletion fails, the workspace is still there and the audit log has a
+`workspace.deletion_failed` entry that says why: ask for it again. If the worker stops
+meanwhile, the deletion starts over by itself, after up to 70 minutes.
+
+Until it ends, requests that write to this workspace are answered `503` after 3 seconds.
+It has 4 minutes for the database, which was enough for 40,000 runs in seconds. For a
+workspace that needs longer, raise `SCF_TASK_SOFT_TIME_LIMIT` and `SCF_TASK_TIME_LIMIT`
+([reliability](reliability.md)) on the worker, ask again, and set them back.
 
 A worker with a disk of its own, as each worker pod has in Kubernetes, holds its own
 mirrors and dependency caches. Every worker removes those of deleted workspaces when it

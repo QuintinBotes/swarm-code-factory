@@ -4,11 +4,11 @@ The audit tables lose their foreign keys to ``workspace`` and ``app_user``, and 
 triggers that keep append-only tables unchanged let a transaction delete the rows of the
 one workspace it names, except the audit records.
 
-Four references get an index: without it, each deleted run or task scans the whole table
+Eight references get an index: without it, each deleted run or task scans the whole table
 that refers to it, and deleting a large workspace takes hours instead of seconds.
 
 Revision ID: 0115_workspace_deletion
-Revises: 0096_repair_items
+Revises: 0104_external_run_delivery
 Create Date: 2026-12-22
 """
 
@@ -21,7 +21,7 @@ from scf_db.base import ERASING_SQL, IMMUTABILITY_FN_SQL
 from scf_db.models.world import FACT_GUARD_SQL, WORLD_GUARD_SQL
 
 revision = "0115_workspace_deletion"
-down_revision = "0096_repair_items"
+down_revision = "0104_external_run_delivery"
 branch_labels = None
 depends_on = None
 
@@ -39,6 +39,10 @@ _INDEXES = (
     ("agent_run", "workflow_run_id"),
     ("agent_run", "task_id"),
     ("cost_event", "agent_run_id"),
+    ("approval_request", "agent_run_id"),
+    ("approval_request", "workflow_run_id"),
+    ("approval_request", "task_id"),
+    ("pm_task_link", "scf_task_id"),
 )
 
 _GUARDS = (IMMUTABILITY_FN_SQL, FACT_GUARD_SQL, WORLD_GUARD_SQL)

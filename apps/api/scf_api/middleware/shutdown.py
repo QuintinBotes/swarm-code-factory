@@ -209,6 +209,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     to ``SCF_SHUTDOWN_DRAIN_SECONDS`` for in-flight work, dispose the DB engine,
     close the Redis pool, flush the telemetry exporters.
     """
+    from scf_api.db import get_engine, limit_lock_waits
     from scf_api.realtime.broadcaster import shutdown_realtime, startup_realtime
     from scf_api.routers.knowledge import get_configured_embedder
     from scf_api.settings import get_settings
@@ -217,12 +218,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     # ADR-0018: a bad embedder config refuses at startup, not on the first
     # /knowledge/* request while health stays 200. Warm only the embedder
-    # (no DB engine is built here); a ValueError/RuntimeError from the
+    # (this opens no DB connection); a ValueError/RuntimeError from the
     # factory propagates and the process does not start serving.
     get_configured_embedder()
     if settings.rerank_enabled:
         check_rerank_provider(settings.rerank_provider)
     warn_if_repository_runs_are_refused(settings.environment)
+    limit_lock_waits(get_engine())
     state = ShutdownState(serving=True)
     set_current_state(state)
     app.state.shutdown_state = state

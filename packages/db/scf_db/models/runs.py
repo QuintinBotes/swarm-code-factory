@@ -216,6 +216,9 @@ class ApprovalRequest(WorkspaceScopedModel):
     __table_args__ = (
         Index("ix_approval_request_workspace_status", "workspace_id", "status"),
         Index("ix_approval_request_project_status", "project_id", "status"),
+        Index("ix_approval_request_agent_run_id", "agent_run_id"),
+        Index("ix_approval_request_workflow_run_id", "workflow_run_id"),
+        Index("ix_approval_request_task_id", "task_id"),
         # At most ONE open gate of a type per subject (generalizes F08's
         # one-pending-pr-per-run); partial so history rows never collide.
         Index(
