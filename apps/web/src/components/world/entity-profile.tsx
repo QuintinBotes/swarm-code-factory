@@ -90,7 +90,27 @@ function FactValue({
       </button>
     );
   }
-  return <span>{fact.value ?? "—"}</span>;
+  return <PlainValue fact={fact} />;
+}
+
+/** A value with its unit, the document's own words on hover; or those words, when SCF
+ * can't read them as what the relation asks for. */
+function PlainValue({ fact }: { fact: FactOut }) {
+  if (fact.value_shown) {
+    return (
+      <span className="tabular-nums" title={fact.value ?? undefined}>
+        {fact.value_shown}
+      </span>
+    );
+  }
+  return (
+    <span>
+      {fact.value ?? "—"}
+      {fact.value_norm?.type === "unread" ? (
+        <span className="text-xs text-muted-foreground"> (kept as text)</span>
+      ) : null}
+    </span>
+  );
 }
 
 /** A link to another fact: to its row, or to the thing it is about. */
@@ -478,8 +498,12 @@ export function EntityProfile({
             {profile.unknown.map((fact) => (
               <li key={fact.id}>
                 {resolveLabel(fact.subject_id)} {factPhrase(fact)}{" "}
-                {fact.object_id ? resolveLabel(fact.object_id) : fact.value},{" "}
-                {formatValidRange(fact)}
+                {fact.object_id ? (
+                  resolveLabel(fact.object_id)
+                ) : (
+                  <PlainValue fact={fact} />
+                )}
+                , {formatValidRange(fact)}
               </li>
             ))}
           </ul>

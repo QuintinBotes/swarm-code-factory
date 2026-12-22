@@ -92,6 +92,7 @@ from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import Link, WorldRepository
 from scf_world.temporal import Closure, compute_ends
 from scf_world.time import WorldBound, ensure_utc, holds_at, parse_bound, period_end
+from scf_world.values import ValueType, canonical_unit
 from scf_world.vocabulary import VocabularyProblem, check_vocabulary
 
 Clock = Callable[[], datetime]
@@ -369,6 +370,24 @@ def _check_class(definition: ClassDef, classes: Mapping[str, ClassDef]) -> None:
             raise WorldValidationError(f"unknown disjoint class {other!r}")
 
 
+def _with_values(definition: RelationDef) -> RelationDef:
+    """``definition`` with the type of its values written one way, or refused."""
+    kind = definition.value_type
+    unit = canonical_unit(definition.value_unit or "") or None
+    choices = tuple(" ".join(choice.split()) for choice in definition.value_choices)
+    if kind is not ValueType.TEXT and (
+        definition.key == KNOWN_AS_KEY or definition.range_class not in (None, "value")
+    ):
+        raise WorldValidationError("only a relation to a value can say what type it is")
+    if unit is not None and kind is not ValueType.AMOUNT:
+        raise WorldValidationError("only an amount has a unit")
+    if bool(choices) != (kind is ValueType.CHOICE):
+        raise WorldValidationError("a list of choices goes with the type 'choice', and only there")
+    if not all(choices) or len({choice.casefold() for choice in choices}) != len(choices):
+        raise WorldValidationError("each choice needs its own words")
+    return replace(definition, value_unit=unit, value_choices=choices)
+
+
 def _check_relation(
     definition: RelationDef, relations: Mapping[str, RelationDef], classes: Mapping[str, ClassDef]
 ) -> None:
@@ -560,6 +579,9 @@ class WorldModelService:
         symmetric: bool = False,
         asymmetric: bool = False,
         irreflexive: bool = False,
+        value_type: ValueType = ValueType.TEXT,
+        value_unit: str | None = None,
+        value_choices: Sequence[str] = (),
         inverse_of: str | None = None,
         sub_property_of: str | None = None,
         iri: str | None = None,
@@ -580,10 +602,14 @@ class WorldModelService:
             symmetric=symmetric,
             asymmetric=asymmetric,
             irreflexive=irreflexive,
+            value_type=value_type,
+            value_unit=value_unit,
+            value_choices=tuple(value_choices),
             inverse_of=inverse_of,
             sub_property_of=sub_property_of,
             iri=iri,
         )
+        definition = _with_values(definition)
         _check_relation(definition, relations, self._classes_map(workspace_id))
         return self._repo.insert_relation(workspace_id, definition, now=self._now())
 
@@ -597,6 +623,7 @@ class WorldModelService:
         now = self._now()
         relations = self._relations_map(workspace_id)
         old = self._declared_relation(workspace_id, definition.key)
+        definition = _with_values(definition)
         _check_relation(definition, relations, self._classes_map(workspace_id))
         new = self._repo.update_relation(workspace_id, definition, now=now)
         if new.kind is RelationKind.STATE and (new.functional or new.inverse_functional):
@@ -943,6 +970,7 @@ class WorldModelService:
     def _adjust_for_relation(self, statement: Statement, relation: RelationDef | None) -> Statement:
         if relation is None:
             return statement
+        statement = replace(statement, value_norm=relation.read(statement.value))
         if relation.kind is RelationKind.EVENT and statement.valid_from.instant is not None:
             start = statement.valid_from
             start_instant = start.instant
@@ -1099,6 +1127,29 @@ class WorldModelService:
 
     # --- writes -------------------------------------------------------- #
 
+    def _read_again(self, workspace_id: uuid.UUID, stated: Statement, *, now: datetime) -> None:
+        """Facts from before their relation said what its values are take on what ``stated``,
+        in the same words, now means (#769)."""
+        if stated.predicate_key is None or stated.value is None:
+            return
+        for fact in self._repo.group_facts(
+            workspace_id,
+            as_of=now,
+            predicate_key=stated.predicate_key,
+            subject_ids=[stated.subject_id],
+        ):
+            if (
+                fact.layer is not Layer.DERIVED
+                and fact.value_norm != stated.value_norm
+                and normalise_value(fact.value or "") == normalise_value(stated.value)
+            ):
+                self._replace_fact(
+                    workspace_id,
+                    fact,
+                    replace(fact.to_statement(), value_norm=stated.value_norm),
+                    now=now,
+                )
+
     def _closed_form(
         self,
         workspace_id: uuid.UUID,
@@ -1132,6 +1183,7 @@ class WorldModelService:
             predicate_key=statement.predicate_key,
             object_id=statement.object_id,
             value=statement.value,
+            value_norm=statement.value_norm,
             layer=statement.layer,
             mood=statement.mood,
             qualifiers=dict(statement.qualifiers),
@@ -1175,6 +1227,7 @@ class WorldModelService:
         """Assert one resolved statement (dedup returns the live fact)."""
         now = self._now()
         adjusted, relation = self._validate_statement(workspace_id, statement)
+        self._read_again(workspace_id, adjusted, now=now)
         adjusted = self._closed_form(workspace_id, adjusted, relation, now)
         fact, created = self._repo.insert_fact(
             workspace_id,
@@ -1210,6 +1263,7 @@ class WorldModelService:
             now=now,
         )
         adjusted, relation = self._validate_statement(workspace_id, statement)
+        self._read_again(workspace_id, adjusted, now=now)
         adjusted = self._closed_form(workspace_id, adjusted, relation, now)
         fact, created = self._repo.insert_fact(
             workspace_id,
@@ -2597,13 +2651,21 @@ class WorldModelService:
         self, workspace_id: uuid.UUID, fact: FactData, day: WorldBound, *, now: datetime
     ) -> FactData:
         """A copy of ``fact`` that is known true on ``day``, in its place."""
+        return self._replace_fact(
+            workspace_id, fact, replace(fact.to_statement(), known_on=day), now=now
+        )
+
+    def _replace_fact(
+        self, workspace_id: uuid.UUID, fact: FactData, statement: Statement, *, now: datetime
+    ) -> FactData:
+        """``statement`` in the place of ``fact``, with its quotes and links."""
         quotes = self._repo.evidence_for(workspace_id, [fact.id]).get(fact.id, [])
         self._repo.invalidate_fact(
             workspace_id, fact.id, reason=InvalidatedReason.SUPERSEDED, now=now
         )
         restated, _ = self._repo.insert_fact(
             workspace_id,
-            replace(fact.to_statement(), known_on=day),
+            statement,
             source_kind=fact.source_kind,
             actor=fact.actor,
             proposal_id=fact.proposal_id,

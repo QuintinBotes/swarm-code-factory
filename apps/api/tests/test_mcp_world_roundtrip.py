@@ -159,6 +159,39 @@ def test_world_facts_returns_the_seeded_fact_with_evidence_fields(factory, audit
         assert _structured(past)["items"] == []
 
 
+def test_facts_give_a_value_with_its_unit_and_the_words(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    relation = {
+        "key": "weighs",
+        "label": "weighs",
+        "kind": "eternal",
+        "range_class": "value",
+        "value_type": "amount",
+        "value_unit": "kg",
+    }
+    created = client.post("/world/ontology/relations", json=relation)
+    assert created.status_code == 201, created.text
+    assert (created.json()["value_type"], created.json()["value_unit"]) == ("amount", "kg")
+    wrong = {**relation, "key": "other", "value_type": "number"}
+    assert client.post("/world/ontology/relations", json=wrong).status_code == 422
+
+    said = _say(client, "Orion", "weighs", predicate_key="weighs", value="5,500.0 g")
+    assert said["value_shown"] == "5.5 kg"
+    _say(client, "Orion", "weighs", predicate_key="weighs", value="quite a lot")
+
+    with _mcp(client) as mcp:
+        facts = _structured(mcp.call_tool("world_facts", {"predicate": "weighs"}))["items"]
+        thing = _structured(mcp.call_tool("world_entity", {"entity_id": said["subject_id"]}))
+        relations = _structured(mcp.call_tool("world_rules", {}))["relations"]
+    for shown in (facts, thing["facts"]):
+        assert {
+            (fact["value"], fact["value_shown"], fact["value_norm"]["type"])
+            for fact in shown
+            if fact["predicate_key"] == "weighs"
+        } == {("5,500.0 g", "5.5 kg", "amount"), ("quite a lot", None, "unread")}
+    assert {"weighs": "amount"}.items() <= {r["key"]: r["value_type"] for r in relations}.items()
+
+
 def _say(client: TestClient, subject: str, phrase: str, **rest: object) -> dict:
     resp = client.post("/world/facts", json={"subject": subject, "phrase": phrase, **rest})
     assert resp.status_code == 201, resp.text

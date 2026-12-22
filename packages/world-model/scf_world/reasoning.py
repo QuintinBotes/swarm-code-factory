@@ -18,8 +18,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from scf_world.ledger import FactData, Layer, RelationDef, Statement, normalise_value
+from scf_world.ledger import FactData, Layer, RelationDef, Statement, value_key
 from scf_world.time import Precision, WorldBound, ensure_utc, intervals_overlap
+from scf_world.values import ValueNorm
 
 MAX_DEPTH = 12
 MAX_PER_PREDICATE = 20_000
@@ -60,6 +61,7 @@ class DerivedFact:
     predicate_key: str
     object_id: uuid.UUID | None
     value: str | None
+    value_norm: ValueNorm | None
     valid_from: WorldBound
     valid_to: WorldBound
     confidence: float
@@ -75,6 +77,7 @@ class DerivedFact:
             predicate_key=self.predicate_key,
             object_id=self.object_id,
             value=self.value,
+            value_norm=self.value_norm,
             layer=Layer.DERIVED,
             confidence=self.confidence,
             valid_from=self.valid_from,
@@ -106,6 +109,7 @@ class _Work:
     predicate_key: str
     object_id: uuid.UUID | None
     value: str | None
+    value_norm: ValueNorm | None
     valid_from: datetime | None
     valid_from_precision: Precision
     valid_to: datetime | None
@@ -118,7 +122,7 @@ class _Work:
     def target(self) -> tuple[str, str]:
         if self.object_id is not None:
             return ("entity", str(self.object_id))
-        return ("value", normalise_value(self.value or ""))
+        return ("value", value_key(self.value, self.value_norm))
 
     def identity(self) -> tuple[str, str, str, str, str]:
         return (
@@ -135,7 +139,7 @@ class _Work:
         target: tuple[str, uuid.UUID | str] = (
             ("entity", self.object_id)
             if self.object_id is not None
-            else ("value", normalise_value(self.value or ""))
+            else ("value", value_key(self.value, self.value_norm))
         )
         return (
             self.subject_id,
@@ -154,6 +158,7 @@ def _from_asserted(fact: FactData) -> _Work:
         predicate_key=fact.predicate_key,
         object_id=fact.object_id,
         value=fact.value,
+        value_norm=fact.value_norm,
         valid_from=ensure_utc(fact.valid_from) if fact.valid_from else None,
         valid_from_precision=fact.valid_from_precision,
         valid_to=ensure_utc(fact.valid_to) if fact.valid_to else None,
@@ -214,6 +219,7 @@ class _Candidate:
     predicate_key: str
     object_id: uuid.UUID | None
     value: str | None
+    value_norm: ValueNorm | None
     valid_from: WorldBound
     valid_to: WorldBound
     confidence: float
@@ -226,7 +232,7 @@ class _Candidate:
         target = (
             f"entity|{self.object_id}"
             if self.object_id is not None
-            else f"value|{normalise_value(self.value or '')}"
+            else f"value|{value_key(self.value, self.value_norm)}"
         )
         return (
             str(self.subject_id),
@@ -247,7 +253,7 @@ class _Candidate:
         target: tuple[str, uuid.UUID | str] = (
             ("entity", self.object_id)
             if self.object_id is not None
-            else ("value", normalise_value(self.value or ""))
+            else ("value", value_key(self.value, self.value_norm))
         )
         return (
             self.subject_id,
@@ -264,6 +270,7 @@ def _candidate(
     predicate_key: str,
     object_id: uuid.UUID | None,
     value: str | None,
+    value_norm: ValueNorm | None = None,
     premises: Sequence[_Work],
     rule: str,
     max_depth: int,
@@ -280,6 +287,7 @@ def _candidate(
         predicate_key=predicate_key,
         object_id=object_id,
         value=value,
+        value_norm=value_norm,
         valid_from=from_bound,
         valid_to=to_bound,
         confidence=min(p.confidence for p in premises),
@@ -340,6 +348,7 @@ def _generate(
                 predicate_key=relation.sub_property_of,
                 object_id=entry.object_id,
                 value=entry.value,
+                value_norm=axioms.by_key[relation.sub_property_of].read(entry.value),
                 premises=(entry,),
                 rule="sub_property",
                 max_depth=max_depth,
@@ -397,7 +406,7 @@ def _contradiction(candidate: _Candidate, asserted: list[_Work], axioms: Axioms)
         candidate_target = (
             ("entity", str(candidate.object_id))
             if candidate.object_id is not None
-            else ("value", normalise_value(candidate.value or ""))
+            else ("value", value_key(candidate.value, candidate.value_norm))
         )
         if (
             relation.functional
@@ -505,6 +514,7 @@ def derive(
                 predicate_key=candidate.predicate_key,
                 object_id=candidate.object_id,
                 value=candidate.value,
+                value_norm=candidate.value_norm,
                 valid_from=candidate.valid_from,
                 valid_to=candidate.valid_to,
                 confidence=candidate.confidence,
@@ -523,6 +533,7 @@ def derive(
                 predicate_key=candidate.predicate_key,
                 object_id=candidate.object_id,
                 value=candidate.value,
+                value_norm=candidate.value_norm,
                 valid_from=candidate.valid_from.instant,
                 valid_from_precision=candidate.valid_from.precision,
                 valid_to=candidate.valid_to.instant,

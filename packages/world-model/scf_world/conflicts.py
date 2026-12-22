@@ -28,7 +28,7 @@ from scf_world.ledger import (
     RelationDef,
     RelationKind,
     normalise_phrase,
-    normalise_value,
+    value_key,
 )
 from scf_world.time import intervals_overlap
 
@@ -62,7 +62,7 @@ def value_identity(fact: FactData) -> tuple[str, str]:
     """Grouping identity of a fact's object side (entity or literal)."""
     if fact.object_id is not None:
         return ("entity", str(fact.object_id))
-    return ("value", normalise_value(fact.value or ""))
+    return ("value", value_key(fact.value, fact.value_norm))
 
 
 def _overlapping_pairs(

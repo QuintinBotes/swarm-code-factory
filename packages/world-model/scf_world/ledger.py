@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from scf_world.time import Precision, WorldBound, ensure_utc
+from scf_world.values import ValueNorm, ValueType, norm_key, read_value
 
 
 class Layer(enum.StrEnum):
@@ -123,6 +124,11 @@ def normalise_value(value: str) -> str:
     return " ".join(value.casefold().split())
 
 
+def value_key(value: str | None, norm: ValueNorm | None) -> str:
+    """What two values are compared by: what they mean where that was read, else the words."""
+    return norm_key(norm) or normalise_value(value or "")
+
+
 @dataclass(frozen=True)
 class Statement:
     """A fully resolved claim ready to assert (entities already identified).
@@ -145,6 +151,8 @@ class Statement:
     end_derived: bool = False
     #: The day a document said it was so, for a fact whose start is unknown.
     known_on: WorldBound = field(default_factory=WorldBound.unknown)
+    #: What ``value`` means, where its relation says what type it is (#769).
+    value_norm: ValueNorm | None = None
 
     def __post_init__(self) -> None:
         if not self.phrase.strip():
@@ -180,7 +188,7 @@ def dedup_key(statement: Statement) -> str:
     """The live-fact identity the partial unique index enforces.
 
     ``sha256(subject_id | normalised predicate or phrase | object_id or
-    normalised value | mood | layer | valid_from | valid_to)`` — bounds by
+    value | mood | layer | valid_from | valid_to)`` — bounds by
     stored instant, so a temporal-closed copy (different ``valid_to``) is a
     different fact from the open-ended one it supersedes. The day it was known
     true on is no part of it: two documents of other dates state one fact.
@@ -189,7 +197,7 @@ def dedup_key(statement: Statement) -> str:
     target = (
         str(statement.object_id)
         if statement.object_id is not None
-        else normalise_value(statement.value or "")
+        else value_key(statement.value, statement.value_norm)
     )
     parts = (
         str(statement.subject_id),
@@ -235,6 +243,7 @@ class FactData:
     removed_at: datetime | None = None
     known_on: datetime | None = None
     known_on_precision: Precision = Precision.UNKNOWN
+    value_norm: ValueNorm | None = None
 
     @property
     def known_bound(self) -> WorldBound:
@@ -278,6 +287,7 @@ class FactData:
             valid_to=self.to_bound,
             end_derived=self.end_derived,
             known_on=self.known_bound,
+            value_norm=self.value_norm,
         )
 
 
@@ -352,6 +362,16 @@ class RelationDef:
     sub_property_of: str | None = None
     iri: str | None = None
     id: uuid.UUID | None = None
+    #: What its values are; ``value_unit`` is the one an amount is given and shown in (#769).
+    value_type: ValueType = ValueType.TEXT
+    value_unit: str | None = None
+    value_choices: tuple[str, ...] = ()
+
+    def read(self, value: str | None) -> ValueNorm | None:
+        """What ``value`` means here; ``None`` for text."""
+        if value is None:
+            return None
+        return read_value(value, self.value_type, unit=self.value_unit, choices=self.value_choices)
 
 
 #: The one system relation present in every workspace without declaration:
@@ -472,4 +492,5 @@ __all__ = [
     "normalise_phrase",
     "normalise_value",
     "validate_key",
+    "value_key",
 ]

@@ -12,6 +12,11 @@ decided X*.
   is `known_on` that date: it holds from then on, and before it SCF doesn't
   know. Words like "last year" are worked out from the document's own date, and
   stay unknown without one.
+- **Values that can be compared.** A relation can say that its values are a
+  number, an amount, a date, yes or no, or one of a list. A value keeps its words
+  and also what they mean (`value_norm`), which is what counts when two are
+  compared: "5 kg" is "5000 g". Units convert only where that is exact, currencies
+  never. Words that don't fit, or read two ways, stay text (`scf_world.values`).
 - **Append-only with a one-way tombstone.** Facts are never updated except the
   single `invalidated_at` stamp; a correction is invalidate + insert. A
   partial unique index makes duplicate live facts impossible.

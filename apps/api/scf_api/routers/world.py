@@ -129,6 +129,7 @@ from scf_world import (
     VocabularyRemoval,
     WorldModelService,
     WorldValidationError,
+    show_value,
 )
 from scf_world.documents import content_hash, documents_of, latest_version
 from scf_world.duplicates import describe
@@ -305,6 +306,7 @@ def _fact_out(
     evidence: Mapping[uuid.UUID, Sequence[EvidenceData]] | None = None,
     *,
     effective_confidence: float,
+    unit: str | None,
     removed_reason: str | None = None,
     words: Sequence[str] = (),
     why: WhyOut | None = None,
@@ -316,6 +318,8 @@ def _fact_out(
         predicate_key=fact.predicate_key,
         object_id=fact.object_id,
         value=fact.value,
+        value_norm=dict(fact.value_norm) if fact.value_norm is not None else None,
+        value_shown=show_value(fact.value_norm, unit),
         layer=fact.layer.value,
         mood=fact.mood.value if fact.mood is not None else None,
         qualifiers=dict(fact.qualifiers),
@@ -376,6 +380,14 @@ def _whys_out(
     }
 
 
+def _unit_of(service: WorldModelService, workspace_id: uuid.UUID, fact: FactData) -> str | None:
+    """The unit the amounts of a fact's relation are shown in."""
+    if fact.predicate_key is None:
+        return None
+    relation = service.get_relation(workspace_id, fact.predicate_key)
+    return relation.value_unit if relation is not None else None
+
+
 def _facts_out(
     service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
 ) -> dict[uuid.UUID, FactOut]:
@@ -384,6 +396,7 @@ def _facts_out(
     effective = _effective(service, workspace_id, facts)
     whys = _whys_out(service, workspace_id, facts)
     words = words_behind(service, workspace_id, [fact.id for fact in facts])
+    units = {row.key: row.value_unit for row in service.list_relations(workspace_id)}
     reasons = service.repository.removal_reasons(
         workspace_id, [fact.id for fact in facts if fact.removed_at is not None]
     )
@@ -392,6 +405,7 @@ def _facts_out(
             fact,
             evidence,
             effective_confidence=effective[fact.id],
+            unit=units.get(fact.predicate_key or ""),
             removed_reason=reasons.get(fact.id),
             words=list(dict.fromkeys(said.phrase for said in words.get(fact.id, ()))),
             why=whys.get(fact.id),
@@ -442,7 +456,10 @@ def _fact_write_out(
 ) -> FactWriteOut:
     effective = _effective(service, workspace_id, [fact])[fact.id]
     return FactWriteOut(
-        **_fact_out(fact, effective_confidence=effective).model_dump(), created=created
+        **_fact_out(
+            fact, effective_confidence=effective, unit=_unit_of(service, workspace_id, fact)
+        ).model_dump(),
+        created=created,
     )
 
 
@@ -570,6 +587,9 @@ def _relation_out(definition: RelationDef) -> RelationOut:
         symmetric=definition.symmetric,
         asymmetric=definition.asymmetric,
         irreflexive=definition.irreflexive,
+        value_type=definition.value_type,
+        value_unit=definition.value_unit,
+        value_choices=list(definition.value_choices),
         inverse_of=definition.inverse_of,
         sub_property_of=definition.sub_property_of,
         iri=definition.iri,
@@ -861,7 +881,11 @@ def retract_fact(
     )
     service.session.commit()
     effective = _effective(service, principal.workspace_id, [fact])
-    return _fact_out(fact, effective_confidence=effective[fact.id])
+    return _fact_out(
+        fact,
+        effective_confidence=effective[fact.id],
+        unit=_unit_of(service, principal.workspace_id, fact),
+    )
 
 
 def _shown(
@@ -1404,6 +1428,7 @@ def decide_proposal(
                 effective_confidence=_effective(service, principal.workspace_id, [outcome.fact])[
                     outcome.fact.id
                 ],
+                unit=_unit_of(service, principal.workspace_id, outcome.fact),
             )
             if outcome.fact is not None
             else None
@@ -1729,6 +1754,9 @@ def create_relation(principal: WriterDep, service: ServiceDep, body: RelationIn)
             symmetric=body.symmetric,
             asymmetric=body.asymmetric,
             irreflexive=body.irreflexive,
+            value_type=body.value_type,
+            value_unit=body.value_unit,
+            value_choices=body.value_choices,
             inverse_of=body.inverse_of,
             sub_property_of=body.sub_property_of,
             iri=body.iri,

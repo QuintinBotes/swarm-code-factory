@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,6 +16,7 @@ from scf_world import (
     RelationDef,
     RelationKind,
     StatementInput,
+    ValueType,
 )
 from scf_world.removal import MAX_OPTIONAL
 from scf_world.service import MAX_INGEST_CHARS
@@ -102,6 +103,11 @@ class FactOut(BaseModel):
     predicate_key: str | None
     object_id: uuid.UUID | None
     value: str | None
+    #: What ``value`` means, where its relation says what its values are (#769):
+    #: ``{"type": "unread"}`` when the words don't fit it.
+    value_norm: dict[str, Any] | None = None
+    #: That in one way of writing, in the relation's unit; null when there is none.
+    value_shown: str | None = None
     layer: str
     mood: str | None
     qualifiers: dict[str, Any]
@@ -632,6 +638,12 @@ class RelationEditIn(BaseModel):
     asymmetric: bool = False
     #: Never from a thing to itself.
     irreflexive: bool = False
+    #: What its values are; ``value_unit`` is the one an amount is given and shown in.
+    value_type: ValueType = ValueType.TEXT
+    value_unit: str | None = Field(default=None, max_length=40)
+    value_choices: list[Annotated[str, Field(max_length=100)]] = Field(
+        default_factory=list, max_length=100
+    )
     inverse_of: str | None = None
     sub_property_of: str | None = None
     iri: str | None = Field(default=None, max_length=512)
@@ -659,6 +671,9 @@ class RelationOut(BaseModel):
     symmetric: bool
     asymmetric: bool
     irreflexive: bool
+    value_type: ValueType
+    value_unit: str | None
+    value_choices: list[str]
     inverse_of: str | None
     sub_property_of: str | None
     iri: str | None

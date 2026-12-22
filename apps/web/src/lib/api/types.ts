@@ -3107,6 +3107,10 @@ export interface FactOut {
   predicate_key: string | null;
   object_id: string | null;
   value: string | null;
+  /** What `value` means where its relation has a type; `unread` when it doesn't fit. */
+  value_norm?: { type: WorldValueType | "unread" } | null;
+  /** That in one way of writing, with its unit. */
+  value_shown?: string | null;
   layer: string;
   mood: string | null;
   qualifiers: Record<string, unknown>;
@@ -3418,6 +3422,9 @@ export interface WorldClassOut extends WorldClassIn {
   parent_key: string | null;
 }
 
+export type WorldValueType =
+  "text" | "number" | "amount" | "date" | "boolean" | "choice";
+
 /** What a relation says (body for PUT /world/ontology/relations/{key}). */
 export interface WorldRelationEditIn {
   label: string;
@@ -3431,6 +3438,10 @@ export interface WorldRelationEditIn {
   symmetric: boolean;
   asymmetric: boolean;
   irreflexive: boolean;
+  /** What its values are; an amount is given and shown in `value_unit`. */
+  value_type: WorldValueType;
+  value_unit: string | null;
+  value_choices: string[];
   inverse_of: string | null;
   sub_property_of: string | null;
   iri: string | null;

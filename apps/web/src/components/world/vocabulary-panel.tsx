@@ -32,6 +32,7 @@ import { VocabularyMap } from "./vocabulary-map";
 import {
   CheckField,
   EntryForm,
+  FIELD,
   SelectField,
   TextField,
   type FormProps,
@@ -48,6 +49,22 @@ const RELATION_KINDS: [WorldRelationIn["kind"], string][] = [
   ["event", "an event, at one time"],
   ["eternal", "always true"],
 ];
+
+const VALUE_TYPES: [WorldRelationIn["value_type"], string][] = [
+  ["text", "text"],
+  ["number", "a number"],
+  ["amount", "an amount with a unit"],
+  ["date", "a date"],
+  ["boolean", "yes or no"],
+  ["choice", "one of a list"],
+];
+
+/** What values a relation takes that says nothing of them. */
+const ANY_TEXT = {
+  value_type: "text",
+  value_unit: null,
+  value_choices: [],
+} satisfies Partial<WorldRelationIn>;
 
 const RELATION_RULES = [
   ["functional", "One value at a time"],
@@ -490,6 +507,9 @@ function RelationForm({
     symmetric: item?.symmetric ?? false,
     asymmetric: item?.asymmetric ?? false,
     irreflexive: item?.irreflexive ?? false,
+    value_type: item?.value_type ?? "text",
+    value_unit: item?.value_unit ?? null,
+    value_choices: item?.value_choices ?? [],
     inverse_of: item?.inverse_of ?? null,
     sub_property_of: item?.sub_property_of ?? null,
     iri: item?.iri ?? null,
@@ -507,11 +527,14 @@ function RelationForm({
       description="What one thing can be to another, such as works for."
       submitLabel="Save"
       onSubmit={() => {
-        const { key, ...body } = draft;
+        const { key, ...body } = {
+          ...draft,
+          value_choices: draft.value_choices.filter((line) => line.trim()),
+        };
         onSubmit((client) =>
           item
             ? client.updateWorldRelation(key, body)
-            : client.createWorldRelation(draft),
+            : client.createWorldRelation({ key, ...body }),
         );
       }}
     >
@@ -541,8 +564,49 @@ function RelationForm({
         label="To"
         value={draft.range_class}
         options={[["", "anything"], [VALUE, "a value"], ...kinds]}
-        onChange={(key) => set({ range_class: key || null })}
+        onChange={(key) =>
+          set({
+            range_class: key || null,
+            // Only a relation to a value says what its values are.
+            ...(key && key !== VALUE ? ANY_TEXT : {}),
+          })
+        }
       />
+      {draft.range_class === null || draft.range_class === VALUE ? (
+        <SelectField
+          label="Its values are"
+          value={draft.value_type}
+          options={VALUE_TYPES}
+          onChange={(type) =>
+            set({
+              ...ANY_TEXT,
+              value_type: type as WorldRelationIn["value_type"],
+            })
+          }
+        />
+      ) : null}
+      {draft.value_type === "amount" ? (
+        <TextField
+          label="Unit, such as kg or EUR (optional)"
+          maxLength={40}
+          value={draft.value_unit ?? ""}
+          onChange={(unit) => set({ value_unit: unit || null })}
+        />
+      ) : null}
+      {draft.value_type === "choice" ? (
+        <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
+          Choices, one on each line
+          <textarea
+            required
+            rows={4}
+            value={draft.value_choices.join("\n")}
+            onChange={(event) =>
+              set({ value_choices: event.target.value.split("\n") })
+            }
+            className={FIELD}
+          />
+        </label>
+      ) : null}
       <fieldset className="flex flex-col gap-1">
         <legend className="mb-1 text-sm font-medium text-foreground">
           Rules

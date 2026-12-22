@@ -82,6 +82,7 @@ from scf_world.ledger import (
     dedup_key,
 )
 from scf_world.time import Precision, ensure_utc
+from scf_world.values import ValueType
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,7 @@ def _fact_data(row: WorldFact) -> FactData:
         predicate_key=row.predicate_key,
         object_id=row.object_id,
         value=row.value,
+        value_norm=row.value_norm,
         layer=Layer(row.layer),
         mood=Mood(row.mood) if row.mood is not None else None,
         qualifiers=dict(row.qualifiers),
@@ -272,6 +274,9 @@ def _relation_def(row: WorldRelation) -> RelationDef:
         symmetric=row.symmetric,
         asymmetric=row.asymmetric,
         irreflexive=row.irreflexive,
+        value_type=ValueType(row.value_type),
+        value_unit=row.value_unit,
+        value_choices=tuple(row.value_choices),
         inverse_of=row.inverse_of,
         sub_property_of=row.sub_property_of,
         iri=row.iri,
@@ -407,6 +412,9 @@ class WorldRepository:
             symmetric=definition.symmetric,
             asymmetric=definition.asymmetric,
             irreflexive=definition.irreflexive,
+            value_type=definition.value_type.value,
+            value_unit=definition.value_unit,
+            value_choices=list(definition.value_choices),
             inverse_of=definition.inverse_of,
             sub_property_of=definition.sub_property_of,
             iri=definition.iri,
@@ -471,6 +479,9 @@ class WorldRepository:
         row.symmetric = definition.symmetric
         row.asymmetric = definition.asymmetric
         row.irreflexive = definition.irreflexive
+        row.value_type = definition.value_type.value
+        row.value_unit = definition.value_unit
+        row.value_choices = list(definition.value_choices)
         row.inverse_of = definition.inverse_of
         row.sub_property_of = definition.sub_property_of
         row.iri = definition.iri
@@ -839,6 +850,7 @@ class WorldRepository:
             predicate_key=statement.predicate_key,
             object_id=statement.object_id,
             value=statement.value,
+            value_norm=None if statement.value_norm is None else dict(statement.value_norm),
             layer=statement.layer.value,
             mood=statement.mood.value if statement.mood is not None else None,
             qualifiers=dict(statement.qualifiers),

@@ -50,6 +50,7 @@ from scf_knowledge.stores import PgVectorStore, rebuild_bm25_stats
 from scf_knowledge.sync import full_sync
 from scf_world import (
     ConflictError,
+    FactData,
     FeedbackOutcome,
     InvalidatedReason,
     Layer,
@@ -59,6 +60,7 @@ from scf_world import (
     SourceKind,
     Statement,
     StatementInput,
+    ValueType,
     WorldModelService,
     WorldRepository,
     held_at,
@@ -597,15 +599,9 @@ def test_a_closed_and_a_reopened_fact_keep_their_quotes(pg_factory: sessionmaker
         assert quotes(reopened) == before
 
 
-def _load_migration() -> ModuleType:
-    path = (
-        Path(__file__).resolve().parents[2]
-        / "db"
-        / "migrations"
-        / "versions"
-        / "0041_world_model.py"
-    )
-    spec = importlib.util.spec_from_file_location("world_migration_0041", path)
+def _load_migration(name: str = "0041_world_model") -> ModuleType:
+    path = Path(__file__).resolve().parents[2] / "db" / "migrations" / "versions" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"migration_{name}", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1339,6 +1335,62 @@ def test_a_new_things_likest_are_found_by_the_index_and_only_in_its_workspace(
         plan = "\n".join(explain.scalars())
         assert "Index Scan using ix_world_entity_vector_embedding" in plan
         assert "Seq Scan" not in plan
+
+
+# --- what values mean (#769) -------------------------------------------------- #
+
+
+def test_facts_from_before_values_had_types_read_the_same(
+    library: Library, pg_database: Engine
+) -> None:
+    world, session = library.world, library.session
+    world.create_relation(
+        WS, key="weighs", label="weighs", kind=RelationKind.STATE, range_class="value"
+    )
+
+    def weigh(value: str) -> FactData:
+        library.clock.tick(minutes=1)
+        said = StatementInput(
+            phrase="weighs", predicate_key="weighs", subject_name="Orion", value=value
+        )
+        fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a").fact
+        session.commit()
+        return fact
+
+    old = weigh("5 kg")
+    library.read("notes", "Orion costs 40.")
+    before = world.query_facts(WS)
+    relations = world.list_relations(WS)
+    session.rollback()
+
+    migration = _load_migration("0108_world_values")
+    for step in (migration.downgrade, migration.upgrade):
+        with (
+            pg_database.begin() as connection,
+            Operations.context(MigrationContext.configure(connection)),
+        ):
+            step()
+    session.expire_all()
+    assert world.query_facts(WS) == before
+    assert world.list_relations(WS) == relations
+
+    # Giving the relation a type changes no fact, until one is stated again.
+    weighs = world.get_relation(WS, "weighs")
+    assert weighs is not None
+    world.update_relation(WS, replace(weighs, value_type=ValueType.AMOUNT, value_unit="kg"))
+    session.commit()
+    assert world.query_facts(WS) == before
+    again = weigh("5 kg")
+    assert (again.supersedes_id, again.value) == (old.id, "5 kg")
+    assert again.value_norm == {"type": "amount", "n": "5000", "unit": "g"}
+    assert weigh("5000 g").id == again.id  # the index holds what it means, not its words
+
+    # A removal blanks what it meant too.
+    plan = plan_removal(world, WS, again.id)
+    remove_fact(world, WS, again.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    row = session.get_one(WorldFact, again.id, populate_existing=True)
+    assert (row.value, row.value_norm) == ("[removed]", None)
 
 
 # --- dates (#764) ------------------------------------------------------------ #

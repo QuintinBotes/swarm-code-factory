@@ -670,10 +670,12 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
     # The live facts already in the vocabulary's words, by what they say: one that a document
     # or a person states themselves serves too.
     held: dict[str, FactData] = {}
+    in_words: dict[str, FactData] = {}
     for key in sorted({row.target_key for row in links.values() if row.kind == "relation"}):
         for fact in repo.group_facts(workspace_id, as_of=now, predicate_key=key):
             if fact.layer is Layer.TYPED:
                 held.setdefault(_said(fact.to_statement()), fact)
+                in_words.setdefault(_said(replace(fact.to_statement(), value_norm=None)), fact)
     pairs = {(link.open_fact_id, link.typed_fact_id) for link in repo.fact_links_of(workspace_id)}
 
     given: dict[str, tuple[Statement, list[tuple[FactData, WorldPhraseLink]]]] = {}
@@ -693,7 +695,12 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
     created: list[FactData] = []
     wanted: set[tuple[uuid.UUID, uuid.UUID]] = set()
     for key, (statement, words) in given.items():
-        typed = held.get(key)
+        # By its words where it is from before the relation said what its values are.
+        typed = held.get(key) or in_words.get(_said(replace(statement, value_norm=None)))
+        before = typed
+        if typed is not None and typed.value_norm != statement.value_norm:
+            now_means = replace(typed.to_statement(), value_norm=statement.value_norm)
+            typed = world._replace_fact(workspace_id, typed, now_means, now=now)
         if typed is None:
             try:
                 typed, _ = repo.insert_fact(
@@ -707,7 +714,6 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
                 continue
             created.append(typed)
         elif typed.known_on != statement.known_on.instant:
-            before = typed
             if typed.source_kind is SourceKind.RULE and not repo.evidence_for(
                 workspace_id, [typed.id]
             ):
@@ -716,6 +722,7 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
                 # shortcut: a fact that is stated itself too keeps the earlier day when the link
                 # goes; read its own day from its quotes if that ever matters.
                 typed = world._known_since(workspace_id, typed, statement.known_on, now=now)
+        if before is not None and typed.id != before.id:
             pairs |= {(open_id, typed.id) for open_id, old in pairs if old == before.id}
         for fact, link in words:
             wanted.add((fact.id, typed.id))

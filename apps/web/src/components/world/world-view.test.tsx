@@ -1022,6 +1022,87 @@ describe("Putting the world model right", () => {
     );
   });
 
+  it("shows a value with its unit, and corrects it with the control for its type", async () => {
+    const correctWorldFact = vi.fn(() => Promise.resolve());
+    const priced = {
+      object_id: null,
+      phrase: "costs",
+      predicate_key: "costs",
+      value_shown: "1,200,000 EUR",
+      value: "1.2 million euros",
+      value_norm: { type: "amount" as const },
+    };
+    const active = {
+      ...priced,
+      phrase: "is active",
+      predicate_key: "active",
+      value_shown: "yes",
+      value: "True",
+      value_norm: { type: "boolean" as const },
+    };
+    const unread = {
+      ...priced,
+      value_shown: null,
+      value: "1,200",
+      value_norm: { type: "unread" as const },
+    };
+    await selectAda(
+      makeClient({
+        correctWorldFact,
+        listWorldClasses: vi.fn(() => Promise.resolve({ items: [] })),
+        checkWorldVocabulary: vi.fn(() => Promise.resolve({ items: [] })),
+        listWorldRelations: vi.fn(() =>
+          Promise.resolve({
+            items: [
+              relation({
+                key: "costs",
+                value_type: "amount",
+                value_unit: "EUR",
+              }),
+              relation({ key: "active", value_type: "boolean" }),
+            ],
+          }),
+        ),
+        getWorldEntity: vi.fn(() =>
+          Promise.resolve({
+            ...profileFor("e1"),
+            facts: [
+              fact({ id: "v1", ...priced }),
+              fact({ id: "v2", ...active }),
+              fact({ id: "v3", ...unread }),
+            ],
+          }),
+        ),
+      }),
+    );
+    expect(screen.getByText("1,200,000 EUR")).toHaveAttribute(
+      "title",
+      "1.2 million euros",
+    );
+    expect(screen.getByText("(kept as text)").parentElement).toHaveTextContent(
+      "1,200 (kept as text)",
+    );
+
+    const amount = await open("Correct costs 1.2 million euros");
+    expect(
+      await amount.findByLabelText("Value (an amount in EUR, or with its unit)"),
+    ).toHaveValue("1.2 million euros");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    const dialog = await open("Correct is active True");
+    fireEvent.change(await dialog.findByRole("combobox", { name: "Value" }), {
+      target: { value: "no" },
+    });
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(correctWorldFact).toHaveBeenCalledWith(
+        "v2",
+        expect.objectContaining({ value: "no" }),
+      ),
+    );
+  });
+
   it("corrects which thing a fact points at, by name", async () => {
     const correctWorldFact = vi.fn(() =>
       Promise.reject(
@@ -1264,6 +1345,9 @@ function relation(over: Partial<WorldRelationOut>): WorldRelationOut {
     symmetric: false,
     asymmetric: false,
     irreflexive: false,
+    value_type: "text",
+    value_unit: null,
+    value_choices: [],
     inverse_of: null,
     sub_property_of: null,
     iri: null,
@@ -1469,10 +1553,44 @@ describe("Vocabulary", () => {
       symmetric: false,
     asymmetric: false,
     irreflexive: false,
+      value_type: "text",
+      value_unit: null,
+      value_choices: [],
       inverse_of: null,
       sub_property_of: null,
       iri: "https://example.test/works-for",
     });
+  });
+
+  it("says what a relation's values are", async () => {
+    const updateWorldRelation = vi.fn(() => Promise.resolve());
+    await openVocabulary(vocabularyClient("member", { updateWorldRelation }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change works for" }),
+    );
+    const dialog = within(
+      screen.getByRole("dialog", { name: "Change works for" }),
+    );
+    expect(dialog.queryByLabelText("Its values are")).toBeNull();
+    const choose = (label: string | RegExp, value: string) =>
+      fireEvent.change(dialog.getByLabelText(label), { target: { value } });
+    choose("To", "value");
+    choose("Its values are", "amount");
+    choose(/^Unit/, "kg");
+    choose("Its values are", "choice");
+    choose(/^Choices/, "low\n\nhigh");
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(updateWorldRelation).toHaveBeenCalledWith(
+        "works_for",
+        expect.objectContaining({
+          range_class: "value",
+          value_type: "choice",
+          value_unit: null,
+          value_choices: ["low", "high"],
+        }),
+      ),
+    );
   });
 
   it("removes an entry in use once another takes its place", async () => {

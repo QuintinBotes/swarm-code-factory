@@ -78,6 +78,7 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
         "predicate_key": None,
         "object_id": None,
         "value": REMOVED_TEXT,
+        "value_norm": None,
         "qualifiers": {},
         "valid_from": None,
         "valid_from_precision": "unknown",
@@ -249,6 +250,15 @@ class WorldRelation(WorkspaceScopedModel):
     irreflexive: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=false(), nullable=False
     )
+    #: What its values are: ``text`` | ``number`` | ``amount`` | ``date`` | ``boolean`` |
+    #: ``choice`` (#769).
+    value_type: Mapped[str] = mapped_column(
+        String(16), default="text", server_default="text", nullable=False
+    )
+    value_unit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    value_choices: Mapped[list[str]] = mapped_column(
+        json_type(), default=list, server_default="[]", nullable=False
+    )
     inverse_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     sub_property_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -332,6 +342,10 @@ class WorldFact(WorkspaceScopedModel):
         Uuid(as_uuid=True), ForeignKey("world_entity.id", ondelete="CASCADE"), nullable=True
     )
     value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: What ``value`` means, where its relation says what its values are (#769).
+    value_norm: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
     #: ``open`` | ``typed`` | ``derived`` | ``memory``.
     layer: Mapped[str] = mapped_column(String(16), nullable=False)
     #: ``plan`` | ``requirement`` | ``condition``, or NULL for plain claims.

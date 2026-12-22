@@ -18,7 +18,7 @@ import { useWorldEdit, type WorldEdit } from "@/lib/api/world";
 
 import { errorDetail } from "./world-format";
 
-const FIELD =
+export const FIELD =
   "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 export interface FormProps {
