@@ -250,7 +250,7 @@ def test_what_links_give_is_known_from_the_earliest_document(
     january, june = datetime(2024, 1, 10, tzinfo=UTC), datetime(2024, 6, 10, tzinfo=UTC)
 
     def known_on() -> datetime | None:
-        [fact] = _shown(world, predicate_key="based_in", at=june)
+        [fact] = _shown(world, predicate="based_in", at=june)
         return fact.known_on
 
     _link(world, "is headquartered in", "based_in")
