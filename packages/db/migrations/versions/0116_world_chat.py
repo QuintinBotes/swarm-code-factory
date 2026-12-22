@@ -5,7 +5,7 @@ Adds the two tables. No existing row changes.
 Idempotent like 0089: ``upgrade`` creates only what is missing (a fresh chain's
 metadata-driven baseline already has the tables).
 
-Revision ID: 0099_world_chat
+Revision ID: 0116_world_chat
 Revises: 0096_repair_items
 Create Date: 2026-12-22
 """
@@ -21,7 +21,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0099_world_chat"
+revision: str = "0116_world_chat"
 down_revision: str | None = "0096_repair_items"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
