@@ -1070,12 +1070,13 @@ def test_sources_need_only_read_and_refuse_the_unauthenticated(
     assert [r["id"] for r in resp.json()] == [str(source_id)]
 
 
-def test_only_github_tracker_sources_are_syncable(
+def test_only_trackers_scf_can_read_are_syncable(
     client: TestClient, session_factory: sessionmaker[Session], source_id: uuid.UUID
 ) -> None:
     for name, kind, config in (
         ("b-tracker", "url", {"tracker": "github"}),
         ("c-jira", "url", {"tracker": "jira"}),
+        ("c-other", "url", {"tracker": "other"}),
         ("d-page", "url", {}),
         ("e-repo-claiming-tracker", "repo", {"tracker": "github"}),
     ):
@@ -1096,7 +1097,8 @@ def test_only_github_tracker_sources_are_syncable(
     assert {r["name"]: r["syncable"] for r in rows} == {
         "api": False,
         "b-tracker": True,
-        "c-jira": False,
+        "c-jira": True,
+        "c-other": False,
         "d-page": False,
         "e-repo-claiming-tracker": False,
     }
