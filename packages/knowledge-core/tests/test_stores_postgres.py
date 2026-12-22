@@ -35,6 +35,7 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.session import create_session_factory
+from scf_knowledge import stores
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SearchTimeoutError
 
@@ -1000,3 +1001,61 @@ def test_delete_source_takes_its_chunks_runs_and_ledger_on_postgres(
         assert session.scalars(select(RetrievalTermStat)).all() == []
         totals = session.scalars(select(RetrievalWorkspaceStat)).one()
         assert (totals.chunk_count, totals.total_tokens) == (0, 0)
+
+
+def _flooded(factory: sessionmaker[Session]) -> KnowledgeScope:
+    """300 chunks with ``paginated`` among 1,200 that share only common words."""
+    workspace_id, source_id = _seed(factory)
+    PgVectorStore(factory, None).index(
+        str(source_id),
+        [
+            Chunk(
+                content=("paginated " if i % 5 == 0 else "")
+                + ("hook " * (i % 3) + "user " * (i % 2) + f"data value{i}"),
+                path=f"f{i}.ts",
+            )
+            for i in range(1_500)
+        ],
+    )
+    return KnowledgeScope(workspace_id=workspace_id)
+
+
+def test_a_common_word_does_not_make_a_search_read_every_chunk_with_it(
+    pg_engine, pg_session_factory: sessionmaker[Session]
+) -> None:
+    """#927: ``data`` is in every chunk, so it cannot decide which ones hold ``paginated``."""
+    scope = _flooded(pg_session_factory)
+    ranked: list[tuple[str, dict[str, object]]] = []
+
+    def _record(_conn, _cursor, statement, parameters, *_args) -> None:
+        if "ts_rank_cd" in statement:
+            ranked.append((statement, parameters))
+
+    event.listen(pg_engine, "before_cursor_execute", _record)
+    try:
+        hits = Bm25Store(pg_session_factory).search("fetch paginated data", scope)
+    finally:
+        event.remove(pg_engine, "before_cursor_execute", _record)
+
+    assert len(hits) == 10 and all("paginated" in hit.content for hit in hits)
+    with pg_engine.connect() as conn:
+        read = 0
+        for statement, parameters in ranked:
+            plan = conn.exec_driver_sql(f"EXPLAIN (ANALYZE) {statement}", parameters)
+            lines = [row[0] for row in plan if " on retrieval_chunk" in row[0]]
+            read += int(float(re.findall(r"rows=([\d.]+) loops", lines[0])[0]))
+    assert read == 300
+
+
+@pytest.mark.parametrize(
+    "query",
+    ["paginated data", "hook data", "user hook data", "data", "value7 data", "user absent hook"],
+)
+def test_leaving_common_words_for_last_gives_the_same_candidates(
+    pg_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, query: str
+) -> None:
+    scope = _flooded(pg_session_factory)
+    quick = Bm25Store(pg_session_factory).search(query, scope, k=200)
+    monkeypatch.setattr(stores, "_rarest_first", lambda idf, _df: [(list(idf), 0.0)])
+    assert quick == Bm25Store(pg_session_factory).search(query, scope, k=200)
+    assert quick

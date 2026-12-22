@@ -253,6 +253,23 @@ def _idf(doc_freq: int, n_docs: int) -> float:
     return math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
 
 
+def _rarest_first(
+    idf: Mapping[str, float], df: Mapping[str, int]
+) -> Iterator[tuple[list[str], float]]:
+    """Growing sets of the rarest terms of ``idf``, and the summed IDF of the rest.
+
+    The first set can fill the candidate pool, each next one matches about four
+    times as many chunks, and the last holds every term.
+    """
+    terms = sorted(idf, key=lambda term: (-idf[term], term))
+    matches, wanted = 0, _BM25_CANDIDATE_LIMIT
+    for count, term in enumerate(terms, start=1):
+        matches += df.get(term, 0)
+        if matches >= wanted or count == len(terms):
+            yield terms[:count], sum(idf[left] for left in terms[count:])
+            wanted = 4 * matches
+
+
 def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | None:
     """The query identifier ``row`` defines (its class or function name), if any."""
     symbol = (row.chunk_metadata or {}).get("symbol")
@@ -1099,20 +1116,17 @@ class Bm25Store:
         # ``ts_rank_cd`` has no IDF: chunks dense in a common term (a file
         # extension) filled the pool and pushed out the one holding the rare
         # term (#564). Rank first by the summed IDF of the terms a chunk holds.
+        idf = {term: _idf(df.get(term, 0), n_docs) for term in query_terms}
         idf_held = sum(
             (
                 case(
-                    (
-                        RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
-                        _idf(df.get(term, 0), n_docs),
-                    ),
+                    (RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)), weight),
                     else_=0.0,
                 )
-                for term in query_terms
+                for term, weight in idf.items()
             ),
             start=cast_(0.0, Float),
         )
-        stmt: Select = select(RetrievalChunk).where(RetrievalChunk.tsv.op("@@")(ts_query))
         # Ties at either cut break on a stable key, so every index of the same
         # corpus yields the same candidates (spec J §2.4.1). Never a random id:
         # chunk and source ids are minted per ingest.
@@ -1121,12 +1135,24 @@ class Bm25Store:
             RetrievalChunk.start_line,
             RetrievalChunk.content_hash,
         )
-        stmt = (
-            _scope_filter(stmt, scope)
+        ranked = (
+            _scope_filter(select(RetrievalChunk, idf_held), scope)
             .order_by(idf_held.desc(), rank.desc(), *stable_key)
             .limit(_BM25_CANDIDATE_LIMIT)
         )
-        pool = {row.id: row for row in session.scalars(stmt)}
+        # Common words match much of the corpus, and unpacking all those vectors to
+        # rank them took seconds (#927). So look for the rarest terms first: once a full
+        # pool holds more IDF than all the terms left out add up to, no chunk without
+        # one of the rare terms can be in it, and the pool is the one all terms give.
+        pool: dict[uuid.UUID, RetrievalChunk] = {}
+        for rare, left_out in _rarest_first(idf, df):
+            rows = session.execute(
+                ranked.where(RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal(rare), TSQUERY)))
+            ).all()
+            pool = {row.id: row for row, _ in rows}
+            # Not on a tie: ``ts_rank_cd`` decides those.
+            if len(rows) == _BM25_CANDIDATE_LIMIT and rows[-1][1] > left_out + 1e-6:
+                break
         if identifiers:
             # A definition names its symbol once, so ``ts_rank_cd`` cuts it
             # below its users; add the chunks defining a queried symbol so the
@@ -1135,7 +1161,10 @@ class Bm25Store:
             defining = (
                 _scope_filter(
                     select(RetrievalChunk).where(
-                        RetrievalChunk.tsv.op("@@")(ts_query),
+                        # The boost needs the name in the chunk, so no other term counts.
+                        RetrievalChunk.tsv.op("@@")(
+                            cast_(tsquery_literal(sorted(identifiers)), TSQUERY)
+                        ),
                         symbol.in_(sorted(identifiers)),
                     ),
                     scope,
