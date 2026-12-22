@@ -97,7 +97,9 @@ ends as `failed` with `runner bundle refused: ...`, and nothing is delivered, un
 - it carries `refs/heads/<branch>` and no other ref;
 - git verifies it, and finds every new object well formed;
 - its commit descends from the leased `base_commit`;
-- its new objects unpack to at most 128 MiB together and 32 MiB each.
+- its new objects unpack to at most 128 MiB together and 32 MiB each;
+- it holds at most 200 commits, and none of them adds more than 20,000 paths or 128 MiB to what the
+  files at `base_commit` hold.
 
 SCF checks nothing out, runs no hook and fetches no submodule, so nothing the bundle carries runs.
 

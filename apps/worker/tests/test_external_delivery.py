@@ -447,6 +447,84 @@ def test_a_bundle_that_unpacks_too_large_is_refused(
     assert "bytes" in run.output["error"] and _git(mirror, "for-each-ref") == refs
 
 
+def _tree(work: Path, *entries: str) -> str:
+    return subprocess.run(
+        ["git", "mktree"],
+        cwd=work,
+        input="".join(f"{e}\n" for e in entries),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.mark.parametrize("leaf", ["file", "empty directory"])
+def test_a_small_bundle_that_names_one_tree_under_many_paths_is_refused(
+    factory: Any, mirror: Path, host: list[Any], handed_in: Any, leaf: str
+) -> None:
+    def nested(work: Path, branch: str) -> bytes:
+        tree = _tree(work)
+        if leaf == "file":
+            (work / "leaf").write_text("x\n")
+            blob = _git(work, "hash-object", "-w", "leaf")
+            tree = _tree(work, f"100644 blob {blob}\tleaf")
+        for _ in range(12):  # 10**12 paths: no step may ever list them
+            tree = _tree(work, *(f"040000 tree {tree}\t{n}" for n in range(10)))
+        commit = _git(work, "commit-tree", "-p", "main", "-m", "many", tree)
+        _git(work, "branch", "-f", branch, commit)
+        bundle = _bundle(work, f"main..{branch}")
+        assert len(bundle) < 5_000
+        return bundle
+
+    refs = _git(mirror, "for-each-ref")
+    run_id = handed_in(nested)
+
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.FAILED and host == []
+    assert run.output["error"].startswith("runner bundle refused: a commit adds more than ")
+    assert _git(mirror, "for-each-ref") == refs
+
+
+def test_a_normal_change_on_a_large_base_is_delivered(
+    factory: Any,
+    mirror: Path,
+    host: list[Any],
+    handed_in: Any,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The base alone is over both limits: only what a commit adds to it counts."""
+    monkeypatch.setattr(external_delivery, "MAX_ADDED_PATHS", 5)
+    monkeypatch.setattr(external_delivery, "MAX_UNPACKED_BYTES", 10_000)
+    work = tmp_path / "work"
+    for n in range(50):
+        (work / f"f{n}.txt").write_text(f"{n}" * 1_000)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "large")
+    _git(work, "push", "-q", str(mirror), "main")
+
+    run_id = handed_in()
+    assert close_out_external_run(run_id)
+    assert _run(factory, run_id).status is DbRunStatus.SUCCEEDED and len(host) == 1
+
+
+def test_a_bundle_with_too_many_commits_is_refused(
+    factory: Any, host: list[Any], handed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def three(work: Path, branch: str) -> bytes:
+        _commit(work, branch, {"a.py": "a = 1\n"})
+        for _ in range(2):
+            _git(work, "commit", "-q", "--allow-empty", "-m", "again")
+        return _bundle(work, f"main..{branch}")
+
+    monkeypatch.setattr(external_delivery, "MAX_NEW_COMMITS", 2)
+    run_id = handed_in(three)
+    assert close_out_external_run(run_id)
+    error = _run(factory, run_id).output["error"]
+    assert error == "runner bundle refused: it holds more than 2 commits" and host == []
+
+
 def test_a_path_that_is_not_ascii_is_recorded_as_it_is(
     factory: Any, host: list[Any], handed_in: Any
 ) -> None:
