@@ -220,20 +220,27 @@ def push_branch(
     branch: str,
     repo_full_name: str,
     workspace_id: uuid.UUID,
-    credentials: GitHubAppCredentials,
+    credentials: GitHubAppCredentials | None = None,
+    host: CodeHost | None = None,
     run_id: uuid.UUID | None = None,
     session_factory: SessionFactory | None = None,
     transport: httpx.BaseTransport | None = None,
     push: Pusher | None = None,
 ) -> None:
-    """Push the run branch and open no pull request (#638): ``contents:write`` only."""
-    host = github_code_host(
-        credentials,
-        workspace_id=workspace_id,
-        run_id=run_id,
-        session_factory=session_factory,
-        transport=transport,
-    )
+    """Push the run branch and open no pull request (#638): ``contents:write`` only.
+
+    ``host`` is the repository's code host, else GitHub with ``credentials``.
+    """
+    if host is None:
+        if credentials is None:
+            raise ValueError("push_branch needs a code host or GitHub App credentials")
+        host = github_code_host(
+            credentials,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            session_factory=session_factory,
+            transport=transport,
+        )
     token = host.token(repo_full_name, {"contents": "write"})
     pusher = push or functools.partial(git_push, git_env=host.git_env)
     pusher(repo_path, branch, host.git_remote(repo_full_name), token)
