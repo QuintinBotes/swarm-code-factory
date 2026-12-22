@@ -55,6 +55,7 @@ from scf_world.documents import document_ref
 from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
+from scf_world.opinions import Opinion, record_opinion
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -623,6 +624,79 @@ def test_a_suggested_merge_shows_both_things_and_a_person_decides(factory, clock
         }
 
 
+# --- a second opinion (#766) ---------------------------------------------------- #
+
+
+def test_a_person_sees_the_opinion_only_after_deciding(factory, clock, auth) -> None:
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    proposal = _suggest(people, _jwt(MEMBER2))
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        said = Opinion("reject", 0.93, "It says Oslo.")
+        record_opinion(world, WS, uuid.UUID(proposal["id"]), said, model="m")
+        session.commit()
+    listed = people.get("/world/proposals", headers=me)
+    [waits] = listed.json()["items"]
+    assert (waits["status"], waits["gate"]) == ("proposed", {})
+    assert waits["opinion"] == {"verdict": None, "confidence": None, "reason": ""}
+    assert "Oslo" not in listed.text and "0.93" not in listed.text
+    assert people.get("/world/facts", headers=me).json()["items"] == []
+
+    decided = _decide(people, proposal, _jwt()).json()["proposal"]
+    assert (decided["status"], decided["gate"]["decision"]) == ("accepted", "auto")
+    assert decided["opinion"] == {
+        "verdict": "reject",
+        "confidence": 0.93,
+        "reason": "It says Oslo.",
+    }
+
+
+def test_the_report_says_when_people_agree_often_enough(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+
+    def decide(*accepted: bool, verdict: str = "accept", confidence: float = 0.9) -> None:
+        with factory() as session:
+            world = make_world_service(session, clock=clock)
+            for accept in accepted:
+                proposal = world.create_proposal(
+                    WS,
+                    StatementInput(phrase="likes", subject_name="Acme", value=uuid.uuid4().hex),
+                    proposer_kind=SourceKind.AGENT,
+                    proposer="agent",
+                )
+                record_opinion(world, WS, proposal.id, Opinion(verdict, confidence), model="m")  # type: ignore[arg-type]
+                world.decide_proposal(
+                    WS, proposal.id, decider="user:a", accept=accept, reason="Because."
+                )
+            session.commit()
+
+    def facts() -> tuple:
+        items = client.get("/world/agreement").json()["items"]
+        assert [item["kind"] for item in items] == [
+            "fact",
+            "link",
+            "merge",
+            "vocabulary",
+            "withdraw",
+        ]
+        item = items[0]
+        return item["n"], item["agreed"], item["bound"], item["meets_bar"]
+
+    assert facts() == (0, 0, None, False)
+    decide(*[True] * 72)
+    decide(True, confidence=0.5)  # the gate would have held these
+    decide(True, verdict="unsure")
+    decide(False, False, True, verdict="reject")
+    assert facts() == (72, 72, pytest.approx(0.9493, abs=0.0001), False)
+    decide(True)
+    assert facts() == (73, 73, pytest.approx(0.9500, abs=0.0001), True)
+    decide(False)
+    assert facts() == (74, 73, pytest.approx(0.9270, abs=0.001), False)
+    item = client.get("/world/agreement").json()["items"][0]
+    assert (item["rejects"], item["rejects_agreed"]) == (3, 2)
+
+
 # --- proposals ---------------------------------------------------------------- #
 
 
@@ -647,7 +721,8 @@ def test_agent_runner_proposes_but_cannot_decide(factory, clock) -> None:
     agent = _client(factory, clock, _principal(UserRole.AGENT_RUNNER, user_id=AGENT))
     proposal = _propose_based(agent, verdict="accept", gate_confidence=0.9)
     assert proposal["status"] == "proposed"
-    assert proposal["gate"]["decision"] == "auto"  # shadow verdict recorded
+    # The opinion is SCF's own (#766): one that is sent along is ignored.
+    assert (proposal["gate"], proposal["opinion"]) == ({}, None)
     assert proposal["proposer_kind"] == "agent"
 
     # agent-runner lacks WRITE: deciding is 403 at the permission gate.

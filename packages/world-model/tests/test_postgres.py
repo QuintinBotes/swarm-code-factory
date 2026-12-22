@@ -14,6 +14,7 @@ import threading
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
@@ -56,6 +57,7 @@ from scf_world import (
     InvalidatedReason,
     Layer,
     Precision,
+    ProposalStatus,
     RelationKind,
     RemovedError,
     SourceKind,
@@ -78,6 +80,7 @@ from scf_world.duplicates import (
     record_answers,
     save_vectors,
 )
+from scf_world.opinions import Opinion, next_question, opinions_on, record_opinion
 from scf_world.reading import Reading
 from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
 from scf_world.rules import RuleDefinition, RuleThen
@@ -818,6 +821,9 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             proposer="agent",
             rationale=f"It says: {QUOTE}",
         )
+    question = next_question(world, WS)
+    assert question is not None
+    record_opinion(world, WS, question.proposal_id, Opinion("accept", 0.9, QUOTE), model="m")
     world.record_decision(
         WS,
         title="Stay with Zanzibarite Ltd",
@@ -863,6 +869,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_document.text",
         "world_proposal.payload",
         "world_proposal.rationale",
+        "world_opinion.reason",
         "world_entity_merge.reason",
         "world_entity_past.label",
         "world_decision.title",
@@ -1001,6 +1008,7 @@ _BLANKING = {
     "document_id = NULL",
     "world_extraction_drop": "item = NULL, source_ref = '[removed]'",
     "world_decision": "title = '[removed]', outcome = '[removed]', links = '{}'",
+    "world_opinion": "reason = '[removed]'",
 }
 
 
@@ -1680,3 +1688,73 @@ def test_removing_a_fact_blanks_the_day_it_was_known(library: Library) -> None:
 
 
 FUTURE = datetime(2030, 1, 1, tzinfo=UTC)
+
+
+# --- a second opinion (#766) --------------------------------------------------- #
+
+
+def _suggestion(world: WorldModelService, value: str = "Berlin") -> uuid.UUID:
+    said = StatementInput(phrase="is in", subject_name="Acme", value=value)
+    return world.create_proposal(
+        WS, said, proposer_kind=SourceKind.AGENT, proposer="agent-7", rationale="It says so."
+    ).id
+
+
+def test_an_opinion_comes_before_the_decision_and_never_changes(library: Library) -> None:
+    world, session = library.world, library.session
+    known = StatementInput(phrase="is in", subject_name="Acme", value="Oslo")
+    world.assert_input(WS, known, source_kind=SourceKind.PERSON, actor="user:a")
+    first = _suggestion(world, "Rome")
+    world.decide_proposal(WS, first, decider="user:a", accept=False, reason="They left.")
+    proposal_id = _suggestion(world)
+    session.commit()
+
+    question = next_question(world, WS)
+    assert question is not None and question.proposal_id == proposal_id
+    assert (question.suggestion, question.given_reason) == ("Acme is in Berlin", "It says so.")
+    assert question.known == ("Acme is in Oslo",)
+    [past] = question.past
+    assert (past.suggestion, past.accepted, past.reason) == ("Acme is in Rome", False, "They left.")
+    assert "agent-7" not in repr(question), "who suggested it is not for the model to weigh"
+
+    record_opinion(world, WS, proposal_id, Opinion("accept", 0.9, "It says so."), model="m")
+    session.commit()
+    record_opinion(world, WS, proposal_id, Opinion("reject", 0.9), model="m")  # again: kept as is
+    session.commit()
+    assert next_question(world, WS) is None
+    for change in ("UPDATE world_opinion SET verdict = 'reject'", "DELETE FROM world_opinion"):
+        with pytest.raises(DBAPIError, match=r"append-only|may only be blanked"):
+            session.execute(text(change))
+        session.rollback()
+    [waits] = world.list_proposals(WS, status=ProposalStatus.PROPOSED)
+    assert (waits.id, waits.gate["decision"]) == (proposal_id, "auto"), "and nothing is accepted"
+    assert "is in Berlin" not in library.facts()
+
+    world.decide_proposal(WS, proposal_id, decider="user:a", accept=False, reason="No.")
+    session.commit()
+    assert opinions_on(world, WS, [proposal_id])[proposal_id].verdict == "accept"
+
+
+def test_an_opinion_that_comes_while_a_person_decides_is_none(
+    library: Library, pg_database: Engine
+) -> None:
+    proposal_id = _suggestion(library.world)
+    library.session.commit()
+    library.world.decide_proposal(WS, proposal_id, decider="user:a", accept=True)
+
+    def late() -> None:
+        with Session(pg_database, expire_on_commit=False) as session:
+            world = WorldModelService(WorldRepository(session), clock=library.clock)
+            record_opinion(world, WS, proposal_id, Opinion("reject", 0.9, "No."), model="m")
+            session.commit()
+
+    with ThreadPoolExecutor(1) as pool:
+        waiting = pool.submit(late)
+        with pytest.raises(FutureTimeoutError):  # it waits for the decision
+            waiting.result(timeout=0.5)
+        library.session.commit()
+        waiting.result(timeout=30)
+    row = opinions_on(library.world, WS, [proposal_id])[proposal_id]
+    assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
+    [decided] = library.world.list_proposals(WS)
+    assert (decided.status, decided.gate) == (ProposalStatus.ACCEPTED, {})

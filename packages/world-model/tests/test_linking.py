@@ -57,6 +57,7 @@ from scf_world.links import (
     build_link_request,
     parse_link_reply,
 )
+from scf_world.opinions import Opinion, agreement, next_question, record_opinion
 
 PERSON = "user:a"
 
@@ -206,6 +207,24 @@ def test_accepting_a_link_the_other_way_round_swaps_the_ends(
     [proposal] = world.list_proposals(WS, kinds=["link"])
     world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True, inverse=True)
     assert _said(world, _shown(world)) == {("Globex", "owns", "Acme")}
+
+
+def test_accepting_a_link_as_something_else_is_no_agreement(world: WorldModelService) -> None:
+    said = [_statement("Acme", phrase, "Globex", thing=True) for phrase in ("has", "runs")]
+    _read(world, "a.md", *said)
+    words = words_to_ask(world, WS, limit=30)
+    suggest_links(world, WS, [LinkAnswer(word, "owns") for word in words])
+    proposals = world.list_proposals(WS, kinds=["link"])
+    for proposal, inverse in zip(proposals, (True, None), strict=True):
+        question = next_question(world, WS)
+        assert question is not None and question.quotes
+        assert question.change == "Facts that use these words are read this way: 1 now."
+        record_opinion(world, WS, proposal.id, Opinion("accept", 0.9), model="m")
+        world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True, inverse=inverse)
+    links = next(item for item in agreement(world, WS) if item.kind == "link")
+    assert (links.accepts, links.accepts_agreed) == (2, 1)
+    changed = [p.payload.get("accepted_as") for p in world.list_proposals(WS, kinds=["link"])]
+    assert {"target_key": "owns", "inverse": True} in changed and None in changed
 
 
 def test_a_link_to_something_that_is_gone_is_refused(world: WorldModelService) -> None:

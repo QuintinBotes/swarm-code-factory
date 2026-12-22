@@ -56,6 +56,7 @@ from scf_world.jobs import (
     due_jobs,
     fail_job,
     finish_job,
+    mark_due,
     pause_job,
     reserve_call,
     update_job,
@@ -287,6 +288,8 @@ def _opinion(
                 opinion,
                 model=model,
             )
+            if failure is not None:  # the others are asked about in a run of their own
+                mark_due(session, claim.workspace_id, now=clock(), kinds=["opinion"])
             session.commit()
         if failure is not None:
             raise failure

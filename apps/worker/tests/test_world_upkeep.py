@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from itertools import count
 
 import pytest
 from sqlalchemy import Engine, select, update
@@ -16,10 +17,17 @@ from scf_api.services.world_service import make_world_service
 from scf_contracts import EmbeddingClient, ModelRequest, ModelResponse, ModelStreamEvent, TokenUsage
 from scf_db.models import CostEvent, Workspace
 from scf_db.models.cost import ModelPrice
-from scf_db.models.world import WorldFact, WorldJob, WorldPhraseLink, WorldProposal
+from scf_db.models.world import (
+    WorldFact,
+    WorldJob,
+    WorldOpinion,
+    WorldPhraseLink,
+    WorldProposal,
+)
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
 from scf_worker.world_upkeep import run_job, sweep_jobs
 from scf_world import RelationKind, SourceKind, StatementInput
+from scf_world.documents import RETRY_AFTER
 from scf_world.jobs import set_upkeep_limit
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007621")
@@ -106,8 +114,13 @@ def _run(
     client: ScriptedClient | None,
     at: datetime = LATER,
     embedder: EmbeddingClient | None = None,
+    opinions: bool = False,
 ) -> dict[str, str]:
-    """One sweep, then every job it started."""
+    """One sweep, then every job it started; the one for opinions only when asked."""
+    if not opinions:
+        with factory() as s:
+            s.execute(update(WorldJob).where(WorldJob.kind == "opinion").values(dirty_at=None))
+            s.commit()
     started: list[str] = []
     sweep_jobs(factory, started.append, model_configured=client is not None, now=at)
     with factory() as s:
@@ -389,3 +402,72 @@ def test_without_an_embedder_or_an_answer_names_alone_count_and_it_says_so(
     # Tried again, it has nothing more to ask.
     assert _run(factory, client, LATER + timedelta(minutes=2), embedder) == {"duplicates": "done"}
     assert (len(client.requests), len(_merges(factory))) == (1, 1)
+
+
+# --- a second opinion (#766) ----------------------------------------------- #
+
+
+def _suggest(factory: sessionmaker[Session], *values: str) -> None:
+    """Suggestions, and only the job that asks for opinions on them due."""
+    with factory() as s:
+        world = make_world_service(s)
+        for value in values:
+            world.create_proposal(
+                WS,
+                StatementInput(phrase="is in", subject_name="Acme", value=value),
+                proposer_kind=SourceKind.AGENT,
+                proposer="agent",
+            )
+        s.commit()
+        s.execute(update(WorldJob).where(WorldJob.kind != "opinion").values(dirty_at=None))
+        s.commit()
+
+
+def _opinions(factory: sessionmaker[Session]) -> list[str]:
+    with factory() as s:
+        [*rows] = s.scalars(select(WorldOpinion).order_by(WorldOpinion.reason))
+        assert s.scalars(select(WorldFact)).all() == [], "it accepts nothing"
+        assert {p.status for p in s.scalars(select(WorldProposal))} == {"proposed"}
+        return [row.verdict for row in rows]
+
+
+def _thinks(verdict: str, reason: str) -> str:
+    return json.dumps({"verdict": verdict, "confidence": 0.9, "reason": reason})
+
+
+def test_each_suggestion_gets_an_opinion_in_a_call_of_its_own(
+    factory: sessionmaker[Session],
+) -> None:
+    _suggest(factory, "Berlin", "Oslo", "Rome")
+    client = ScriptedClient(factory, _thinks("accept", "a"), _thinks("reject", "b"), "no idea")
+    assert _run(factory, client, opinions=True) == {}, "off until an admin sets a limit"
+    _limit(factory, 50)
+    assert _run(factory, client, opinions=True) == {"opinion": "done"}
+    shown = [str(request.messages[0].content) for request in client.requests]
+    assert [sum(v in s for v in ("Berlin", "Oslo", "Rome")) for s in shown] == [1, 1, 1]
+    assert [request.tools for request in client.requests] == [[], [], []]
+    assert _opinions(factory) == ["none", "accept", "reject"]
+    _run(factory, client, LATER + timedelta(days=1), opinions=True)
+    assert len(client.requests) == 3
+
+
+def test_a_model_that_keeps_failing_leaves_no_opinion(factory: sessionmaker[Session]) -> None:
+    _limit(factory, 50)
+    _suggest(factory, "Berlin")
+    client = ScriptedClient(factory, *[RuntimeError("down")] * (len(RETRY_AFTER) + 1))
+    at = LATER
+    for _ in RETRY_AFTER:
+        assert _run(factory, client, at, opinions=True) == {"opinion": "failed"}
+        assert _opinions(factory) == []
+        at += timedelta(days=1)
+    ticks = count()
+    clock = lambda: at + timedelta(seconds=next(ticks))  # noqa: E731
+    job = _job(factory, "opinion")
+    assert run_job(factory, job.id, (client, "m", "anthropic"), clock=clock) == "failed"
+    assert _opinions(factory) == ["none"]
+    job = _job(factory, "opinion")
+    assert job.dirty_at and job.ran_at and job.dirty_at > job.ran_at, "the others get their turn"
+    with factory() as s:
+        world = make_world_service(s)
+        [proposal] = world.list_proposals(WS)
+        assert world.decide_proposal(WS, proposal.id, decider="user:a", accept=True).fact

@@ -169,7 +169,7 @@ def _question(
     elif proposal.kind in ("link", "vocabulary"):
         use = linking.uses_of(world, workspace_id, [proposal])[proposal.id]
         quotes = list(use.quotes)
-        change = f"{use.uses} facts that use these words are read this way."
+        change = f"Facts that use these words are read this way: {use.uses} now."
     elif proposal.kind == "merge":
         ends = [uuid.UUID(proposal.payload[end]) for end in ("survivor_id", "merged_id")]
         change = "The two become one thing, with the facts of both."
