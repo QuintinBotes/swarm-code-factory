@@ -190,6 +190,21 @@ def test_semgrep_gets_the_vendored_rules_no_network_options_and_no_secret(
     assert "the-master-key" not in (ran / "env").read_text()
 
 
+@pytest.mark.parametrize("other", ["web/a.mts.ts", "web/a.mts.ts/b.ts"])
+@pytest.mark.parametrize("renamed_first", [True, False])
+def test_a_file_that_would_overwrite_another_is_not_passed_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, other: str, renamed_first: bool
+) -> None:
+    """``a.mts`` is analysed as ``a.mts.ts``, which the change may also hold."""
+    _semgrep(tmp_path, monkeypatch, _found(scanned=("web/a.mts.ts", "web/a.mts.ts/b.ts")))
+    order = ["web/a.mts", other] if renamed_first else [other, "web/a.mts"]
+
+    result = run_sast(dict.fromkeys(order, "export {}\n"))
+
+    assert result.status == "could_not_verify"
+    assert result.reasons == [f"{order[1]}: clashes with another changed file"]
+
+
 def _skipped(start: int, end: int) -> dict[str, object]:
     span = {"start": {"line": start}, "end": {"line": end}}
     return {"type": "PartialParsing", "path": "@/a.cs", "spans": [span]}

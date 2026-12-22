@@ -65,8 +65,12 @@ def run_sast(
             target = (root / (f"{path}.ts" if path.endswith((".mts", ".cts")) else path)).resolve()
             if not target.is_relative_to(root):
                 return gate_result([], reasons=[f"{path}: not a path inside the repository"])
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text or "", encoding="utf-8")
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("x", encoding="utf-8") as file:
+                    file.write(text or "")
+            except (FileExistsError, NotADirectoryError):  # one would hide the other
+                return gate_result([], reasons=[f"{path}: clashes with another changed file"])
             (python if path.endswith(PYTHON_SUFFIXES) else other)[str(target)] = path
         if python:
             results.append(_bandit(root, python, analyzer, _RANK[severity]))
