@@ -66,7 +66,7 @@ class App(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
             return self._answer(503 if App.live == BAD else 200, {"commit": App.live})
-        if self.path == f"/repos/{REPO}/contents/.forge/policy.yaml":
+        if self.path == f"/repos/{REPO}/contents/.scf/policy.yaml":
             if App.rules is None:
                 return self._answer(503, {"message": "Service Unavailable"})
             policy = json.dumps({"repo_id": REPO, "deploy_rules": App.rules})

@@ -15,6 +15,7 @@ from collections.abc import Callable
 import httpx
 from sqlalchemy import select
 
+from scf_api.services.agent_dispatch import refuse_other_github_server
 from scf_contracts import CodeHost
 from scf_db.models import RepositoryConnection
 from scf_db.models.enums import RepoProvider
@@ -39,6 +40,8 @@ def _github(
     creds = finalizer.workspace_credentials(workspace_id, repo, session_factory=session_factory)
     if creds is None:
         return None
+    with (session_factory or finalizer.create_session_factory())() as session:
+        refuse_other_github_server(session, workspace_id, repo)
     return finalizer.github_code_host(
         creds,
         workspace_id=workspace_id,
@@ -127,7 +130,8 @@ def run_code_host(
 ) -> CodeHost | None:
     """The code host for ``repo`` with ``workspace_id``'s credentials, or ``None``.
 
-    Raises :class:`CodeHostUnsupported` when the connection's provider has none.
+    Raises :class:`CodeHostUnsupported` when the connection's provider has none,
+    or its repository is on another GitHub server than the deployment's.
     """
     factory = code_host_for(connection_provider(workspace_id, repo, session_factory))
     return factory(

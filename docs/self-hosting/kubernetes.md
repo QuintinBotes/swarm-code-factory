@@ -442,6 +442,18 @@ sandbox:
 - These classes are used by [sandbox pods](#sandbox-pods). With
   `sandbox.kubernetes.enabled: false` the workers look for a Docker daemon instead.
 
+### A policy's `setup` does not run in a pod
+
+With `SCF_SANDBOX_BACKEND=kubernetes`, a run on a repository whose policy declares a
+[`setup`](security.md#dependencies) is refused before anything runs. A setup may reach
+only the registries it names, and only the Docker backend's proxy can hold it to that.
+Instead, do one of these:
+
+- Build a sandbox image that already holds the dependencies, add it to
+  `SCF_SANDBOX_ALLOWED_IMAGES`, name it under `sandbox: {image: ...}` in the policy and
+  remove `setup`.
+- Run the repository on a worker that uses the Docker backend.
+
 ## Secrets and the BYOK vault
 
 No secret value is ever rendered into a `ConfigMap`. The boot-critical keys

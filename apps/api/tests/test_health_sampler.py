@@ -9,14 +9,21 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, StaticPool, create_engine
-from sqlalchemy.orm import Session
+from sqlalchemy import Engine, StaticPool, create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.db import get_db
+from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.middleware import shutdown
 from scf_api.observability.health import HealthSampler
+from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
+from scf_api.services.approval_service import get_approval_service
+from scf_api.services.workflow_engine import select_workflow_engine
+from scf_approval import ApprovalAuthorizer, ApprovalService, GateRegistry
+from scf_contracts import UserRole
 from scf_db.base import Base
-from scf_db.models import AgentRun, Project, Task, WorkflowRun, Workspace
+from scf_db.models import AgentRun, ApprovalRequest, Project, Task, WorkflowRun, Workspace
 from scf_db.models.enums import RunStatus, WorkflowState
 from scf_obs.metrics import RecordingMetrics, render_prometheus, reset_metrics, set_metrics
 
@@ -140,7 +147,7 @@ def test_each_run_that_ends_is_counted_once(
         if count
     }
     assert ended == {"succeeded": 1, "refused": 1, "failed": 1}
-    assert metrics.histogram_values("scf_run_start_delay_seconds") == [30, 30]
+    assert metrics.histogram_totals("scf_run_start_delay_seconds") == (2, 60)
     assert metrics.counter_value("scf_agent_runs_total") == 3
 
 
@@ -151,7 +158,100 @@ def test_a_run_still_going_counts_as_started(
     _run(engine, RunStatus.RUNNING, created_at=now, started_at=now + timedelta(seconds=5))
     sampler.sample()
     sampler.sample()
-    assert metrics.histogram_values("scf_run_start_delay_seconds") == [5]
+    assert metrics.histogram_totals("scf_run_start_delay_seconds") == (1, 5)
+
+
+@pytest.fixture
+def client(engine: Engine) -> TestClient:
+    """The app over ``engine``, with its approvals stored there too."""
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    approvals = ApprovalService(
+        SqlAlchemyApprovalRepository(factory), GateRegistry(), ApprovalAuthorizer()
+    )
+
+    def db() -> Iterator[Session]:
+        with factory() as session:
+            yield session
+
+    app = create_app()
+    app.dependency_overrides[get_db] = db
+    app.dependency_overrides[get_approval_service] = lambda: approvals
+    app.dependency_overrides[get_current_principal] = lambda: Principal(
+        user_id=uuid.uuid4(),
+        workspace_id=WS,
+        role=UserRole.MEMBER,
+        email="member@scf.test",
+        auth_method="test",
+        scopes=["*"],
+    )
+    return TestClient(app)
+
+
+def _workflow(engine: Engine, client: TestClient, *events: str) -> str:
+    """A workflow run started through the API and moved by ``events``."""
+    with Session(engine) as session:
+        project = Project(workspace_id=WS, name="P", key=f"P{uuid.uuid4().hex[:4]}")
+        session.add(project)
+        session.flush()
+        task = Task(workspace_id=WS, project_id=project.id, key=f"{project.key}-1", title="t")
+        session.add(task)
+        session.commit()
+        task_id = task.id
+    started = client.post("/workflow/runs", json={"task_id": str(task_id)})
+    assert started.status_code == 201, started.text
+    run_id: str = started.json()["id"]
+    for event in events:
+        moved = client.post(f"/workflow/runs/{run_id}/transition", json={"event": event})
+        assert moved.status_code == 200, moved.text
+    return run_id
+
+
+def _counted(metrics: RecordingMetrics, name: str) -> dict[tuple[str, ...], float]:
+    series = metrics.counters[name].items()
+    return {tuple(value for _, value in labels): count for labels, count in series if count}
+
+
+def test_a_workflow_run_that_ends_is_counted_once_under_a_shipped_name(
+    engine: Engine, metrics: RecordingMetrics, sampler: HealthSampler, client: TestClient
+) -> None:
+    _workflow(engine, client)  # still open
+    shipped, own = (uuid.UUID(_workflow(engine, client)) for _ in range(2))
+    with Session(engine) as session:
+        workflows = select_workflow_engine(session=session, workspace_id=WS)
+        for run_id in (shipped, own):
+            workflows.cancel(run_id, actor="user:1", reason="not needed")
+        session.get_one(WorkflowRun, own).workflow_name = "acme-billing-hotfix"
+        session.commit()
+
+    sampler.sample()
+    sampler.sample()
+
+    # A workspace names its own workflows: the name is no label.
+    assert _counted(metrics, "scf_workflow_runs_total") == {
+        ("default_feature", "cancelled"): 1,
+        ("custom", "cancelled"): 1,
+    }
+    assert metrics.histogram_totals("scf_task_duration_seconds")[0] == 2
+    assert "acme" not in render_prometheus(metrics)
+
+
+def test_an_approval_that_is_decided_is_counted_once(
+    engine: Engine, metrics: RecordingMetrics, sampler: HealthSampler, client: TestClient
+) -> None:
+    to_review = ("generate_spec_draft", "gather_clarifications", "submit_spec_for_review")
+    _workflow(engine, client, *to_review)  # left undecided
+    run_id = _workflow(engine, client, *to_review)
+    with Session(engine) as session:
+        gate = session.scalars(
+            select(ApprovalRequest.id).where(ApprovalRequest.subject_id == uuid.UUID(run_id))
+        ).one()
+    decided = client.post(f"/approvals/{gate}/decision", json={"decision": "approve"})
+    assert decided.status_code == 200, decided.text
+
+    sampler.sample()
+    sampler.sample()
+
+    assert _counted(metrics, "scf_approval_decisions_total") == {("spec", "approved"): 1}
 
 
 def test_a_dependency_that_fails_is_down_and_the_rest_is_still_sampled(

@@ -260,6 +260,10 @@ the network 30 seconds after it starts. Before you upgrade, check that the sandb
 has a NetworkPolicy that denies egress and that your network plugin applies it
 ([security.md](security.md#kubernetes-pod-backend-233)).
 
+## Logger names
+
+Four loggers kept the project's old name and are renamed: a log filter or alert on `forge.agent_runner`, `forge.multi_agent`, `forge.audit` or `forge.slack_digest` now needs `scf.` in place of `forge.`.
+
 ## Verify after upgrading
 
 - `GET /health` returns 200 on `api` and `mcp-gateway` (`https://$DOMAIN/api/health`
