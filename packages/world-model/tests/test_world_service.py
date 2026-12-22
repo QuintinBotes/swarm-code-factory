@@ -28,7 +28,7 @@ from scf_world import (
     WorldRepository,
     WorldValidationError,
 )
-from scf_world.opinions import Opinion, record_opinion
+from scf_world.opinions import Opinion, Question, record_opinion
 
 PERSON = SourceKind.PERSON
 
@@ -842,7 +842,7 @@ def test_proposal_lifecycle_and_shadow_gate(service: WorldModelService, session:
         rationale="the annual report says so",
     )
     session.commit()
-    record_opinion(service, WS, proposal.id, Opinion("accept", 0.9), model="m")
+    record_opinion(service, WS, Question(proposal.id, "", ""), Opinion("accept", 0.9), model="m")
     session.commit()
     [proposal] = service.list_proposals(WS)
     assert proposal.gate["decision"] == "auto"  # recorded, never applied

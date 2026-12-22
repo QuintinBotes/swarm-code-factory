@@ -1142,6 +1142,16 @@ class WorldRepository:
         ).all()
         return {row.id: _fact_data(row) for row in rows}
 
+    def live_ids(self, workspace_id: uuid.UUID) -> set[uuid.UUID]:
+        """The facts nobody withdrew, as the database has them now."""
+        return set(
+            self._session.scalars(
+                select(WorldFact.id).where(
+                    WorldFact.workspace_id == workspace_id, WorldFact.invalidated_at.is_(None)
+                )
+            )
+        )
+
     def group_facts(
         self,
         workspace_id: uuid.UUID,

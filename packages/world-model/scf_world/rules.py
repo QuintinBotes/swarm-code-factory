@@ -12,16 +12,17 @@ from __future__ import annotations
 
 import time
 import uuid
+from calendar import monthrange
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from functools import partial
-from itertools import chain
+from itertools import chain, islice
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from scf_contracts.conditions import Condition, ConditionGroup, ConditionOp, evaluate_condition
 from scf_db.models.world import WorldRule
@@ -55,7 +56,14 @@ if TYPE_CHECKING:
 #: A proof's rule, before the key of one of these.
 PREFIX = "rule:"
 MAX_THINGS = 10_000
+#: Of one rule. With ``MAX_RULES``, a run stays within the time its job has.
 MAX_SECONDS = 30.0
+MAX_RULES = 50
+#: The most facts one rule gives, and the most facts named as the reason for one of them.
+MAX_GIVEN = 10_000
+MAX_PREMISES = 100
+#: Past this a number is no value people compare, and no longer one that converts exactly.
+_TOO_LARGE = 10**100
 _MAX_CONDITIONS = 50
 _MAX_NESTING = 5
 _EARLIEST = datetime.min.replace(tzinfo=UTC)
@@ -219,6 +227,8 @@ def _operand(field_: str, kind: _Kind, relation: RelationDef, value: Any) -> tup
         if kind == "boolean":
             return None, value
     elif isinstance(value, int | float):
+        if abs(value) >= _TOO_LARGE:
+            raise WorldValidationError(f"{field_!r} is compared with a number that is too large")
         number = Decimal(str(value))
         if kind == "number" and number.is_finite():
             return None, number
@@ -247,13 +257,23 @@ def _meant(norm: Mapping[str, Any]) -> Any:
         case "number" | "amount":
             return Decimal(norm["n"])
         case "date":
-            # shortcut: a year or a month counts as its first day; compare periods if people
-            # write rules about dates that are no more exact.
-            return date.fromisoformat(f"{norm['d']}-01-01"[:10])
+            return _days(norm["d"])
         case "boolean":
             return norm["b"]
         case _:
             return normalise_value(norm["c"])
+
+
+def _days(said: str) -> tuple[date, date]:
+    """The first and the last day a date can be: a year is any of its days."""
+    first = date.fromisoformat(f"{said}-01-01"[:10])
+    match len(said):
+        case 4:
+            return first, first.replace(month=12, day=31)
+        case 7:
+            return first, first.replace(day=monthrange(first.year, first.month)[1])
+        case _:
+            return first, first
 
 
 def _conditions(group: ConditionGroup, depth: int = 1) -> Iterator[Condition]:
@@ -276,13 +296,19 @@ def _reads(definition: RuleDefinition) -> Iterator[tuple[str, set[str] | None]]:
         yield name, {normalise_value(str(value)) for value in given} if exact else None
 
 
-def _feeds(one: Rule, other: Rule) -> bool:
-    """Whether what ``one`` gives can decide ``other``."""
-    relation, value = one.definition.then.said
+def _decides(then: RuleThen | None, other: Rule) -> bool:
+    """Whether what a rule gives can decide ``other``; it can when nobody knows what that is."""
+    if then is None:
+        return True
+    relation, value = then.said
     return any(
         name == relation and (values is None or normalise_value(value) in values)
         for name, values in _reads(other.definition)
     )
+
+
+def _feeds(one: Rule, other: Rule) -> bool:
+    return _decides(one.definition.then, other)
 
 
 def in_order(rules: Sequence[Rule]) -> tuple[list[Rule], list[Rule]]:
@@ -338,7 +364,44 @@ def _value_of(fact: FactData, test: _Test) -> Any:
     return _meant(norm)
 
 
+def _compare_days(op: ConditionOp, actual: tuple[date, date], operand: Any) -> bool:
+    """Compare dates that may be a whole month or year: only what is so of each of its days.
+
+    "After 2026" is after its last day, and a day in 2026 is "2026".
+    """
+    if op in _NOT:
+        return not _compare_days(_NOT[op], actual, operand)
+    if op is ConditionOp.IN:
+        unclear = False
+        for one in operand:
+            try:
+                if _compare_days(ConditionOp.EQ, actual, one):
+                    return True
+            except _CantTellError:
+                unclear = True
+        if unclear:
+            raise _CantTellError
+        return False
+    (first, last), (start, end) = actual, operand
+    match op:
+        case ConditionOp.LT:
+            every, some = last < start, first < start
+        case ConditionOp.LTE:
+            every, some = last <= end, first <= end
+        case ConditionOp.GT:
+            every, some = first > end, last > end
+        case ConditionOp.GTE:
+            every, some = first >= start, last >= start
+        case _:
+            every, some = start <= first and last <= end, first <= end and start <= last
+    if some and not every:
+        raise _CantTellError
+    return every
+
+
 def _compare(op: ConditionOp, actual: Any, operand: Any) -> bool:
+    if isinstance(actual, tuple):
+        return _compare_days(op, actual, operand)
     condition = Condition(field="it", op=op, value=operand)
     return evaluate_condition(
         ConditionGroup(conditions=[condition]), {"it": actual}, field_whitelist=frozenset({"it"})
@@ -366,7 +429,12 @@ def _meets(test: _Test, facts: Sequence[FactData]) -> tuple[bool, Sequence[FactD
             raise _CantTellError
         return bool(passed) == (positive is test.op), passed if positive is test.op else ()
     if test.part == "count":
-        said = {fact.object_id or value_key(fact.value, fact.value_norm) for fact in facts}
+        # Three orders of "10" are three; a thing said twice is still one.
+        said = (
+            facts
+            if test.relation.kind is RelationKind.EVENT
+            else {fact.object_id or value_key(fact.value, fact.value_norm) for fact in facts}
+        )
         return _compare(test.op, Decimal(len(said)), test.operand), facts
     if test.part in ("first", "last"):
         dated = sorted(facts, key=lambda f: (_since(f) or _EARLIEST, f.recorded_at, str(f.id)))
@@ -377,27 +445,42 @@ def _meets(test: _Test, facts: Sequence[FactData]) -> tuple[bool, Sequence[FactD
         actual = sum(values, Decimal(0))
     elif not values:
         actual = None
+    elif test.kind == "date":
+        pick = min if test.part == "min" else max
+        actual = (pick(first for first, _ in values), pick(last for _, last in values))
     else:
         actual = min(values) if test.part == "min" else max(values)
     return _compare(test.op, actual, test.operand), facts
 
 
 def _holds(
-    group: ConditionGroup, tests: Mapping[int, _Test], facts: Mapping[str, Sequence[FactData]]
-) -> tuple[bool, list[FactData]]:
-    """Whether a thing's ``facts``, by relation, meet the group, and the ones that did."""
-    results = [
-        *(_meets(tests[id(c)], facts.get(tests[id(c)].relation.key, ())) for c in group.conditions),
-        *(_holds(inner, tests, facts) for inner in group.groups),
-    ]
+    group: ConditionGroup,
+    tests: Mapping[int, _Test],
+    facts: Mapping[str, Sequence[FactData]],
+    later: set[str],
+) -> tuple[bool | None, list[FactData]]:
+    """Whether a thing's ``facts``, by relation, meet the group, and the ones that did.
+
+    ``None`` when nobody can tell: a condition that can't be read, or whose relation has a
+    fact known only ``later``, matters only where the others don't settle it.
+    """
+    results: list[tuple[bool | None, Sequence[FactData]]] = []
+    for condition in group.conditions:
+        test = tests[id(condition)]
+        key = test.relation.key
+        try:
+            results.append((None, ()) if key in later else _meets(test, facts.get(key, ())))
+        except _CantTellError:
+            results.append((None, ()))
+    results += [_holds(inner, tests, facts, later) for inner in group.groups]
+    said = [met for met, _ in results]
     used = [fact for met, made in results if met for fact in made]
-    match group.match:
-        case "all":
-            return all(met for met, _ in results), used
-        case "any":
-            return any(met for met, _ in results), used
-        case "none":
-            return not any(met for met, _ in results), []
+    settles = group.match != "all"  # the one answer that decides the group by itself
+    if settles in said:
+        return group.match == "any", used if group.match == "any" else []
+    if None in said:
+        return None, []
+    return group.match != "any", used
 
 
 class _Prepared:
@@ -421,23 +504,28 @@ class _Prepared:
     def at(self, facts: Sequence[FactData], at: datetime) -> tuple[FactData, ...] | None:
         """The facts that make the rule hold ``at`` a moment; ``None`` when it doesn't."""
         known: dict[str, list[FactData]] = {}
+        later: set[str] = set()
         for fact in facts:
-            if fact.valid_from is None and fact.known_on is not None and fact.known_on > at:
-                raise _CantTellError
             key = fact.predicate_key or ""
+            if fact.valid_from is None and fact.known_on is not None and fact.known_on > at:
+                later.add(key)
+                continue
             since = _since(fact)
             # An event counts from when it happened on: "more than 10,000 in orders".
             if (since is None or since <= at) if key in self.events else holds_at(fact, at):
                 known.setdefault(key, []).append(fact)
-        met, used = _holds(self.when, self.tests, known)
+        met, used = _holds(self.when, self.tests, known, later)
+        if met is None:
+            raise _CantTellError
         return tuple({fact.id: fact for fact in used}.values()) if met else None
 
     def spans(
-        self, facts: Sequence[FactData]
+        self, facts: Sequence[FactData], limits: _Limits
     ) -> Iterator[tuple[WorldBound, WorldBound, tuple[FactData, ...]]]:
-        """Every span of time in which the rule holds.
+        """Every span of time in which the rule holds, with the first facts that made it so.
 
         Between two dates of its facts nothing changes, so each stretch is asked about once.
+        Stretches that touch are one span: other facts may come to make it so, but it is so.
         """
         turns: dict[datetime, WorldBound] = {}
         for fact in facts:
@@ -447,20 +535,27 @@ class _Prepared:
             for bound in ends:
                 if bound.instant is not None:
                     turns.setdefault(bound.instant, replace(bound, end_after_period=False))
-        days = sorted(turns)
-        start, held = WorldBound.unknown(), None
-        for moment in (_EARLIEST, *days):
+        start: WorldBound | None = None
+        made: dict[uuid.UUID, FactData] = {}
+        for moment in (_EARLIEST, *sorted(turns)):
+            limits.check()
             try:
                 now = self.at(facts, moment)
             except _CantTellError:
                 now = None
-            if held is not None and (now is None or {f.id for f in now} != {f.id for f in held}):
-                yield start, turns[moment], held
-                held = None
-            if held is None and now is not None:
-                start, held = turns.get(moment, WorldBound.unknown()), now
-        if held is not None:
-            yield start, WorldBound.unknown(), held
+            if now is None:
+                if start is not None:
+                    yield start, turns[moment], tuple(made.values())
+                start, made = None, {}
+                continue
+            if start is None:
+                start = turns.get(moment, WorldBound.unknown())
+            for fact in now:
+                if len(made) >= MAX_PREMISES:
+                    break
+                made.setdefault(fact.id, fact)
+        if start is not None:
+            yield start, WorldBound.unknown(), tuple(made.values())
 
 
 def _by_thing(facts: Iterable[FactData]) -> dict[uuid.UUID, list[FactData]]:
@@ -471,17 +566,25 @@ def _by_thing(facts: Iterable[FactData]) -> dict[uuid.UUID, list[FactData]]:
 
 
 class _LimitError(Exception):
-    """A rule reached a limit; the message says which."""
+    """A rule can't be worked out now; the message says why."""
 
 
-def _within_limits[T](things: Sequence[T], clock: Callable[[], float]) -> Iterator[T]:
-    if len(things) > MAX_THINGS:
-        raise _LimitError(f"it looks at more than {MAX_THINGS:,} things")
-    end = clock() + MAX_SECONDS
-    for thing in things:
-        if clock() > end:
+class _Limits:
+    """The time one rule may take."""
+
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self._clock, self._end = clock, clock() + MAX_SECONDS
+
+    def check(self) -> None:
+        if self._clock() > self._end:
             raise _LimitError(f"it took longer than {MAX_SECONDS:.0f} seconds")
-        yield thing
+
+    def each[T](self, things: Sequence[T]) -> Iterator[T]:
+        if len(things) > MAX_THINGS:
+            raise _LimitError(f"it looks at more than {MAX_THINGS:,} things")
+        for thing in things:
+            self.check()
+            yield thing
 
 
 def matches_of(
@@ -498,7 +601,7 @@ def matches_of(
     by_thing = _by_thing(prepared.counted(facts))
     found, unclear = [], 0
     try:
-        for thing in _within_limits(things, clock):
+        for thing in _Limits(clock).each(things):
             try:
                 used = prepared.at(by_thing.get(thing, ()), at)
             except _CantTellError:
@@ -528,11 +631,14 @@ def run_rules(
     classes: Mapping[str, ClassDef],
     *,
     now: datetime,
+    unread: Mapping[str, RuleThen | None] | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> RuleRun:
     """The facts the rules give, for every span of time they hold.
 
-    ``things`` are those of each rule, by its key. One rule that fails leaves the others be.
+    ``things`` are those of each rule, by its key. A rule that fails, or that can't be read
+    (``unread``, with what it gives when that is known), takes along those it feeds: without
+    its facts they would say what isn't so. The others run.
     A stated value of a relation that takes one at a time is never contradicted.
     shortcut: the vocabulary's own rules don't run again over what these give; chain them
     when somebody wants, say, a rule's fact to count for the relation it implies.
@@ -543,12 +649,19 @@ def run_rules(
     taken = {_identity(fact) for fact in known}
     ordered, circle = in_order(rules)
     run.problems = {rule.key: "it and other rules decide each other" for rule in circle}
+    failed = {**(unread or {}), **{rule.key: rule.definition.then for rule in circle}}
     for rule in ordered:
         try:
+            if (needs := _first_feeding(rule, failed)) is not None:
+                raise _LimitError(_needs(needs))
             check(rule, (), relations, classes)
-            given = list(_given(rule, known, things[rule.key], relations, depth, clock))
+            every = _given(rule, known, things[rule.key], relations, depth, clock)
+            given = list(islice(every, MAX_GIVEN + 1))
+            if len(given) > MAX_GIVEN:
+                raise _LimitError(f"it gives more than {MAX_GIVEN:,} facts")
         except (WorldValidationError, _LimitError) as exc:
             run.problems[rule.key] = str(exc)
+            failed[rule.key] = rule.definition.then
             continue
         for item in given:
             fact = _as_fact(item, now)
@@ -558,6 +671,14 @@ def run_rules(
                 run.derived.append(item)
                 known.append(fact)
     return run
+
+
+def _first_feeding(rule: Rule, failed: Mapping[str, RuleThen | None]) -> str | None:
+    return next((key for key, then in failed.items() if _decides(then, rule)), None)
+
+
+def _needs(key: str) -> str:
+    return f"it needs what the rule {key!r} gives, and that one could not run"
 
 
 def _given(
@@ -582,8 +703,9 @@ def _given(
             and f.mood is None
             and value_key(f.value, f.value_norm) != value_key(value, norm)
         )
-    for thing in _within_limits(things, clock):
-        for start, end, used in prepared.spans(by_thing.get(thing, ())):
+    limits = _Limits(clock)
+    for thing in limits.each(things):
+        for start, end, used in prepared.spans(by_thing.get(thing, ()), limits):
             if any(
                 intervals_overlap(f.valid_from, f.valid_to, start.instant, end.instant)
                 for f in stated.get(thing, ())
@@ -676,6 +798,14 @@ def _parsed(rows: Iterable[WorldRule]) -> tuple[list[Rule], dict[str, str]]:
     return rules, problems
 
 
+def _gives(row: WorldRule) -> RuleThen | None:
+    """What a rule gives, also when the rest of it can't be read."""
+    try:
+        return RuleThen.model_validate(row.definition.get("then"))
+    except ValidationError:
+        return None
+
+
 def _checked(
     world: WorldModelService, workspace_id: uuid.UUID, key: str, definition: RuleDefinition
 ) -> Rule:
@@ -696,8 +826,11 @@ def create_rule(
 ) -> WorldRule:
     validate_key(key, what="rule key")
     world.repository.lock_names(workspace_id)  # so that two can't be made to feed each other
-    if any(row.key == key for row in list_rules(world, workspace_id)):
+    rows = list_rules(world, workspace_id)
+    if any(row.key == key for row in rows):
         raise ConflictError(f"rule {key!r} already exists")
+    if len(rows) >= MAX_RULES:
+        raise WorldValidationError(f"a workspace has at most {MAX_RULES} rules")
     _checked(world, workspace_id, key, definition)
     row = WorldRule(
         workspace_id=workspace_id,
@@ -778,7 +911,7 @@ def apply_rules(
     *,
     now: datetime,
 ) -> RuleRun:
-    """What the rules that are on give now; each row says why its rule gave nothing."""
+    """What the rules that are on give now. It writes nothing, and can take long."""
     rows = [row for row in list_rules(world, workspace_id) if row.enabled]
     if not rows:
         return RuleRun()
@@ -800,11 +933,22 @@ def apply_rules(
         world._relations_map(workspace_id),
         world._classes_map(workspace_id),
         now=now,
+        unread={row.key: _gives(row) for row in rows if row.key in problems},
     )
     run.problems |= problems
-    for row in rows:
-        row.problem = run.problems.get(row.key)
     return run
+
+
+def keep_problems(
+    world: WorldModelService, workspace_id: uuid.UUID, problems: Mapping[str, str]
+) -> None:
+    """Have each rule that is on say why it gave nothing."""
+    for row in list_rules(world, workspace_id):
+        why = problems.get(row.key)
+        if row.enabled and row.problem != why:
+            world.session.execute(
+                update(WorldRule).where(WorldRule.id == row.id).values(problem=why)
+            )
 
 
 def ask(
@@ -817,6 +961,14 @@ def ask(
     thing_id: uuid.UUID | None = None,
 ) -> RuleMatches:
     """What a rule matches at a moment, as SCF knew it at another; it writes nothing."""
+    if as_of is None:  # what it would read is not all there
+        stuck = {
+            row.key: _gives(row)
+            for row in list_rules(world, workspace_id)
+            if row.enabled and row.problem is not None and row.key != rule.key
+        }
+        if (needs := _first_feeding(rule, stuck)) is not None:
+            return RuleMatches(problem=_needs(needs))
     now = world._now()
     at, as_of = ensure_utc(at or now), ensure_utc(as_of or now)
     merged = world._merge_map(workspace_id, as_of=as_of)

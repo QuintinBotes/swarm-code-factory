@@ -70,6 +70,7 @@ from scf_world.opinions import (
     parse_opinion,
     record_opinion,
 )
+from scf_world.service import REFRESH_ACTOR
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -162,8 +163,11 @@ def _refresh(
     factory: sessionmaker[Session], claim: JobClaim, clock: Callable[[], datetime]
 ) -> None:
     with factory() as session:
+        make_world_service(session, clock=clock).settle(claim.workspace_id)
+        session.commit()  # working out the rules can take long, and nobody waits for that
+    with factory() as session:
         world = make_world_service(session, clock=clock)
-        world.refresh(claim.workspace_id)
+        world.derive(claim.workspace_id, actor=REFRESH_ACTOR)
         suggest_vocabulary(world, claim.workspace_id)
         session.commit()
 
@@ -271,20 +275,22 @@ def _opinion(
             question = next_question(make_world_service(session, clock=clock), claim.workspace_id)
         if question is None:
             return
-        failure: Exception | None = None
+        opinion, failure = NO_OPINION, None
         try:
-            opinion = parse_opinion(complete(build_opinion_request(question, model=model)).content)
+            if question.suggestion:
+                reply = complete(build_opinion_request(question, model=model))
+                opinion = parse_opinion(reply.content)
         except (_NoLongerHeldError, _LimitReachedError):
             raise
         except Exception as exc:
             if claim.attempt <= len(RETRY_AFTER):
                 raise
-            opinion, failure = NO_OPINION, exc  # so that it doesn't hold up the others
+            failure = exc  # so that it doesn't hold up the others
         with factory() as session:
             record_opinion(
                 make_world_service(session, clock=clock),
                 claim.workspace_id,
-                question.proposal_id,
+                question,
                 opinion,
                 model=model,
             )

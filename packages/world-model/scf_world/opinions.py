@@ -17,11 +17,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from sqlalchemy import select
+from sqlalchemy import Select, func, select
 
 from scf_contracts import ModelMessage, ModelRequest
 from scf_contracts.redaction import redact_secrets
-from scf_db.models.world import REMOVED_TEXT, WorldOpinion, WorldProposal
+from scf_db.models.world import WorldOpinion, WorldProposal, WorldRemoval
 from scf_world import duplicates, linking
 from scf_world.extraction import strip_fences
 from scf_world.governance import Verdict, gate
@@ -56,6 +56,7 @@ class Question:
     """A suggestion, with what a person would look at to decide it."""
 
     proposal_id: uuid.UUID
+    #: Empty when it can't be put in words: then there is nothing to ask.
     suggestion: str
     #: What accepting it does.
     change: str
@@ -64,6 +65,8 @@ class Question:
     quotes: tuple[str, ...] = ()
     known: tuple[str, ...] = ()
     past: tuple[PastDecision, ...] = ()
+    #: How many rows had been removed for good when its words were read.
+    removals: int = 0
 
 
 @dataclass(frozen=True)
@@ -162,7 +165,10 @@ def next_question(world: WorldModelService, workspace_id: uuid.UUID) -> Question
 def _question(
     world: WorldModelService, workspace_id: uuid.UUID, proposal: ProposalData
 ) -> Question:
-    said = _in_words(world, workspace_id, [proposal])[proposal.id]
+    removals = _removals(world, workspace_id)  # first, so that one in between counts as later
+    said = _in_words(world, workspace_id, [proposal]).get(proposal.id)
+    if said is None:
+        return Question(proposal.id, suggestion="", change="", removals=removals)
     change, given_reason, known = "It is recorded as a fact.", "", list[str]()
     quotes: list[str] = []
     if proposal.fact_id is not None:
@@ -193,6 +199,19 @@ def _question(
         quotes=tuple(quotes),
         known=tuple(known),
         past=tuple(_past(world, workspace_id, proposal, said)),
+        removals=removals,
+    )
+
+
+def _removals(world: WorldModelService, workspace_id: uuid.UUID) -> int:
+    counted = select(func.count()).where(WorldRemoval.workspace_id == workspace_id)
+    return world.session.scalar(counted) or 0
+
+
+def _removed_proposals(workspace_id: uuid.UUID) -> Select[tuple[uuid.UUID]]:
+    """Those a removal blanked. Their text can't tell: anyone may write "[removed]"."""
+    return select(WorldRemoval.target_id).where(
+        WorldRemoval.workspace_id == workspace_id, WorldRemoval.target_table == "world_proposal"
     )
 
 
@@ -256,10 +275,11 @@ def _in_words(
         workspace_id, [p.fact_id for p in proposals if p.kind == "withdraw" and p.fact_id]
     )
     withdrawn = _facts_in_words(world, workspace_id, list(facts.values()))
+    removed = set(world.session.scalars(_removed_proposals(workspace_id)))
     out: dict[uuid.UUID, str] = {}
     for proposal in proposals:
         said, words = proposal.payload, ""
-        if proposal.rationale == REMOVED_TEXT:
+        if proposal.id in removed:
             continue
         if proposal.kind == "fact" and isinstance(statement := said.get("statement"), dict):
             subject, target = (
@@ -320,12 +340,18 @@ def _as_suggested(proposal: ProposalData) -> bool:
 def record_opinion(
     world: WorldModelService,
     workspace_id: uuid.UUID,
-    proposal_id: uuid.UUID,
+    question: Question,
     opinion: Opinion,
     *,
     model: str,
 ) -> None:
-    """Keep an opinion, once. One that comes after the decision is kept as none."""
+    """Keep an opinion, once.
+
+    One that comes after the decision is kept as none. So is one that comes after a removal:
+    the model may have been shown what was removed, and repeat it.
+    """
+    proposal_id = question.proposal_id
+    world.repository.lock_names(workspace_id)  # a removal takes it too
     # Locked, so that a person decides either before this or after it.
     row = world.session.scalars(
         select(WorldProposal)
@@ -335,6 +361,8 @@ def record_opinion(
     ).one()
     if opinions_on(world, workspace_id, [proposal_id]):
         return
+    if _removals(world, workspace_id) != question.removals:
+        opinion = NO_OPINION
     if row.status != ProposalStatus.PROPOSED.value:
         opinion = NO_OPINION
     else:
@@ -397,7 +425,7 @@ def agreement(world: WorldModelService, workspace_id: uuid.UUID) -> list[Agreeme
             WorldProposal.workspace_id == workspace_id,
             WorldProposal.decided_at.is_not(None),
             # A removal rejects what waits, and blanks the rest: that is no decision on it.
-            WorldProposal.rationale != REMOVED_TEXT,
+            WorldProposal.id.not_in(_removed_proposals(workspace_id)),
             WorldOpinion.verdict.in_(["accept", "reject"]),
         )
         .order_by(WorldProposal.decided_at.desc(), WorldProposal.id)
