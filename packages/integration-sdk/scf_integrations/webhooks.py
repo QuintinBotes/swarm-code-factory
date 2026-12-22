@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import time
 from typing import Any
 
@@ -171,25 +170,8 @@ def verify_slack_signature(
     return hmac.compare_digest(expected, signature)
 
 
-def parse_slack_interaction(form_payload: str) -> dict[str, Any]:
-    """Parse the Block Kit ``payload=<json>`` form field into a dict.
-
-    Slack posts interactive (``block_actions``) payloads as a single
-    ``application/x-www-form-urlencoded`` field named ``payload`` whose value is a
-    JSON document (the form layer has already URL-decoded it). Returns the decoded
-    mapping; raises :class:`ValueError` (via :class:`json.JSONDecodeError`) on
-    malformed JSON, and :class:`ValueError` when the payload is not a JSON object.
-    No network.
-    """
-    decoded = json.loads(form_payload)
-    if not isinstance(decoded, dict):
-        raise ValueError("slack interaction payload is not a JSON object")
-    return decoded
-
-
 __all__ = [
     "parse_github_webhook",
-    "parse_slack_interaction",
     "sign_github_payload",
     "sign_slack_payload",
     "verify_github_signature",

@@ -5,18 +5,17 @@ every alert declares a runbook annotation, and every metric an expression
 references resolves to either the frozen §4 instrument catalog
 (``scf_obs.metrics.INSTRUMENT_CATALOG``, allowing the ``_bucket``/``_sum``/
 ``_count`` histogram suffixes) or a recording rule the same files define. The
-Alertmanager config parses and every routed receiver exists. When ``promtool`` /
-``amtool`` happen to be on PATH the native validators run too (docker-gated).
+Alertmanager config parses and every routed receiver exists. The native validators,
+``promtool`` and ``amtool``, run from the images the compose file pins (docker-gated).
 """
 
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+from compose_images import run_in_image
 
 from scf_api.main import create_app
 from scf_obs.metrics import INSTRUMENT_CATALOG
@@ -28,7 +27,7 @@ RULES_DIR = DEPLOY / "observability" / "prometheus" / "rules"
 RULES_FILE = RULES_DIR / "scf.rules.yml"
 ALERTS_FILE = RULES_DIR / "scf.alerts.yml"
 LEGACY_FILE = RULES_DIR / "legacy-names.rules.yml"
-ALERTMANAGER_FILE = DEPLOY / "observability" / "alertmanager" / "alertmanager.yml"
+ALERTMANAGER_DIR = DEPLOY / "observability" / "alertmanager"
 PROMETHEUS_FILE = DEPLOY / "observability" / "prometheus" / "prometheus.yml"
 GUIDE = DEPLOY.parent / "docs" / "self-hosting" / "observability.md"
 
@@ -208,18 +207,6 @@ def test_expected_alerts_present() -> None:
         assert expected in names, f"missing expected alert {expected}"
 
 
-def test_alertmanager_config_valid() -> None:
-    doc = _load(ALERTMANAGER_FILE)
-    route = doc.get("route")
-    receivers = {r["name"] for r in doc.get("receivers", [])}
-    assert route and route.get("receiver") in receivers, "root route receiver undefined"
-    assert receivers, "no receivers defined"
-    for sub in route.get("routes", []):
-        assert sub["receiver"] in receivers, f"sub-route receiver {sub['receiver']} undefined"
-    for r in doc["receivers"]:
-        assert r.get("webhook_configs"), f"receiver {r['name']} has no delivery config"
-
-
 def test_the_webhook_is_one_the_api_serves_and_alertmanager_reaches() -> None:
     """#790: the address is the operator's, written as the guide says."""
     [(host, path)] = re.findall(
@@ -232,29 +219,53 @@ def test_the_webhook_is_one_the_api_serves_and_alertmanager_reaches() -> None:
     alertmanager = services["alertmanager"]
     assert set(alertmanager["networks"]) & set(services[host]["networks"])
     mounts = [v.split(":")[1] for v in alertmanager["volumes"]]
-    for receiver in _load(ALERTMANAGER_FILE)["receivers"]:
-        [webhook] = receiver["webhook_configs"]
-        secret = webhook["http_config"]["authorization"]["credentials_file"]
-        for file in (webhook["url_file"], secret):
-            assert str(Path(file).parent) in mounts, file
+    [webhook] = _load(ALERTMANAGER_DIR / "scf-receiver.yml")["webhook_configs"]
+    secret = webhook["http_config"]["authorization"]["credentials_file"]
+    for file in (webhook["url_file"], secret):
+        assert str(Path(file).parent) in mounts, file
 
 
 @pytest.mark.docker
 def test_promtool_check_rules() -> None:
-    if shutil.which("promtool") is None:
-        pytest.skip("promtool not on PATH")
-    for path in (RULES_FILE, ALERTS_FILE, LEGACY_FILE):
-        proc = subprocess.run(
-            ["promtool", "check", "rules", str(path)], capture_output=True, text=True
-        )
-        assert proc.returncode == 0, proc.stdout + proc.stderr
+    proc = run_in_image("prometheus", "promtool check rules /rules/*.yml", f"{RULES_DIR}:/rules:ro")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def _guide_receivers() -> list[str]:
+    """Each ``external.yml`` the guide shows."""
+    blocks = re.findall(r"```yaml\n(.*?)```", GUIDE.read_text(encoding="utf-8"), re.DOTALL)
+    return [b for b in blocks if "_configs:" in b]
 
 
 @pytest.mark.docker
-def test_amtool_check_config() -> None:
-    if shutil.which("amtool") is None:
-        pytest.skip("amtool not on PATH")
-    proc = subprocess.run(
-        ["amtool", "check-config", str(ALERTMANAGER_FILE)], capture_output=True, text=True
+@pytest.mark.parametrize("external", [None, *_guide_receivers()])
+@pytest.mark.parametrize("scf", [False, True], ids=["no-inbox", "inbox"])
+def test_alerts_go_to_the_operator_and_also_to_scf(
+    tmp_path: Path, external: str | None, scf: bool
+) -> None:
+    """#942: start.sh builds a config Alertmanager accepts from the operator's files."""
+    if external:
+        (tmp_path / "external.yml").write_text(external.rstrip())  # an editor may drop the newline
+    if scf:
+        (tmp_path / "webhook-url").write_text("http://api:8000/x")
+    tmp_path.chmod(0o755)
+    proc = run_in_image(
+        "alertmanager",
+        "set -e; sh /etc/alertmanager/start.sh --version >&2; cat /alertmanager/alertmanager.yml;"
+        " for s in critical warning; do echo; echo '---';"
+        " amtool config routes test --config.file=/alertmanager/alertmanager.yml severity=$s; done",
+        f"{ALERTMANAGER_DIR}:/etc/alertmanager:ro",
+        f"{tmp_path}:/run/secrets/alertmanager:ro",
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    config, *routed = proc.stdout.split("---\n")
+    assert [r.split() for r in routed] == [["scf,external"]] * 2
+    receivers = {r.pop("name"): r for r in yaml.safe_load(config)["receivers"]}
+    assert receivers["external"] == (yaml.safe_load(external) if external else {})
+    assert bool(receivers["scf"]) is scf
+    assert ("WARNING" in proc.stderr) is (external is None)
+
+
+def test_the_guide_shows_every_receiver_the_issue_names() -> None:
+    shown = {key for block in _guide_receivers() for key in yaml.safe_load(block)}
+    assert shown == {"slack_configs", "pagerduty_configs", "email_configs", "webhook_configs"}

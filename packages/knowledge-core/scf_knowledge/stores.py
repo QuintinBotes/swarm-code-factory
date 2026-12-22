@@ -55,7 +55,6 @@ from sqlalchemy import (
     case,
     delete,
     func,
-    insert,
     or_,
     select,
     text,
@@ -134,7 +133,7 @@ _EMBED_BATCH = 256
 #: Keyset page size for :func:`rebuild_bm25_stats`.
 _REBUILD_PAGE = 2_000
 
-#: Batch size for bulk term-stat inserts in :func:`rebuild_bm25_stats`.
+#: Term statistics :func:`rebuild_bm25_stats` corrects per transaction.
 _TERM_INSERT_BATCH = 10_000
 
 #: ``retrieval_term_stats.term`` column width; longer terms are not tracked.
@@ -251,6 +250,23 @@ def bm25_score(
 def _idf(doc_freq: int, n_docs: int) -> float:
     """BM25's non-negative IDF, ``log(1 + (N - df + 0.5) / (df + 0.5))``."""
     return math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+
+
+def _rarest_first(
+    idf: Mapping[str, float], df: Mapping[str, int]
+) -> Iterator[tuple[list[str], float]]:
+    """Growing sets of the rarest terms of ``idf``, and the summed IDF of the rest.
+
+    The first set can fill the candidate pool, each next one matches about four
+    times as many chunks, and the last holds every term.
+    """
+    terms = sorted(idf, key=lambda term: (-idf[term], term))
+    matches, wanted = 0, _BM25_CANDIDATE_LIMIT
+    for count, term in enumerate(terms, start=1):
+        matches += df.get(term, 0)
+        if matches >= wanted or count == len(terms):
+            yield terms[:count], sum(idf[left] for left in terms[count:])
+            wanted = 4 * matches
 
 
 def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | None:
@@ -372,8 +388,9 @@ def _bump_term_stats(
         stmt,
         [{"workspace_id": workspace_id, "term": term, "df": signed} for term, signed in items],
     )
-    if sign < 0:
-        for page in _pages([term for term, _ in items], _IN_PAGE):
+    lowered = [term for term, signed in items if signed < 0]
+    if lowered:
+        for page in _pages(lowered, _IN_PAGE):
             session.execute(
                 delete(RetrievalTermStat).where(
                     RetrievalTermStat.workspace_id == workspace_id,
@@ -422,89 +439,109 @@ def _bump_workspace_stat(
     session.execute(stmt)
 
 
-def rebuild_bm25_stats(session: Session, workspace_id: uuid.UUID) -> int:
-    """Recompute one workspace's BM25 rows and statistics from scratch.
+def rebuild_bm25_stats(session_factory: SessionFactory, workspace_id: uuid.UUID) -> int:
+    """Correct one workspace's BM25 rows and statistics while it stays in use (#930).
 
     Idempotent repair for drifted statistics (concurrent-writer losses from
     before the additive upserts, the purge/cascade gap, pre-J pods writing
-    ``token_count=0`` chunks during a rolling upgrade): deletes the
-    workspace's term/workspace statistics, then re-derives them — plus every
-    chunk's ``token_count`` and, on Postgres, its ``'simple'``-config ``tsv``
-    over the tokeniser's output — in keyset pages of
-    :data:`_REBUILD_PAGE` rows, tokenising each row once in Python and
-    writing one executemany per page. Terms longer than the stats column
-    width are excluded from the df table but still count toward
-    ``token_count``/``total_tokens``, exactly as the store maintains them.
+    ``token_count=0`` chunks during a rolling upgrade). Every chunk is
+    tokenised once, in keyset pages of :data:`_REBUILD_PAGE` rows, and its
+    ``token_count`` and, on Postgres, ``tsv`` are corrected where they differ.
+    Terms longer than the stats column width are excluded from the df table
+    but still count toward ``token_count``/``total_tokens``, exactly as the
+    store maintains them.
 
-    Runs inside the caller's transaction (flushed, not committed) so the
-    delete/rebuild swap is atomic. Returns the number of chunks rebuilt.
+    No lock is held for longer than one page. The chunks and the stored
+    statistics are read from one snapshot, and only the difference between them
+    is added at the end. A writer moves both by the same amount, so what is
+    written meanwhile stays counted. Each page commits on its own; a run
+    that stops part-way is finished by the next one. Returns the number of
+    chunks read.
     """
-    is_postgres = session.get_bind().dialect.name == "postgresql"
-    session.execute(delete(RetrievalTermStat).where(RetrievalTermStat.workspace_id == workspace_id))
-    session.execute(
-        delete(RetrievalWorkspaceStat).where(RetrievalWorkspaceStat.workspace_id == workspace_id)
-    )
-
-    doc_freq: Counter[str] = Counter()
-    chunk_count = 0
-    total_tokens = 0
-    last_id: uuid.UUID | None = None
-    while True:
-        stmt = select(RetrievalChunk.id, RetrievalChunk.content, RetrievalChunk.path).where(
-            RetrievalChunk.workspace_id == workspace_id
-        )
-        if last_id is not None:
-            stmt = stmt.where(RetrievalChunk.id > last_id)
-        rows = session.execute(stmt.order_by(RetrievalChunk.id.asc()).limit(_REBUILD_PAGE)).all()
-        if not rows:
-            break
-        updates: list[dict[str, Any]] = []
-        for row in rows:
-            tokens = chunk_tokens(row.content or "", row.path)
-            chunk_count += 1
-            total_tokens += len(tokens)
-            doc_freq.update({t for t in set(tokens) if len(t) <= _TERM_MAX_LEN})
-            entry: dict[str, Any] = {"b_id": row.id, "b_count": len(tokens)}
-            if is_postgres:
-                entry["b_text"] = tsvector_literal(tokens)
-            updates.append(entry)
-        # Core (table-level) UPDATE: bindparam names must not equal column
-        # names in an executemany UPDATE, and the ORM bulk path would demand
-        # the pk under its own name.
-        chunk_table = cast("Table", RetrievalChunk.__table__)
+    # shortcut: counts stop at zero, so deleting more chunks mid-run than a term's too-low
+    # count holds leaves that term a few too high; a second run corrects it.
+    chunk_table = cast("Table", RetrievalChunk.__table__)
+    with session_factory() as guard, session_factory() as snapshot:
+        is_postgres = guard.get_bind().dialect.name == "postgresql"
         if is_postgres:
-            update_stmt = (
-                update(chunk_table)
-                .where(chunk_table.c.id == bindparam("b_id"))
-                .values(
-                    token_count=bindparam("b_count"),
-                    tsv=cast_(bindparam("b_text"), TSVECTOR),
-                )
-            )
-        else:
-            update_stmt = (
-                update(chunk_table)
-                .where(chunk_table.c.id == bindparam("b_id"))
-                .values(token_count=bindparam("b_count"))
-            )
-        session.execute(update_stmt, updates)
-        last_id = rows[-1].id
+            # Two rebuilds at once would both add the same difference.
+            key = f"rebuild_bm25_stats:{workspace_id}"
+            guard.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+            snapshot.connection(execution_options={"isolation_level": "REPEATABLE READ"})
 
-    if chunk_count:
-        session.add(
-            RetrievalWorkspaceStat(
-                workspace_id=workspace_id,
-                chunk_count=chunk_count,
-                total_tokens=total_tokens,
+        doc_freq: Counter[str] = Counter()
+        chunk_count = 0
+        total_tokens = 0
+        last_id: uuid.UUID | None = None
+        for term, df in snapshot.execute(
+            select(RetrievalTermStat.term, RetrievalTermStat.df).where(
+                RetrievalTermStat.workspace_id == workspace_id
             )
-        )
-    term_rows = [
-        {"workspace_id": workspace_id, "term": term, "df": df}
-        for term, df in sorted(doc_freq.items())
-    ]
-    for page in _pages(term_rows, _TERM_INSERT_BATCH):
-        session.execute(insert(RetrievalTermStat), list(page))
-    session.flush()
+        ):
+            doc_freq[term] = -df
+        stored = snapshot.execute(
+            select(RetrievalWorkspaceStat.chunk_count, RetrievalWorkspaceStat.total_tokens).where(
+                RetrievalWorkspaceStat.workspace_id == workspace_id
+            )
+        ).one_or_none()
+        stored_chunks, stored_tokens = stored or (0, 0)
+
+        update_stmt = update(chunk_table).where(chunk_table.c.id == bindparam("b_id"))
+        if is_postgres:
+            tsv = cast_(bindparam("b_text"), TSVECTOR)
+            update_stmt = update_stmt.where(
+                or_(
+                    chunk_table.c.token_count != bindparam("b_count"),
+                    chunk_table.c.tsv.is_distinct_from(tsv),
+                )
+            ).values(token_count=bindparam("b_count"), tsv=tsv)
+        else:
+            update_stmt = update_stmt.values(token_count=bindparam("b_count"))
+
+        while True:
+            stmt = select(RetrievalChunk.id, RetrievalChunk.content, RetrievalChunk.path).where(
+                RetrievalChunk.workspace_id == workspace_id
+            )
+            if last_id is not None:
+                stmt = stmt.where(RetrievalChunk.id > last_id)
+            rows = snapshot.execute(
+                stmt.order_by(RetrievalChunk.id.asc()).limit(_REBUILD_PAGE)
+            ).all()
+            if not rows:
+                break
+            updates: list[dict[str, Any]] = []
+            for row in rows:
+                tokens = chunk_tokens(row.content or "", row.path)
+                chunk_count += 1
+                total_tokens += len(tokens)
+                doc_freq.update({t for t in set(tokens) if len(t) <= _TERM_MAX_LEN})
+                entry: dict[str, Any] = {"b_id": row.id, "b_count": len(tokens)}
+                if is_postgres:
+                    entry["b_text"] = tsvector_literal(tokens)
+                updates.append(entry)
+            # Core (table-level) UPDATE: bindparam names must not equal column
+            # names in an executemany UPDATE, and the ORM bulk path would demand
+            # the pk under its own name.
+            with session_factory() as session:
+                session.execute(update_stmt, updates)
+                session.commit()
+            last_id = rows[-1].id
+
+        drifted = sorted(term for term, delta in doc_freq.items() if delta)
+        for page in _pages(drifted, _TERM_INSERT_BATCH):
+            with session_factory() as session:
+                _bump_term_stats(
+                    session, workspace_id, Counter({t: doc_freq[t] for t in page}), sign=+1
+                )
+                session.commit()
+        with session_factory() as session:
+            _bump_workspace_stat(
+                session,
+                workspace_id,
+                chunks_delta=chunk_count - stored_chunks,
+                tokens_delta=total_tokens - stored_tokens,
+            )
+            session.commit()
     return chunk_count
 
 
@@ -1099,20 +1136,17 @@ class Bm25Store:
         # ``ts_rank_cd`` has no IDF: chunks dense in a common term (a file
         # extension) filled the pool and pushed out the one holding the rare
         # term (#564). Rank first by the summed IDF of the terms a chunk holds.
+        idf = {term: _idf(df.get(term, 0), n_docs) for term in query_terms}
         idf_held = sum(
             (
                 case(
-                    (
-                        RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
-                        _idf(df.get(term, 0), n_docs),
-                    ),
+                    (RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)), weight),
                     else_=0.0,
                 )
-                for term in query_terms
+                for term, weight in idf.items()
             ),
             start=cast_(0.0, Float),
         )
-        stmt: Select = select(RetrievalChunk).where(RetrievalChunk.tsv.op("@@")(ts_query))
         # Ties at either cut break on a stable key, so every index of the same
         # corpus yields the same candidates (spec J §2.4.1). Never a random id:
         # chunk and source ids are minted per ingest.
@@ -1121,12 +1155,24 @@ class Bm25Store:
             RetrievalChunk.start_line,
             RetrievalChunk.content_hash,
         )
-        stmt = (
-            _scope_filter(stmt, scope)
+        ranked = (
+            _scope_filter(select(RetrievalChunk, idf_held), scope)
             .order_by(idf_held.desc(), rank.desc(), *stable_key)
             .limit(_BM25_CANDIDATE_LIMIT)
         )
-        pool = {row.id: row for row in session.scalars(stmt)}
+        # Common words match much of the corpus, and unpacking all those vectors to
+        # rank them took seconds (#927). So look for the rarest terms first: once a full
+        # pool holds more IDF than all the terms left out add up to, no chunk without
+        # one of the rare terms can be in it, and the pool is the one all terms give.
+        pool: dict[uuid.UUID, RetrievalChunk] = {}
+        for rare, left_out in _rarest_first(idf, df):
+            rows = session.execute(
+                ranked.where(RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal(rare), TSQUERY)))
+            ).all()
+            pool = {row.id: row for row, _ in rows}
+            # Not on a tie: ``ts_rank_cd`` decides those.
+            if len(rows) == _BM25_CANDIDATE_LIMIT and rows[-1][1] > left_out + 1e-6:
+                break
         if identifiers:
             # A definition names its symbol once, so ``ts_rank_cd`` cuts it
             # below its users; add the chunks defining a queried symbol so the
@@ -1135,7 +1181,10 @@ class Bm25Store:
             defining = (
                 _scope_filter(
                     select(RetrievalChunk).where(
-                        RetrievalChunk.tsv.op("@@")(ts_query),
+                        # The boost needs the name in the chunk, so no other term counts.
+                        RetrievalChunk.tsv.op("@@")(
+                            cast_(tsquery_literal(sorted(identifiers)), TSQUERY)
+                        ),
                         symbol.in_(sorted(identifiers)),
                     ),
                     scope,
