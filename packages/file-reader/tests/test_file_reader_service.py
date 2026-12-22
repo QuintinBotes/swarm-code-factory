@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import subprocess
 import sys
 import threading
@@ -15,6 +16,7 @@ from docx import Document
 from scf_reader import server
 from scf_reader.client import (
     FileRefusedError,
+    ReaderLostError,
     ReaderUnavailableError,
     ask_reader,
     readable,
@@ -96,8 +98,9 @@ def test_a_reader_that_is_not_there_says_nothing_of_the_file(
     monkeypatch.setattr(server, "WAIT_SECONDS", 0.01)
     monkeypatch.setattr(server._Handler, "turns", threading.BoundedSemaphore(1))
     server._Handler.turns.acquire()
+    # Large, so that the answer comes while the file is still being sent.
     with pytest.raises(ReaderUnavailableError, match="busy"):
-        ask_reader("a.pdf", b"%PDF-", url=url)
+        ask_reader("a.pdf", b"%PDF-" + b"0" * 20_000_000, url=url)
 
 
 def test_which_files_are_for_the_reader() -> None:
@@ -127,3 +130,48 @@ def test_one_that_needs_too_much_memory_is_refused() -> None:
     big = "types.SimpleNamespace(read=lambda _: bytearray(2 * child.MEMORY_BYTES))"
     said = limited(f"sys.modules['big'] = {big}; print(child._read('big:read', b''))")
     assert "too much memory" in said
+
+
+def test_what_a_parser_prints_is_dropped_and_only_the_kind_of_error_is_logged(
+    url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    streams: list[object] = []
+    start = subprocess.Popen
+
+    def noted(*args: object, **options: object) -> object:
+        streams.append(options["stderr"])
+        return start(*args, **options)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(server.subprocess, "Popen", noted)
+    with (
+        caplog.at_level(logging.DEBUG, logger="scf_reader"),
+        pytest.raises(FileRefusedError, match="broken"),
+    ):
+        ask_reader("a.docx", b"PK\x03\x04 the words of the file", url=url)
+    assert streams == [subprocess.DEVNULL]
+    assert "BadZipFile" in caplog.text
+    assert "the words" not in caplog.text
+
+
+def test_a_parser_logs_nothing() -> None:
+    said = limited(
+        "import io, logging; sys.argv = ['', 'x:y', '5'];"
+        "sys.stdin = io.TextIOWrapper(io.BytesIO());"
+        "child._read = lambda *_: {'logged': logging.getLogger('pdfminer').isEnabledFor(40)};"
+        "child.main()"
+    )
+    assert said == '{"logged": false}'
+
+
+def test_a_reader_that_stops_on_a_file_is_not_one_that_is_away(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stop(*_: object) -> None:
+        raise SystemExit  # ends this connection without an answer
+
+    monkeypatch.setattr(server, "read_apart", stop)
+    with pytest.raises(ReaderLostError, match="stopped while"):
+        ask_reader("a.pdf", b"%PDF-", url=url)
+    with pytest.raises(ReaderUnavailableError) as away:
+        ask_reader("a.pdf", b"%PDF-", url="http://127.0.0.1:1")
+    assert not isinstance(away.value, ReaderLostError)

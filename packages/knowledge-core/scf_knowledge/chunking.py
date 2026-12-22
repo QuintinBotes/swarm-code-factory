@@ -51,8 +51,10 @@ from scf_knowledge.treesitter_chunking import (
 from scf_reader.marks import markdown_table
 
 __all__ = [
+    "CELL_END_RE",
     "CHUNKER_VERSION",
     "DEFAULT_MAX_CHARS",
+    "TABLE_RULE_RE",
     "TREE_SITTER_LANGUAGES",
     "chunk_code",
     "chunk_file",
@@ -77,8 +79,10 @@ _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 #: Markdown, and what the file reader turns into it (#784).
 _MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx", ".csv")
 #: The row of dashes under a table's heading row, and what ends a cell.
-_TABLE_RULE_RE = re.compile(r"^\s*(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
-_CELL_END_RE = re.compile(r"(?<!\\)\|")
+TABLE_RULE_RE = re.compile(r"^\s*(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
+CELL_END_RE = re.compile(r"(?<!\\)\|")
+#: A quoted cell of a CSV file, with what stands before it.
+_QUOTED_RE = re.compile(r'(^|[,;\t|\n])"(?:[^"]|"")*(?:"|$)')
 #: Where in a file that isn't text itself what follows is from (``scf_reader.marks``).
 _MARK_RE = re.compile(
     r"^<!-- (?:(?P<kind>page|slide) (?P<number>\d{1,6})"
@@ -93,6 +97,9 @@ _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
 #: Joins the path and headings in a chunk's breadcrumb line (U+203A, spec J §2.4.1).
 _CRUMB_SEP = " \u203a "
+
+#: The longest name of a sheet that every chunk of it carries.
+MAX_SHEET_CHARS = 100
 
 #: Longest document status carried in every chunk's breadcrumb line.
 _MAX_STATUS_CHARS = 120
@@ -436,7 +443,7 @@ def _split_markdown_blocks(lines: list[str]) -> list[tuple[int, int]]:
 
 def _is_table_head(lines: list[str], at: int) -> bool:
     """Whether the heading row of a table is at ``at``, with the row of dashes below it."""
-    return "|" in lines[at] and at + 1 < len(lines) and bool(_TABLE_RULE_RE.match(lines[at + 1]))
+    return "|" in lines[at] and at + 1 < len(lines) and bool(TABLE_RULE_RE.match(lines[at + 1]))
 
 
 def _size(lines: list[str]) -> int:
@@ -450,14 +457,15 @@ def _split_long_block(
 
     A single line longer than ``max_chars`` (minified code, one-line JSON) is cut
     by characters, every piece keeping that line's number (#570, #586).
-    Every piece of a table starts with its heading row, and a row that is too long is
-    cut inside its longest cell (#784); ``start`` and ``end`` are then of the rows alone.
+    Every piece of a table starts with its heading row, which is shortened when it takes over
+    half of the room, and a row that is too long is cut inside its longest cell (#784);
+    ``start`` and ``end`` are then of the rows alone.
     """
     pieces: list[tuple[str, int, int]] = []
     buffer: list[str] = []
     start = base_line
     length = 0
-    head: list[str] = []
+    head: list[str] = []  # what leads the pieces after the first
     rows_from = 0
 
     def flush(end: int) -> None:
@@ -475,12 +483,12 @@ def _split_long_block(
             head = []
         needed = len(line)
         if not head and _is_table_head(block_lines, i):
-            head, rows_from = block_lines[i : i + 2], i + 2
-            needed = _size(head)
-            # shortcut: a heading row over half of a passage isn't repeated; it needs
-            # shortening once such tables turn up.
-            if needed > max_chars // 2:
-                head, needed = [], len(line)
+            whole, rows_from = block_lines[i : i + 2], i + 2
+            head = _short_head(whole, max_chars // 2)
+            if head == whole:
+                needed = _size(head)
+        if head and i == rows_from and len(buffer) == 1:  # a row of dashes with no names above
+            buffer = []
         lead = head if i >= rows_from else []
         if buffer and length + 1 + needed > max_chars:
             flush(line_no - 1)
@@ -499,13 +507,33 @@ def _split_long_block(
     return pieces
 
 
+def _short_head(head: list[str], room: int) -> list[str]:
+    """A table's heading row and the dashes under it in at most ``room``: long names are cut.
+
+    shortcut: nothing for a table with too many columns for four letters each (over about 50);
+    split it by column once such tables turn up.
+    """
+    if _size(head) <= room:
+        return head
+    names = [name.strip() for name in CELL_END_RE.split(head[0].strip())]
+    names = names[not names[0] : len(names) - (not names[-1])]
+    left = room - 7 * len(names) - 3  # the bars, spaces and dashes
+    if not names or (width := left // len(names)) < 4:
+        return []
+    longest = max(map(len, names))
+    while width < longest and sum(min(len(name), width + 1) for name in names) <= left:
+        width += 1
+    names = [n if len(n) <= width else n[: width - 1].rstrip("\\ ") + "\u2026" for n in names]
+    return ["| " + " | ".join(names) + " |", "|" + "---|" * len(names)]
+
+
 def _by_chars(line: str, room: int) -> list[str]:
     return [line[i : i + room] for i in range(0, len(line), room)]
 
 
 def _split_row(row: str, room: int) -> list[str]:
     """A table's row as rows of at most ``room``: the longest cell in parts, the others whole."""
-    cells = _CELL_END_RE.split(row)
+    cells = CELL_END_RE.split(row)
     longest = max(range(len(cells)), key=lambda i: len(cells[i]))
     left = room - (len(row) - len(cells[longest])) - 2
     if left < 20:  # the other cells take all the room
@@ -701,7 +729,8 @@ def _not_prose(line: str) -> bool:
 def _place(mark: re.Match[str]) -> dict[str, object]:
     if mark["kind"]:
         return {mark["kind"]: int(mark["number"])}
-    return {"sheet": mark["sheet"], "cells": mark["cells"]}
+    # A spreadsheet program allows 31 letters, a file any number.
+    return {"sheet": mark["sheet"][:MAX_SHEET_CHARS], "cells": mark["cells"]}
 
 
 def _fit_header(header: str, max_chars: int) -> tuple[str, int]:
@@ -929,12 +958,17 @@ def csv_to_markdown(text: str) -> str:
     reader: only the standard library looks at it.
     """
     try:
-        # shortcut: a sample, for the sniffer gets slow; a larger one if it guesses wrong
-        dialect: type[csv.Dialect] = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
-    try:
-        rows = list(csv.reader(io.StringIO(text), dialect))
+        rows = list(csv.reader(io.StringIO(text), delimiter=_delimiter(text[:4096])))
     except csv.Error:
         return text
     return markdown_table(rows) if max(map(len, rows), default=0) > 1 else text
+
+
+def _delimiter(sample: str) -> str:
+    """What ends a cell: that which is in every one of the first rows, or else the most often.
+
+    Not ``csv.Sniffer``, which takes seconds for a few hundred odd quotes.
+    """
+    rows = _QUOTED_RE.sub(r"\1", sample).splitlines()[:20]
+    counts = {mark: [row.count(mark) for row in rows if row.strip()] for mark in ",;\t|"}
+    return max(counts, key=lambda mark: (min(counts[mark], default=0), sum(counts[mark])))

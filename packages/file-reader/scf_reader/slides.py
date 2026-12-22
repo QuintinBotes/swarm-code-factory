@@ -36,7 +36,7 @@ def read(data: bytes) -> dict[str, Any]:
             parts += [f"<!-- slide {number} -->", *blocks]
     if not parts:
         raise Refused("there is no text in it")
-    return {"text": "\n\n".join([*parts, *left_out(hidden, "slide")]), "notes": []}
+    return {"text": "\n\n".join([*parts, *left_out(hidden, "slide")])}
 
 
 def _slide(slide: Any) -> list[str]:

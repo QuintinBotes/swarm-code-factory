@@ -75,8 +75,10 @@ def read(data: bytes) -> dict[str, Any]:
         kept = [run for run in runs if _margin_key(run, height) not in repeated]
         text = "\n\n".join(_blocks(kept, width))
         parts.append(f"{page_mark(number)}\n\n{text}".strip())  # an empty page shows as one
-    notes = [f"no text on page {', '.join(empty[:20])}"] if empty else []
-    return {"text": "\n\n".join(parts), "notes": notes}
+    if empty:
+        more = ", and more" if len(empty) > 20 else ""
+        parts.append(f"_No text on page {', '.join(empty[:20])}{more}._")
+    return {"text": "\n\n".join(parts)}
 
 
 def _runs(page: Any) -> list[Run]:
