@@ -3814,6 +3814,7 @@ version = "0.1.0"
 source = { editable = "apps/mcp-gateway" }
 dependencies = [
     { name = "fastapi" },
+    { name = "scf-api" },
     { name = "scf-contracts" },
     { name = "scf-mcp" },
     { name = "scf-obs" },
@@ -3823,6 +3824,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "fastapi", specifier = ">=0.139.0" },
+    { name = "scf-api", editable = "apps/api" },
     { name = "scf-contracts", editable = "packages/contracts" },
     { name = "scf-mcp", editable = "packages/mcp-sdk" },
     { name = "scf-obs", editable = "packages/observability" },

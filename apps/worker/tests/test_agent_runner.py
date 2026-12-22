@@ -487,7 +487,10 @@ def test_criteria_with_no_check_to_prove_them_are_recorded_as_claimed() -> None:
 
 
 def _closed_out_in_repo(
-    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, check_exit: int
+    tmp_path: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    check_exit: int,
+    criteria: list[dict[str, str]] = _CRITERIA,
 ) -> AgentRunResult:
     """Close out a run whose repository declares one check exiting ``check_exit``."""
     import subprocess
@@ -511,7 +514,7 @@ def _closed_out_in_repo(
             "objective": "add slugify",
             "task_id": str(uuid.uuid4()),
             "repo_targets": [{"repo": "acme/app"}],
-            "acceptance_criteria": _CRITERIA,
+            "acceptance_criteria": criteria,
             "context": {"repo_path": str(repo)},
         }
     )
@@ -519,7 +522,7 @@ def _closed_out_in_repo(
         run_id=uuid.uuid4(),
         status=RunStatus.SUCCEEDED,
         summary="Added slugify.",
-        acceptance_criteria_satisfied=["AC-1"],
+        acceptance_criteria_satisfied=[c["id"] for c in criteria],
         artifacts={"base_commit": "base", "head_commit": head},
     )
     run = PreparedRun(objective, uuid.uuid4(), uuid.uuid4(), persisted_row=False, events=None)
@@ -549,6 +552,27 @@ def test_a_failing_declared_check_escalates_and_leaves_criteria_claimed(
     assert result.error == "declared checks failed: test"
     assert result.artifacts["criteria"] == {"proven": [], "claimed": ["AC-1"]}
     assert result.summary is not None and "declared checks failed: test" in result.summary
+
+
+def test_a_change_no_declared_check_judged_says_so(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#928: a run with no criteria runs no declared check, and never looks verified."""
+    result = _closed_out_in_repo(tmp_path, monkeypatch, check_exit=1, criteria=[])
+
+    assert result.status is RunStatus.SUCCEEDED
+    assert "were not run on this change" in result.artifacts["checks_not_run"]
+    assert "WORKFLOW_ENGINE_BACKEND=temporal" in result.artifacts["checks_not_run"]
+    assert result.summary == f"Added slugify.\n\n{result.artifacts['checks_not_run']}"
+
+
+def test_a_checked_change_and_a_run_that_changed_nothing_say_no_such_thing(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checked = _closed_out_in_repo(tmp_path, monkeypatch, check_exit=0)
+    unchanged = _closed_out(repo=True, criteria=[], head="base", satisfied=[])
+
+    assert "checks_not_run" not in {**checked.artifacts, **unchanged.artifacts}
 
 
 def test_a_supervised_run_the_api_created_reads_running(sqlite_engine: Engine) -> None:
