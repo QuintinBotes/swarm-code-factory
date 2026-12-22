@@ -314,7 +314,7 @@ def _passes_gates(
     }
     failed = [c.id for c in checks if not c.passed]
     if pause:
-        _escalate(result, redact(f"not delivered: {pause}"))
+        _escalate(result, redact(pause))  # as it is: it starts with the reason's code
     elif failed:
         result.status = RunStatus.FAILED
         result.error = f"not delivered: diff gates did not pass: {', '.join(failed)}"

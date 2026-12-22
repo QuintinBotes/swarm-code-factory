@@ -1,8 +1,8 @@
 """Tests for the Slack notifier (plan Task 1.13).
 
 Delivery goes through ``httpx.MockTransport`` (no live Slack). Asserts approval
-messages are formatted with the spec's "Approval UI Must Show" essentials and an
-Approve / Reject / Request changes action set.
+messages are formatted with the spec's "Approval UI Must Show" essentials and
+carry no decision buttons.
 """
 
 from __future__ import annotations
@@ -101,14 +101,8 @@ def test_build_approval_message_contains_required_fields() -> None:
     assert "2/3" in text  # verification summary
     assert "0.81" in text
     assert "coverage below threshold" in text
-
-    # Action buttons: Approve / Reject / Request changes.
-    serialized = json.dumps(msg.blocks)
-    assert "Approve" in serialized
-    assert "Reject" in serialized
-    assert "Request changes" in serialized
-    # The approval id is embedded so the interaction handler can resolve it.
-    assert str(request.id) in serialized
+    # Decided in the web app: a button here could not be tied to a workspace member.
+    assert msg.blocks is None
 
 
 def test_notify_approval_sends_built_message() -> None:
@@ -122,7 +116,7 @@ def test_notify_approval_sends_built_message() -> None:
     body = json.loads(rec.last.content)
     assert body["channel"] == "#approvals"
     assert "Deploy v2" in body["text"]
-    assert body["blocks"]
+    assert "blocks" not in body
 
 
 def test_notify_approval_prefers_payload_channel() -> None:
@@ -290,34 +284,6 @@ def test_notify_does_not_retry_terminal_4xx() -> None:
     assert result.error == "channel_not_found"
     assert len(rec.requests) == 1  # a non-rate-limit error is not retried
     assert sleep.delays == []
-
-
-# --------------------------------------------------------------------------- #
-# HARD-06: chat.update (AC9)                                                    #
-# --------------------------------------------------------------------------- #
-
-
-def test_update_message_calls_chat_update_with_ts() -> None:
-    rec = RequestRecorder()
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        rec.record(request)
-        return httpx.Response(200, json={"ok": True, "channel": "C1", "ts": "1700.1"})
-
-    notifier = SlackNotifier(token="t", transport=make_transport(handler))
-    result = notifier.update_message(
-        channel="C1",
-        ts="1700.1",
-        text="Approved by @reviewer",
-        blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": "Approved"}}],
-    )
-    assert result.ok is True
-    assert rec.last.url.path.endswith("/chat.update")
-    body = json.loads(rec.last.content)
-    assert body["channel"] == "C1"
-    assert body["ts"] == "1700.1"
-    assert body["text"] == "Approved by @reviewer"
-    assert body["blocks"]
 
 
 # --------------------------------------------------------------------------- #

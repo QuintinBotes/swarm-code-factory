@@ -223,8 +223,10 @@ binds every activity except `scf.resume_agent`:
     `survived` lets the pull request open.
   - **Without a usable adversary**, the run moves to `needs_human_input` with
     the reason, and the record reads `not_run`: `red_team_not_configured`,
-    `red_team_same_family`, or `red_team_failed` (an unknown model family, an
-    adversary run that did not finish, or a sandbox fault).
+    `red_team_same_family`, `red_team_failed` (an unknown model family, an
+    adversary run that did not finish, or a sandbox fault), or `could_not_verify`
+    (its test could not start, for example because the test runner is not
+    installed in the sandbox).
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.

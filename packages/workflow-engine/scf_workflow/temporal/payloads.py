@@ -277,6 +277,8 @@ class RunAgentInput:
     context_template: str | None = None
     model: str | None = None
     max_tokens: int | None = None
+    #: The names the station's final ``DECISION:`` line may carry; none means ``succeeded``.
+    decisions: list[str] | None = None
     # A revision (#387): the review that requested changes, from the event payload.
     review: dict[str, Any] | None = None
 
