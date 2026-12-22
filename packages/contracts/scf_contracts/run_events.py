@@ -6,6 +6,10 @@ policy gate, sandboxed tool belt or finalizer decided or performed the action) o
 only **observed** it (model text, usage, an outcome). :data:`ENFORCEMENT` is the
 only place that flag is set, and :class:`RunEvent` refuses any other value, so an
 event can never claim enforcement SCF did not have.
+
+An external runner may observe an event too (ADR-0022). Such an event is always
+``observed`` and never enforceable, and its payload's ``gated_by`` names who gated the
+action: that same runner, or ``none``.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import uuid
 from datetime import UTC, datetime
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -23,8 +27,11 @@ from scf_contracts.enums import DecisionEffect, StepKind
 
 __all__ = [
     "ENFORCEMENT",
+    "GATED_BY",
+    "OBSERVED_BY_SCF",
     "TERMINAL_EVENTS",
     "Enforcement",
+    "Observer",
     "RunEvent",
     "RunEventDraft",
     "RunEventType",
@@ -32,6 +39,19 @@ __all__ = [
 ]
 
 Enforcement = Literal["gated", "observed"]
+
+#: SCF itself; the stored value kept its name when the project was renamed.
+OBSERVED_BY_SCF = "forge"
+#: The closed set of observers (ADR-0022): SCF, or one registered external runner.
+Observer = Annotated[
+    str,
+    Field(
+        pattern=rf"^({OBSERVED_BY_SCF}|runner:"
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    ),
+]
+#: The payload key that names the gating authority of an event SCF did not observe.
+GATED_BY = "gated_by"
 
 
 class RunEventType(StrEnum):
@@ -97,13 +117,20 @@ class RunEvent(BaseModel):
     enforcement: Enforcement
     payload: dict[str, Any] = Field(default_factory=dict)
     # ADR-0015 provenance.
-    observed_by: Literal["forge"] = "forge"
+    observed_by: Observer = OBSERVED_BY_SCF
     recorded_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     enforceable: bool = False
 
     @model_validator(mode="after")
     def _honest(self) -> RunEvent:
         expected = ENFORCEMENT[self.type]
+        if self.observed_by != OBSERVED_BY_SCF:
+            if self.enforcement != "observed" or self.enforceable:
+                raise ValueError("SCF enforced nothing in an event it did not observe")
+            allowed = {"none", self.observed_by} if expected == "gated" else {"none"}
+            if self.payload.get(GATED_BY) not in allowed:
+                raise ValueError(f"payload[{GATED_BY!r}] must be one of {sorted(allowed)}")
+            return self
         if self.enforcement != expected:
             raise ValueError(f"{self.type.value} is {expected}, not {self.enforcement}")
         if self.enforceable != (expected == "gated"):

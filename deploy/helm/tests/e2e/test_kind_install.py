@@ -22,14 +22,17 @@ Reuse an existing cluster (skip create/delete):
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -40,7 +43,8 @@ pytestmark = pytest.mark.kind
 
 E2E_DIR = Path(__file__).resolve().parent
 CHART_DIR = E2E_DIR.parents[1] / "swarm-code-factory"
-VALUES_KIND = CHART_DIR / "tests" / "e2e" / "values.kind.yaml"
+E2E_VALUES = CHART_DIR / "tests" / "e2e"
+VALUES_KIND = E2E_VALUES / "values.kind.yaml"
 
 NAMESPACE = "scf"
 RELEASE = "scf"
@@ -353,6 +357,86 @@ def _revisions(ctx: str, which: str) -> list[str]:
     )
     assert out.returncode == 0, out.stderr
     return sorted(line.split()[0] for line in out.stdout.splitlines() if line.strip())
+
+
+# --------------------------------------------------------------------------- #
+# #943: a real Prometheus and collector take what the chart installs.         #
+# --------------------------------------------------------------------------- #
+OPERATOR_BUNDLE = (
+    "https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.96.0/bundle.yaml",
+    "c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2",
+)
+
+
+def _prometheus(ctx: str, path: str) -> dict[str, Any]:
+    asked = _run(
+        [KUBECTL, "--context", ctx, "-n", "monitoring", "exec", "prometheus-main-0",
+         "-c", "prometheus", "--", "wget", "-qO-", f"http://localhost:9090/api/v1/{path}"]
+    )  # fmt: skip
+    return json.loads(asked.stdout)["data"] if asked.returncode == 0 else {}
+
+
+def _until(what: str, found: Callable[[], Any], expected: Any, seconds: int = 180) -> None:
+    deadline = time.monotonic() + seconds
+    while (last := found()) != expected:
+        assert time.monotonic() < deadline, f"{what}: {last!r}, not {expected!r}"
+        time.sleep(5)
+
+
+@requires_kind
+def test_monitoring_scrapes_loads_the_rules_and_collects_traces(
+    cluster: str, tmp_path: Path
+) -> None:
+    ctx = cluster
+    url, checksum = OPERATOR_BUNDLE
+    with urllib.request.urlopen(url, timeout=60) as response:
+        manifest = response.read()
+    assert hashlib.sha256(manifest).hexdigest() == checksum
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_bytes(manifest)
+    apply = [KUBECTL, "--context", ctx, "apply", "--server-side", "-f"]
+    for step in (
+        [*apply, str(bundle)],
+        [KUBECTL, "--context", ctx, "wait", "--for=condition=Established", "--timeout=60s",
+         "crd/prometheuses.monitoring.coreos.com"],
+        [*apply, str(E2E_VALUES / "monitoring.yaml")],
+    ):  # fmt: skip
+        done = _run(step)
+        assert done.returncode == 0, done.stderr
+
+    upgrade = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "-f", str(E2E_VALUES / "values.monitoring.yaml"), "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    def jobs_up() -> dict[str, str]:
+        targets = _prometheus(ctx, "targets?state=active").get("activeTargets", [])
+        return {target["labels"]["job"]: target["health"] for target in targets}
+
+    jobs = ("scf-api", "scf-mcp-gateway", "otel-collector")
+    _until("scraped jobs", jobs_up, dict.fromkeys(jobs, "up"), seconds=300)
+
+    files = (CHART_DIR / "files" / "prometheus-rules").glob("*.yml")
+    groups = [group for file in files for group in yaml.safe_load(file.read_text())["groups"]]
+
+    def rules() -> dict[str, str]:
+        loaded = _prometheus(ctx, "rules").get("groups", [])
+        return {rule["name"]: rule["health"] for group in loaded for rule in group["rules"]}
+
+    names = {rule.get("alert") or rule["record"] for group in groups for rule in group["rules"]}
+    _until("rules", rules, dict.fromkeys(names, "ok"))
+
+    # A tenth of the traces are kept: none of 200 is as good as impossible.
+    with _api_url(ctx) as base:
+        for _ in range(200):
+            urllib.request.urlopen(f"{base}/health", timeout=10).close()
+
+    def traced() -> bool:
+        logs = _kubectl(ctx, "logs", f"deploy/{RELEASE}-otel-collector", "--tail=-1").stdout
+        return "ResourceSpans" in logs and "service.name: Str(scf-api)" in logs
+
+    _until("spans from the api", traced, True, seconds=60)
 
 
 @requires_kind

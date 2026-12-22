@@ -11,13 +11,17 @@
 # the stack down (trap).
 #
 # Env knobs: SMOKE_PROJECT (forge-prod-smoke), SMOKE_TIMEOUT_SECONDS (300),
-# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.0).
+# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.0),
+# CADDY_HTTP_PORT and CADDY_HTTPS_PORT (0: any free port).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
 PROJECT="${SMOKE_PROJECT:-forge-prod-smoke}"
 TIMEOUT="${SMOKE_TIMEOUT_SECONDS:-300}"
+# Any free host ports: the probes below run inside the containers, and the machine may
+# serve 80 or 443 itself, as some GitHub runners do.
+export CADDY_HTTP_PORT="${CADDY_HTTP_PORT:-0}" CADDY_HTTPS_PORT="${CADDY_HTTPS_PORT:-0}"
 
 DC=(docker compose -p "$PROJECT" -f "$REPO_ROOT/$COMPOSE_FILE")
 # Every service with a healthcheck (autoheal has none — it is the watcher).

@@ -35,6 +35,7 @@ from scf_contracts.run_context import (
 )
 from scf_policy.dependency_gate import (
     DEPENDENCY_CHECK,
+    AdvisorySource,
     Ecosystem,
     RegistryClient,
     check_dependencies,
@@ -115,7 +116,7 @@ def _blob(repo: Path, ref: str, path: str, mode: str) -> str | None:
 
 
 #: --text: a .gitattributes in the change cannot hide a file's lines as binary.
-_PATCH = ("--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0")
+PATCH_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0")
 
 
 def _secret_scan(
@@ -138,7 +139,7 @@ def _secret_scan(
         masked.update(paths[f.line - 1] for f in in_paths.findings)
         for result in (
             scan_secrets(
-                added_lines(_git(mirror, "diff", *_PATCH, f"{commit}^", commit)),
+                added_lines(_git(mirror, "diff", *PATCH_FLAGS, f"{commit}^", commit)),
                 allowed_files=rules.secret_allowed_files,
             ),
             scan_secrets({"commit message": list(enumerate(message, start=1))}),  # no allowance
@@ -192,7 +193,7 @@ def _test_integrity(
                 for name, lines in _test_names(_at(mirror, fork, path) or "").items()
                 if len(lines) > len(after.get(name, []))
             ]
-    for path, lines in added_lines(_git(mirror, "diff", *_PATCH, fork, head)).items():
+    for path, lines in added_lines(_git(mirror, "diff", *PATCH_FLAGS, fork, head)).items():
         if path in tests:
             findings += [
                 GateFinding(file=path, line=n, rule="skip_marker", message=m.group())
@@ -220,6 +221,7 @@ def diff_gate_checks(
     head: str,
     policy: Policy,
     registry: RegistryClient,
+    advisories: AdvisorySource,
     allowed_paths: Sequence[str] = (),
 ) -> tuple[list[CheckRun], str | None, dict[str, Any]]:
     """Run the gates on ``base...head`` in ``mirror``, one check each.
@@ -248,6 +250,14 @@ def diff_gate_checks(
         tree = _git(mirror, "ls-tree", "-z", head, "--", "pyproject.toml").split()
         root = _blob(mirror, head, "pyproject.toml", tree[0] if tree else "000000")
         manifests["pyproject.toml"] = (root, root)
+    # NuGet's central versions, unchanged: what a changed project's versionless reference installs
+    above = {
+        str(d / "Directory.Packages.props") for p in manifests for d in PurePosixPath(p).parents
+    }
+    for path in above - manifests.keys():
+        if tree := _git(mirror, "ls-tree", "-z", head, "--", path).split():
+            central = _blob(mirror, head, path, tree[0])
+            manifests[path] = (central, central)
     masked: set[str] = set()
     weakened, modified = _test_integrity(mirror, fork, head, raw, list(policy.commands.values()))
     hold = rules.test_integrity == "hold"
@@ -258,8 +268,10 @@ def diff_gate_checks(
             list(raw),
             manifests,
             registry,
+            advisories,
             min_age_days=rules.min_dependency_age_days,
             allowed_packages=rules.allowed_packages,
+            vulnerability_severity=rules.vulnerability_severity,
             now=datetime.now(UTC),
         ),
         SAST_CHECK: lambda: run_sast(
