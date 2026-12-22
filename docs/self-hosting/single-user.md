@@ -27,6 +27,7 @@ full stack or the development stack without sharing containers, volumes or ports
 | `migrate` | One-shot `alembic upgrade head`. The API and the worker start only after it exits successfully |
 | `api` | The API, published on `127.0.0.1` only |
 | `worker` | The Celery worker, which also runs the one beat scheduler for the periodic jobs ([docker-compose.md](docker-compose.md#periodic-jobs-celery-beat)). Do not scale it |
+| `file-reader` | Opens PDF and Word files, apart from everything else ([PDF and Word files](knowledge-sync.md#pdf-and-word-files)) |
 | `docker-proxy` | The Docker socket proxy the worker's container sandbox tier goes through ([Sandbox tier](#sandbox-tier)) |
 
 Two more services start only when you ask for [the board in a

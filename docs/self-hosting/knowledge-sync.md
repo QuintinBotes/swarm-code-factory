@@ -252,6 +252,8 @@ counts them per reason:
 | `excluded_dir` | sits under an excluded directory (see [What a sync reads](#what-a-sync-reads)) |
 | `link` | is a link, to a file or a directory |
 | `special` | is a special file, such as a FIFO |
+| `no_file_reader` | is a PDF or Word file and the file reader did not answer; what search held of it stays |
+| a sentence | is a PDF or Word file the reader refused, and says why, such as `it is locked with a password` |
 
 `files_skipped_sample` lists up to 20 of them as `"<path> (<reason>)"`. For
 example, a run that left out one large file and two binaries ends with:
@@ -334,7 +336,8 @@ A sync leaves out these directories at any depth:
 
 It also leaves out binary, media and archive files, lock files, `*.min.js`,
 `*.g.cs`, `*.designer.cs`, files over 1 MB, and files that are not UTF-8 or
-UTF-16 text. In a git checkout it reads only the files git lists, so
+UTF-16 text. PDF and Word files are read too, up to 25 MB each (see
+[PDF and Word files](#pdf-and-word-files)). In a git checkout it reads only the files git lists, so
 everything git's ignore rules leave out stays out.
 
 A sync never follows a link, to a file or a directory, and never opens a
@@ -392,13 +395,14 @@ facts and suggestions, and withdraws a fact only as described below.
 
 A document needs no source: a member adds one on the Knowledge page, and a
 program does it with a person's key that has write access. A text, Markdown or
-HTML document of up to 1 MB is taken; secrets in it are masked before it is
-kept.
+HTML document of up to 1 MB is taken, and a PDF or Word file of up to 25 MB;
+secrets in it are masked before it is kept.
 
 | Call | What it does |
 | --- | --- |
 | `POST /knowledge/documents` | Adds `text` (`format`: `text`, `markdown` or `html`), with an optional `title` and `client_ref`. |
 | `POST /knowledge/documents/file?name=note.md` | Adds the file sent as the request's body. |
+| `POST /knowledge/documents/{id}/retry` | Reads a PDF or Word file again that could not be read, within 7 days. |
 | `POST /knowledge/documents/{id}/statements` | Records up to 500 statements the document makes, each with its `quote`. One that fails the check says why; the rest are kept. |
 | `GET /world/documents/{id}` | The document. `index_state` is `done` once search holds it. |
 
@@ -411,6 +415,40 @@ like any other source's, once an admin sets its limit (see
 a document or a fact. Over MCP it can call `world_remember` with a sentence: SCF
 makes suggestions from it that a person decides. That is off until an admin sets
 how many model calls a day it may make, on the Knowledge page.
+
+## PDF and Word files
+
+A PDF or a Word file (`.docx`) becomes text when a sync meets it or a person adds
+it. Search and the world model use that text, and a result says which page it is
+from. Text in two columns is read one column after the other, a table stays a
+table, and what repeats at the top or the bottom of each page is left out. The
+file itself isn't kept: one that a person added is deleted once it is read, or
+after 7 days.
+
+| Limit | Value |
+| --- | --- |
+| One file | 25 MB |
+| Pages of a PDF | 500 |
+| What an Office file unpacks to | 200 MB, 10,000 parts |
+| Text in one file | 2,000,000 characters |
+| Time to read one | 2 minutes |
+| Memory to read one | 1 GB |
+| Files waiting to be read in a workspace | 100 |
+
+A file over a limit is refused, never cut short. So are files locked with a
+password, files with macros, `.doc` files, and scans: a PDF without any text.
+
+These files can come from anyone, so they are opened only in the `file-reader`
+service. Every Compose file and the Helm chart start it. It runs from the worker's
+image, as a user without rights, on a read-only disk. It is given no secret, no
+settings and no volume, and only the worker can reach it: it has no route to the
+internet, the database or the API. Each file is read in a process of its own that
+ends with it.
+
+On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin that
+enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
+value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Word file
+then answers `503`, and a sync counts them as `no_file_reader`.
 
 ## Versions of a document
 
