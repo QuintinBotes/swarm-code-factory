@@ -241,6 +241,32 @@ def test_things_that_cannot_merge_are_never_a_pair(service: WorldModelService) -
     assert _compare(service) == []
 
 
+def _named_after_all(service: WorldModelService) -> uuid.UUID:
+    """A thing a document only described, into which a person merged the one that is NH."""
+    vendor = service.repository.insert_entity(
+        WS, label="the vendor", described=True, described_in="a.md", now=service._now()
+    )
+    named = _state(service, "NH", "is in", "Oslo")
+    service.merge_entities(WS, survivor_id=vendor.id, merged_id=named, actor=PERSON)
+    return vendor.id
+
+
+def test_a_described_thing_that_got_a_name_is_compared_by_it(service: WorldModelService) -> None:
+    vendor = _named_after_all(service)
+    other = _state(service, "Northwind Health", "is in", "Oslo")
+    [pair] = _compare(service)
+    assert ({pair.one.id, pair.other.id}, pair.found_by) == ({vendor, other}, "names")
+    assert record_answers(service, WS, [Answer(pair, "same", "x")], embedded=True) == 1
+
+
+def test_a_text_may_name_a_thing_that_was_only_described(service: WorldModelService) -> None:
+    vendor = _named_after_all(service)
+    _read(service, "Northwind Health is in Berlin.", "Northwind Health")
+    _read(service, "NH, formerly Northwind Health, is in Berlin.", "NH", ref="b.md")
+    [proposal] = _waiting(service)
+    assert str(vendor) in (proposal.payload["survivor_id"], proposal.payload["merged_id"])
+
+
 def _pair(service: WorldModelService) -> Pair:
     """Two things that share initials, compared."""
     _state(service, "Northwind Health", "is in", "Oslo")

@@ -632,9 +632,9 @@ def _decision_out(decision: DecisionData) -> DecisionOut:
 # Entities and facts (reads)                                                  #
 # --------------------------------------------------------------------------- #
 
-# Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
 #: How many facts of each of two things a suggested merge shows.
 _FACTS_OF_A_THING = 5
+# Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
 _MAX_OFFSET = 2**31 - 1
 
 
