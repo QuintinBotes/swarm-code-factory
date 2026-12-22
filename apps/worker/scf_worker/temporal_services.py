@@ -133,6 +133,7 @@ from scf_worker.review import (
 )
 from scf_worker.review_rules import POLICY_COMMIT_KEY, policy_at, review_rules_stamp
 from scf_worker.run_events import RunEventSink
+from scf_worker.run_knowledge import supply_knowledge
 from scf_worker.run_workspace import (
     E2E_CHECK,
     E2E_NONE_DECLARED,
@@ -1028,6 +1029,11 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                         "branch": opened["branch"],
                         "head": opened["head"],
                     }
+            supplied = supply_knowledge(
+                factory, inp.workspace_id, target.repo if target else None, objective
+            )
+            objective.context["knowledge"] = supplied.items
+            objective.context["knowledge_status"] = supplied.status
             session.add(
                 AgentRun(
                     id=agent_run_id,
@@ -1039,6 +1045,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     status=RunStatus.PENDING,
                     # The independent reviewer must be of another family (#173).
                     model=configured_model(),
+                    context_refs=supplied.refs,
                 )
             )
             session.commit()

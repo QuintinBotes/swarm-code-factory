@@ -43,6 +43,17 @@ binds every activity except `scf.resume_agent`:
   answer, a failure, or a second question, the run pauses for a person as before.
   Each question and answer is on the run's context under `clarifications`. A stop
   for any other reason (a denied tool call, a spent cap) never reaches it.
+- **What the agent is told about the repository** (#936,
+  `apps/worker/scf_worker/run_knowledge.py`): before each attempt SCF searches the
+  workspace's knowledge index and world model with the objective, its description
+  and its criteria, and puts the passages, facts and accepted lessons it finds in
+  the prompt, at most 8,000 tokens (4 characters each) of them. Each carries its
+  source, and the whole block is data, not instructions. An issue's author chooses
+  the words searched for, so the search never leaves the run's own repository: no
+  other repository's passages, and only facts and lessons about this one. The agent run
+  records the items and `knowledge_status` (`supplied`, `none` or `failed`, with
+  counts) in its inputs and the ids in `context_refs`. A failed search does not stop
+  the run.
 - **The checks** run the repository's declared `policy.commands`, from the
   default branch, on a fresh worktree of that head commit, in a sandbox asked for
   no network (see the limitations below). A repository that declares none fails
