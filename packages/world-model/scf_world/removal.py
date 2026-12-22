@@ -205,6 +205,11 @@ class _Planner:
     def _same_thing(self, entity_id: uuid.UUID) -> list[uuid.UUID]:
         return self.world._closure_ids(self.world._resolve_id(entity_id, self.merges), self.merges)
 
+    def _named_in(self, covered: dict[uuid.UUID, FactData]) -> set[uuid.UUID]:
+        """The things ``covered`` is about, in whichever of their merged forms."""
+        ends = {e for f in covered.values() for e in (f.subject_id, f.object_id) if e is not None}
+        return {same for end in ends for same in self._same_thing(end)}
+
     def _covered(
         self, seeds: Sequence[uuid.UUID]
     ) -> tuple[dict[uuid.UUID, FactData], set[uuid.UUID], set[uuid.UUID]]:
@@ -404,6 +409,7 @@ class _Planner:
 
     def _proposals(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
         made = {fact.proposal_id for fact in covered.values() if fact.proposal_id is not None}
+        things = {str(thing) for thing in self._named_in(covered)}
         rows = self.session.scalars(
             select(WorldProposal).where(
                 WorldProposal.workspace_id == self.workspace_id,
@@ -424,7 +430,10 @@ class _Planner:
             statement = row.payload.get("statement")
             said = isinstance(statement, dict) and match.quotes.stated_in(statement)
             free = (row.payload, row.rationale, row.decision_reason or "")
-            if row.id in made or row.fact_id in covered or said or match.holds(free):
+            # Why two things may be one is a model's own words about their facts.
+            to_merge = {row.payload.get("survivor_id"), row.payload.get("merged_id")}
+            of_it = not things.isdisjoint(to_merge) and match.says_any(free)
+            if row.id in made or row.fact_id in covered or said or of_it or match.holds(free):
                 out.append(row.id)
         return out
 
@@ -441,7 +450,7 @@ class _Planner:
         ]
 
     def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
-        things = {e for f in covered.values() for e in (f.subject_id, f.object_id)}
+        things = self._named_in(covered)
         rows = self.session.scalars(
             select(WorldEntityMerge).where(WorldEntityMerge.workspace_id == self.workspace_id)
         )
