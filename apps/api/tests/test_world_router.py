@@ -1662,6 +1662,12 @@ def test_a_pack_is_previewed_imported_and_taken_out(factory, clock) -> None:
     assert (again["new"], again["different"], again["already_imported"]) == ([], [], True)
     assert _import(client, PACK).json() == row
 
+    # Unless an entry is gone: then it finishes that import.
+    gone = next(i["theirs"]["key"] for i in preview["new"] if i["entry"] == "relation")
+    assert client.delete(f"/world/ontology/relations/{gone}").status_code == 204
+    assert [item["theirs"]["key"] for item in _look(client, PACK)["new"]] == [gone]
+    assert _import(client, PACK).json() == row
+
     other = _client(factory, clock, _principal(workspace_id=WS2))
     assert other.get(IMPORTS).json()["items"] == []
     assert other.delete(f"{IMPORTS}/{row['id']}").status_code == 404
@@ -1679,7 +1685,7 @@ def test_a_pack_is_previewed_imported_and_taken_out(factory, clock) -> None:
         audited = session.scalars(
             select(AuditLog.action).where(AuditLog.target_type == "world_vocabulary_import")
         ).all()
-    assert audited == ["world.vocabulary_imported"]
+    assert audited == ["world.vocabulary_imported"] * 2
 
 
 def test_taking_an_unused_import_out_leaves_the_vocabulary_as_it_was(factory, clock) -> None:

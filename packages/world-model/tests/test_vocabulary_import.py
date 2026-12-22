@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import urllib.request
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -435,6 +436,32 @@ def test_the_same_file_again_changes_nothing(service: WorldModelService) -> None
     assert (other.new, other.different) == ({}, {})
     [(row, entries)] = list_imports(service, WS)
     assert (row.id, entries) == (first.row.id, 11)
+
+
+def test_the_same_file_again_puts_back_what_is_missing(service: WorldModelService) -> None:
+    file = read_vocabulary(SMALL.encode(), "turtle")
+    first = put(service, file)
+    service.delete_relation(WS, "email")
+    [building] = [kind for kind in service.list_classes(WS) if kind.key == "building"]
+    service.update_class(WS, replace(building, label="House"))
+
+    again = preview(service, file)
+    email, changed = Entry("relation", "email"), Entry("class", "building")
+    assert (again.already, set(again.new), set(again.different)) == (
+        first.row.id,
+        {email},
+        {changed},
+    )
+    with pytest.raises(ConflictError, match="look at it again"):
+        put(service, file, version="an old one")
+    second = put(service, file, theirs=(changed,))
+    assert (second.created, second.added, len(second.changes)) == (False, 1, 1)
+    assert [(row.id, n) for row, n in list_imports(service, WS)] == [(first.row.id, 11)]
+    assert (preview(service, file).new, preview(service, file).different) == ({}, {})
+
+    # What was put back, and what is the file's again, goes with the rest.
+    take_out(service, WS, first.row.id)
+    assert (service.list_classes(WS), list_imports(service, WS)) == ([], [])
 
 
 def test_an_import_goes_only_when_nothing_uses_it(service: WorldModelService) -> None:

@@ -139,17 +139,25 @@ class RunEvent(BaseModel):
 
     @classmethod
     def from_draft(
-        cls, draft: RunEventDraft, *, run_id: uuid.UUID, seq: int, ts: datetime
+        cls,
+        draft: RunEventDraft,
+        *,
+        run_id: uuid.UUID,
+        seq: int,
+        ts: datetime,
+        observed_by: str = OBSERVED_BY_SCF,
     ) -> RunEvent:
+        enforcement = draft.enforcement if observed_by == OBSERVED_BY_SCF else "observed"
         return cls(
             run_id=run_id,
             seq=seq,
             type=draft.type,
             ts=ts,
             summary=draft.summary,
-            enforcement=draft.enforcement,
+            enforcement=enforcement,
             payload=draft.payload,
-            enforceable=draft.enforcement == "gated",
+            observed_by=observed_by,
+            enforceable=enforcement == "gated",
         )
 
 

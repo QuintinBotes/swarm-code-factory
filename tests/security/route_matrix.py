@@ -153,6 +153,16 @@ UNGUARDED: dict[str, str] = {
         "the path; every API key, session and personal token gets 401 "
         "(apps/api/tests/test_run_token.py)",
     ),
+    **dict.fromkeys(
+        [
+            "POST /runner/runs/{run_id}/renew",
+            "POST /runner/runs/{run_id}/events",
+            "POST /runner/runs/{run_id}/result",
+        ],
+        "External runner (#208), mounted only when SCF_RUNNER_PROTOCOL_ENABLED is on: "
+        "require_lease accepts only the live lease token of the run in the path; every other "
+        "credential gets 401 (apps/api/tests/test_runner_protocol.py)",
+    ),
     "WS /ws": "Pushes the workspace's events to the caller; what the client sends is ignored",
     "WS /ws/spec/{spec_id}": "Closes a socket that sends an edit without write "
     "(can(principal.role, WRITE)); neither token holds write",
@@ -590,6 +600,8 @@ DECLARED: dict[str, Permission] = {
     **dict.fromkeys(
         [
             "POST /agent/runs",
+            "POST /runner/registrations",
+            "POST /runner/leases",
             "POST /agent/runs/{run_id}/fork",
             "POST /policy/simulate",
             "POST /policy/static-gate",

@@ -17,7 +17,7 @@ from functools import cache
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from scf_db.models import WorldClass, WorldRelation, WorldVocabularyImport
@@ -68,7 +68,7 @@ class ImportPlan:
     #: What is there, and what the file says instead.
     different: dict[Entry, tuple[Definition, Definition]]
     unused: list[Unused]
-    #: The import of this same file, when there is one. Then nothing else is listed.
+    #: The import of this same file, when there is one. What is missing now is ``new``.
     already: uuid.UUID | None = None
 
 
@@ -255,9 +255,7 @@ def preview_import(
     classes = service._classes_map(workspace_id)
     relations = service._relations_map(workspace_id)
     version = _version(classes, relations)
-    if (same := _import_of(service, workspace_id, hash)) is not None:
-        return ImportPlan(version, {}, {}, [], already=same.id)
-
+    same = _import_of(service, workspace_id, hash)
     said = _Reading(workspace_id, file, classes, relations)
     new: dict[Entry, Definition] = {}
     different: dict[Entry, tuple[Definition, Definition]] = {}
@@ -278,7 +276,7 @@ def preview_import(
 
     _refuse_loops(*_with(classes, relations, new), changed=new)
     unused = [*file.unused, *(Unused(what=what, count=n) for what, n in said.outside.items())]
-    return ImportPlan(version, new, different, unused)
+    return ImportPlan(version, new, different, unused, already=same.id if same else None)
 
 
 def _with(
@@ -358,12 +356,13 @@ def apply_import(
     """Add what is new in ``file``, and of what differs only the entries in ``use_theirs``.
 
     ``version`` is the preview's: a vocabulary that changed since is a ``ConflictError``.
-    The same file again changes nothing.
+    The same file again puts back what is missing, in the import there is.
     """
     _hold_vocabulary(service, workspace_id)
-    if (same := _import_of(service, workspace_id, hash)) is not None:
-        return ImportResult(same, created=False)
+    same = _import_of(service, workspace_id, hash)
     plan = preview_import(service, workspace_id, file, hash=hash)
+    if same is not None and not plan.new and plan.different.keys().isdisjoint(use_theirs):
+        return ImportResult(same, created=False)  # Sent twice: there is nothing left to do.
     if plan.version != version:
         raise ConflictError("the vocabulary changed since the preview: look at it again")
     if unknown := set(use_theirs) - plan.different.keys():
@@ -373,7 +372,7 @@ def apply_import(
         service._classes_map(workspace_id), service._relations_map(workspace_id), plan.new | chosen
     )
     _refuse_loops(classes, relations, changed={*plan.new, *chosen})
-    row = WorldVocabularyImport(
+    row = same or WorldVocabularyImport(
         workspace_id=workspace_id,
         name=name,
         content_hash=hash,
@@ -407,7 +406,18 @@ def apply_import(
             changes.append(
                 service.update_relation(workspace_id, theirs, among=(relations, classes))
             )
-    return ImportResult(row, created=True, added=len(plan.new), changes=tuple(changes))
+    # An entry of this import that is as the file has it again can go with the import.
+    for model, sort in ((WorldClass, "class"), (WorldRelation, "relation")):
+        service.session.execute(
+            update(model)
+            .where(
+                model.workspace_id == workspace_id,
+                model.import_id == row.id,
+                model.key.in_([entry.key for entry in chosen if entry.sort == sort]),
+            )
+            .values(updated_at=model.created_at)
+        )
+    return ImportResult(row, created=same is None, added=len(plan.new), changes=tuple(changes))
 
 
 def list_imports(
