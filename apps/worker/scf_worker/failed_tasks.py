@@ -210,7 +210,7 @@ def _keep(
         return
     try:
         failure = describe_failure(sender, task_id, args, kwargs, exception)
-        logger.error("task %s[%s] failed for good: %s", sender.name, task_id, failure["error"])
+        logger.error("task %s[%s] failed for good", sender.name, task_id)  # Celery logs why
         try:
             record_failure(create_session_factory(), failure)
         except Exception:
