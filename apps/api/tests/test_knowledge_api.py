@@ -1294,7 +1294,9 @@ def test_the_reading_is_audited_and_says_what_it_used_and_cost(
             select(AuditLog).where(AuditLog.action == "knowledge_source.reading_changed")
         ).all()
         changes = [(e.before, e.after) for e in entries]
-        off, on = ({"pages_per_day": pages, "versions_kept": 5} for pages in (0, 25))
+        off, on = (
+            {"pages_per_day": pages, "versions_kept": 5, "read_scans": False} for pages in (0, 25)
+        )
         assert (off, on) in changes
 
 
@@ -1332,6 +1334,18 @@ def test_an_admin_says_how_many_versions_of_a_document_are_kept(
     assert saved.json()["versions_kept"] == 1
     # A limit saved without it leaves it as it is.
     assert client.put(url, json={"pages_per_day": 3}).json()["versions_kept"] == 1
+
+
+def test_scans_are_read_only_when_an_admin_says_so_too(
+    client: TestClient, source_id: uuid.UUID
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    assert client.put(url, json={"pages_per_day": 3}).json()["read_scans"] is False
+    saved = client.put(url, json={"pages_per_day": 3, "read_scans": True})
+    assert saved.json()["read_scans"] is True
+    assert client.put(url, json={"pages_per_day": 4}).json()["read_scans"] is True
+    # Without a limit nothing is read, scans neither.
+    assert client.put(url, json={"pages_per_day": 0}).json()["read_scans"] is False
     with session_factory() as session:
         rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
         assert [row.text for row in rows] == [None, None, "words"]

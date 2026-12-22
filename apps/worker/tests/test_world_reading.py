@@ -33,7 +33,8 @@ from scf_db.models import (
 from scf_db.models.cost import ModelPrice
 from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
-from scf_reader.client import FileRefusedError, ReaderUnavailableError
+from scf_knowledge.allowance import used_today
+from scf_reader.client import FileRefusedError, FileWaitsError, ReaderUnavailableError
 from scf_worker import world_reading
 from scf_worker.syncer import sync_files
 from scf_worker.world_reading import MAX_READINGS, Reader, index_documents, read_document, sweep
@@ -848,12 +849,12 @@ def _reads(monkeypatch: pytest.MonkeyPatch, *answers: str | Exception) -> list[t
     asked: list[tuple[str, bytes]] = []
     left = list(answers)
 
-    def ask(name: str, data: bytes) -> dict[str, str]:
+    def ask(name: str, data: bytes, *, scans: int | None = None) -> dict[str, Any]:
         asked.append((name, data))
         answer = left.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return {"text": answer}
+        return {"text": answer, "scanned": 0 if scans is None else 2}
 
     monkeypatch.setattr(world_reading, "ask_reader", ask)
     return asked
@@ -940,6 +941,33 @@ def test_a_file_that_is_never_read_is_let_go(
     assert "add it again" in (document.index_error or "")
     with factory() as s, pytest.raises(ConflictError, match="add it again"):
         retry_upload(WorldModelService(WorldRepository(s)), s.get_one(WorldDocument, document_id))
+
+
+def test_an_uploaded_scan_counts_its_pages_and_waits_when_there_are_none_left(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for data in (b"%PDF-1", b"%PDF-2", b"%PDF-3"):
+        _uploaded(factory, data)
+    with factory() as s:
+        [source] = s.scalars(select(KnowledgeSource).where(KnowledgeSource.uri == "scf:added"))
+        source.config = {"world": {"pages_per_day": 3, "read_scans": True}}
+        s.commit()
+    waits, never = (FileWaitsError("the daily limit is reached") for _ in range(2))
+    waits.pages, never.pages = 2, 9
+    asked = _reads(monkeypatch, "Hello.", waits, never, "Late.")
+    assert index_documents(knowledge) == 1
+    assert {(d.index_state, d.index_error) for d in _documents(factory)} == {
+        ("done", None),
+        ("pending", "the daily limit is reached"),
+        ("failed", "it has 9 scanned pages, more than the daily limit of 3"),
+    }
+    with factory() as s:
+        assert used_today(s, source.id, now=datetime.now(UTC)) == 2
+    index_documents(knowledge)
+    assert len(asked) == 3  # not again before the hour is over
+    later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
+    monkeypatch.setattr(world_reading, "utc_now", lambda: later)
+    assert index_documents(knowledge) == 1
 
 
 def test_the_text_of_a_file_is_masked(

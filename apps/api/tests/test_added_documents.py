@@ -237,6 +237,20 @@ def test_a_pdf_is_kept_for_the_reader_and_can_be_tried_again(factory, indexed, m
     assert _count(factory, WorldDocument) == 1
 
 
+def test_a_picture_is_added_only_where_scans_are_read(factory, indexed, monkeypatch) -> None:
+    monkeypatch.setenv("SCF_FILE_READER_URL", "http://file-reader:8090")
+    client = _client(factory, UserRole.ADMIN)
+    png = b"\x89PNG\r\n\x1a\n"
+    refused = _file(client, "letter.png", png)
+    assert refused.status_code == 415
+    assert "an admin can switch that on" in refused.json()["detail"]
+    source = _add(client)["document"]["knowledge_source_id"]
+    url = f"/knowledge/sources/{source}/reading"
+    assert client.put(url, json={"pages_per_day": 5, "read_scans": True}).status_code == 200
+    assert _file(client, "letter.png", png).status_code == 202
+    assert _file(client, "letter.jpg", png).status_code == 415  # not what its ending says
+
+
 def test_text_too_large_or_not_storable_is_refused(factory, indexed) -> None:
     client = _client(factory)
     for text, status in (("x" * 1_000_001, 413), ("a\0b", 422), (" \n", 422)):
