@@ -100,17 +100,8 @@ def _sound(data: bytes) -> Sound:
         given.write(data)
         given.flush()
         argv = ["ffmpeg", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,pipe"]
-        argv += [
-            "-f",
-            kind,
-            "-i",
-            f"file:{given.name}",
-            "-map",
-            "0:a:0",
-            "-t",
-            str(MAX_SECONDS + 1),
-        ]
-        argv += ["-ac", "1", "-ar", str(RATE), "-f", "f32le", "pipe:1"]
+        argv += ["-f", kind, "-i", f"file:{given.name}", "-map", "0:a:0"]
+        argv += ["-t", str(MAX_SECONDS + 1), "-ac", "1", "-ar", str(RATE), "-f", "f32le", "pipe:1"]
         # Read into its place: two hours are half a gigabyte, which must not be there twice.
         sound = np.empty((MAX_SECONDS + 1) * RATE, np.float32)
         room, filled = memoryview(sound).cast("B"), 0

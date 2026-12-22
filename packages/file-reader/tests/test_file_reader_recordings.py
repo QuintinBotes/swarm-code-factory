@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 import itertools
 import shutil
+import subprocess
+import sys
 import threading
 import wave
 from collections.abc import Iterable
@@ -126,6 +128,21 @@ def test_the_sound_of_a_file_is_read_and_nothing_else_is(
             recordings._sound(data)
     monkeypatch.setattr(recordings, "MAX_SECONDS", 1)  # and no more of it than needed
     assert len(recordings._sound(sound(9))) == 2 * RATE
+
+
+@needs_ffmpeg
+def test_a_large_recording_fits_in_the_limits_of_its_process(tmp_path: Path) -> None:
+    large = tmp_path / "large.wav"
+    large.write_bytes(sound(1_500))  # 48 MB
+    code = (
+        "import sys; from pathlib import Path; from scf_reader import child, recordings;"
+        "child._limits(60, 6 * 10**9, programs=True);"
+        "print(len(recordings._sound(Path(sys.argv[1]).read_bytes())) // recordings.RATE)"
+    )
+    run = subprocess.run(  # nosec B603  # our own code
+        [sys.executable, "-c", code, str(large)], capture_output=True, text=True, timeout=60
+    )
+    assert run.stdout.strip() == "1500", run.stderr
 
 
 def test_which_files_are_recordings() -> None:

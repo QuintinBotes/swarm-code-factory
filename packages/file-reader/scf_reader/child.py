@@ -13,7 +13,7 @@ import os
 import resource
 import sys
 
-from scf_reader.kinds import MAX_TEXT_CHARS, Refused
+from scf_reader.kinds import MAX_RECORDING_BYTES, MAX_TEXT_CHARS, Refused
 
 #: The most that one answer may be. Text at its limit fits, also when it is all escaped.
 OUTPUT_BYTES = 32_000_000
@@ -29,7 +29,8 @@ def _limits(seconds: int, memory: int, *, programs: bool = False) -> None:
     _limit(resource.RLIMIT_AS, memory)
     _limit(resource.RLIMIT_CORE, 0)
     _limit(resource.RLIMIT_CPU, 2 * seconds)  # speech takes two threads
-    _limit(resource.RLIMIT_FSIZE, OUTPUT_BYTES)
+    # ffmpeg reads a recording from a file of its own.
+    _limit(resource.RLIMIT_FSIZE, MAX_RECORDING_BYTES if programs else OUTPUT_BYTES)
     if not programs:  # else the container's own limit holds: this one counts all of the host's
         _limit(resource.RLIMIT_NPROC, 0)
 
