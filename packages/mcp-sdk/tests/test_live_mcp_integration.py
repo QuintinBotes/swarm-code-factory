@@ -113,7 +113,9 @@ def _http_connection(
 
 
 def _manager(authed: bool = False) -> MCPConnectionManager:
-    factory = live_transport_factory(token_resolver=lambda conn: "reference-token-xyz")
+    factory = live_transport_factory(
+        token_resolver=lambda *_: "reference-token-xyz", http_transport=httpx.HTTPTransport
+    )
     return MCPConnectionManager(transport_factory=factory)
 
 
@@ -144,7 +146,8 @@ def test_live_read_and_query_through_over_stdio() -> None:
     cmd = os.environ.get("MCP_STDIO_COMMAND")
     command = cmd.split() if cmd else [sys.executable, "-m", "scf_mcp.reference_server", "--stdio"]
     factory = live_transport_factory(
-        token_resolver=lambda conn: None,
+        token_resolver=lambda *_: None,
+        http_transport=httpx.HTTPTransport,
         stdio_command_resolver=lambda conn: command,
     )
     mgr = MCPConnectionManager(transport_factory=factory)

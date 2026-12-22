@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
-from typing import Any, Literal, get_args
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -112,6 +112,17 @@ class KnowledgeScope(_Model):
     repos: list[str] = Field(default_factory=list)
     mcp_sources: list[str] = Field(default_factory=list)
     source_types: list[str] = Field(default_factory=list)
+    #: Only these knowledge sources, by id.
+    source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
+    #: Only these document paths: ``*`` matches any text and ``?`` one character; a
+    #: path without either matches itself and everything under it.
+    path_globs: list[Annotated[str, Field(min_length=1, max_length=1024)]] = Field(
+        default_factory=list, max_length=20
+    )
+    #: Only passages that entered the index from / until then, as new or changed text.
+    #: A time without a zone is UTC.
+    indexed_after: datetime | None = None
+    indexed_before: datetime | None = None
     freshness_min_hours: int | None = None
     #: F40 MCP ACL: a namespace entitlement allow-list re-checked at *query* time.
     #: When non-empty, an indexed MCP chunk is returned only if its

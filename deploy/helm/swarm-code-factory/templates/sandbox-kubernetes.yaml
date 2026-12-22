@@ -68,7 +68,7 @@ subjects:
     name: {{ include "swarm-code-factory.workerServiceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 ---
-# Every sandbox pod: nothing in, nothing out.
+# Every pod in the namespace, whatever its labels: nothing in, nothing out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -77,9 +77,7 @@ metadata:
   labels:
     {{- $labels | nindent 4 }}
 spec:
-  podSelector:
-    matchLabels:
-      scf.sandbox: "true"
+  podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
 # A sandbox whose network is `egress` may also reach cluster DNS and the pods that
