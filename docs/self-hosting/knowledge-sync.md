@@ -474,7 +474,8 @@ facts and suggestions, and withdraws a fact only as described below.
 
 A document needs no source: a member adds one on the Knowledge page, and a
 program does it with a person's key that has write access. A text, Markdown or
-HTML document of up to 1 MB is taken; secrets in it are masked before it is
+HTML document of up to 1 MB is taken, before and after an HTML page is turned into
+text; secrets in it are masked before it is
 kept.
 
 | Call | What it does |

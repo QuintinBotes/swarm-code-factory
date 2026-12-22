@@ -61,6 +61,7 @@ from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTr
 from scf_api.schemas.workflow_runs import WorkflowRunPage
 from scf_api.services.agent_dispatch import (
     SpendCapRefused,
+    refuse_other_github_server,
     refuse_spent_caps,
     repo_connected,
     session_analytics,
@@ -94,6 +95,7 @@ from scf_db.factory_pause import target_repos
 from scf_db.line_claims import active_claims
 from scf_db.models import Task, WorkflowStationVisit
 from scf_db.redteam import RedTeamRepository
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_workflow import (
     AmbiguousTransitionError,
     DuplicateRunError,
@@ -518,6 +520,11 @@ def start_run(
         refuse_paused(session, principal.workspace_id, target_repos(task.repo_targets))
     except FactoryPaused as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    try:
+        for repo in target_repos(task.repo_targets):
+            refuse_other_github_server(session, principal.workspace_id, repo)
+    except RepositoryOnOtherServer as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     trigger = request.trigger.model_dump(exclude_none=True) if request.trigger else None
     admitted: uuid.UUID | None = None
     definition: WorkflowDefinition | None = None

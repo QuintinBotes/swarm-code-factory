@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# SCF restore — restore Postgres + MinIO from a backup directory (Task 0.6).
+# SCF restore — restore Postgres + spec documents from a backup directory (Task 0.6).
 #
 # Usage: deploy/scripts/restore.sh <backup_dir>
-# The backup_dir is one produced by backup.sh (contains postgres.dump [+ minio/]).
+# The backup_dir is one produced by backup.sh (contains postgres.dump [+ specs/]).
 #
 # This is destructive (it drops and recreates database objects); it requires an
 # explicit confirmation before proceeding.
@@ -53,4 +53,4 @@ else
 	echo "==> No spec documents in ${SRC} (nothing to restore)"
 fi
 
-echo "OK: restore complete (MinIO artifacts in ${SRC}/minio must be re-uploaded with 'mc mirror')"
+echo "OK: restore complete"

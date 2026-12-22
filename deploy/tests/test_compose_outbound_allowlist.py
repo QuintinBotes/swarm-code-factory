@@ -29,3 +29,14 @@ def test_the_outbound_allowlist_reaches_the_api_and_every_worker(name: str) -> N
         assert environment.get("SCF_SSRF_ALLOW_PRIVATE") == "${SCF_SSRF_ALLOW_PRIVATE:-false}", (
             caller
         )
+
+
+def test_the_github_api_address_reaches_the_api_and_every_worker() -> None:
+    """Delivery uses the same GitHub server as the API, whichever worker runs it."""
+    text = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
+    services = yaml.safe_load(without_fallbacks(text))["services"]
+    for caller in ("api", "worker", "temporal-worker"):
+        assert (
+            services[caller]["environment"].get("SCF_GITHUB_API_URL")
+            == "${SCF_GITHUB_API_URL:-https://api.github.com}"
+        ), caller

@@ -1,12 +1,12 @@
 """Sandbox reaper task + worker-boot reap hook (F19 AC12).
 
-Removes orphaned ``forge.sandbox=true`` containers left by worker crashes. Runs on
+Removes orphaned ``scf.sandbox=true`` containers left by worker crashes. Runs on
 a Celery beat (``sandbox.reap_orphans``) and once on worker boot (``worker_ready``).
 
 The agent-runtime ``reap_orphans`` is ``scf_db``-free; this module — which owns the
-``scf_db`` session — resolves which terminal runs still have a live sandbox row and
-passes those ids in. Everything is defensive: a missing daemon/DB degrades to a
-no-op rather than crashing the worker.
+``scf_db`` session — resolves which runs ended lately, and when, and passes
+those in; the providers match them to the run id in each sandbox's labels. Everything
+is defensive: a missing daemon/DB degrades to a no-op rather than crashing the worker.
 """
 
 from __future__ import annotations
@@ -14,23 +14,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import DateTime, cast, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.sandbox import SandboxSettings, build_sandbox_provider, reap_orphans
 from scf_contracts import CONTAINER_BACKED_KINDS, SandboxProvider
-from scf_db.models import AgentRun, SandboxInstance
-from scf_db.models.enums import RunStatus, SandboxStatus
+from scf_db.models import AgentRun
+from scf_db.models.enums import RunStatus
 from scf_db.session import create_session_factory
 from scf_worker.celery_app import celery_app
 
 __all__ = [
+    "ended_runs",
     "reap_on_worker_ready",
     "reap_orphans_task",
     "run_reap_pass",
-    "terminal_run_ids_with_live_sandbox",
 ]
 
 _TERMINAL_STATUSES = (
@@ -41,29 +42,30 @@ _TERMINAL_STATUSES = (
 )
 
 
-def terminal_run_ids_with_live_sandbox(session: Session) -> set[str]:
-    """Agent-run ids whose run is terminal but whose sandbox row is not yet removed."""
-    stmt = (
-        select(SandboxInstance.agent_run_id)
-        .join(AgentRun, AgentRun.id == SandboxInstance.agent_run_id)
-        .where(AgentRun.status.in_(_TERMINAL_STATUSES))
-        .where(SandboxInstance.status != SandboxStatus.REMOVED)
+def ended_runs(session: Session, *, since: datetime) -> dict[str, datetime]:
+    """Each agent run that ended after ``since``, and when."""
+    # The column has no time zone; Postgres wrote it in the session's, and reads it back so.
+    ended_at = cast(AgentRun.completed_at, DateTime(timezone=True))
+    stmt = select(AgentRun.id, ended_at).where(
+        AgentRun.status.in_(_TERMINAL_STATUSES), ended_at > since
     )
-    return {str(rid) for rid in session.execute(stmt).scalars().all()}
+    return {str(run_id): ended for run_id, ended in session.execute(stmt)}
 
 
-def _collect_terminal_ids(
+def _collect_ended_runs(
     settings: SandboxSettings,
     session_factory: sessionmaker[Session] | None,
-) -> set[str]:
+) -> dict[str, datetime]:
     if settings.kind not in CONTAINER_BACKED_KINDS:
-        return set()  # the worktree provider never orphans a container; skip the DB
+        return {}  # the worktree provider never orphans a container; skip the DB
+    # What an older run left is past the TTL already.
+    since = datetime.now(UTC) - timedelta(seconds=settings.max_ttl_seconds)
     factory = session_factory or create_session_factory()
     try:
         with factory() as session:
-            return terminal_run_ids_with_live_sandbox(session)
+            return ended_runs(session, since=since)
     except Exception:  # DB unavailable -> reap on TTL/exit heuristics only
-        return set()
+        return {}
 
 
 def run_reap_pass(
@@ -78,8 +80,8 @@ def run_reap_pass(
     # subclass, so mypy won't accept them as the SandboxProvider protocol; the reaper
     # only reads .kind/.reap_orphans, so narrowing at this boundary is sound.
     prov: SandboxProvider = provider or build_sandbox_provider(resolved)  # type: ignore[assignment]
-    terminal_ids = _collect_terminal_ids(resolved, session_factory)
-    removed = asyncio.run(reap_orphans(prov, terminal_run_ids=terminal_ids))
+    ended = _collect_ended_runs(resolved, session_factory)
+    removed = asyncio.run(reap_orphans(prov, ended_runs=ended))
     return {"removed": removed, "kind": resolved.kind.value}
 
 

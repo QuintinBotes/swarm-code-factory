@@ -110,7 +110,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
-from scf_knowledge.html_text import html_title, html_to_markdown
+from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.sync import (
     DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
@@ -808,9 +808,10 @@ def add_text(
     """
     if len(request.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
-    text = html_to_markdown(request.text) if request.format == "html" else request.text
-    title = request.title or (html_title(request.text) if request.format == "html" else None)
-    return _add_document(principal, session, text, title, request.client_ref)
+    title, text = (
+        _read_html(request.text) if request.format == "html" else HtmlPage(None, request.text)
+    )
+    return _add_document(principal, session, text, request.title or title, request.client_ref)
 
 
 @router.post("/documents/file", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
@@ -836,7 +837,7 @@ def add_file(
     if len(body) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
     if suffix in (".html", ".htm") and b"\0" not in body:
-        text, title = html_to_markdown(body), html_title(body)
+        title, text = _read_html(body)
     else:
         decoded, _ = decode_text(body)
         if decoded is None or body.startswith(b"%PDF-"):
@@ -846,6 +847,18 @@ def add_file(
             )
         text, title = decoded, None
     return _add_document(principal, session, text, title or name, client_ref)
+
+
+def _read_html(source: str | bytes) -> HtmlPage:
+    try:
+        page = read_html(source)
+    except HtmlRefused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"it can't be read: {exc}"
+        ) from exc
+    if len(page.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    return page
 
 
 def _too_large() -> HTTPException:

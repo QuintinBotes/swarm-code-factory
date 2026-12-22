@@ -133,6 +133,6 @@ async def test_reaper_reaps_sandbox_containers(runtime, kind, tmp_path) -> None:
     provider = _provider(kind, client)
     if kind is SandboxKind.MICROVM:
         provider._jailer_root = str(tmp_path / "jailer")  # no VM artifacts to sweep
-    removed = await reap_orphans(provider, terminal_run_ids=["run-1"])
+    removed = await reap_orphans(provider)
     assert removed == 1
     assert client.existing[0].removed is True

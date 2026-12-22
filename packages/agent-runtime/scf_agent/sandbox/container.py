@@ -23,7 +23,7 @@ import shlex
 import time
 import uuid
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from scf_agent.sandbox.base import (
@@ -43,6 +43,9 @@ RUN_ID_LABEL = "scf.agent_run_id"
 LEGACY_SANDBOX_LABEL = "forge.sandbox"
 LEGACY_RUN_ID_LABEL = "forge.agent_run_id"
 _KILL_GRACE_SECONDS = 10
+#: Clocks differ and a pod's start time is in whole seconds, so a sandbox started this close
+#: to its run's end is left to the TTL: it may be the run's checks.
+_ENDED_RUN_MARGIN = timedelta(seconds=60)
 #: Volume subpath mounts arrived in Docker Engine 26.1 (API 1.45).
 _MIN_API_VERSION = (1, 45)
 #: The most of one stream kept for the artifact store; past it the output is dropped.
@@ -423,7 +426,7 @@ class ContainerSandboxProvider:
             output_cap_bytes=self._output_cap_bytes,
         )
 
-    async def reap_orphans(self, *, terminal_run_ids: set[str] | None = None) -> int:
+    async def reap_orphans(self, *, ended_runs: Mapping[str, datetime] | None = None) -> int:
         client = self._ensure_client()
 
         def _reap() -> int:
@@ -434,7 +437,7 @@ class ContainerSandboxProvider:
                 containers,
                 now=now,
                 max_ttl_seconds=self._max_ttl_seconds,
-                terminal_run_ids=terminal_run_ids or set(),
+                ended_runs=ended_runs or {},
             ):
                 try:
                     container.remove(force=True)
@@ -459,6 +462,17 @@ def sandbox_run_id(labels: dict[str, str] | None) -> str | None:
     """The run a sandbox container belongs to, from either label spelling."""
     labels = labels or {}
     return labels.get(RUN_ID_LABEL) or labels.get(LEGACY_RUN_ID_LABEL)
+
+
+def outlived_run(
+    labels: dict[str, str] | None, created: datetime, ended_runs: Mapping[str, datetime]
+) -> bool:
+    """Whether a sandbox was started for a run that has since ended.
+
+    One started after the end is in use: a finished run's checks carry its id too.
+    """
+    ended = ended_runs.get(sandbox_run_id(labels) or "")
+    return ended is not None and created + _ENDED_RUN_MARGIN < ended
 
 
 def _to_text(value: Any) -> str:
@@ -487,24 +501,22 @@ def select_orphans(
     *,
     now: datetime,
     max_ttl_seconds: int,
-    terminal_run_ids: set[str],
+    ended_runs: Mapping[str, datetime],
 ) -> list[Any]:
     """Pure selection: which sandbox containers should be reaped.
 
-    A container is an orphan when it is already exited/dead, OR its run is terminal
-    (``scf.agent_run_id``, or the pre-rename ``forge.agent_run_id``, in
-    ``terminal_run_ids``), OR it is older than the TTL.
+    A container is an orphan when it is already exited/dead, OR its run ended after it
+    was started (:func:`outlived_run`), OR it is older than the TTL.
     """
     orphans: list[Any] = []
     for container in containers:
         attrs = getattr(container, "attrs", {}) or {}
         status = str(attrs.get("State", {}).get("Status", "")).lower()
         labels = attrs.get("Config", {}).get("Labels", {}) or {}
-        run_id = sandbox_run_id(labels)
+        age = _container_age_seconds(container, now)
         is_terminal_status = status in {"exited", "dead", "removing"}
-        is_terminal_run = run_id is not None and run_id in terminal_run_ids
-        is_expired = _container_age_seconds(container, now) > max_ttl_seconds
-        if is_terminal_status or is_terminal_run or is_expired:
+        is_leftover = outlived_run(labels, now - timedelta(seconds=age), ended_runs)
+        if is_terminal_status or is_leftover or age > max_ttl_seconds:
             orphans.append(container)
     return orphans
 
@@ -514,6 +526,7 @@ __all__ = [
     "ContainerSandboxProvider",
     "ContainerSandboxSession",
     "list_sandbox_containers",
+    "outlived_run",
     "sandbox_run_id",
     "select_orphans",
 ]
