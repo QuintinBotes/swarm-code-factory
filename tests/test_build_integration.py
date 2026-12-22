@@ -75,7 +75,7 @@ def test_compose_up_health_smoke() -> None:
     """Run the operator smoke script end-to-end (up -> healthy -> /health -> down -v)."""
     result = _run(["bash", str(REPO_ROOT / "deploy" / "scripts" / "smoke.sh")])
     output = result.stdout + result.stderr
-    assert result.returncode == 0, f"smoke.sh failed:\n{output[-6000:]}"
+    assert result.returncode == 0, f"smoke.sh failed:\n{output}"
     assert "SMOKE PASS" in output, f"smoke.sh did not report PASS:\n{output[-6000:]}"
     compact = output.replace(" ", "")
     assert '"status":"ok"' in compact, "no /health status=ok evidence in smoke output"
