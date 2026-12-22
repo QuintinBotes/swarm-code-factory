@@ -151,6 +151,8 @@ class FeatureWorkflow:
         self._seq = 0
         self._retry_count = 0
         self._awaiting: list[str] = []
+        #: The events of a gate whose request is being stored: a person can decide it at once.
+        self._opening: list[str] = []
         self._inbox: list[tuple[int, WorkflowEventPayload]] = []
         self._results: dict[int, tuple[str, str]] = {}
         self._event_counter = 0
@@ -212,7 +214,9 @@ class FeatureWorkflow:
                 # from the spec before a person sees the spec gate.
                 await self._draft_held_out_scenarios()
             while True:
-                policy = await self._create_approval("spec")
+                policy = await self._create_approval(
+                    "spec", [EVENT_SPEC_APPROVED, EVENT_SPEC_CHANGES]
+                )
                 ev = policy or await self._await_gate([EVENT_SPEC_APPROVED, EVENT_SPEC_CHANGES])
                 if ev.type == EVENT_SPEC_CHANGES:
                     await self._apply_event(ev)  # spec_review → clarification
@@ -232,7 +236,7 @@ class FeatureWorkflow:
             # plan gate is policy-conditional (load_guard_inputs).
             self._plan_guard = await self._load_guard_inputs("plan")
             if self._plan_guard.plan_required:
-                policy = await self._create_approval("plan")
+                policy = await self._create_approval("plan", [EVENT_PLAN_APPROVED])
                 ev = policy or await self._await_gate([EVENT_PLAN_APPROVED])
                 await self._apply_event(ev)  # plan_review → task_generation
             else:
@@ -255,7 +259,9 @@ class FeatureWorkflow:
             await self._auto("request_reviews")
 
             # merge gate (deterministic merge_ready over the Update payload).
-            policy = await self._create_approval("pr")
+            policy = await self._create_approval(
+                "pr", [EVENT_REVIEW_APPROVED, EVENT_CHANGES_REQUESTED]
+            )
             gate = [EVENT_REVIEW_APPROVED]
             if workflow.patched(CHANGES_REQUESTED_PATCH):
                 gate.append(EVENT_CHANGES_REQUESTED)
@@ -317,12 +323,8 @@ class FeatureWorkflow:
         """awaiting_review → merged for a change integrated outside the gate (#614)."""
         assert self._params is not None
         self._awaiting = []
-        for eid, ev in self._inbox:  # e.g. changes asked for on a change already integrated
-            self._results[eid] = (
-                "error",
-                f"InvalidTransitionError|the change is integrated; {ev.type!r} comes too late",
-            )
-        self._inbox.clear()
+        # e.g. changes asked for on a change already integrated
+        self._refuse_inbox("the change is integrated")
         await self._control(
             WorkflowState.MERGED,
             EVENT_CHANGE_INTEGRATED,
@@ -480,7 +482,7 @@ class FeatureWorkflow:
                 "cancel is delivered as a Signal (cancel_run), not an Update",
                 type="InvalidTransitionError",
             )
-        if event.type not in self._awaiting:
+        if event.type not in (*self._awaiting, *self._opening):
             raise ApplicationError(
                 f"no enabled transition from {self._state.value!r} on event {event.type!r}; "
                 f"allowed={self._awaiting}",
@@ -523,6 +525,13 @@ class FeatureWorkflow:
         eid, ev = self._pop_event(allowed)
         self._current_event_id = eid
         return ev
+
+    def _refuse_inbox(self, reason: str) -> None:
+        """Answer every waiting event with an error: nothing will take it any more."""
+        for eid, ev in self._inbox:
+            message = f"{reason}; {ev.type!r} comes too late"
+            self._results[eid] = ("error", f"InvalidTransitionError|{message}")
+        self._inbox.clear()
 
     def _has_event(self, allowed: list[str]) -> bool:
         return any(ev.type in allowed for _, ev in self._inbox)
@@ -915,8 +924,10 @@ class FeatureWorkflow:
             result_type=RedTeamResult,
         )
 
-    async def _create_approval(self, gate: str) -> WorkflowEventPayload | None:
+    async def _create_approval(self, gate: str, events: list[str]) -> WorkflowEventPayload | None:
+        """Store the gate's request; ``events`` are what may decide it, from now on."""
         assert self._params is not None
+        self._opening = events
         result = await workflow.execute_activity(
             activity_name("create_approval"),
             arg=ApprovalInput(
@@ -931,11 +942,13 @@ class FeatureWorkflow:
             retry_policy=_PERSIST_RETRY,
             result_type=str,
         )
+        self._opening = []
 
         if not result.startswith("{"):  # pending request ID, including old histories
             return None
         if self._cancel_requested:
             raise _Cancelled()
+        self._refuse_inbox(f"the {gate} gate is already approved by policy")
         approval = PolicyApproval.model_validate_json(result)
         # Only the trusted activity result can enable this gate. Never accept a policy
         # signal as an Update, or change the shared definition used by supervised runs.
