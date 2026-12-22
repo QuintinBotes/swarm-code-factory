@@ -1295,7 +1295,12 @@ def test_the_reading_is_audited_and_says_what_it_used_and_cost(
         ).all()
         changes = [(e.before, e.after) for e in entries]
         off, on = (
-            {"pages_per_day": pages, "versions_kept": 5, "read_scans": False, "read_recordings": False}
+            {
+                "pages_per_day": pages,
+                "versions_kept": 5,
+                "read_scans": False,
+                "read_recordings": False,
+            }
             for pages in (0, 25)
         )
         assert (off, on) in changes

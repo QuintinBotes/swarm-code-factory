@@ -87,4 +87,4 @@ def test_a_sync_leaves_the_recordings_of_a_repository_alone(
     for name, start in (("a.mp3", b"ID3\0"), ("b.ogg", b"OggS\0"), ("c.md", b"Hello.")):
         (tmp_path / name).write_bytes(start)
     result = sync_source(PgVectorStore(factory, None), str(source), str(tmp_path))
-    assert (result.indexed, result.files_skipped) == (1, {"binary": 1})
+    assert (result.indexed, result.files_skipped) == (1, {"nul": 1})
