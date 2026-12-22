@@ -31,7 +31,12 @@ from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
-from scf_api.services.projection_service import read_spec, spec_criteria
+from scf_api.services.projection_service import (
+    criteria_without_task,
+    own_criteria,
+    read_spec,
+    spec_criteria,
+)
 from scf_api.services.repairs import proposal_for
 from scf_api.services.run_plan import PlanChanged, approved_plan
 from scf_api.services.spec_facts import changed_since_approval
@@ -56,6 +61,7 @@ from scf_contracts.run_context import (
     CHECKS_KEY,
     CRITERIA_KEY,
     CRITERION_PROOF_CHECK,
+    DELIVERY_KEY,
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
@@ -91,9 +97,10 @@ from scf_db.models.enums import ApprovalGate, RunStatus, UserRole
 from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.runs import WorkflowStationVisit
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
-from scf_policy.dependency_gate import RegistryClient
+from scf_policy.dependency_gate import AdvisorySource, RegistryClient
 from scf_spec import CellStatus
 from scf_spec.gates import IMPLEMENTABLE_STATUSES
+from scf_worker.advisories import advisory_source
 from scf_worker.agent_runner import _commits_ahead, configured_model, run_agent_objective
 from scf_worker.approval_activity import (
     build_approval_service,
@@ -118,7 +125,7 @@ from scf_worker.dispatch import (
     workspace_mirrors,
 )
 from scf_worker.dispatch import run_mirror as _mirror
-from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
+from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
 from scf_worker.readiness import Gap, readiness_gaps
@@ -135,6 +142,7 @@ from scf_worker.review import (
 )
 from scf_worker.review_rules import POLICY_COMMIT_KEY, policy_at, review_rules_stamp
 from scf_worker.run_events import RunEventSink
+from scf_worker.run_knowledge import supply_knowledge
 from scf_worker.run_workspace import (
     E2E_CHECK,
     E2E_NONE_DECLARED,
@@ -148,6 +156,7 @@ from scf_worker.run_workspace import (
     run_declared_checks,
     run_e2e_check,
 )
+from scf_worker.station_agent import run_station_agent
 from scf_worker.tasks.approvals import _expire_gate, _to_domain
 from scf_workflow.red_team_gate import (
     RED_TEAM_REQUIRED,
@@ -603,6 +612,11 @@ def _person_approved(session: Session, run: WorkflowRun) -> bool:
     return approved is not None
 
 
+def _words(text: Any) -> str:
+    """``text`` without its line breaks and spacing, which a tracker may change."""
+    return " ".join(str(text or "").split())
+
+
 def _verdict(source: str, problems: dict[str, list[str]]) -> tuple[bool, str]:
     """``(validated, reason)``: the reason names each criterion not validated, by why."""
     named = "; ".join(f"{why}: {', '.join(ids)}" for why, ids in problems.items() if ids)
@@ -642,9 +656,10 @@ def _spec_validated(
 ) -> tuple[bool, str]:
     """Whether every criterion of the task is validated by a gate proof on ``head`` (#392).
 
-    With a spec, the spec must be approved, and each criterion of its current version
-    must be ``validated`` by a proof on ``head``. The spec is read from the spec engine
-    (#820) and the proof from what its tasks' runs recorded. With no spec, the run's own
+    With a spec, the spec must be approved, and the run must have proven on ``head`` each
+    criterion its task carries (#828), worded as in the spec's current version. A
+    criterion of the spec that no task carries does not hold the change, and the reason
+    names it. The spec is read from the spec engine (#820). With no spec, the run's own
     proof on ``head`` decides for the task's criteria (``task_criteria``); a task with
     neither is ``no_spec``. A ``person`` criterion counts once a person approved the
     run's ``pr`` gate. Anything else, a store error included, is not validated.
@@ -652,38 +667,52 @@ def _spec_validated(
     proof = _head_proof(run.context, head) if head else None
     if task.spec_id is None:
         return _task_criteria_validated(session, task, run, proof)
-    waiting = {  # for a person, with the spec version each was recorded at
-        cid: c["spec_version"]
-        for cid, c in (proof or {}).items()
-        if c.get("verdict") == "waiting_for_person"
-    }
     try:
         manifest, current = read_spec(session, task.workspace_id, task.spec_id)
         cells = spec_criteria(factory, task.workspace_id, task.spec_id, manifest, current)
-        person_ok = bool(waiting) and _person_approved(session, run)
+        builder = _latest_agent_run(session, run.id, run.workspace_id)
+        person_ok = _person_approved(session, run)
+        unowned = criteria_without_task(session, task, [c.criterion_id for c in cells])
     except Exception as exc:  # fail closed: an unreadable spec or store validates nothing
         logger.warning("the spec of workflow run %s could not be read", run.id)
         return False, f"spec_unreadable: {type(exc).__name__}"
     approved = manifest.status in IMPLEMENTABLE_STATUSES
+    spec_text = {c.id: _words(c.text) for c in manifest.acceptance_criteria}
+    given = (builder.inputs or {}).get("acceptance_criteria") or [] if builder else []
+    reworded = {  # the task's or the builder's wording is not the approved spec's
+        str(c.get("id"))
+        for c in [*task.acceptance_criteria, *given]
+        if isinstance(c, dict)
+        and "text" in c
+        and _words(c["text"]) != spec_text.get(str(c.get("id")))
+    }
+    status = {c.criterion_id: c.status for c in cells}
     problems: dict[str, list[str]] = {
         "not approved": [] if approved else [f"the spec is {manifest.status.value}"],
         "no criteria": [] if cells else ["the spec has none"],
+        "not in the approved spec": [],
         "stale": [],
         "not validated": [],
         "proven on another commit": [],
         "waiting for a person": [],
     }
-    for cell in cells:
-        cid = cell.criterion_id
-        if cell.status is CellStatus.STALE or waiting.get(cid, current) != current:
+    for cid in own_criteria(task, list(status)):
+        own = (proof or {}).get(cid)
+        verdict = own.get("verdict") if own else None
+        if cid not in status or cid in reworded:
+            problems["not in the approved spec"].append(cid)
+        elif own["spec_version"] != current if own else status[cid] is CellStatus.STALE:
             problems["stale"].append(cid)  # the spec changed after the proof
-        elif cid in waiting:
+        elif verdict == "waiting_for_person":
             problems["waiting for a person"] += [] if person_ok else [cid]
-        elif cell.status is not CellStatus.VALIDATED:
-            problems["not validated"].append(cid)
-        elif head is None or head not in cell.diff_refs:
+        elif own is None and status[cid] is CellStatus.VALIDATED:
             problems["proven on another commit"].append(cid)
-    return _verdict("spec_rollup", problems)
+        elif verdict != "proven":
+            problems["not validated"].append(cid)
+    validated, source = _verdict("spec_rollup", problems)
+    if unowned:  # reported, never skipped in silence; the spec dashboard shows it uncovered
+        source += f"; carried by no task: {', '.join(unowned)}"
+    return validated, source
 
 
 def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> GuardInputs:
@@ -942,14 +971,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
 
     def run(inp: RunAgentInput) -> AgentRunResultDTO:
         if inp.station_visit_id is not None:
-            # shortcut: no station agent body yet (role tools, objective, token cap,
-            # decision), so a line's agent station must not run the task's agent; bind
-            # one here when station agents ship. The station reads ``not_configured``.
-            raise ApplicationError(
-                "scf.run_agent does not serve line station inputs on this worker yet (ADR-0007)",
-                type="ActivityNotConfigured",
-                non_retryable=True,
-            )
+            return run_station_agent(factory, inp, _owned_run)
         agent_run_id = uuid.uuid5(inp.workflow_run_id, inp.idempotency_key)
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
@@ -1030,6 +1052,11 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                         "branch": opened["branch"],
                         "head": opened["head"],
                     }
+            supplied = supply_knowledge(
+                factory, inp.workspace_id, target.repo if target else None, objective
+            )
+            objective.context["knowledge"] = supplied.items
+            objective.context["knowledge_status"] = supplied.status
             session.add(
                 AgentRun(
                     id=agent_run_id,
@@ -1041,6 +1068,7 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     status=RunStatus.PENDING,
                     # The independent reviewer must be of another family (#173).
                     model=configured_model(),
+                    context_refs=supplied.refs,
                 )
             )
             session.commit()
@@ -1146,6 +1174,7 @@ def run_checks_service(
     adversary: Callable[[str], ModelClient] = reviewer_client,
     verifier: Callable[[str], ModelClient] = reviewer_client,
     registry: RegistryClient | None = None,
+    advisories: AdvisorySource | None = None,
     risk: RiskReader | None = None,
 ) -> RunChecksFn:
     """Run the repository's declared checks on the agent's commit (#251).
@@ -1155,7 +1184,8 @@ def run_checks_service(
     the agent run read: its base branch at the commit it pinned (#681), so an agent
     cannot change its own checks. A repository that declares none fails. Beside them
     run the gates on the diff (#187): ``secret_scan``, ``dependency_check`` (asking
-    ``registry``, PyPI and npm by default, about added dependencies) and ``sast``. A
+    ``registry``, PyPI and npm by default, about added dependencies, and ``advisories``,
+    OSV by default, about their known vulnerabilities) and ``sast``. A
     task's spec that cannot be read fails the check ``spec_readable`` (#820).
     When they pass and the task has acceptance criteria, each criterion is proven on
     the change from the builder's map (#384): the check ``criterion_proof``. When that
@@ -1246,6 +1276,7 @@ def run_checks_service(
                 head=str(head),
                 policy=policy,
                 registry=registry or PublicRegistry(),
+                advisories=advisories or advisory_source(),
                 allowed_paths=allowed_paths,
             )
             rules = policy.diff_gates.model_dump(mode="json")
@@ -1892,6 +1923,10 @@ def open_pr_service(
     repository's code host does the work (#375); without the workspace's credentials
     for it (#186), or with no code host for the connection's provider, the activity
     refuses: nothing can be delivered.
+
+    A target with ``delivery: branch`` opens no pull request (#931): the branch is
+    pushed when the workspace has a code host for it and stays in the mirror when it
+    has none, and the run records which under ``delivery``, as the direct path does.
     """
 
     def open_pr(inp: OpenPrInput) -> OpenPrResult:
@@ -1928,7 +1963,8 @@ def open_pr_service(
             "session_factory": factory,
             "transport": transport,
         }
-        host: CodeHost | None
+        host: CodeHost | None = None
+        branch_only = target.delivery == "branch"
         try:
             if credentials is None:
                 host = run_code_host(repo=target.repo, **scope)
@@ -1936,10 +1972,11 @@ def open_pr_service(
                 creds = credentials(inp.workspace_id, target.repo)
                 host = None if creds is None else github_code_host(creds, **scope)
         except CodeHostUnsupported as exc:
-            raise ApplicationError(
-                str(exc), type="CodeHostUnsupported", non_retryable=True
-            ) from exc
-        if host is None:
+            if not branch_only:
+                raise ApplicationError(
+                    str(exc), type="CodeHostUnsupported", non_retryable=True
+                ) from exc
+        if host is None and not branch_only:
             raise ApplicationError(
                 "this workspace has no GitHub App credentials: the pull request cannot be opened",
                 type="GitHubAppNotConfigured",
@@ -1954,6 +1991,30 @@ def open_pr_service(
                 type="NoChangesToDeliver",
                 non_retryable=True,
             )
+        if branch_only:
+            with factory() as session:  # signed as for a pull request, once per head
+                AttestationService(session).attest_pull_request(
+                    inp.workflow_run_id, repository=target.repo, head_commit=str(head)
+                )
+                session.commit()
+            if host is not None:
+                push_branch(
+                    repo_path=mirror,
+                    branch=str(branch),
+                    repo_full_name=target.repo,
+                    workspace_id=inp.workspace_id,
+                    host=host,
+                    push=push,
+                )
+            delivery = {
+                "mode": "branch",
+                "branch": str(branch),
+                "commit": str(head),
+                "status": "not_configured" if host is None else "pushed",
+            }
+            _record_on_run(factory, inp.workflow_run_id, inp.workspace_id, {DELIVERY_KEY: delivery})
+            return OpenPrResult(delivery="branch")
+        assert host is not None  # refused above
         # A run from a tracker issue leads with the issue's key, so the tracker links it (#379).
         tracker = (workflow_run.context.get("trigger") or {}).get("tracker") or {}
         key = tracker.get("external_key") or task.key

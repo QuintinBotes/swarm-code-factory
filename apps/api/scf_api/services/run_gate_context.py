@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from scf_api.services.projection_service import criteria_without_task
 from scf_api.services.run_hold import held_because
 from scf_api.services.spec_facts import facts_to_show, spec_of_run
 from scf_api.services.spec_version_service import list_versions
@@ -159,6 +160,20 @@ class _RunGateProvider:
             context.details_missing = (
                 "This task has no description, no acceptance criteria and no spec: "
                 "all SCF knows of the work is its title."
+            )
+        if spec is not None and (
+            unowned := criteria_without_task(
+                session, task, [c.id for c in spec.acceptance_criteria]
+            )
+        ):
+            context.risk_flags.append(
+                RiskFlag(
+                    severity="warning",
+                    category="spec",
+                    message=f"No task of {spec.id} carries {', '.join(unowned)}: "
+                    "no run will prove it.",
+                    source="spec_criteria",
+                )
             )
         # The facts behind a spec take up to five seconds, which no other request waits for.
         await run_in_threadpool(self._add, context, session, run, dict(_criteria(kept, task, spec)))

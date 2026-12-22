@@ -208,6 +208,7 @@ class ApprovalService:
         status: GateStatus | None = None,
         gate_type: GateType | None = None,
         project_id: uuid.UUID | None = None,
+        agent_run_id: uuid.UUID | None = None,
         mine: bool = False,
     ) -> list[ApprovalSummary]:
         """Inbox listing: workspace-scoped, ``critical`` risk first (AC#18).
@@ -219,6 +220,7 @@ class ApprovalService:
             status=status,
             gate_type=gate_type,
             project_id=project_id,
+            agent_run_id=agent_run_id,
         )
         if mine:
             rows = [r for r in rows if self._can_resolve(actor, r)]

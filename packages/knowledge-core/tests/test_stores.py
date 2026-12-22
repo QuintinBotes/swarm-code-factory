@@ -25,7 +25,9 @@ without one.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from itertools import pairwise
+from typing import Any
 
 import pytest
 from sqlalchemy import func, select
@@ -42,6 +44,7 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.session import create_session_factory
+from scf_knowledge import FixtureRerankerClient, KnowledgeService
 from scf_knowledge.chunking import chunk_file
 from scf_knowledge.embeddings import DEFAULT_EMBEDDING_DIM, DeterministicEmbeddingClient
 from scf_knowledge.stores import (
@@ -1032,3 +1035,73 @@ def test_delete_source_leaves_the_statistics_of_the_other_sources(
         # The other workspace indexed the same five chunks once, and lost none.
         assert stats(mine) == stats(other)
     assert store.delete_source(str(gone)) == 0  # already deleted: nothing to do
+
+
+# --------------------------------------------------------------------------- #
+# Narrowing and paging a search (#753)                                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("embedder", [None, DeterministicEmbeddingClient()], ids=["bm25", "hybrid"])
+@on_both_databases
+def test_pages_follow_each_other_past_the_first_candidates_with_no_repeats(
+    session_factory: sessionmaker[Session],
+    workspace_id: uuid.UUID,
+    embedder: DeterministicEmbeddingClient | None,
+) -> None:
+    source_id = _make_source(session_factory, workspace_id)
+    service = KnowledgeService.from_session_factory(
+        session_factory, embedder, FixtureRerankerClient()
+    )
+    service.index(
+        str(source_id),
+        [
+            _chunk(f"walrus {'tusk ' * (i % 7)}part {part} of {i}", f"f{i}.md")
+            for i in range(90)
+            for part in range(2)
+        ],
+    )
+    scope = KnowledgeScope(workspace_id=workspace_id)
+
+    pages, offset, more = [], 0, True
+    while more:
+        page = service.search_page("walrus tusk", scope, k=20, offset=offset)
+        pages.append([hit.path for hit in page.results])
+        offset, more = offset + len(page.results), page.more
+
+    paths = [path for page in pages for path in page]
+    assert len(pages) >= 3
+    assert len(paths) == len(set(paths)) == 90
+    assert pages[0] == [hit.path for hit in service.search("walrus tusk", scope, k=20)]
+
+
+@on_both_databases
+def test_a_search_is_narrowed_by_source_path_and_date(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID
+) -> None:
+    source_id = _make_source(session_factory, workspace_id)
+    other_id = _make_source(session_factory, workspace_id, uri="github.com/org/web")
+    store = PgVectorStore(session_factory, None)
+    paths = ["docs/a_b.md", "docs/axb.md", "docs/100%.md", "docs2/a_b.md"]
+    store.index(str(source_id), [_chunk(f"walrus {path}", path) for path in paths])
+    store.index(str(other_id), [_chunk("walrus web", "docs/a_b.md")])
+    with session_factory() as session:
+        for row in session.scalars(select(RetrievalChunk).where(RetrievalChunk.path == paths[2])):
+            row.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        session.commit()
+
+    def found(**scope: Any) -> list[str | None]:
+        narrowed = KnowledgeScope(workspace_id=workspace_id, **scope)
+        return sorted(
+            hit.path or "" for hit in Bm25Store(session_factory).search("walrus", narrowed, k=10)
+        )
+
+    assert found(source_ids=[other_id]) == ["docs/a_b.md"]
+    assert found(source_ids=[source_id], path_globs=["docs"]) == sorted(paths[:3])
+    # ``_`` and ``%`` are characters of a path, not patterns.
+    assert found(source_ids=[source_id], path_globs=["docs/a_b.md"]) == ["docs/a_b.md"]
+    assert found(path_globs=["*0%.md"]) == ["docs/100%.md"]
+    assert found(path_globs=["docs2/*", "docs/100%.md"]) == ["docs/100%.md", "docs2/a_b.md"]
+    february = datetime(2026, 2, 1)  # no zone: UTC
+    assert found(indexed_before=february) == ["docs/100%.md"]
+    assert "docs/100%.md" not in found(indexed_after=february)

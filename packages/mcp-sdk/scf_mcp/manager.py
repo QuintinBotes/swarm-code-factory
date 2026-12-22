@@ -34,15 +34,15 @@ if TYPE_CHECKING:
     from scf_contracts import Policy, PolicyEvaluator
     from scf_mcp.ratelimit import RateLimiter
 
-#: A factory that produces a transport for a given connection.
-TransportFactory = Callable[[MCPConnection], Transport]
+#: Produces the transport of a connection, given the workspace that registered it.
+TransportFactory = Callable[[MCPConnection, uuid.UUID | None], Transport]
 
 
 #: A connection's registry key: the workspace that registered it, and its id.
 _Key = tuple[uuid.UUID | None, str]
 
 
-def _null_transport_factory(conn: MCPConnection) -> Transport:
+def _null_transport_factory(conn: MCPConnection, workspace_id: uuid.UUID | None) -> Transport:
     """Default factory: a transport that refuses live MCP traffic."""
     return NullTransport()
 
@@ -102,7 +102,7 @@ class MCPConnectionManager:
         key = (workspace_id, conn.id)
         own = self._audits.setdefault(key, InMemoryAuditLog())
         client = MCPGatewayClient(
-            transport=self._transport_factory(conn),
+            transport=self._transport_factory(conn, workspace_id),
             audit_log=_Tee(self._audit, own),
             policy=self._policy,
             evaluator=self._evaluator,

@@ -11,9 +11,7 @@ request, wait for its CI and mark the pull request ready for a person.
 
 from __future__ import annotations
 
-import shutil
 import subprocess  # nosec B404  # runs git with an argv list, never a shell string
-import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -59,8 +57,10 @@ from scf_worker.review_rules import policy_at
 from scf_worker.run_workspace import (
     CheckRun,
     _git_out,
+    ensure_run_worktree,
     existing_run_branch,
     run_declared_checks,
+    run_worktree,
 )
 from scf_worker.tasks.pm_dispatch import (
     _connection_service,
@@ -134,15 +134,6 @@ def changed_paths(name_status: str) -> set[str]:
         paths.update(named if status[0] == "R" else named[-1:])  # a copy's source is unchanged
         i += 1 + n
     return paths
-
-
-def run_worktree(mirror: Path, branch: str) -> Path | None:
-    """The worktree of ``mirror`` checked out on ``branch``, if there is one."""
-    for entry in _git_out(mirror, "worktree", "list", "--porcelain").split("\n\n"):
-        fields = dict(line.partition(" ")[::2] for line in entry.splitlines())
-        if fields.get("branch") == f"refs/heads/{branch}":
-            return Path(fields["worktree"])
-    return None
 
 
 def line_services(
@@ -263,21 +254,7 @@ def line_services(
             )
         elif not (run.mirror / "HEAD").is_file():
             return _failed("repository_unavailable", f"no mirror of {run.repo} to work in")
-        if run_worktree(run.mirror, run.branch) is None:
-            # Removed when the run finishes or is cancelled; the holder's prefix is what
-            # that cleanup removes.
-            holder = Path(tempfile.mkdtemp(prefix="scf-wt-"))
-            tree = str(holder / "tree")
-            exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
-                ["git", "-C", str(run.mirror), "rev-parse", "-q", "--verify", run.branch],
-                capture_output=True,
-            ).returncode
-            args = [tree, run.branch] if exists else ["-b", run.branch, tree, run.base]
-            try:
-                _git_out(run.mirror, "worktree", "add", *args)
-            except subprocess.CalledProcessError:
-                shutil.rmtree(holder, ignore_errors=True)  # no empty holder left behind (#533)
-                raise
+        ensure_run_worktree(run.mirror, run.branch, run.base)
         return ServiceStationResult()
 
     def checks(inp: ServiceStationInput, run: _Run, commit: str, policy: Any) -> list[CheckRun]:

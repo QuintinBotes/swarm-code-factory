@@ -10,6 +10,7 @@ __all__ = [
     "CHECKS_KEY",
     "CRITERIA_KEY",
     "CRITERION_PROOF_CHECK",
+    "DELIVERY_KEY",
     "HELD_OUT_CHECK",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
@@ -45,6 +46,9 @@ PRECONDITIONS_UNMET_KEY = "preconditions_unmet"
 KNOWLEDGE_FAILED_KEY = "knowledge_failed"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
+#: How a run whose target asks for ``branch`` delivery ended: ``{"mode", "branch",
+#: "commit", "status"}``, ``pushed`` or ``not_configured`` (kept in the mirror) (#931).
+DELIVERY_KEY = "delivery"
 #: Every pull request a run opened when it opened more than one, a list shaped
 #: like :data:`PULL_REQUEST_KEY`; its issue's comment lists them all (#379).
 PULL_REQUESTS_KEY = "pull_requests"
