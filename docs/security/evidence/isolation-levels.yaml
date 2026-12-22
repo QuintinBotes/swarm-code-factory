@@ -63,8 +63,8 @@ tiers:
           scratch_disk_fill: contained
           runaway_output: contained
           time_limit: contained
-          cluster_api: contained
-          cloud_metadata_address: contained
+          cluster_api: not_tested
+          cloud_metadata_address: not_tested
   gvisor:
     boundary: userspace_kernel
     backends:

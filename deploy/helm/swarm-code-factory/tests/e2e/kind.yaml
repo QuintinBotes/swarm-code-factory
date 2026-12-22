@@ -1,4 +1,5 @@
-# The kind smoke's cluster. kind's own network plugin enforces NetworkPolicy.
+# The kind smoke's cluster. kind's own network plugin enforces NetworkPolicy, except on traffic
+# from a pod to its own node.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 kubeadmConfigPatches:
