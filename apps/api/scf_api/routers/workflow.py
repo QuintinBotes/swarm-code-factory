@@ -61,6 +61,7 @@ from scf_api.schemas.red_team import RedTeamGateOut, RedTeamRecordOut, RedTeamTr
 from scf_api.schemas.workflow_runs import WorkflowRunPage
 from scf_api.services.agent_dispatch import (
     SpendCapRefused,
+    refuse_other_github_server,
     refuse_spent_caps,
     repo_connected,
     session_analytics,
@@ -83,7 +84,6 @@ from scf_api.services.workflow_runs import list_workflow_runs, parse_cursor
 from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
 from scf_contracts import (
-    AgentObjective,
     LineDefinition,
     WorkflowDefinition,
     WorkflowRun,
@@ -94,6 +94,7 @@ from scf_db.factory_pause import target_repos
 from scf_db.line_claims import active_claims
 from scf_db.models import Task, WorkflowStationVisit
 from scf_db.redteam import RedTeamRepository
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_workflow import (
     AmbiguousTransitionError,
     DuplicateRunError,
@@ -500,15 +501,16 @@ def start_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no task {request.task_id}"
         )
-    targets = AgentObjective(objective="start", repo_targets=task.repo_targets or [])
+    repositories: list[str | None] = [*target_repos(task.repo_targets)]
     try:  # as a direct run is, before any gate runs (#898)
-        refuse_spent_caps(
-            session_analytics(session),
-            workspace_id=principal.workspace_id,
-            project_id=task.project_id,
-            repository=target.repo if (target := targets.primary_repo_target) else None,
-            task_id=task.id,
-        )
+        for repository in repositories or [None]:
+            refuse_spent_caps(
+                session_analytics(session),
+                workspace_id=principal.workspace_id,
+                project_id=task.project_id,
+                repository=repository,
+                task_id=task.id,
+            )
     except SpendCapRefused as exc:
         # 402, as POST /agent/runs: retrying before the cap's period rolls over cannot succeed.
         raise HTTPException(
@@ -518,6 +520,11 @@ def start_run(
         refuse_paused(session, principal.workspace_id, target_repos(task.repo_targets))
     except FactoryPaused as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    try:
+        for repo in target_repos(task.repo_targets):
+            refuse_other_github_server(session, principal.workspace_id, repo)
+    except RepositoryOnOtherServer as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     trigger = request.trigger.model_dump(exclude_none=True) if request.trigger else None
     admitted: uuid.UUID | None = None
     definition: WorkflowDefinition | None = None

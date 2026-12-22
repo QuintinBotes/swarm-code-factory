@@ -32,7 +32,6 @@ The Compose/Helm stack runs these services:
 | **mcp-gateway** | `scf_mcp_gateway` | Manages MCP tool-source clients for agents |
 | **db** | Postgres + pgvector | Board, workflow FSM, specs, vectors, audit — the substrate |
 | **redis** | Redis | Celery broker/result backend, rate-limit + cache state |
-| **minio** | MinIO (S3 API) | Object storage (artifacts, blobs) |
 | **caddy** | Caddy | TLS-terminating edge proxy in front of web + api |
 
 `make dev` builds and starts all of them, runs Alembic migrations, and seeds a
@@ -150,5 +149,5 @@ prefix, matching the URLs the web client opens.
   reranker
 - **Frontend:** Next.js 16, React 19, TypeScript, Tailwind CSS v4, shadcn/ui,
   TanStack Query/Table
-- **Infra:** Docker Compose, Caddy, MinIO
+- **Infra:** Docker Compose, Caddy
 - **Tooling:** uv + Ruff + mypy (Python), pnpm (Node)

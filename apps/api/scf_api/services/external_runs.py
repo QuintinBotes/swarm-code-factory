@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, false, select, update
+from sqlalchemy import CursorResult, Select, false, select, update
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, permissions_for
@@ -29,21 +29,32 @@ from scf_contracts.enums import RunStopReason, UserRole
 from scf_contracts.run_events import OBSERVED_BY_SCF
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.factory_pause import pauses_in_force
-from scf_db.models import AgentRun, ExternalRun, ExternalRunner, ExternalRunnerOptIn, User
+from scf_db.models import (
+    AgentRun,
+    ExternalRun,
+    ExternalRunner,
+    ExternalRunnerOptIn,
+    User,
+    WorkflowRun,
+)
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.task_board import agent_run_ended, agent_run_started
 
 __all__ = [
+    "GOVERNED_WAIT",
     "LEASE_EXPIRED",
     "OPT_IN_REVOKED",
     "RUNNER_REPORT_KEY",
     "RUNNER_RESULT_PATH",
     "RUNNER_TOKEN_PREFIX",
+    "WAITED_TOO_LONG",
+    "WORKFLOW_LEFT",
     "Lease",
     "RunnerCaller",
     "claim_end",
     "end_external_run",
     "end_revoked_runs",
+    "end_unawaited_runs",
     "expire_leases",
     "lease_run",
     "may_run",
@@ -60,6 +71,11 @@ RUNNER_TOKEN_PREFIX = "scf_runner_"
 RUNNER_RESULT_PATH = r"/runner/runs/[^/]+/result"
 LEASE_EXPIRED = "runner lease expired"
 OPT_IN_REVOKED = "runner opt-in revoked"
+WORKFLOW_LEFT = "the workflow no longer waits for this run"
+WAITED_TOO_LONG = "no external runner finished the run in time"
+#: How long a workflow's agent step waits for a runner: under the two hours the workflow
+#: allows the step, so the step ends with a reason and not with a timeout (#264).
+GOVERNED_WAIT = timedelta(minutes=110)
 #: The artifact that holds what the runner said about its own run (#262).
 RUNNER_REPORT_KEY = "runner_reported"
 
@@ -312,8 +328,8 @@ def end_external_run(
     run = session.get(AgentRun, run_id)
     if run is None or run.completed_at is not None:
         return False
-    # A run with no workflow run passed no gate, and its record says so (#277).
-    result.artifacts |= {"governance": "none"}
+    if run.workflow_run_id is None:  # it passed no gate, and its record says so (#277)
+        result.artifacts |= {"governance": "none"}
     done = result.status is RunStatus.SUCCEEDED
     draft = RunEventDraft(
         type=RunEventType.THREAD_COMPLETED if done else RunEventType.THREAD_FAILED,
@@ -359,8 +375,32 @@ def end_revoked_runs(session: Session, workspace_id: uuid.UUID | None = None) ->
     )
     if workspace_id is not None:
         revoked = revoked.where(ExternalRun.workspace_id == workspace_id)
+    return _end_unbundled(session, revoked, OPT_IN_REVOKED)
+
+
+def end_unawaited_runs(session: Session, *, now: datetime | None = None) -> int:
+    """End each run whose workflow no longer waits for it, or has waited long enough; how many.
+
+    The workflow left its agent step (a person cancelled it, or its worker died), or no
+    runner finished the run in :data:`GOVERNED_WAIT` (#264).
+    """
+    governed = (
+        select(ExternalRun.agent_run_id, ExternalRun.runner_id)
+        .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
+        .join(WorkflowRun, WorkflowRun.id == AgentRun.workflow_run_id)
+        .where(ExternalRun.bundle.is_(None), AgentRun.completed_at.is_(None))
+    )
+    left = governed.where(WorkflowRun.current_state != "executing")
+    late = governed.where(ExternalRun.created_at < (now or datetime.now(UTC)) - GOVERNED_WAIT)
+    return _end_unbundled(session, left, WORKFLOW_LEFT) + _end_unbundled(
+        session, late, WAITED_TOO_LONG
+    )
+
+
+def _end_unbundled(session: Session, runs: Select[uuid.UUID, uuid.UUID | None], reason: str) -> int:
+    """End each of ``runs`` (its id and its runner's) as failed, unless a bundle came in."""
     ended = 0
-    for run_id, runner_id in session.execute(revoked).all():
+    for run_id, runner_id in session.execute(runs).all():
         still = _changed(
             session,
             update(ExternalRun)
@@ -374,9 +414,9 @@ def end_revoked_runs(session: Session, workspace_id: uuid.UUID | None = None) ->
         failed = AgentRunResult(
             run_id=run_id,
             status=RunStatus.FAILED,
-            error=OPT_IN_REVOKED,
+            error=reason,
             stop_reason=RunStopReason.ERROR,
-            stop_detail=OPT_IN_REVOKED,
+            stop_detail=reason,
             artifacts={"executed_by": observer_of(runner_id)} if runner_id else {},
         )
         ended += end_external_run(session, run_id, failed, observed_by=OBSERVED_BY_SCF)

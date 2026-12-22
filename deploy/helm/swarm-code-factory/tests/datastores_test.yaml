@@ -1,0 +1,169 @@
+suite: the in-chart evaluation datastores (#382)
+release:
+  name: scf
+  namespace: scf
+tests:
+  - it: renders one Postgres and one Redis StatefulSet, each with a Service
+    template: templates/datastores.yaml
+    asserts:
+      - hasDocuments: {count: 4}
+      - isKind: {of: StatefulSet}
+        documentIndex: 0
+      - isKind: {of: StatefulSet}
+        documentIndex: 2
+      - equal: {path: metadata.name, value: scf-postgresql}
+        documentIndex: 1
+      - equal: {path: metadata.name, value: scf-redis-master}
+        documentIndex: 3
+      - equal: {path: spec.replicas, value: 1}
+        documentIndex: 0
+      - equal: {path: spec.replicas, value: 1}
+        documentIndex: 2
+      - matchRegex: {path: "spec.template.spec.containers[0].image", pattern: "^docker.io/pgvector/pgvector:pg16@sha256:[0-9a-f]{64}$"}
+        documentIndex: 0
+      - matchRegex: {path: "spec.template.spec.containers[0].image", pattern: "^docker.io/redis:7.4-alpine@sha256:[0-9a-f]{64}$"}
+        documentIndex: 2
+  - it: keeps what a claim made by the Bitnami subchart depends on
+    template: templates/datastores.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: metadata.name, value: scf-postgresql}
+      - equal: {path: spec.serviceName, value: scf-postgresql-hl}
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: postgresql
+            app.kubernetes.io/instance: scf
+            app.kubernetes.io/component: primary
+      - equal:
+          path: spec.volumeClaimTemplates
+          value:
+            - apiVersion: v1
+              kind: PersistentVolumeClaim
+              metadata: {name: data}
+              spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 8Gi}}}
+      - equal: {path: spec.template.spec.securityContext.runAsUser, value: 1001}
+      - equal: {path: "spec.template.spec.containers[0].volumeMounts[0]", value: {name: data, mountPath: /var/lib/postgresql/data}}
+      - contains: {path: "spec.template.spec.containers[0].env", content: {name: PGDATA, value: /var/lib/postgresql/data/data}}
+  - it: Postgres is hardened and has a readiness probe and a claim
+    template: templates/datastores.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation", value: false}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.capabilities.drop", value: [ALL]}
+      - exists: {path: "spec.template.spec.containers[0].readinessProbe.exec"}
+      - equal: {path: "spec.volumeClaimTemplates[0].metadata.name", value: data}
+  - it: Redis is hardened and has a readiness probe and a claim
+    template: templates/datastores.yaml
+    documentIndex: 2
+    asserts:
+      - equal: {path: spec.template.spec.automountServiceAccountToken, value: false}
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem", value: true}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation", value: false}
+      - equal: {path: "spec.template.spec.containers[0].securityContext.capabilities.drop", value: [ALL]}
+      - exists: {path: "spec.template.spec.containers[0].readinessProbe.exec"}
+      - equal: {path: "spec.volumeClaimTemplates[0].metadata.name", value: data}
+  - it: takes the claim size and class, a mirror and an unpinned image
+    template: templates/datastores.yaml
+    documentIndex: 2
+    set:
+      global.storageClass: slow
+      global.imageRegistry: registry.internal
+      redis.image.digest: ""
+      redis.master.persistence.size: 2Gi
+    asserts:
+      - equal: {path: "spec.volumeClaimTemplates[0].spec.storageClassName", value: slow}
+      - equal: {path: "spec.volumeClaimTemplates[0].spec.resources.requests.storage", value: 2Gi}
+      - equal: {path: "spec.template.spec.containers[0].image", value: "registry.internal/redis:7.4-alpine"}
+  - it: the production profile renders none of them
+    template: templates/datastores.yaml
+    values: [../values-production.yaml]
+    asserts:
+      - hasDocuments: {count: 0}
+
+  # --- Upgrading a release that has the Bitnami subcharts ---
+  - it: refuses to upgrade over datastores whose data the new pods cannot read
+    template: templates/configmap-env.yaml
+    kubernetesProvider:
+      scheme: &scheme
+        "apps/v1/StatefulSet": {gvr: {group: apps, version: v1, resource: statefulsets}, namespaced: true}
+        "apps/v1/Deployment": {gvr: {group: apps, version: v1, resource: deployments}, namespaced: true}
+        "v1/PersistentVolumeClaim": {gvr: {version: v1, resource: persistentvolumeclaims}, namespaced: true}
+      objects:
+        # The fake cluster can only list a kind it holds one of (validateRename lists).
+        - {apiVersion: apps/v1, kind: Deployment, metadata: {name: scf-api, namespace: scf}}
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: scf-postgresql
+            namespace: scf
+            labels: {helm.sh/chart: postgresql-18.7.8}
+          spec: {template: {spec: {containers: [{name: x, image: docker.io/bitnamilegacy/postgresql:17}]}}}
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: scf-redis-master
+            namespace: scf
+            labels: {helm.sh/chart: redis-27.0.12}
+          spec: {template: {spec: {containers: [{name: x, image: docker.io/bitnamilegacy/redis:8}]}}}
+        - apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: scf-minio
+            namespace: scf
+            labels: {helm.sh/chart: minio-17.0.21}
+    asserts:
+      - failedTemplate:
+          errorPattern: "dump the database and delete StatefulSet scf-postgresql; let the queues drain and delete StatefulSet scf-redis-master; annotate PersistentVolumeClaim scf-minio .*upgrade.md"
+  - it: upgrades in place a Postgres that ran on the pgvector image, with the MinIO claim kept
+    template: templates/configmap-env.yaml
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        # The fake cluster can only list a kind it holds one of (validateRename lists).
+        - {apiVersion: apps/v1, kind: Deployment, metadata: {name: scf-api, namespace: scf}}
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: scf-postgresql
+            namespace: scf
+            labels: {helm.sh/chart: postgresql-18.7.8}
+          spec: {template: {spec: {containers: [{name: x, image: docker.io/pgvector/pgvector:pg16}]}}}
+        - apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: scf-minio
+            namespace: scf
+            labels: {helm.sh/chart: minio-17.0.21}
+            annotations: {helm.sh/resource-policy: keep}
+    asserts:
+      - notFailedTemplate: {}
+  - it: upgrades its own datastores without a step
+    template: templates/configmap-env.yaml
+    kubernetesProvider:
+      scheme: *scheme
+      objects:
+        # The fake cluster can only list a kind it holds one of (validateRename lists).
+        - {apiVersion: apps/v1, kind: Deployment, metadata: {name: scf-api, namespace: scf}}
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: scf-postgresql
+            namespace: scf
+            labels: {helm.sh/chart: swarm-code-factory-0.1.0}
+          spec: {template: {spec: {containers: [{name: x, image: docker.io/pgvector/pgvector:pg16}]}}}
+        - apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: scf-redis-master
+            namespace: scf
+            labels: {helm.sh/chart: swarm-code-factory-0.1.0}
+          spec: {template: {spec: {containers: [{name: x, image: docker.io/redis:7.4-alpine}]}}}
+    asserts:
+      - notFailedTemplate: {}

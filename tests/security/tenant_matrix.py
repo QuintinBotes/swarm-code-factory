@@ -43,6 +43,12 @@ _RULE = {
 #: A board route's rule, sent to the caller's own repository connection.
 _ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
 
+_WORLD_RULE = {
+    "class": "a_class",
+    "when": {"conditions": [{"field": "known_as", "op": "is_null"}]},
+    "then": {"label": "a"},
+}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -244,6 +250,16 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RelationKey", "=a_rel", {}),
+    (
+        "WorldRule",
+        "POST /world/rules",
+        {
+            "key": "a_rule",
+            "name": "A",
+            "definition": _WORLD_RULE,
+        },
+    ),
+    ("RuleKey", "=a_rule", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -542,6 +558,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
     "PUT /world/ontology/relations/{key}": ("RelationKey",),
     "DELETE /world/ontology/relations/{key}": ("RelationKey",),
+    "PUT /world/rules/{key}": ("RuleKey",),
+    "DELETE /world/rules/{key}": ("RuleKey",),
+    "GET /world/rules/{key}/matches": ("RuleKey",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -979,6 +998,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/links": ("WorldPhraseLink",),
+    "GET /world/rules": ("WorldRule",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
@@ -1060,6 +1080,7 @@ BODIES: dict[str, Any] = {
     },
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
+    "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
@@ -1259,6 +1280,10 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     # What was decided about a phrase: written with the decision, and listed nowhere.
     "WorldCheck": ("POST /world/proposals/{proposal_id}/decision",),
     "WorldJob": ("PUT /world/settings/upkeep",),
+    # What a thing is like, to compare it: made and read by the upkeep only, in one workspace
+    # (test_postgres.py proves the search stays in it).
+    "WorldEntityVector": ("GET /world/proposals",),
+    "WorldOpinion": ("GET /world/proposals", "GET /world/agreement"),
     "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
@@ -1288,7 +1313,12 @@ NO_API_SURFACE: dict[str, str] = {
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
     "queue (#195), keyed by the entry's own workspace; no route serves it",
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
+        ["AgentRepoWorkspace", "PRGroup"],
+        "Written and read only by the worker inside a run over several repositories (#381); no "
+        "route reads it or takes its identifier",
+    ),
+    **dict.fromkeys(
+        ["SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",
@@ -1321,6 +1351,8 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
     "POST /benchmarks/{slug}/{version}/baseline": "The slug and version name a shared suite, "
     "no stored resource: the route accepts the newest check of the caller's own workspace "
     "(test_benchmark_schedule.py)",
+    "POST /world/conflicts/{key}/dismiss": "The key of a contradiction is looked up only among "
+    "those the caller's own facts have now; any other key is 404 and nothing is stored",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
     "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
     **dict.fromkeys(
@@ -2095,6 +2127,7 @@ def sweep(world: Tenants) -> list[str]:
             own = of(mine, ROUTES.get(key, ()))
             _expect_named_hidden(world, wrong, key, param, theirs[name], own)
     wrong += mcp_sweep(world)
+    wrong += a2a_sweep(world)
     world.act_as(WORKSPACE_B)
     for key in paths.keys() - set(reads) - UPSERTS.keys():
         _expect_hidden(world, wrong, key, paths[key])
@@ -2163,6 +2196,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_rule_matches entity_id": "WorldEntity",
     "world_paths from_id": "WorldEntity",
     "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",
@@ -2226,6 +2260,30 @@ def mcp_sweep(world: Tenants) -> list[str]:
             tool == "world_propose" and not answer[0]
         ):
             wrong.append(f"MCP {entry}: A's -> {answer[1][:200]}")
+    return wrong
+
+
+def a2a_sweep(world: Tenants) -> list[str]:
+    """B naming A's workflow run as an A2A task gets the not-found error (``POST /a2a``)."""
+    theirs = world.ids[WORKSPACE_A]["WorkflowRun"]
+
+    def ask(method: str, task_id: Any) -> str:
+        message = {"messageId": "m", "role": "ROLE_USER", "parts": [{"text": "x"}]}
+        params: dict[str, Any] = {"id": str(task_id)}
+        if method == "SendMessage":
+            params = {"message": {**message, "taskId": str(task_id)}}
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        return world.client.post("/a2a", json=body, headers={"A2A-Version": "1.0"}).text
+
+    wrong: list[str] = []
+    world.act_as(WORKSPACE_A)
+    if '"result"' not in ask("GetTask", theirs):
+        wrong.append("A2A GetTask: A's own is not found")
+    world.act_as(WORKSPACE_B)
+    for method in ("GetTask", "CancelTask", "SendMessage"):
+        answer = ask(method, theirs)
+        if answer != ask(method, _missing(theirs)) or "TASK_NOT_FOUND" not in answer:
+            wrong.append(f"A2A {method}: A's -> {answer[:200]}")
     return wrong
 
 

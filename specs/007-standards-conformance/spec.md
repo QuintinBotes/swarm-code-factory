@@ -147,7 +147,7 @@ A reviewer opens one document that maps each OWASP agentic risk and each Agent B
 **A2A (R35a, R35b)**
 
 - **FR-009**: SCF MUST serve an Agent Card at the well-known location, valid against the pinned A2A version, that declares only interfaces SCF serves.
-- **FR-010**: SCF MUST serve at least one A2A interface through which an authenticated client can start a run and read its state, using the same services, authorisation, workspace scoping and audit as the REST API. Which A2A operations are mandatory and how a message names the target repository is [NEEDS CLARIFICATION: the required operation set of a v1.0 server was not confirmed, and SCF runs need a repository as well as an objective].
+- **FR-010**: SCF MUST serve at least one A2A interface through which an authenticated client can start a run and read its state, using the same services, authorisation, workspace scoping and audit as the REST API. The mandatory operations are `SendMessage`, `GetTask`, `ListTasks` and `CancelTask`; a message names its repository in a data part, or means the workspace's only one (`docs/integrations/a2a.md`).
 - **FR-011**: When a stable signing key is configured, the card MUST carry a JWS signature over the canonicalised card, and SCF MUST publish the verification key. Without a stable key the card MUST be unsigned.
 - **FR-012**: The card MUST NOT disclose workspace data, tokens or internal addresses.
 

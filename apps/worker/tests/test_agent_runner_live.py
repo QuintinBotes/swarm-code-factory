@@ -32,7 +32,7 @@ def _skip_unless_configured() -> None:
     if not (key or getenv("SCF_MODEL_API_KEY")):
         pytest.skip(f"BYOK key absent for provider={provider!r}; see docs/runbooks/live-model.md")
     if importlib.util.find_spec(_SDK_FOR[provider]) is None:
-        pytest.skip("providers extra not installed (uv sync --extra providers)")
+        pytest.skip("providers extra not installed (uv sync --group providers)")
 
 
 def test_build_agent_runner_resolves_real_client() -> None:

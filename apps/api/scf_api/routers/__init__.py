@@ -11,6 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from scf_api.routers import (
+    a2a,
     access,
     agent,
     alerts,
@@ -87,6 +88,7 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
     ao_settings.router,
     mcp.router,
     mcp_server.router,
+    a2a.router,
     marketplace.router,
     benchmarks.router,
     integration.router,
@@ -123,6 +125,7 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
 __all__ = [
     "FEATURE_ROUTERS",
     "HEALTH_ROUTER",
+    "a2a",
     "access",
     "agent",
     "alerts",

@@ -277,22 +277,6 @@ export function proposedBy(proposal: ProposalOut): string {
     : (name ?? proposal.proposer);
 }
 
-/**
- * The gate's decision for a proposal, if the gate record carries one
- * (`decision` or `verdict`), with its confidence when present.
- */
-export function gateSummary(gate: Record<string, unknown>): string | null {
-  const decision = formatUnknown(gate.decision ?? gate.verdict);
-  if (decision === "") {
-    return null;
-  }
-  const confidence = gate.confidence;
-  if (typeof confidence === "number") {
-    return `${decision} (${formatConfidence(confidence)})`;
-  }
-  return decision;
-}
-
 /** Where a document is, without the source's id. */
 export function documentName(document: { path: string | null; source_ref: string }): string {
   return document.path ?? sourceName(document.source_ref);

@@ -171,6 +171,7 @@ import type {
   ValidationReport,
   WorldChangeQuery,
   WorldClassEditIn,
+  WorldAgreementOut,
   WorldClassIn,
   WorldClassOut,
   WorldDatabaseEditIn,
@@ -182,10 +183,15 @@ import type {
   WorldEntityQuery,
   WorldMergeOut,
   WorldMergesOut,
+  WorldPhraseLinkOut,
   WorldProposalQuery,
   WorldRelationEditIn,
   WorldRelationIn,
   WorldRelationOut,
+  WorldRuleDefinition,
+  WorldRuleIn,
+  WorldRuleMatchesOut,
+  WorldRuleOut,
   WorldTimeQuery,
   WorldStatementIn,
   WorldVocabularyProblemOut,
@@ -250,7 +256,8 @@ export class ApiError extends Error {
 export interface RequestOptions {
   method?: string;
   body?: unknown;
-  query?: Record<string, string | number | boolean | undefined>;
+  /** A list gives the parameter once for each of its items. */
+  query?: Record<string, string | string[] | number | boolean | undefined>;
   signal?: AbortSignal;
   /** Bearer token / API key forwarded as the `Authorization` header. */
   token?: string;
@@ -279,7 +286,9 @@ function buildUrl(
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) {
-        url.searchParams.set(key, String(value));
+        for (const item of [value].flat()) {
+          url.searchParams.append(key, String(item));
+        }
       }
     }
   }
@@ -2109,10 +2118,28 @@ export class ScfApiClient {
     }
   }
 
+  /** The address of an export, for a download link; the session cookie goes with it. */
+  worldExportUrl(
+    what: "facts" | "vocabulary",
+    { format, ...time }: { format: "turtle" | "jsonld" } & WorldTimeQuery,
+  ): string {
+    return what === "facts"
+      ? buildUrl(this.baseUrl, "/world/export", { format, ...time })
+      : buildUrl(this.baseUrl, "/world/export/ontology", { format });
+  }
+
   /** Functional conflicts and reasoning violations at a world time. */
   listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** Leave a contradiction be until its facts change. */
+  dismissWorldConflict(key: string, query?: { at?: string }): Promise<unknown> {
+    return this.request(`/world/conflicts/${encodeURIComponent(key)}/dismiss`, {
+      method: "POST",
+      query,
     });
   }
 
@@ -2140,6 +2167,88 @@ export class ScfApiClient {
     return this.request<ProposalListOut>("/world/proposals", {
       query: query as RequestOptions["query"],
     });
+  }
+
+  /** The words that wait for a link or a place in the vocabulary, most used first. */
+  listWorldWords(): Promise<ProposalListOut> {
+    return this.request("/world/proposals", {
+      query: {
+        status: "proposed",
+        kind: ["link", "vocabulary"],
+        sort: "uses",
+      },
+    });
+  }
+
+  /** What the words in documents mean in the vocabulary. */
+  listWorldLinks(): Promise<{ items: WorldPhraseLinkOut[] }> {
+    return this.request("/world/links");
+  }
+
+  /** Undo a link: the facts it gave go, and the documents' own words show again. */
+  undoWorldLink(linkId: string): Promise<unknown> {
+    return this.request(`/world/links/${encodeURIComponent(linkId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** The rules people wrote. */
+  listWorldRules(): Promise<{ items: WorldRuleOut[] }> {
+    return this.request("/world/rules");
+  }
+
+  /** What a rule would match now. Keeps nothing. */
+  previewWorldRule(body: {
+    definition: WorldRuleDefinition;
+    key?: string;
+  }): Promise<WorldRuleMatchesOut> {
+    return this.request("/world/rules/preview", { method: "POST", body });
+  }
+
+  createWorldRule(body: WorldRuleIn): Promise<WorldRuleOut> {
+    return this.request("/world/rules", { method: "POST", body });
+  }
+
+  updateWorldRule(
+    key: string,
+    body: Omit<WorldRuleIn, "key">,
+  ): Promise<WorldRuleOut> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  deleteWorldRule(key: string): Promise<void> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    });
+  }
+
+  listWorldRuleMatches(
+    key: string,
+    query?: WorldTimeQuery,
+  ): Promise<WorldRuleMatchesOut> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}/matches`, {
+      query: query as RequestOptions["query"],
+    });
+  }
+
+  /** How many model calls a day keeping the world model up may take; 0 is off. */
+  getWorldUpkeep(): Promise<{ calls_per_day: number }> {
+    return this.request("/world/settings/upkeep");
+  }
+
+  setWorldUpkeep(callsPerDay: number): Promise<unknown> {
+    return this.request("/world/settings/upkeep", {
+      method: "PUT",
+      body: { calls_per_day: callsPerDay },
+    });
+  }
+
+  /** How often people decide suggestions as SCF would have. */
+  getWorldAgreement(): Promise<{ items: WorldAgreementOut[] }> {
+    return this.request("/world/agreement");
   }
 
   /** Accept or reject a proposal (people decide; never its proposer). */

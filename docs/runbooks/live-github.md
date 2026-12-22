@@ -83,7 +83,7 @@ Required keys (all `SCF_`-prefixed — the authoritative names; the spec's bare
 | `SCF_GITHUB_APP_PRIVATE_KEY_PATH` | Path to the `.pem` (default `deploy/secrets/github-app.pem`). |
 | `SCF_GITHUB_WEBHOOK_SECRET` | HMAC secret from step 1.3. |
 | `SCF_GITHUB_TEST_REPO` | `owner/repo` of the disposable test repo. |
-| `SCF_GITHUB_API_URL` | Optional; override for GitHub Enterprise Server. |
+| `SCF_GITHUB_API_URL` | Optional; the API address of a GitHub Enterprise Server (`https://<host>/api/v3`). |
 
 These variables drive this live lane. On a running stack, agent runs and
 repository registration use the workspace's own App, set with

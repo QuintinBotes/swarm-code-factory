@@ -87,6 +87,7 @@ from scf_world.time import (
     parse_bound,
     period_end,
 )
+from scf_world.values import ValueType, show_value
 
 __version__ = "0.1.0"
 
@@ -137,6 +138,7 @@ __all__ = [
     "SourceKind",
     "Statement",
     "StatementInput",
+    "ValueType",
     "VerifiedStatement",
     "Violation",
     "VocabularyRemoval",
@@ -167,6 +169,7 @@ __all__ = [
     "parse_bound",
     "parse_reply",
     "period_end",
+    "show_value",
     "strip_suffixes",
     "types_compatible",
     "validate_key",

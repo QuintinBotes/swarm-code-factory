@@ -13,7 +13,7 @@ transaction (methods flush, never commit).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, cast
@@ -38,6 +38,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from scf_contracts.redaction import REDACTED, redact_secrets
 from scf_db.models.world import (
+    WorldCheck,
     WorldClass,
     WorldDecision,
     WorldDerivation,
@@ -79,8 +80,10 @@ from scf_world.ledger import (
     SourceKind,
     Statement,
     dedup_key,
+    known_by,
 )
 from scf_world.time import Precision, ensure_utc
+from scf_world.values import ValueType
 
 
 @dataclass(frozen=True)
@@ -209,6 +212,7 @@ def _fact_data(row: WorldFact) -> FactData:
         predicate_key=row.predicate_key,
         object_id=row.object_id,
         value=row.value,
+        value_norm=row.value_norm,
         layer=Layer(row.layer),
         mood=Mood(row.mood) if row.mood is not None else None,
         qualifiers=dict(row.qualifiers),
@@ -269,6 +273,11 @@ def _relation_def(row: WorldRelation) -> RelationDef:
         inverse_functional=row.inverse_functional,
         transitive=row.transitive,
         symmetric=row.symmetric,
+        asymmetric=row.asymmetric,
+        irreflexive=row.irreflexive,
+        value_type=ValueType(row.value_type),
+        value_unit=row.value_unit,
+        value_choices=tuple(row.value_choices),
         inverse_of=row.inverse_of,
         sub_property_of=row.sub_property_of,
         iri=row.iri,
@@ -402,6 +411,11 @@ class WorldRepository:
             inverse_functional=definition.inverse_functional,
             transitive=definition.transitive,
             symmetric=definition.symmetric,
+            asymmetric=definition.asymmetric,
+            irreflexive=definition.irreflexive,
+            value_type=definition.value_type.value,
+            value_unit=definition.value_unit,
+            value_choices=list(definition.value_choices),
             inverse_of=definition.inverse_of,
             sub_property_of=definition.sub_property_of,
             iri=definition.iri,
@@ -464,6 +478,11 @@ class WorldRepository:
         row.inverse_functional = definition.inverse_functional
         row.transitive = definition.transitive
         row.symmetric = definition.symmetric
+        row.asymmetric = definition.asymmetric
+        row.irreflexive = definition.irreflexive
+        row.value_type = definition.value_type.value
+        row.value_unit = definition.value_unit
+        row.value_choices = list(definition.value_choices)
         row.inverse_of = definition.inverse_of
         row.sub_property_of = definition.sub_property_of
         row.iri = definition.iri
@@ -578,6 +597,31 @@ class WorldRepository:
     def get_entity(self, workspace_id: uuid.UUID, entity_id: uuid.UUID) -> EntityData | None:
         row = self._entity_row(workspace_id, entity_id)
         return _entity_data(row) if row is not None else None
+
+    def entities_of_kinds(
+        self, workspace_id: uuid.UUID, kinds: Sequence[str], *, as_of: datetime
+    ) -> list[EntityData]:
+        """The things that had one of ``kinds`` as known at ``as_of``."""
+        past = WorldEntityPast
+        renamed = select(past.entity_id).where(
+            past.workspace_id == workspace_id, past.created_at > as_of
+        )
+        there = (WorldEntity.workspace_id == workspace_id, WorldEntity.created_at <= as_of)
+        same = self._session.scalars(
+            select(WorldEntity).where(
+                *there, WorldEntity.type_key.in_(kinds), WorldEntity.id.not_in(renamed)
+            )
+        )
+        was = self._session.scalars(select(WorldEntity).where(*there, WorldEntity.id.in_(renamed)))
+        found = [
+            *map(_entity_data, same),
+            *(
+                entity
+                for entity in self._entities_as_of(workspace_id, was.all(), as_of)
+                if entity.type_key in kinds
+            ),
+        ]
+        return sorted(found, key=lambda entity: (entity.label.casefold(), str(entity.id)))
 
     def list_entities(self, workspace_id: uuid.UUID) -> list[EntityData]:
         rows = self._session.scalars(
@@ -832,6 +876,7 @@ class WorldRepository:
             predicate_key=statement.predicate_key,
             object_id=statement.object_id,
             value=statement.value,
+            value_norm=None if statement.value_norm is None else dict(statement.value_norm),
             layer=statement.layer.value,
             mood=statement.mood.value if statement.mood is not None else None,
             qualifiers=dict(statement.qualifiers),
@@ -941,11 +986,16 @@ class WorldRepository:
         subject_ids: Sequence[uuid.UUID] | None = None,
         object_ids: Sequence[uuid.UUID] | None = None,
         predicate_key: str | None = None,
+        predicate_keys: Collection[str] | None = None,
+        phrases: Collection[str] | None = None,
         layer: Layer | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[FactData]:
-        """Facts holding at ``at`` as believed at ``as_of`` (both clocks)."""
+        """Facts holding at ``at`` as believed at ``as_of`` (both clocks).
+
+        ``phrases`` are those, as written, of facts that have no relation.
+        """
         stmt = select(WorldFact).where(
             WorldFact.workspace_id == workspace_id,
             _holds_at_sql(at),
@@ -958,6 +1008,10 @@ class WorldRepository:
             stmt = stmt.where(WorldFact.object_id.in_(list(object_ids)))
         if predicate_key is not None:
             stmt = stmt.where(WorldFact.predicate_key == predicate_key)
+        if predicate_keys is not None:
+            stmt = stmt.where(WorldFact.predicate_key.in_(predicate_keys))
+        if phrases is not None:
+            stmt = stmt.where(WorldFact.predicate_key.is_(None), WorldFact.phrase.in_(phrases))
         if layer is not None:
             stmt = stmt.where(WorldFact.layer == layer.value)
         stmt = stmt.order_by(WorldFact.created_at, WorldFact.id)
@@ -1047,6 +1101,33 @@ class WorldRepository:
         ).all()
         return {(subject, obj): count for subject, obj, count in rows}
 
+    def fact_page(
+        self, workspace_id: uuid.UUID, *, as_of: datetime, after: uuid.UUID | None, limit: int
+    ) -> list[FactData]:
+        """The next facts by id, withdrawn ones too, as they were known at ``as_of``; not those
+        removed for good."""
+        stmt = select(WorldFact).where(
+            WorldFact.workspace_id == workspace_id,
+            WorldFact.created_at <= ensure_utc(as_of),
+            WorldFact.removed_at.is_(None),
+        )
+        if after is not None:
+            stmt = stmt.where(WorldFact.id > after)
+        rows = self._session.scalars(stmt.order_by(WorldFact.id).limit(limit))
+        return [known_by(_fact_data(row), as_of) for row in rows]
+
+    def entity_page(
+        self, workspace_id: uuid.UUID, *, as_of: datetime, after: uuid.UUID | None, limit: int
+    ) -> list[EntityData]:
+        """The next things by id, with the names and kinds they had at ``as_of``."""
+        stmt = select(WorldEntity).where(
+            WorldEntity.workspace_id == workspace_id, WorldEntity.created_at <= ensure_utc(as_of)
+        )
+        if after is not None:
+            stmt = stmt.where(WorldEntity.id > after)
+        rows = self._session.scalars(stmt.order_by(WorldEntity.id).limit(limit)).all()
+        return self._entities_as_of(workspace_id, rows, ensure_utc(as_of))
+
     def facts_by_ids(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, FactData]:
@@ -1060,12 +1141,23 @@ class WorldRepository:
         ).all()
         return {row.id: _fact_data(row) for row in rows}
 
+    def live_ids(self, workspace_id: uuid.UUID) -> set[uuid.UUID]:
+        """The facts nobody withdrew, as the database has them now."""
+        return set(
+            self._session.scalars(
+                select(WorldFact.id).where(
+                    WorldFact.workspace_id == workspace_id, WorldFact.invalidated_at.is_(None)
+                )
+            )
+        )
+
     def group_facts(
         self,
         workspace_id: uuid.UUID,
         *,
         as_of: datetime,
         predicate_key: str | None = None,
+        predicate_keys: Collection[str] | None = None,
         layer: Layer | None = None,
         subject_ids: Sequence[uuid.UUID] | None = None,
         object_ids: Sequence[uuid.UUID] | None = None,
@@ -1087,6 +1179,8 @@ class WorldRepository:
             stmt = stmt.where(WorldFact.object_id.in_(list(object_ids)))
         if predicate_key is not None:
             stmt = stmt.where(WorldFact.predicate_key == predicate_key)
+        if predicate_keys is not None:
+            stmt = stmt.where(WorldFact.predicate_key.in_(predicate_keys))
         if layer is not None:
             stmt = stmt.where(WorldFact.layer == layer.value)
         stmt = stmt.order_by(WorldFact.created_at, WorldFact.id)
@@ -1156,6 +1250,13 @@ class WorldRepository:
 
     # --- words linked to the vocabulary (#762) -------------------------- #
 
+    def phrases_used(self, workspace_id: uuid.UUID) -> list[str]:
+        """Each phrase, as written, that a fact has or had instead of a relation."""
+        used = select(WorldFact.phrase).where(
+            WorldFact.workspace_id == workspace_id, WorldFact.predicate_key.is_(None)
+        )
+        return list(self._session.scalars(used.distinct()))
+
     def open_phrases(self, workspace_id: uuid.UUID) -> dict[str, int]:
         """Each phrase, as written, that a live fact has instead of a relation; how many do."""
         rows = self._session.execute(
@@ -1193,6 +1294,27 @@ class WorldRepository:
                 .order_by(WorldPhraseLink.kind, WorldPhraseLink.phrase_norm)
             )
         )
+
+    def dismissed_conflicts(self, workspace_id: uuid.UUID) -> set[str]:
+        return set(
+            self._session.scalars(
+                select(WorldCheck.key).where(
+                    WorldCheck.workspace_id == workspace_id, WorldCheck.kind == "conflict"
+                )
+            )
+        )
+
+    def dismiss_conflict(self, workspace_id: uuid.UUID, key: str, *, decided_by: str) -> None:
+        self._session.add(
+            WorldCheck(
+                workspace_id=workspace_id,
+                kind="conflict",
+                key=key,
+                verdict="dismissed",
+                decided_by=decided_by,
+            )
+        )
+        self._session.flush()
 
     def insert_fact_link(
         self,
@@ -1318,17 +1440,22 @@ class WorldRepository:
         return _evidence_data(row)
 
     def evidence_for(
-        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        fact_ids: Sequence[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, list[EvidenceData]]:
         if not fact_ids:
             return {}
+        stmt = select(WorldEvidence).where(
+            WorldEvidence.workspace_id == workspace_id,
+            WorldEvidence.fact_id.in_(list(fact_ids)),
+        )
+        if as_of is not None:
+            stmt = stmt.where(WorldEvidence.created_at <= ensure_utc(as_of))
         rows = self._session.scalars(
-            select(WorldEvidence)
-            .where(
-                WorldEvidence.workspace_id == workspace_id,
-                WorldEvidence.fact_id.in_(list(fact_ids)),
-            )
-            .order_by(WorldEvidence.created_at, WorldEvidence.id)
+            stmt.order_by(WorldEvidence.created_at, WorldEvidence.id)
         ).all()
         result: dict[uuid.UUID, list[EvidenceData]] = {}
         for row in rows:
@@ -1514,6 +1641,7 @@ class WorldRepository:
         rationale: str,
         gate: Mapping[str, Any],
         now: datetime,
+        fact_id: uuid.UUID | None = None,
     ) -> ProposalData:
         row = WorldProposal(
             workspace_id=workspace_id,
@@ -1524,11 +1652,13 @@ class WorldRepository:
             proposer=proposer,
             rationale=_masked(rationale),
             gate=dict(gate),
+            fact_id=fact_id,
             created_at=now,
             updated_at=now,
         )
         self._session.add(row)
         self._session.flush()
+        note_change(self._session, workspace_id, ["opinion"])
         return _proposal_data(row)
 
     def get_proposal(self, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> ProposalData | None:
@@ -1542,13 +1672,13 @@ class WorldRepository:
         workspace_id: uuid.UUID,
         *,
         status: ProposalStatus | None = None,
-        kind: str | None = None,
-        limit: int = 100,
+        kinds: Sequence[str] = (),
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         stmt = select(WorldProposal).where(WorldProposal.workspace_id == workspace_id)
-        if kind is not None:
-            stmt = stmt.where(WorldProposal.kind == kind)
+        if kinds:
+            stmt = stmt.where(WorldProposal.kind.in_(kinds))
         if status is not None:
             stmt = stmt.where(WorldProposal.status == status.value)
         rows = self._session.scalars(
@@ -1579,11 +1709,16 @@ class WorldRepository:
         reason: str | None,
         fact_id: uuid.UUID | None,
         now: datetime,
+        accepted_as: Mapping[str, Any] | None = None,
     ) -> ProposalData:
-        """The proposal's single status transition (proposed -> decided)."""
+        """The proposal's single status transition (proposed -> decided).
+
+        ``accepted_as`` is what a person made of it instead, kept beside what was suggested.
+        """
         row = self._session.get(WorldProposal, proposal_id)
         if row is None or row.workspace_id != workspace_id:
             raise NotFoundError(f"no proposal {proposal_id}")
+        changed = {"payload": {**row.payload, "accepted_as": accepted_as}} if accepted_as else {}
         # The status condition is in the UPDATE itself, so two concurrent
         # decisions cannot both win: the loser's rowcount is 0 and its
         # transaction (including any fact insert) rolls back as a 409.
@@ -1605,6 +1740,7 @@ class WorldRepository:
                     decision_reason=reason,
                     fact_id=fact_id,
                     updated_at=now,
+                    **changed,
                 )
             ),
         )

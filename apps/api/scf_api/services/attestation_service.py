@@ -82,6 +82,7 @@ from scf_contracts.run_context import (
     MERGE_GUARD_KEY,
     MUTATION_KEY,
     RED_TEAM_CHECK,
+    REPOSITORIES_KEY,
     REVIEWS_KEY,
     SCOPE_KEY,
     TEST_INTEGRITY_KEY,
@@ -138,8 +139,11 @@ def attestation_for(
     return next((r for r in rows if _names_commit(r, repository, head_commit)), None)
 
 
-def _artifacts(run: AgentRun) -> Mapping[str, Any]:
-    return (run.output or {}).get("artifacts") or {}
+def _artifacts(run: AgentRun, head_commit: str | None = None) -> Mapping[str, Any]:
+    """The run's artifacts, or those of its repository whose head is ``head_commit`` (#381)."""
+    artifacts = (run.output or {}).get("artifacts") or {}
+    entries = artifacts.get(REPOSITORIES_KEY) or [] if head_commit is not None else []
+    return next((e for e in entries if e.get("head_commit") == head_commit), artifacts)
 
 
 def _made_commits(run: AgentRun) -> bool:
@@ -303,7 +307,7 @@ class AttestationService:
         agent = self._representative_agent_run(workflow_run_id, head_commit=head_commit)
         if agent is None:
             raise ValueError(f"workflow_run {workflow_run_id} has no agent_run to attest")
-        artifacts = _artifacts(agent)
+        artifacts = _artifacts(agent, head_commit)
         if head is None and _made_commits(agent):
             repository, head_commit = self._repository(run), str(artifacts["head_commit"])
         # The base and ref are read only off the run that recorded this head commit.
@@ -528,7 +532,8 @@ class AttestationService:
             checks_verdict = "passed" if all(c.get("passed") for c in counted) else "failed"
 
         guard = context.get(MERGE_GUARD_KEY) or {}
-        read = guard if head_commit and guard.get("head_commit") == head_commit else None
+        reads = guard.get("repositories") or [guard]  # one per repository of a group (#381)
+        read = next((g for g in reads if head_commit and g.get("head_commit") == head_commit), None)
         if read is None:
             ci = "pending" if head_commit else "not_run"
         elif read.get("ci_status_green"):
@@ -546,7 +551,12 @@ class AttestationService:
             for c in (read or {}).get("ci_checks") or []
         ]
 
-        reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
+        repository = (last or {}).get("repository")  # set when the run has several (#381)
+        reviews = [
+            r
+            for r in context.get(REVIEWS_KEY) or []
+            if r.get("verdict") and r.get("repository") == repository
+        ]
         review = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else None
         scans = [
             record
@@ -556,6 +566,7 @@ class AttestationService:
                 .order_by(RedTeamRecord.created_at.desc(), RedTeamRecord.id.desc())
             )
             if (record.evidence or {}).get("phase") == "pr"  # the spec scan saw no code
+            and (repository is None or record.evidence.get("head_commit") == head_commit)
         ]
         return Verification(
             checks_verdict=checks_verdict,
@@ -602,7 +613,7 @@ class AttestationService:
         # The verifier and the reviewer (#258, #173) ran on the run but built nothing.
         builders = [run for run in runs if run.role not in _NOT_BUILDERS]
         built = (
-            [run for run in runs if _artifacts(run).get("head_commit") == head_commit]
+            [run for run in runs if _artifacts(run, head_commit).get("head_commit") == head_commit]
             if head_commit is not None
             else [run for run in builders if _made_commits(run)]
         )

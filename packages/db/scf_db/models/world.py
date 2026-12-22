@@ -28,6 +28,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     DDL,
     JSON,
@@ -46,6 +47,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     event,
+    false,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -58,6 +60,7 @@ from scf_db.base import (
     attach_truncate_trigger,
     json_type,
 )
+from scf_db.models.knowledge import EMBEDDING_DIM
 
 #: Name of the plpgsql function guarding ``world_fact``.
 _FACT_GUARD_FN = "forge_world_fact_guard"
@@ -75,6 +78,7 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
         "predicate_key": None,
         "object_id": None,
         "value": REMOVED_TEXT,
+        "value_norm": None,
         "qualifiers": {},
         "valid_from": None,
         "valid_from_precision": "unknown",
@@ -92,6 +96,7 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     "world_extraction_drop": {"item": None, "source_ref": REMOVED_TEXT},
     "world_decision": {"title": REMOVED_TEXT, "outcome": REMOVED_TEXT, "links": {}},
     "world_entity_past": {"label": REMOVED_TEXT},
+    "world_opinion": {"reason": REMOVED_TEXT},
 }
 
 #: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
@@ -239,6 +244,22 @@ class WorldRelation(WorkspaceScopedModel):
     inverse_functional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     transitive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     symmetric: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: Never both ways at once, and never from a thing to itself (#768).
+    asymmetric: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    irreflexive: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    #: What its values are: ``text`` | ``number`` | ``amount`` | ``date`` | ``boolean`` |
+    #: ``choice`` (#769).
+    value_type: Mapped[str] = mapped_column(
+        String(16), default="text", server_default="text", nullable=False
+    )
+    value_unit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    value_choices: Mapped[list[str]] = mapped_column(
+        json_type(), default=list, server_default="[]", nullable=False
+    )
     inverse_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     sub_property_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -322,6 +343,10 @@ class WorldFact(WorkspaceScopedModel):
         Uuid(as_uuid=True), ForeignKey("world_entity.id", ondelete="CASCADE"), nullable=True
     )
     value: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: What ``value`` means, where its relation says what its values are (#769).
+    value_norm: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
     #: ``open`` | ``typed`` | ``derived`` | ``memory``.
     layer: Mapped[str] = mapped_column(String(16), nullable=False)
     #: ``plan`` | ``requirement`` | ``condition``, or NULL for plain claims.
@@ -593,7 +618,7 @@ class WorldJob(WorkspaceScopedModel):
     __tablename__ = "world_job"
     __table_args__ = (UniqueConstraint("workspace_id", "kind", name="uq_world_job_kind"),)
 
-    #: ``refresh`` | ``link``.
+    #: One of ``scf_world.jobs.JOB_KINDS``.
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     #: When the world model last changed; the job is due while this is after ``ran_at``.
     dirty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -678,6 +703,51 @@ class WorldCheck(WorkspaceScopedModel):
     decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
+class WorldRule(WorkspaceScopedModel):
+    """A rule a person wrote: what follows for things of a kind when conditions hold (#770)."""
+
+    __tablename__ = "world_rule"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", name="uq_world_rule_key"),)
+
+    key: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: ``{class, when, then, include_plans}``, as ``scf_world.rules.RuleDefinition`` reads it.
+    definition: Mapped[dict[str, Any]] = mapped_column(json_type(), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    #: Why its last run gave nothing: a limit, or a vocabulary that changed under it.
+    problem: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class WorldEntityVector(WorkspaceScopedModel):
+    """What a thing is like, in numbers, to find the things that may be the same (#765)."""
+
+    __tablename__ = "world_entity_vector"
+    __table_args__ = (
+        Index(
+            "ix_world_entity_vector_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ).ddl_if(dialect="postgresql"),
+    )
+
+    entity_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_entity.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    #: A hash of the name, kind and facts it was last compared with; empty until it was.
+    text_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    #: Null when no embedder was configured: it was compared by its names only.
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIM).with_variant(JSON(none_as_null=True), "sqlite"), nullable=True
+    )
+
+
 class WorldProposal(WorkspaceScopedModel):
     """Something suggested, awaiting a person's decision."""
 
@@ -713,6 +783,29 @@ class WorldProposal(WorkspaceScopedModel):
         ),
         nullable=True,
     )
+
+
+class WorldOpinion(WorkspaceScopedModel):
+    """What a model thought of a suggestion, before a person decided it (append-only, #766)."""
+
+    __tablename__ = "world_opinion"
+    __table_args__ = (
+        CheckConstraint(
+            "verdict IN ('accept','reject','unsure','none')", name="world_opinion_verdict"
+        ),
+    )
+
+    proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_proposal.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    #: ``none``: the model gave no answer that could be read, or a person decided first.
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    model: Mapped[str] = mapped_column(String(255), nullable=False)
 
 
 class WorldEntityMerge(WorkspaceScopedModel):
@@ -754,7 +847,8 @@ class WorldDerivation(WorkspaceScopedModel):
         Uuid(as_uuid=True), ForeignKey("world_fact.id", ondelete="CASCADE"), nullable=False
     )
     #: ``symmetric`` | ``inverse`` | ``sub_property`` | ``transitive``.
-    rule: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: One of the vocabulary's rules, or ``rule:<key>`` for a person's (#770).
+    rule: Mapped[str] = mapped_column(String(64), nullable=False)
     premise_ids: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
 
 
@@ -827,7 +921,14 @@ class WorldRemoval(WorkspaceScopedModel):
 
 
 # Postgres: the tables that hold words may be blanked once; the rest are append-only.
-for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision, WorldEntityPast):
+for _guarded in (
+    WorldFact,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldDecision,
+    WorldEntityPast,
+    WorldOpinion,
+):
     _attach_world_guard(_guarded.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
 attach_immutability_trigger(WorldFactFeedback.__table__)
@@ -843,6 +944,7 @@ for _append_only in (
     WorldFactFeedback,
     WorldRemoval,
     WorldFactLink,
+    WorldOpinion,
 ):
     attach_truncate_trigger(_append_only.__table__)
 
@@ -866,6 +968,7 @@ __all__ = [
     "WorldFactLink",
     "WorldJob",
     "WorldMessage",
+    "WorldOpinion",
     "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",

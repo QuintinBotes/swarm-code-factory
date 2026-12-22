@@ -177,6 +177,22 @@ def test_a_refusal_names_every_problem_and_where_each_setting_belongs(
     assert _runs(agent_session) == [] and fake_temporal.started == []
 
 
+def test_a_repository_on_another_github_server_is_refused(
+    client: TestClient, agent_session: Session, fake_temporal: Any
+) -> None:
+    task = _task(agent_session)
+    connection = agent_session.scalars(select(RepositoryConnection)).one()
+    connection.host = "git.example.test"
+    agent_session.commit()
+
+    resp = client.post("/agent/runs", json=_body(task))
+
+    assert resp.status_code == 409, resp.text
+    for named in ("git.example.test", "server github.com", "SCF_GITHUB_API_URL"):
+        assert named in resp.json()["detail"]
+    assert _runs(agent_session) == [] and fake_temporal.started == []
+
+
 def test_a_refused_request_does_not_give_the_task_its_repository(
     client: TestClient, agent_session: Session, fake_temporal: Any
 ) -> None:
@@ -320,7 +336,7 @@ def test_a_task_on_another_repository_is_refused(
     agent_session: Session,
     fake_temporal: Any,
 ) -> None:
-    """Every step of a governed run reads the task's repository: it cannot be two."""
+    """Every step of a governed run reads the task's repository, never another the request names."""
     task = _task(agent_session, repo_targets=[{"repo": "acme/other"}])
 
     resp = client.post("/agent/runs", json=_body(task))
@@ -377,10 +393,6 @@ def test_a_task_of_another_workspace_is_not_found(
         # A supervised request is not refused here: it stays on its direct path,
         # run in development and refused elsewhere (#277, test_agent_ungoverned.py).
         ({"allowed_actions": ["run_command"]}, "allowed_actions"),
-        (
-            {"repo_targets": [{"repo": REPO}, {"repo": "acme/other"}]},
-            "repo_targets",
-        ),
         ({"repo_targets": [{"repo": REPO, "skill_profile": "strict"}]}, "repo_targets"),
     ],
     ids=lambda v: v if isinstance(v, str) else None,

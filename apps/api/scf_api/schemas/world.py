@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,8 +16,10 @@ from scf_world import (
     RelationDef,
     RelationKind,
     StatementInput,
+    ValueType,
 )
 from scf_world.removal import MAX_OPTIONAL
+from scf_world.rules import RuleDefinition
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -102,6 +104,11 @@ class FactOut(BaseModel):
     predicate_key: str | None
     object_id: uuid.UUID | None
     value: str | None
+    #: What ``value`` means, where its relation says what its values are (#769):
+    #: ``{"type": "unread"}`` when the words don't fit it.
+    value_norm: dict[str, Any] | None = None
+    #: That in one way of writing, in the relation's unit; null when there is none.
+    value_shown: str | None = None
     layer: str
     mood: str | None
     qualifiers: dict[str, Any]
@@ -404,12 +411,37 @@ class DropListOut(BaseModel):
 
 
 class ProposalIn(StatementIn):
-    """A proposed fact plus its rationale and (optional) gate inputs."""
+    """A proposed fact plus its rationale.
+
+    No proposer_kind: provenance comes from the authenticated principal, never the caller. And
+    no verdict: the opinion on it is SCF's own (#766), so one that is sent is ignored.
+    """
 
     rationale: str = ""
-    # No proposer_kind: provenance comes from the authenticated principal, never the caller.
-    verdict: Literal["accept", "reject", "unsure"] | None = None
-    gate_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class OpinionOut(BaseModel):
+    """SCF's opinion on a suggestion. Before a person decided, only that there is one."""
+
+    #: ``accept``, ``reject``, ``unsure``, or ``none`` when the model gave no answer.
+    verdict: str | None = None
+    confidence: float | None = None
+    reason: str = ""
+
+
+class ProposalThingOut(BaseModel):
+    """One of two things that may be the same, with its first facts."""
+
+    id: uuid.UUID
+    label: str
+    type_key: str | None
+    names: list[str]
+    facts: list[ProposalThingFactOut]
+
+
+class ProposalThingFactOut(BaseModel):
+    text: str
+    quotes: list[str]
 
 
 class ProposalOut(BaseModel):
@@ -423,13 +455,43 @@ class ProposalOut(BaseModel):
     #: The name or email of ``proposer`` when it is a person.
     proposer_name: str | None
     rationale: str
+    #: What the gate would have done; empty until a person decided, so it can't sway them.
     gate: dict[str, Any]
+    #: Null when SCF has none, or has it off.
+    opinion: OpinionOut | None
     decided_by: str | None
     decided_by_name: str | None
     decided_at: datetime | None
     decision_reason: str | None
     fact_id: uuid.UUID | None
     created_at: datetime
+    #: For words to link or add: how many facts use them, and quotes that do (lists only).
+    uses: int | None = None
+    quotes: list[str] = Field(default_factory=list)
+    #: The fact it is about, in words, for a suggestion to withdraw one (lists only).
+    about: FactTextOut | None = None
+    #: The two things a suggested merge is about, the one that stays first (lists only).
+    things: list[ProposalThingOut] = Field(default_factory=list)
+
+
+class AgreementOut(BaseModel):
+    """How often people decided a kind of suggestion as SCF's opinion and gate would have."""
+
+    kind: str
+    #: Suggestions the gate would have accepted that a person decided, of the latest 200.
+    n: int
+    agreed: int
+    #: With 95% confidence people agree at least this often; null when ``n`` is 0.
+    bound: float | None
+    #: Often enough, over enough decisions. Nothing is accepted because of it.
+    meets_bar: bool
+    #: The same for those it would have rejected; they don't count for the bar.
+    rejects: int
+    rejects_agreed: int
+
+
+class AgreementListOut(BaseModel):
+    items: list[AgreementOut]
 
 
 class ProposalListOut(BaseModel):
@@ -544,6 +606,8 @@ class DeriveOut(BaseModel):
 
 
 class ConflictOut(BaseModel):
+    #: Stands for it while its facts stay as they are: dismissing takes it.
+    key: str
     kind: str
     predicate_key: str | None
     subject_id: uuid.UUID | None
@@ -604,6 +668,16 @@ class RelationEditIn(BaseModel):
     inverse_functional: bool = False
     transitive: bool = False
     symmetric: bool = False
+    #: Never both ways at once.
+    asymmetric: bool = False
+    #: Never from a thing to itself.
+    irreflexive: bool = False
+    #: What its values are; ``value_unit`` is the one an amount is given and shown in.
+    value_type: ValueType = ValueType.TEXT
+    value_unit: str | None = Field(default=None, max_length=40)
+    value_choices: list[Annotated[str, Field(max_length=100)]] = Field(
+        default_factory=list, max_length=100
+    )
     inverse_of: str | None = None
     sub_property_of: str | None = None
     iri: str | None = Field(default=None, max_length=512)
@@ -629,6 +703,11 @@ class RelationOut(BaseModel):
     inverse_functional: bool
     transitive: bool
     symmetric: bool
+    asymmetric: bool
+    irreflexive: bool
+    value_type: ValueType
+    value_unit: str | None
+    value_choices: list[str]
     inverse_of: str | None
     sub_property_of: str | None
     iri: str | None
@@ -643,10 +722,62 @@ class LogicRuleOut(BaseModel):
     text: str
 
 
+class RuleOut(BaseModel):
+    """A rule a person wrote (#770)."""
+
+    id: uuid.UUID
+    key: str
+    name: str
+    definition: dict[str, Any]
+    enabled: bool
+    version: int
+    #: Why its last run gave nothing: a limit, or a vocabulary that changed under it.
+    problem: str | None
+
+
+class RuleListOut(BaseModel):
+    items: list[RuleOut]
+
+
+class RulePreviewIn(BaseModel):
+    definition: RuleDefinition
+    #: The rule this would replace, if there is one.
+    key: str | None = None
+
+
+class RuleEditIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    definition: RuleDefinition
+    enabled: bool = False
+
+
+class RuleIn(RuleEditIn):
+    key: str
+
+
+class RuleMatchOut(BaseModel):
+    """A thing that meets a rule, and the facts that made it so."""
+
+    rule: str
+    thing: NeighbourOut
+    facts: list[FactTextOut]
+
+
+class RuleMatchesOut(BaseModel):
+    items: list[RuleMatchOut]
+    total: int
+    #: Things of the kind that nobody can say it of, such as an amount in another currency.
+    unclear: int
+    #: Why there are none, or not of every rule: a limit, or a rule that can't run any more.
+    problem: str | None
+    next_cursor: int | None
+
+
 class RulesOut(BaseModel):
     kinds: list[ClassOut]
     relations: list[RelationOut]
     logic: list[LogicRuleOut]
+    own: list[RuleOut]
 
 
 class VocabularyProblemOut(BaseModel):
@@ -752,6 +883,8 @@ __all__ = [
     "ProposalIn",
     "ProposalListOut",
     "ProposalOut",
+    "ProposalThingFactOut",
+    "ProposalThingOut",
     "RelationEditIn",
     "RelationIn",
     "RelationOut",

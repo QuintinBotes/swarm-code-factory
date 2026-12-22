@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
+from conftest import WS, FakeModelClient
 
-from scf_world import DropReason, Precision, build_request, parse_reply, verify
+from scf_world import (
+    DropReason,
+    FactData,
+    Precision,
+    RelationKind,
+    SourceKind,
+    StatementInput,
+    ValueType,
+    WorldModelService,
+    WorldValidationError,
+    build_request,
+    parse_reply,
+    verify,
+)
 from scf_world.extraction import RawStatement
 from scf_world.reading import find_document_date
 from scf_world.time import DocumentDate
@@ -345,3 +360,77 @@ def test_a_document_gives_its_own_date(text: str, date: str, words: str) -> None
 )
 def test_a_document_without_one_clear_date_gives_none(text: str) -> None:
     assert find_document_date(text) is None
+
+
+# --- what a document's values mean (#769) -------------------------------------- #
+
+
+def _costs(world: WorldModelService) -> dict[str | None, FactData]:
+    return {fact.value: fact for fact in world.query_facts(WS, predicate="costs")}
+
+
+def test_a_documents_values_are_read_as_their_relation_says_and_never_lost(
+    service: WorldModelService,
+) -> None:
+    service.create_relation(
+        WS,
+        key="costs",
+        label="costs",
+        kind=RelationKind.STATE,
+        functional=True,
+        value_type=ValueType.AMOUNT,
+        value_unit="eur",
+    )
+
+    def read(ref: str, *values: str) -> None:
+        quotes = [f"Orion costs {value}" for value in values]
+        items = [
+            {"quote": q, "subject": "Orion", "phrase": "costs", "value": v, "object_kind": "value"}
+            for q, v in zip(quotes, values, strict=True)
+        ]
+        client = FakeModelClient([json.dumps({"statements": items})])
+        WorldModelService(service.repository, model_client=client, clock=service._clock).ingest(
+            WS, source_ref=ref, title=ref, text=". ".join(quotes), actor="reader"
+        )
+
+    read("a.md", "1.2 million euros")
+    read("b.md", "EUR 1,200,000", "€1.2m")
+    [fact] = _costs(service).values()  # one fact, in the words that came first
+    assert fact.value == "1.2 million euros"
+    assert fact.value_norm == {"type": "amount", "n": "1200000", "unit": "EUR"}
+    assert service.conflicts(WS) == []
+
+    read("c.md", "1,200 euros")
+    assert _costs(service)["1,200 euros"].value_norm == {"type": "unread"}
+
+
+def test_a_type_must_fit_its_relation_and_facts_take_it_when_stated_again(
+    service: WorldModelService,
+) -> None:
+    def say(value: str) -> FactData:
+        said = StatementInput(
+            phrase="costs", predicate_key="costs", subject_name="Orion", value=value
+        )
+        return service.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a").fact
+
+    service.create_class(WS, key="firm", label="Firm")
+    costs = service.create_relation(WS, key="costs", label="costs", kind=RelationKind.STATE)
+    before = say("yes")
+    for wrong in (
+        {"value_type": ValueType.NUMBER, "range_class": "firm"},
+        {"value_type": ValueType.NUMBER, "value_unit": "kg"},
+        {"value_type": ValueType.CHOICE},
+        {"value_type": ValueType.CHOICE, "value_choices": ("Low", "low")},
+        {"value_type": ValueType.TEXT, "value_choices": ("Low",)},
+    ):
+        with pytest.raises(WorldValidationError):
+            service.update_relation(WS, replace(costs, **wrong))
+
+    service.update_relation(WS, replace(costs, value_type=ValueType.BOOLEAN))
+    assert _costs(service)["yes"].id == before.id
+    assert say("Yes").value_norm == {"type": "boolean", "b": True}
+    assert len(_costs(service)) == 1
+
+    service.update_relation(WS, costs)  # text again
+    assert say("yes").value_norm is None
+    assert len(_costs(service)) == 1

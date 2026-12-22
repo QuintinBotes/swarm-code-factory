@@ -99,6 +99,10 @@ DEFERRED_TABLES = frozenset(
         # #786 a database table's meaning (FK -> world_proposal, which 0041 drops on downgrade)
         # — created by 0120_world_table_link.
         "world_table_link",
+        # #765 (FK -> world_entity) — created by 0107_world_entity_vector.
+        "world_entity_vector",
+        # #766 (FK -> world_proposal) — created by 0110_world_opinion.
+        "world_opinion",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
         # #373 board routes (FK -> pm_connection, itself deferred) — created by

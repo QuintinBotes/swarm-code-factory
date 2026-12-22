@@ -172,6 +172,10 @@ UNGUARDED: dict[str, str] = {
     "POST /world/decisions": "Needs write or run_agent, and refuses every narrowed key and "
     "agent's token (_require_decision_recorder), whose decision would be stored as its "
     "owner's own (the token walk calls it)",
+    "GET /.well-known/agent-card.json": "Public by design: the A2A Agent Card, the same for "
+    "every caller, with no workspace data (test_a2a_card.py)",
+    "POST /a2a": "Each A2A operation checks its own permission before it reads its parameters: "
+    "run_agent to send, write to cancel, read for the rest (test_a2a_interface.py)",
     **dict.fromkeys(
         ["GET /mcp", "POST /mcp"],
         "Hides and refuses write tools without write or run_agent (registry.can_write); "
@@ -285,6 +289,11 @@ DECLARED: dict[str, Permission] = {
             "DELETE /world/links/{link_id}",
             "PUT /world/databases/{database_id}/links",
             "DELETE /world/databases/{database_id}/links/{link_id}",
+            "POST /world/rules",
+            "POST /world/rules/preview",
+            "PUT /world/rules/{key}",
+            "DELETE /world/rules/{key}",
+            "POST /world/conflicts/{key}/dismiss",
             "POST /world/merges",
             "POST /world/merges/{merge_id}/revert",
             "POST /world/derive",
@@ -371,6 +380,9 @@ DECLARED: dict[str, Permission] = {
             "GET /world/facts/{fact_id}/why",
             "GET /world/proposals",
             "GET /world/links",
+            "GET /world/agreement",
+            "GET /world/rules",
+            "GET /world/rules/{key}/matches",
             "GET /world/conflicts",
             "GET /world/drops",
             "GET /world/merges",
@@ -536,6 +548,8 @@ DECLARED: dict[str, Permission] = {
             "PUT /world/settings/run-lessons",
             "PUT /world/settings/chat",
             "PUT /world/settings/upkeep",
+            "GET /world/export",
+            "GET /world/export/ontology",
             "GET /world/facts/{fact_id}/removal",
             "POST /world/facts/{fact_id}/removal",
             "POST /world/databases",

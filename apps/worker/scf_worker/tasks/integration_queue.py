@@ -459,6 +459,8 @@ class AutoIntegrationDispatcher:
             task = in_workspace(session, Task, uuid.UUID(ref), workspace_id)
             if task is None:
                 raise LookupError(f"no task {ref} in this workspace")
+            if len(task.repo_targets or []) > 1:
+                raise LookupError(f"task {ref} spans several repositories: a person merges them")
             target = AgentObjective(
                 objective="auto integration", repo_targets=task.repo_targets
             ).primary_repo_target

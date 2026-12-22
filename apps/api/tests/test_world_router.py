@@ -29,6 +29,7 @@ from scf_api.auth.service import AuthService
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
+from scf_api.routers.world import get_export_session_factory
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -50,9 +51,12 @@ from scf_db.models import (
 from scf_db.models.world import WorldDocument
 from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
+from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
+from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
+from scf_world.opinions import Opinion, Question, record_opinion
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -142,6 +146,7 @@ def _client(
 
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_world_service] = _service
+    app.dependency_overrides[get_export_session_factory] = lambda: factory
     if principal is not None:  # None: the request's own credential authenticates
         app.dependency_overrides[get_current_principal] = lambda: principal
     if model_client is not None:
@@ -428,7 +433,10 @@ def test_a_link_is_accepted_as_something_else_listed_and_undone(factory, clock, 
     people = _client(factory, clock, None)
     me = _bearer(_jwt())
     assert people.get("/world/proposals?kind=fact", headers=me).json()["items"] == []
-    [proposal] = people.get("/world/proposals?kind=link", headers=me).json()["items"]
+    queue = "/world/proposals?kind=link&kind=vocabulary&sort=uses&status=proposed"
+    [proposal] = people.get(queue, headers=me).json()["items"]
+    assert (proposal["uses"], proposal["quotes"]) == (1, ["Acme sits in Berlin"])
+    assert people.get(f"{queue}&offset=1", headers=me).json()["items"] == []
     decide = f"/world/proposals/{proposal['id']}/decision"
     refused = people.post(decide, json={"accept": True, "target_key": "nope"}, headers=me)
     assert refused.status_code == 422, refused.text
@@ -460,6 +468,243 @@ def test_a_link_is_accepted_as_something_else_listed_and_undone(factory, clock, 
         assert row.details == {"target_key": "based_in", "facts_withdrawn": 1}
 
 
+def test_a_contradiction_is_dismissed_by_a_person_and_audited(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    body = {"key": "above", "label": "above", "kind": "state", "asymmetric": True}
+    made = client.post("/world/ontology/relations", json={**body, "irreflexive": True})
+    assert (made.json()["asymmetric"], made.json()["irreflexive"]) == (True, True)
+    assert (
+        client.post(
+            "/world/ontology/relations", json={**body, "key": "x", "symmetric": True}
+        ).status_code
+        == 422
+    )
+    for one, other in (("Up", "Down"), ("Down", "Up")):
+        said = {"subject": one, "phrase": "above", "predicate_key": "above", "object": other}
+        assert client.post("/world/facts", json=said).status_code == 201
+
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    [conflict] = people.get("/world/conflicts", headers=me).json()["items"]
+    assert conflict["kind"] == "both_ways"
+    path = f"/world/conflicts/{conflict['key']}/dismiss"
+    assert people.post(path, headers=_bearer(_key(auth, "person-bound"))).status_code == 403
+    assert people.post(path, headers=me).status_code == 204
+    assert people.get("/world/conflicts", headers=me).json()["items"] == []
+    assert people.post(path, headers=me).status_code == 404
+    with factory() as session:
+        [row] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.conflict_dismissed")
+        )
+        assert row.details == {"kind": "both_ways", "fact_ids": conflict["fact_ids"]}
+
+
+def _risk(client: TestClient, **more: object) -> dict:
+    """A kind and a relation, and a rule for things of that kind with no contract."""
+    for path, key in (("classes", "firm"), ("relations", "contract")):
+        body = {"key": key, "label": key, **({"kind": "state"} if key == "contract" else {})}
+        assert client.post(f"/world/ontology/{path}", json=body).status_code == 201
+    for label in ("Acme", "Globex"):
+        said = {"subject": label, "subject_type": "firm", "phrase": "is", "value": "big"}
+        assert client.post("/world/facts", json=said).status_code == 201
+    when = {"conditions": [{"field": "contract", "op": "is_null"}]}
+    return {"class": "firm", "when": when, "then": {"label": "at risk"}, **more}
+
+
+def test_only_people_write_rules_and_each_change_is_on_record(factory, clock, auth) -> None:
+    definition = _risk(_client(factory, clock, _principal()))
+    people, me = _client(factory, clock, None), _bearer(_jwt())
+    rule = {"key": "risk", "name": "Risk", "definition": definition}
+    change = {"name": "Risk", "definition": definition, "enabled": True}
+    for who in (_key(auth, "person-bound"), _key(auth, "agent"), _jwt(role=UserRole.VIEWER)):
+        headers = _bearer(who)
+        for reply in (
+            people.post("/world/rules", json=rule, headers=headers),
+            people.post("/world/rules/preview", json=rule, headers=headers),
+            people.put("/world/rules/risk", json=change, headers=headers),
+            people.delete("/world/rules/risk", headers=headers),
+        ):
+            assert reply.status_code == 403, reply.text
+
+    made = people.post("/world/rules", json=rule, headers=me)
+    assert (made.status_code, made.json()["enabled"]) == (201, False)
+    assert people.post("/world/rules", json=rule, headers=me).status_code == 409
+    changed = people.put("/world/rules/risk", json=change, headers=me)
+    assert (changed.json()["enabled"], changed.json()["version"]) == (True, 2)
+    assert people.get("/world/rules", headers=me).json()["items"] == [changed.json()]
+    assert people.delete("/world/rules/risk", headers=me).status_code == 204
+    assert people.get("/world/rules/risk/matches", headers=me).status_code == 404
+    with factory() as session:
+        rows = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_rule"))
+        assert [(row.action, row.actor_id, row.details) for row in rows] == [
+            ("world.rule_created", MEMBER, {"key": "risk", "version": 1, "enabled": False}),
+            ("world.rule_updated", MEMBER, {"key": "risk", "version": 2, "enabled": True}),
+            ("world.rule_deleted", MEMBER, {"key": "risk", "version": 2, "enabled": True}),
+        ]
+
+
+def test_a_rule_is_seen_before_it_is_kept_and_asked_about_the_past(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    definition = _risk(client)
+    people, me = _client(factory, clock, None), _bearer(_jwt())
+    seen = people.post("/world/rules/preview", json={"definition": definition}, headers=me).json()
+    assert ([item["thing"]["label"] for item in seen["items"]], seen["total"]) == (
+        ["Acme", "Globex"],
+        2,
+    )
+    assert people.get("/world/rules", headers=me).json()["items"] == []
+    wrong = {**definition, "class": "planet"}
+    for path in ("/world/rules/preview", "/world/rules"):
+        body = {"key": "risk", "name": "Risk", "definition": wrong}
+        refused = people.post(path, json=body, headers=me)
+        assert (refused.status_code, refused.json()["detail"]) == (422, "unknown class 'planet'")
+
+    body = {"key": "risk", "name": "Risk", "definition": definition}
+    assert people.post("/world/rules", json=body, headers=me).status_code == 201
+    signed = {"phrase": "contract", "predicate_key": "contract", "value": "C-1"}
+    said = client.post("/world/facts", json={"subject": "Acme", **signed, "valid_from": "2025"})
+    assert said.status_code == 201, said.text
+
+    def matched(**query: str) -> list[str]:
+        found = people.get("/world/rules/risk/matches", params=query, headers=me)
+        return [item["thing"]["label"] for item in found.json()["items"]]
+
+    assert (matched(), matched(at="2024-06-01T00:00:00Z")) == (["Globex"], ["Acme", "Globex"])
+
+
+def test_a_suggestion_to_withdraw_says_which_fact_and_does_it(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    said = {"subject": "Acme", "phrase": "likes", "value": "tea"}
+    fact = client.post("/world/facts", json=said).json()
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        record_verdicts(world, WS, [Verdict(uuid.UUID(fact["id"]), False, "It says coffee.")])
+        session.commit()
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    [proposal] = people.get("/world/proposals?kind=withdraw", headers=me).json()["items"]
+    assert (proposal["about"]["text"], proposal["rationale"]) == (
+        "Acme likes tea",
+        "It says coffee.",
+    )
+    resp = _decide(people, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    phrases = {f["phrase"] for f in people.get("/world/facts", headers=me).json()["items"]}
+    assert "likes" not in phrases
+
+
+def test_a_suggested_merge_shows_both_things_and_a_person_decides(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    for name, value in (("Northwind Health", "Oslo"), ("NH", "Oslo")):
+        said = {"subject": name, "phrase": "is in", "value": value}
+        assert client.post("/world/facts", json=said).status_code == 201
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        [pair] = pairs_to_ask(world, WS, changed_things(world, WS, embedded=False))
+        record_answers(world, WS, [Answer(pair, "same", "Same initials.")], embedded=False)
+        session.commit()
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    [proposal] = people.get("/world/proposals?kind=merge", headers=me).json()["items"]
+    assert proposal["rationale"] == "Same initials."
+    assert {t["label"]: [f["text"] for f in t["facts"]] for t in proposal["things"]} == {
+        "Northwind Health": ["Northwind Health is in Oslo"],
+        "NH": ["NH is in Oslo"],
+    }
+    assert people.get("/world/merges", headers=me).json()["items"] == []
+    path = f"/world/proposals/{proposal['id']}/decision"
+    agent = _bearer(_key(auth, "person-bound"))
+    assert people.post(path, json={"accept": True}, headers=agent).status_code == 403
+    resp = _decide(people, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    [merge] = people.get("/world/merges", headers=me).json()["items"]
+    with factory() as session:
+        [row] = session.scalars(select(AuditLog).where(AuditLog.action == "world.proposal_decided"))
+        assert {row.details["survivor_id"], row.details["merged_id"]} == {
+            merge["survivor_id"],
+            merge["merged_id"],
+        }
+
+
+# --- a second opinion (#766) ---------------------------------------------------- #
+
+
+def test_a_person_sees_the_opinion_only_after_deciding(factory, clock, auth) -> None:
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    proposal = _suggest(people, _jwt(MEMBER2))
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        said = Opinion("reject", 0.93, "It says Oslo.")
+        record_opinion(world, WS, Question(uuid.UUID(proposal["id"]), "", ""), said, model="m")
+        session.commit()
+    listed = people.get("/world/proposals", headers=me)
+    [waits] = listed.json()["items"]
+    assert (waits["status"], waits["gate"]) == ("proposed", {})
+    assert waits["opinion"] == {"verdict": None, "confidence": None, "reason": ""}
+    assert "Oslo" not in listed.text and "0.93" not in listed.text
+    assert people.get("/world/facts", headers=me).json()["items"] == []
+
+    decided = _decide(people, proposal, _jwt()).json()["proposal"]
+    assert (decided["status"], decided["gate"]["decision"]) == ("accepted", "auto")
+    assert decided["opinion"] == {
+        "verdict": "reject",
+        "confidence": 0.93,
+        "reason": "It says Oslo.",
+    }
+
+
+def test_the_report_says_when_people_agree_often_enough(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+
+    def decide(*accepted: bool, verdict: str = "accept", confidence: float = 0.9) -> None:
+        with factory() as session:
+            world = make_world_service(session, clock=clock)
+            for accept in accepted:
+                proposal = world.create_proposal(
+                    WS,
+                    StatementInput(phrase="likes", subject_name="Acme", value=uuid.uuid4().hex),
+                    proposer_kind=SourceKind.AGENT,
+                    proposer="agent",
+                )
+                record_opinion(
+                    world,
+                    WS,
+                    Question(proposal.id, "", ""),
+                    Opinion(verdict, confidence),  # type: ignore[arg-type]
+                    model="m",
+                )
+                world.decide_proposal(
+                    WS, proposal.id, decider="user:a", accept=accept, reason="Because."
+                )
+            session.commit()
+
+    def facts() -> tuple:
+        items = client.get("/world/agreement").json()["items"]
+        assert [item["kind"] for item in items] == [
+            "fact",
+            "link",
+            "merge",
+            "vocabulary",
+            "withdraw",
+        ]
+        item = items[0]
+        return item["n"], item["agreed"], item["bound"], item["meets_bar"]
+
+    assert facts() == (0, 0, None, False)
+    decide(*[True] * 72)
+    decide(True, confidence=0.5)  # the gate would have held these
+    decide(True, verdict="unsure")
+    decide(False, False, True, verdict="reject")
+    assert facts() == (72, 72, pytest.approx(0.9493, abs=0.0001), False)
+    decide(True)
+    assert facts() == (73, 73, pytest.approx(0.9500, abs=0.0001), True)
+    decide(False)
+    assert facts() == (74, 73, pytest.approx(0.9270, abs=0.001), False)
+    item = client.get("/world/agreement").json()["items"][0]
+    assert (item["rejects"], item["rejects_agreed"]) == (3, 2)
+
+
 # --- proposals ---------------------------------------------------------------- #
 
 
@@ -484,7 +729,8 @@ def test_agent_runner_proposes_but_cannot_decide(factory, clock) -> None:
     agent = _client(factory, clock, _principal(UserRole.AGENT_RUNNER, user_id=AGENT))
     proposal = _propose_based(agent, verdict="accept", gate_confidence=0.9)
     assert proposal["status"] == "proposed"
-    assert proposal["gate"]["decision"] == "auto"  # shadow verdict recorded
+    # The opinion is SCF's own (#766): one that is sent along is ignored.
+    assert (proposal["gate"], proposal["opinion"]) == ({}, None)
     assert proposal["proposer_kind"] == "agent"
 
     # agent-runner lacks WRITE: deciding is 403 at the permission gate.
@@ -1604,3 +1850,83 @@ def test_only_a_person_signed_in_with_write_access_deletes_a_document(library, a
     assert client.delete(url, headers=_bearer(token)).status_code == 403
     assert client.post(f"{url}/restore", headers=_bearer(token)).status_code == 403
     assert len(_facts(client)) == 1
+
+
+# --- export (#776) ----------------------------------------------------------- #
+
+
+def _exports(factory) -> list[tuple[str, dict]]:
+    with factory() as session:
+        rows = session.scalars(select(AuditLog).where(AuditLog.action == "world.exported"))
+        return [(row.result, row.details) for row in rows]
+
+
+@pytest.mark.parametrize("format,suffix", [("turtle", "ttl"), ("jsonld", "jsonld")])
+def test_an_admin_exports_the_facts_and_the_vocabulary(factory, format, suffix) -> None:
+    client = _client(factory, FakeClock(), _principal(UserRole.ADMIN))
+    client.app.dependency_overrides.pop(get_world_service)  # recorded now, by the real clock
+    _declare_based_in(client)
+    _assert_based(client, "Berlin")
+
+    facts = client.get("/world/export", params={"format": format})
+    before = client.get("/world/export", params={"format": format, "as_of": "2020-01-01T00:00Z"})
+    vocabulary = client.get("/world/export/ontology", params={"format": format})
+
+    assert facts.status_code == 200, facts.text
+    assert facts.headers["content-disposition"] == f'attachment; filename="world-facts.{suffix}"'
+    assert ("Berlin" in facts.text, "Berlin" in before.text) == (True, False)
+    assert "relation:based_in" in vocabulary.text
+    of_facts, of_before, of_vocabulary = _exports(factory)
+    assert of_facts[0] == "success"
+    # The name is a fact too.
+    assert (of_facts[1]["facts"], of_facts[1]["things"]) == (2, 1)
+    assert of_before[1]["facts"] == 0
+    assert of_before[1]["as_of"].startswith("2020-01-01")
+    assert (of_vocabulary[1]["what"], of_vocabulary[1]["format"]) == ("vocabulary", format)
+
+
+def test_an_export_takes_a_time_without_a_zone_as_utc(factory) -> None:
+    client = _client(factory, FakeClock(), _principal(UserRole.ADMIN))
+    client.app.dependency_overrides.pop(get_world_service)
+    later = {"subject": "Acme", "phrase": "sells", "value": "nails", "valid_from": "2030-01-01"}
+    assert client.post("/world/facts", json=later).status_code == 201
+
+    params = {"at": "2026-03-15T00:00", "as_of": "2099-01-01T00:00"}
+    export = client.get("/world/export", params=params)
+
+    assert '"upcoming"' in export.text
+    assert "# Complete" in export.text
+    [(result, details)] = _exports(factory)
+    assert (result, details["at"]) == ("success", "2026-03-15T00:00:00+00:00")
+    assert details["as_of"] == "2099-01-01T00:00:00+00:00"
+
+
+@pytest.mark.parametrize("role", [UserRole.MEMBER, UserRole.VIEWER])
+def test_only_an_admin_exports(factory, clock, role) -> None:
+    client = _client(factory, clock, _principal(role))
+    assert client.get("/world/export").status_code == 403
+    assert client.get("/world/export/ontology").status_code == 403
+    assert _exports(factory) == []
+
+
+def test_an_export_that_fails_half_way_does_not_look_whole(factory, monkeypatch) -> None:
+    client = _client(factory, FakeClock(), _principal(UserRole.ADMIN))
+    client.app.dependency_overrides.pop(get_world_service)
+    _assert_unkeyed = {"subject": "Acme", "phrase": "sells", "value": "nails"}
+    assert client.post("/world/facts", json=_assert_unkeyed).status_code == 201
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(WorldModelService, "disputed_facts", broken)
+    received = ""
+    with (
+        pytest.raises(RuntimeError, match="went away"),
+        client.stream("GET", "/world/export") as response,
+    ):
+        for piece in response.iter_text():
+            received += piece
+
+    assert "# Complete" not in received
+    [(result, details)] = _exports(factory)
+    assert (result, details["facts"], details["things"]) == ("failure", 0, 1)

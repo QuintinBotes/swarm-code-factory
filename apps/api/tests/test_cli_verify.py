@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import create_engine
@@ -126,8 +128,6 @@ def test_audit_export_intact(tmp_path: Path) -> None:
 
 
 def test_audit_export_tampered_rejected(tmp_path: Path) -> None:
-    import json
-
     lines = _export_lines(uuid.uuid4())
     # Tamper the first row's action (part of entry_hash) → re-walk detects it.
     first = json.loads(lines[0])
@@ -141,8 +141,6 @@ def test_audit_export_tampered_rejected(tmp_path: Path) -> None:
 
 
 def test_audit_export_payload_tamper_rejected(tmp_path: Path) -> None:
-    import json
-
     lines = _export_lines(uuid.uuid4())
     # Tamper the recorded details without recomputing payload_hash.
     row = json.loads(lines[-1])
@@ -153,6 +151,70 @@ def test_audit_export_payload_tamper_rejected(tmp_path: Path) -> None:
 
     rc = main(["--audit-export", str(path)])
     assert rc == 1
+
+
+# --------------------------------------------------------------------------- #
+# --observability-audit (the chain that holds approval decisions, #209)       #
+# --------------------------------------------------------------------------- #
+
+
+def _observability_answer(*, gap: bool) -> list[dict[str, Any]]:
+    """What ``GET /observability/audit`` answers for one workspace of the chain."""
+    from scf_api.observability.audit import AuditCategory
+    from scf_api.observability.audit import AuditLog as ObservabilityLog
+
+    log, mine = ObservabilityLog(), uuid.uuid4()
+    log.record_agent_action("start")
+    log.record_approval(
+        "plan", status="approved", actor="user:p", workspace_id=mine, metadata={"surface": "tervin"}
+    )
+    if gap:
+        log.record(category=AuditCategory.SYSTEM, action="other", workspace_id=uuid.uuid4())
+    log.record(category=AuditCategory.SYSTEM, action="after", workspace_id=mine)
+    return [e.model_dump(mode="json") for e in log.query(workspace_id=mine)]
+
+
+def _check_observability(tmp_path: Path, answer: Any) -> int:
+    path = tmp_path / "observability.json"
+    path.write_text(json.dumps(answer), encoding="utf-8")
+    return main(["--observability-audit", str(path)])
+
+
+def test_an_observability_answer_verifies_and_names_the_decision(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _check_observability(tmp_path, _observability_answer(gap=False)[::-1]) == 0
+    out = capsys.readouterr().out
+    assert "approval seq=1 plan approved by user:p surface=tervin (linked)" in out
+    assert out.endswith("CHAIN INTACT\n")
+
+
+def test_an_observability_answer_with_a_gap_does_not_claim_the_whole_chain(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _check_observability(tmp_path, _observability_answer(gap=True)) == 0
+    out = capsys.readouterr().out
+    assert "surface=tervin (not linked)" in out
+    assert "CHAIN INTACT WHERE PRESENT: 1 gaps" in out
+
+
+@pytest.mark.parametrize("rehashed", [False, True])
+def test_a_changed_decision_is_rejected(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], rehashed: bool
+) -> None:
+    from scf_api.observability.audit import AuditEntry, _hash_entry
+
+    answer = _observability_answer(gap=False)
+    answer[0]["actor"] = "user:q"
+    if rehashed:  # the entry after it still holds the old hash
+        answer[0]["entry_hash"] = _hash_entry(AuditEntry.model_validate(answer[0]))
+    assert _check_observability(tmp_path, answer) == 1
+    assert "CHAIN BROKEN" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", [[], {"detail": "no"}, [{"seq": 1}]])
+def test_an_answer_that_holds_no_entries_is_an_error(tmp_path: Path, answer: Any) -> None:
+    assert _check_observability(tmp_path, answer) == 1
 
 
 # --------------------------------------------------------------------------- #
