@@ -310,6 +310,12 @@ def test_only_facts_of_the_workspace_can_be_named(world: App) -> None:
     assert world.client().get(f"/spec/specs/{key}").json()["status"] == "draft"
     assert _facts(world, key)["facts"] == []
 
+    _, gate = _run_at_its_spec_gate(world, key)
+    at_the_gate = {"decision": "approve", "fact_ids": [str(theirs.fact.id)]}
+    resp = world.client().post(f"/approvals/{gate}/decision", json=at_the_gate)
+    assert (resp.status_code, world.decisions()) == (422, [])
+    assert world.client().get(f"/approvals/{gate}").json()["status"] == "pending"
+
 
 # --- once, and again when it failed ---------------------------------------- #
 

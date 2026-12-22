@@ -800,6 +800,7 @@ NAMED: dict[str, str] = {
     "POST /world/merges survivor_id": "WorldEntity",
     "POST /world/merges merged_id": "WorldEntity2",
     "POST /world/decisions fact_ids": "WorldFact",
+    "POST /spec/specs/{spec_id}/approve fact_ids": "WorldFact",
     "GET /world/documents source": "KnowledgeSource",
     "GET /world/facts subject": "WorldEntity",
     "GET /world/facts object": "WorldEntity",
@@ -1290,6 +1291,9 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
 #: Query or body parameters named like an identifier that name no workspace resource of
 #: another workspace, each with why (every other one is in :data:`NAMED`).
 NOT_NAMED: dict[str, str] = {
+    "POST /approvals/{approval_id}/decision fact_ids": "Read only for the spec gate of a run "
+    "whose task has a spec, which no run here has; test_spec_facts.py names another "
+    "workspace's fact at one and is refused",
     **dict.fromkeys(
         [
             "POST /board/tasks id",
