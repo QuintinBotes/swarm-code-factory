@@ -245,6 +245,8 @@ export interface KnowledgeSourceSummary {
   sync_status: string | null;
   sync_error: string | null;
   last_synced_at: string | null;
+  /** The commit the index matches, null when that is not known. */
+  last_synced_commit: string | null;
   freshness_sla_minutes: number | null;
   stale: boolean;
   chunk_count: number;

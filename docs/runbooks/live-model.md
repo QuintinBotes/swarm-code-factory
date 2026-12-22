@@ -74,7 +74,7 @@ per-workspace vault):
 ## 3. Install the extra + run the live lane
 
 ```bash
-uv sync --extra providers                 # installs anthropic + openai
+uv sync --group providers                 # installs anthropic + openai
 set -a; source .env.integration; set +a   # export the BYOK creds
 export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
 
@@ -124,7 +124,7 @@ Anthropic **or** OpenAI key and outbound network. Run the exact command below on
 a networked runner with a key configured to close it:
 
 ```bash
-uv sync --extra providers
+uv sync --group providers
 set -a; source .env.integration; set +a
 export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
 uv run pytest -m live_model packages/agent-runtime apps/worker -q

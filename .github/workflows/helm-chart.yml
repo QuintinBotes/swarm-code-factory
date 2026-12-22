@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
+      - "deploy/observability/**"  # the chart's files/ link to it
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "deploy/helm/**"
+      - "deploy/observability/**"  # the chart's files/ link to it
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
@@ -130,7 +132,7 @@ jobs:
           helm repo add bitnami https://charts.bitnami.com/bitnami
           helm dependency build ${CHART}
 
-      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback)
+      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback + monitoring)
         env:
           FORGE_KIND_CLUSTER: forge-ci   # reuse the kind-action cluster
         run: uv run --with pyyaml pytest deploy/helm/tests/e2e -q -m kind
