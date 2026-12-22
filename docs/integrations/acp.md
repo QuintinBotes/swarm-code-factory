@@ -49,7 +49,8 @@ a run and approve its gates as you, so leave out the deciding token where you do
 | `session/cancel` | Ends the turn with `cancelled`. The run continues on the server |
 
 Each update carries `_meta.scf` with the event's `type`, `seq`, `enforcement` (`gated` or
-`observed`), `observed_by`, and the `run_id`.
+`observed`), `observed_by`, and the `run_id`. An event that an external runner reported names that
+runner in `observed_by`, is never `gated`, and says in `gated_by` who gated the action (ADR-0022).
 
 A run that succeeds ends the turn with `end_turn`. ACP has no stop reason for a failed run, so any
 other outcome ends it with `refusal`, and `_meta.scf.status` in the answer says which.
