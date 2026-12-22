@@ -4072,6 +4072,7 @@ source = { editable = "packages/file-reader" }
 dependencies = [
     { name = "httpx" },
     { name = "lxml" },
+    { name = "numpy" },
     { name = "openpyxl" },
     { name = "pdfplumber" },
     { name = "python-docx" },
@@ -4082,6 +4083,7 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "lxml", specifier = ">=5.3" },
+    { name = "numpy", specifier = ">=2.5.1" },
     { name = "openpyxl", specifier = ">=3.1.5" },
     { name = "pdfplumber", specifier = ">=0.11.11" },
     { name = "python-docx", specifier = ">=1.2.0" },

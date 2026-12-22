@@ -15,7 +15,6 @@ import sys
 
 from scf_reader.kinds import MAX_TEXT_CHARS, Refused
 
-MEMORY_BYTES = 1_000_000_000
 #: The most that one answer may be. Text at its limit fits, also when it is all escaped.
 OUTPUT_BYTES = 32_000_000
 
@@ -26,10 +25,10 @@ def _limit(kind: int, value: int) -> None:
         resource.setrlimit(kind, (value, value))
 
 
-def _limits(seconds: int, *, programs: bool = False) -> None:
-    _limit(resource.RLIMIT_AS, MEMORY_BYTES)
+def _limits(seconds: int, memory: int, *, programs: bool = False) -> None:
+    _limit(resource.RLIMIT_AS, memory)
     _limit(resource.RLIMIT_CORE, 0)
-    _limit(resource.RLIMIT_CPU, seconds)
+    _limit(resource.RLIMIT_CPU, 2 * seconds)  # speech takes two threads
     _limit(resource.RLIMIT_FSIZE, OUTPUT_BYTES)
     if not programs:  # else the container's own limit holds: this one counts all of the host's
         _limit(resource.RLIMIT_NPROC, 0)
@@ -52,9 +51,9 @@ def _read(handler: str, data: bytes, *scans: int | None) -> dict[str, object]:
 
 
 def main() -> None:
-    handler, seconds, *scans = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
+    handler, seconds, memory, *scans = sys.argv[1:]
     allowed = [int(pages) if pages else None for pages in scans]
-    _limits(seconds, programs=any(pages is not None for pages in allowed))
+    _limits(int(seconds), int(memory), programs=any(pages is not None for pages in allowed))
     answer = json.dumps(_read(handler, sys.stdin.buffer.read(), *allowed)).encode()
     sys.stdout.buffer.write(answer)
     sys.stdout.buffer.flush()

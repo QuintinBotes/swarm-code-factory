@@ -15,6 +15,7 @@ from functools import partial
 __all__ = [
     "KINDS",
     "MAX_FILE_BYTES",
+    "MAX_RECORDING_BYTES",
     "MAX_TEXT_CHARS",
     "OFFICE_MACROS",
     "READER_VERSION",
@@ -22,7 +23,9 @@ __all__ = [
     "Kind",
     "Refused",
     "is_picture",
+    "is_recording",
     "kind_of",
+    "named",
 ]
 
 MB = 1_000_000
@@ -60,13 +63,23 @@ class Kind:
     starts: Callable[[bytes], bool]
     max_bytes: int = MAX_FILE_BYTES
     seconds: int = 120
-    #: Whether its pages may be pictures of text (#785), and whether it is nothing else.
+    memory_bytes: int = 1_000 * MB
+    #: Whether its pages may be pictures of text or sound (#785), and whether it is nothing else.
     scans: bool = False
     picture: bool = False
+    #: Whether it is sound, with 10 minutes for a page.
+    recording: bool = False
+
+    def seconds_for(self, scans: int | None) -> int:
+        """The longest it may take, where ``scans`` pages of it may be read as pictures."""
+        return self.seconds if scans is None or not self.scans else max(self.seconds, SCAN_SECONDS)
 
 
 #: The time for a file with pages to read as pictures.
 SCAN_SECONDS = 1_200
+#: Writing out what is said can take longer than saying it.
+RECORDING_SECONDS = 4 * 3_600
+MAX_RECORDING_BYTES = 100 * MB
 
 
 def _pdf(head: bytes) -> bool:
@@ -101,9 +114,43 @@ for _start, _ends in _PICTURES.items():
         )
 
 
+def _mp3(head: bytes) -> bool:
+    return head.startswith(b"ID3") or (head[:1] == b"\xff" and head[1:2] >= b"\xe0")
+
+
+_SOUNDS: dict[str, Callable[[bytes], bool]] = {
+    ".wav": lambda head: head.startswith(b"RIFF") and head[8:12] == b"WAVE",
+    ".mp3": _mp3,
+    ".m4a": lambda head: head[4:8] == b"ftyp",
+    ".ogg": lambda head: head.startswith(b"OggS"),
+    ".flac": lambda head: head.startswith(b"fLaC"),
+}
+for _end, _is in _SOUNDS.items():
+    KINDS[_end] = Kind(
+        "scf_reader.recordings:read",
+        _is,
+        max_bytes=MAX_RECORDING_BYTES,
+        seconds=RECORDING_SECONDS,
+        memory_bytes=6_000 * MB,  # of addresses: the models and two hours of sound take 2.5
+        scans=True,
+        recording=True,
+    )
+
+
+def named(name: str) -> Kind | None:
+    """The kind of a file by its name alone."""
+    return KINDS.get(os.path.splitext(name)[1].lower())
+
+
+def is_recording(name: str) -> bool:
+    """Whether a file of this name is sound."""
+    kind = named(name)
+    return kind is not None and kind.recording
+
+
 def is_picture(name: str) -> bool:
     """Whether a file of this name is read only where scans are."""
-    kind = KINDS.get(os.path.splitext(name)[1].lower())
+    kind = named(name)
     return kind is not None and kind.picture
 
 

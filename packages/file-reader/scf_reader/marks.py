@@ -1,7 +1,8 @@
 """What the parsers write: Markdown, with a line of its own where a page, a slide or the cells
 of a sheet start.
 
-A mark is an HTML comment: ``<!-- page 12 -->`` or ``<!-- sheet Budget B4:F19 -->``. Nothing in
+A mark is an HTML comment: ``<!-- page 12 -->`` or ``<!-- sheet Budget B4:F19 -->``,
+or of a recording ``<!-- time 0:01:05 0:01:32 Speaker 2 -->``. Nothing in
 a file can write one, because :func:`plain` breaks what looks like the start of a comment.
 """
 
@@ -10,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-__all__ = ["UNSURE", "cell", "left_out", "markdown_table", "page_mark", "plain"]
+__all__ = ["UNSURE", "cell", "left_out", "markdown_table", "page_mark", "plain", "time_mark"]
 
 #: Past this many columns, or this many cells for each one the file has, a table is written
 #: as plain lines. ``scf_knowledge.html_text`` does the same for a page.
@@ -27,6 +28,16 @@ UNSURE = "[?]"
 
 def page_mark(number: int) -> str:
     return f"<!-- page {number} -->"
+
+
+def time_mark(start: float, end: float, speaker: int) -> str:
+    """Where a recording's part is: whole seconds, never past its start."""
+    first, last = int(start), max(int(start) + 1, round(end))
+    return f"<!-- time {_clock(first)} {_clock(last)} Speaker {speaker} -->"
+
+
+def _clock(seconds: int) -> str:
+    return f"{seconds // 3_600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
 
 
 def left_out(hidden: int, what: str) -> list[str]:

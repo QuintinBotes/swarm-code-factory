@@ -24,7 +24,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from scf_reader.child import OUTPUT_BYTES
-from scf_reader.kinds import KINDS, SCAN_SECONDS, Kind, Refused, kind_of
+from scf_reader.kinds import KINDS, MAX_FILE_BYTES, Kind, Refused, kind_of, named
 
 __all__ = ["PORT", "read_apart", "serve"]
 
@@ -46,7 +46,8 @@ def read_apart(name: str, data: bytes, scans: int | None = None) -> dict[str, An
 
 
 def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any]:
-    seconds = SCAN_SECONDS if kind.scans and scans is not None else kind.seconds
+    seconds = kind.seconds_for(scans)
+    numbers = [str(seconds), str(kind.memory_bytes)]
     more = [] if not kind.scans else ["" if scans is None else str(scans)]
     with (
         tempfile.TemporaryFile(dir=room) as given,
@@ -55,7 +56,7 @@ def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any
         given.write(data)
         given.seek(0)
         process = subprocess.Popen(  # nosec B603  # fixed argv, and no name from outside in it
-            [sys.executable, "-I", "-m", "scf_reader.child", kind.handler, str(seconds), *more],
+            [sys.executable, "-I", "-m", "scf_reader.child", kind.handler, *numbers, *more],
             stdin=given,
             stdout=answer,
             stderr=subprocess.PIPE,
@@ -107,6 +108,8 @@ class _Handler(BaseHTTPRequestHandler):
     turns = threading.BoundedSemaphore(AT_ONCE)
     #: Scans take minutes: one at a time, so that other files still get a turn.
     scan_turn = threading.BoundedSemaphore(1)
+    #: Recordings take hours: one at a time, beside the others.
+    recording_turn = threading.BoundedSemaphore(1)
     #: Seconds for one read or write of the connection.
     timeout = 60
     server_version = "scf-reader"
@@ -123,14 +126,19 @@ class _Handler(BaseHTTPRequestHandler):
         asked = parse_qs(parts.query)
         name, scans = (asked.get(key, [""])[0] for key in ("name", "scans"))
         length = self.headers.get("content-length", "")
+        kind = named(name)
+        most = min(MAX_BODY_BYTES, kind.max_bytes if kind else MAX_FILE_BYTES)
         if parts.path != "/read" or not name or not (scans or "0").isdecimal():
             self._answer(404, {"reason": "not found"})
         elif not (length.isascii() and length.isdigit()):
             self._answer(411, {"reason": "the length of the file is needed"})
-        elif int(length) > MAX_BODY_BYTES:
-            self._answer(422, {"reason": f"it is larger than {MAX_BODY_BYTES // 1_000_000} MB"})
+        elif int(length) > most:
+            self._answer(422, {"reason": f"it is larger than {most // 1_000_000} MB"})
         else:
-            with _turn(self.scan_turn if scans else None) as mine, _turn(self.turns) as ours:
+            first, then = self.scan_turn if scans else None, self.turns
+            if kind and kind.recording:
+                first, then = self.recording_turn, None
+            with _turn(first) as mine, _turn(then) as ours:
                 if not (mine and ours):  # before its body takes any memory
                     self._answer(503, {"reason": "busy"})
                     return

@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import httpx
 
-from scf_reader.kinds import KINDS, SCAN_SECONDS
+from scf_reader.kinds import KINDS, named
 
 __all__ = [
     "READER_URL_ENV",
@@ -63,14 +63,15 @@ def ask_reader(
 
     ``text`` is Markdown. A line ``<!-- page 12 -->`` says where what follows it is from.
     ``url`` is ``SCF_FILE_READER_URL`` when it is left out. With ``scans``, up to that many of
-    its pages may be read as pictures, and ``scanned`` says how many were (#785).
+    its pages may be read as pictures, and ``scanned`` says how many were (#785). Ten minutes of
+    a recording are a page.
     """
     base = (url if url is not None else os.environ.get(READER_URL_ENV, "")).rstrip("/")
     if not base:
         raise ReaderUnavailableError("the file reader is not set up")
     # Its turn, the reading itself, and some room.
-    longest = max(kind.seconds for kind in KINDS.values())
-    seconds = (longest if scans is None else SCAN_SECONDS) + 90
+    kind = named(name)
+    seconds = (kind.seconds_for(scans) if kind else 0) + 90
     asked = f"name={quote(name, safe='')}" + ("" if scans is None else f"&scans={scans}")
     try:
         with httpx.Client(
