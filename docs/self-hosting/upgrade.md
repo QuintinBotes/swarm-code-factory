@@ -163,10 +163,6 @@ docker compose -f deploy/docker-compose.yml exec redis \
   redis-cli DEL knowledge auth marketplace
 ```
 
-## Logger names
-
-Four loggers kept the project's old name and are renamed: a log filter or alert on `forge.agent_runner`, `forge.multi_agent`, `forge.audit` or `forge.slack_digest` now needs `scf.` in place of `forge.`.
-
 ## Tokens and private hosts of MCP servers
 
 Only if you set `MCP_LIVE_TRANSPORT=true`. In production `MCP_TOKEN` is no longer read, and
@@ -175,6 +171,10 @@ a server on a private address is refused until you allow it. Follow
 store each server's token in its workspace's vault and add private host names to
 `SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
 `auth.token_ref` through the API. Registering one that authenticates needs the admin role.
+
+## Logger names
+
+Four loggers kept the project's old name and are renamed: a log filter or alert on `forge.agent_runner`, `forge.multi_agent`, `forge.audit` or `forge.slack_digest` now needs `scf.` in place of `forge.`.
 
 ## Verify after upgrading
 
