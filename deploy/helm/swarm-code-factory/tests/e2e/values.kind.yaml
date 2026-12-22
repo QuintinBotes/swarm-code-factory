@@ -7,7 +7,10 @@
 #   * leaves the datastores at the chart's defaults: the in-chart evaluation
 #     Postgres and Redis;
 #   * disables autoscaling (single replica) and NetworkPolicy (kind's default
-#     CNI does not enforce it) to keep the smoke fast and deterministic.
+#     CNI does not enforce it) to keep the smoke fast and deterministic;
+#   * requests little CPU. A CI node has 4 CPUs or 2, and Kubernetes' own pods request
+#     about 1. The release requests 0.21 here, at most twice that during an upgrade, which
+#     leaves over half a CPU for the pods the cases start.
 #
 #   helm install scf deploy/helm/swarm-code-factory -n scf \
 #     -f deploy/helm/swarm-code-factory/tests/e2e/values.kind.yaml --wait --timeout 10m
@@ -20,16 +23,29 @@ image:
 
 api:
   image: { repository: api, tag: "0.1.0" }
+  resources: { requests: { cpu: 50m } }
   autoscaling: { enabled: false }
 worker:
   image: { repository: worker, tag: "0.1.0" }
+  resources: { requests: { cpu: 50m } }
+  beat:
+    resources: { requests: { cpu: 10m } }
   autoscaling: { enabled: false }
 web:
   image: { repository: web, tag: "0.1.0" }
+  resources: { requests: { cpu: 20m } }
   autoscaling: { enabled: false }
 mcpGateway:
   image: { repository: mcp-gateway, tag: "0.1.0" }
+  resources: { requests: { cpu: 20m } }
   autoscaling: { enabled: false }
+
+postgresql:
+  primary:
+    resources: { requests: { cpu: 50m } }
+redis:
+  master:
+    resources: { requests: { cpu: 10m } }
 
 ingress:
   enabled: true

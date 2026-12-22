@@ -350,6 +350,7 @@ def pod_backend(cluster: str, tmp_path_factory: pytest.TempPathFactory) -> str:
         "--set", f"sandbox.kubernetes.enabled=true,sandbox.kubernetes.worktreeClaim={WORKTREES}",
         "--set", f"sandbox.kubernetes.namespace={SANDBOX_NAMESPACE}",
         "--set", f"secrets.data.SCF_SANDBOX_IMAGE_PYTHON={SANDBOX_IMAGE}",
+        "--set-string", "secrets.data.SCF_SANDBOX_CPUS=0.25",  # fits a 2-CPU node
         "--wait", "--timeout", "10m",
     )  # fmt: skip
     assert installed.returncode == 0, installed.stdout + installed.stderr
@@ -526,7 +527,7 @@ async def test_attempt_is_contained_in_a_sandbox_pod(
         worktree_volume=WORKTREES,
         worktree_subpath=f"{base}/own",
         image=SANDBOX_IMAGE,
-        limits=LIVE_LIMITS,
+        limits=LIVE_LIMITS.model_copy(update={"cpus": 0.5}),  # fits a 2-CPU node
     )
     command, timeout_s, contained = LIVE_PROBES[attempt.id]
     if attempt.id == "process_count":  # the node's limit, not the sandbox's
