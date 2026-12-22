@@ -100,6 +100,7 @@ jobs:
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: forge-ci
+          config: deploy/helm/swarm-code-factory/tests/e2e/kind.yaml
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

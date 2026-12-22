@@ -751,8 +751,8 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   delete pods, exec into them, and get its own namespace object. A right to get
   RuntimeClasses is optional: without it a missing class is reported when the API server
   refuses the pod. The Helm chart renders the role and the network policies
-  ([sandbox pods](kubernetes.md#sandbox-pods)). Until the escape suite covers pods
-  (#243), the pod backend's isolation levels are not tested against a real cluster.
+  ([sandbox pods](kubernetes.md#sandbox-pods)). What a sandbox pod contains is in
+  [Sandbox isolation levels](../security/isolation-levels.md).
 
 ## First administrator: a sign-in link from the CLI
 
