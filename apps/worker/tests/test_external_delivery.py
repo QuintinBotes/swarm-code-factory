@@ -70,6 +70,14 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Any:
     engine.dispose()
 
 
+POLICY = """repo_id: app
+write_rules:
+  deny: ["infra/**"]
+"""
+#: Assembled, so that no scanner reads this file as holding one.
+FAKE_KEY = "AKIA" + "QZ7X" * 4
+
+
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
@@ -78,6 +86,8 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     work = tmp_path / "work"  # the runner's own clone
     work.mkdir()
     (work / "README.md").write_text("app\n")
+    (work / ".scf").mkdir()
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "init")
@@ -145,6 +155,7 @@ def _run(factory: Any, run_id: uuid.UUID) -> AgentRun:
 def _commit(work: Path, branch: str, files: dict[str, str]) -> str:
     _git(work, "checkout", "-q", "-B", branch, "main")
     for name, text in files.items():
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
         (work / name).write_text(text)
     _git(work, "add", "-A")
     _git(work, "commit", "-q", "-m", "change")
@@ -304,6 +315,115 @@ def test_a_run_no_workflow_governs_is_not_delivered_on_temporal(
     pull_request = _run(factory, run_id).output["artifacts"]["pull_request"]
     assert pull_request == {"status": "ungoverned_refused"}
     assert host == []
+
+
+def _denied_path(work: Path, branch: str) -> bytes:
+    _commit(work, branch, {"infra/main.tf": "x = 1\n", ".scf/policy.yaml": "repo_id: app\n"})
+    return _bundle(work, f"main..{branch}")
+
+
+def _removed_credential(work: Path, branch: str) -> bytes:
+    _commit(work, branch, {"a.py": "a = 1\n"})
+    for text in (f'key = "{FAKE_KEY}"\n', "a = 2\n"):
+        (work / "a.py").write_text(text)
+        _git(work, "commit", "-q", "-am", "edit")
+    return _bundle(work, f"main..{branch}")
+
+
+def _credential_in_a_path(work: Path, branch: str) -> bytes:
+    _commit(work, branch, {f"{FAKE_KEY}.txt": "x\n"})
+    return _bundle(work, f"main..{branch}")
+
+
+@pytest.mark.parametrize(
+    ("make", "gate"),
+    [
+        (_denied_path, "scope"),
+        (_removed_credential, "secret_scan"),
+        (_credential_in_a_path, "secret_scan"),
+    ],
+)
+def test_a_change_the_policy_refuses_is_not_pushed(
+    factory: Any, host: list[Any], handed_in: Any, make: Any, gate: str
+) -> None:
+    run_id = handed_in(make)
+
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.FAILED and host == []
+    assert run.output["error"] == f"not delivered: diff gates did not pass: {gate}"
+    assert "pull_request" not in run.output["artifacts"]
+    checks = {c["id"]: c["passed"] for c in run.output["artifacts"]["diff_gates"]["checks"]}
+    assert [name for name, passed in checks.items() if not passed] == [gate]
+    assert FAKE_KEY not in str(run.output)
+
+
+def test_a_weakened_test_asks_for_a_person(factory: Any, host: list[Any], handed_in: Any) -> None:
+    def skipped(work: Path, branch: str) -> bytes:
+        _commit(work, branch, {"tests/test_a.py": "@pytest.mark.skip\ndef test_a(): ...\n"})
+        return _bundle(work, f"main..{branch}")
+
+    run_id = handed_in(skipped)
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.ESCALATED and host == []
+    assert run.output["error"].startswith("not delivered: tests_weakened: ")
+
+
+def test_a_change_no_gate_can_read_is_not_pushed(
+    factory: Any, host: list[Any], handed_in: Any
+) -> None:
+    def unrelated_root(work: Path, branch: str) -> bytes:  # a commit with no parent to diff
+        _git(work, "checkout", "-q", "--orphan", "other")
+        _git(work, "commit", "-q", "--allow-empty", "-m", "elsewhere")
+        _git(work, "checkout", "-q", "-B", branch, "main")
+        _git(work, "merge", "-q", "--allow-unrelated-histories", "-s", "ours", "other")
+        return _bundle(work, f"main..{branch}")
+
+    run_id = handed_in(unrelated_root)
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.FAILED and host == []
+    assert run.output["error"].startswith("not delivered: could not verify the change (")
+
+
+@pytest.mark.parametrize("limit", ["MAX_OBJECT_BYTES", "MAX_UNPACKED_BYTES"])
+def test_a_bundle_that_unpacks_too_large_is_refused(
+    factory: Any,
+    mirror: Path,
+    host: list[Any],
+    handed_in: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: str,
+) -> None:
+    def inflating(work: Path, branch: str) -> bytes:
+        _commit(work, branch, {f"{n}.txt": f"{n}" * 60_000 for n in range(3)})
+        bundle = _bundle(work, f"main..{branch}")
+        assert len(bundle) < 5_000
+        return bundle
+
+    monkeypatch.setattr(external_delivery, limit, 50_000 if "OBJECT" in limit else 100_000)
+    refs = _git(mirror, "for-each-ref")
+    run_id = handed_in(inflating)
+
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.FAILED and host == []
+    assert run.output["error"].startswith("runner bundle refused: it ")
+    assert "bytes" in run.output["error"] and _git(mirror, "for-each-ref") == refs
+
+
+def test_a_path_that_is_not_ascii_is_recorded_as_it_is(
+    factory: Any, host: list[Any], handed_in: Any
+) -> None:
+    def accented(work: Path, branch: str) -> bytes:
+        _commit(work, branch, {"café.txt": "x\n"})
+        return _bundle(work, f"main..{branch}")
+
+    run_id = handed_in(accented)
+    assert close_out_external_run(run_id)
+    assert _run(factory, run_id).output["repo_change_sets"][0]["changed_files"] == ["café.txt"]
+    assert len(host) == 1
 
 
 def _garbage(work: Path, branch: str) -> bytes:
