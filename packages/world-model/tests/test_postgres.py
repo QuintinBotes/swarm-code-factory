@@ -869,7 +869,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
     assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
     terms = {t.term: t.df for t in session.scalars(select(RetrievalTermStat))}
-    rebuild_bm25_stats(session, WS)
+    rebuild_bm25_stats(sessionmaker(session.get_bind()), WS)
+    session.expire_all()
     assert {t.term: t.df for t in session.scalars(select(RetrievalTermStat))} == terms
 
     record = session.scalars(select(WorldRemoval).where(WorldRemoval.target_id == fact_id)).one()
