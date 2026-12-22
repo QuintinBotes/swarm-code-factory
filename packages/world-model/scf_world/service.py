@@ -2179,7 +2179,7 @@ class WorldModelService:
         return self._repo.insert_proposal(
             workspace_id,
             kind="fact",
-            payload={"statement": inp.to_payload(), "identity": inp.identity()},
+            payload=payload,
             proposer_kind=proposer_kind,
             proposer=proposer,
             rationale=rationale,
