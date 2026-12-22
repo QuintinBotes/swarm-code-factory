@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_contracts.dtos import KnowledgeScope
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace, WorldRemoval
 from scf_knowledge.chunking import chunk_markdown
-from scf_knowledge.removed import Removals, mask_passages, widened
+from scf_knowledge.removed import Removals, least_words, mask_passages, widened
 from scf_knowledge.stores import Bm25Store, PgVectorStore
 from scf_knowledge.sync import ChangeSet, full_sync, incremental_sync
 
@@ -81,6 +81,13 @@ def test_a_quote_inside_a_cell_that_was_cut_is_masked(space: str) -> None:
     assert not any(word in joined for word in said[40:120])
     assert ("w039" in joined, "w120" in joined) == (bool(space), bool(space))
     assert all(kept in joined for kept in ("Ann", "the end", "hello"))
+
+
+def test_what_the_pieces_of_a_table_repeat_is_not_counted_as_theirs() -> None:
+    head = f"a.md\n{HEADS['short']}\n"
+    assert least_words("a.md", f"{head}| Ann | one two three |") == 3
+    assert least_words("a.md", f"{head}| Ann | one |\n| Bob | two |") == 4
+    assert least_words("a.md", "a.md\nOne two.") == 2
 
 
 def test_without_the_key_the_hashes_say_nothing() -> None:
