@@ -689,6 +689,127 @@ def test_one_document_that_cannot_be_indexed_leaves_the_others_alone(
     assert index_documents(knowledge) == 1
 
 
+# --- a large document handed to POST /world/ingest (#932) --------------------- #
+
+BASED = {"subject": "Acme", "phrase": "is based in", "object_kind": "value"}
+PARIS = "Acme has been based in Paris since 2021."
+
+
+def _hand_in(factory: sessionmaker[Session], text: str = PARIS, **handed: Any) -> uuid.UUID:
+    with factory() as s:
+        row = WorldDocument(
+            workspace_id=WS,
+            source_ref="report.md",
+            handed={"title": "Report", "doc_time": None, "actor": "user:ann", **handed},
+            version=1,
+            content_hash="x",
+            text=text,
+            status="pending",
+            created_at=NOW,
+        )
+        s.add(row)
+        s.commit()
+        return row.id
+
+
+def _facts(s: Session, workspace_id: uuid.UUID) -> list[tuple[Any, ...]]:
+    facts = s.scalars(select(WorldFact).where(WorldFact.workspace_id == workspace_id))
+    return sorted(
+        (f.phrase, str(f.value), f.actor, f.source_kind, str(f.valid_from), str(f.valid_to))
+        for f in facts
+    )
+
+
+def test_a_handed_in_document_is_stored_as_the_request_would_have(
+    factory: sessionmaker[Session],
+) -> None:
+    other = uuid.uuid4()
+    reply = json.dumps(
+        {
+            "statements": [
+                {
+                    **BASED,
+                    "quote": "Acme has been based in Paris since 2021",
+                    "value": "Paris",
+                    "time": {"from": "2021", "to": None, "words": "since 2021"},
+                }
+            ]
+        }
+    )
+    with factory() as s:
+        s.add(Workspace(id=other, name="O", slug="o"))
+        s.commit()
+        world = WorldModelService(
+            WorldRepository(s), model_client=ScriptedClient(reply), clock=lambda: NOW
+        )
+        world.ingest(
+            other,
+            source_ref="report.md",
+            title="Report",
+            text=PARIS,
+            doc_time=NOW,
+            actor="user:ann",
+        )
+        s.commit()
+
+    document_id = _hand_in(factory, doc_time=NOW.isoformat())
+    reader = _reader(reply)
+    assert _read(factory, reader) == ["done"]
+
+    with factory() as s:
+        assert _facts(s, WS) == _facts(s, other)
+        assert ("is based in", "Paris", "user:ann") in [fact[:3] for fact in _facts(s, WS)]
+        quotes = s.scalars(select(WorldEvidence).where(WorldEvidence.document_id == document_id))
+        assert {quote.doc_time.replace(tzinfo=UTC) for quote in quotes if quote.doc_time} == {NOW}
+        document = s.get_one(WorldDocument, document_id)
+        assert (document.status, document.facts, document.handed) == ("done", 1, None)
+    [request] = reader[0].requests
+    assert "Report" in repr(request)
+
+
+def test_handed_in_documents_are_read_first_and_within_the_same_limit(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    _sync(factory, knowledge, _source(factory), {f"{n}.md": f"# {n}\n\nx{n}\n" for n in range(3)})
+    document_id = str(_hand_in(factory))
+
+    started = _sweep(factory)
+
+    assert len(started) == MAX_READINGS
+    assert started[0] == document_id
+    with factory() as s:
+        for row in s.scalars(select(WorldDocument).where(WorldDocument.status == "pending")):
+            row.status, row.lease_until = "running", NOW + timedelta(minutes=5)
+        s.commit()
+    assert _sweep(factory) == []
+
+
+def test_a_handed_in_document_that_fails_for_good_says_why(
+    factory: sessionmaker[Session],
+) -> None:
+    _hand_in(factory)
+    reader = _reader(*[RuntimeError("the model is down")] * 4)
+    for minutes in (0, 1, 6, 31):
+        assert _read(factory, reader, NOW + timedelta(minutes=minutes)) == ["failed"]
+
+    [document] = _documents(factory)
+    assert (document.status, document.error) == ("failed", "RuntimeError: the model is down")
+    assert document.handed is None
+    assert _count(factory, WorldFact) == 0
+
+
+def test_a_handed_in_document_a_dead_worker_left_is_taken_again(
+    factory: sessionmaker[Session],
+) -> None:
+    document_id = _hand_in(factory)
+    with factory() as s:
+        row = s.get_one(WorldDocument, document_id)
+        row.status, row.attempts, row.lease_until = "running", 1, NOW + timedelta(minutes=35)
+        s.commit()
+    assert _read(factory, _reader(), NOW) == []
+    assert _read(factory, _reader(), NOW + timedelta(minutes=36)) == ["done"]
+
+
 # --- files that the file reader reads (#784) --------------------------------- #
 
 

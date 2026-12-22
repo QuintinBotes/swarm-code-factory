@@ -1,0 +1,5 @@
+a2a-v1.0.1.schema.json
+Source: https://a2a-protocol.org/v1.0.1/spec/a2a.json, unmodified. Retrieved 2026-12-22.
+Project: https://github.com/a2aproject/A2A, release v1.0.1 (2026-05-28), Apache-2.0.
+The schema marks no field as required; required fields are checked by test_a2a_card.py
+against the field_behavior = REQUIRED annotations of specification/a2a.proto.

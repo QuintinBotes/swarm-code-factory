@@ -7,15 +7,10 @@ container-build workstream / ``make build-images`` produces them). On a networke
 CI runner the fixture builds/loads them; in the hermetic sandbox the criterion is
 reported as skipped, not passed.
 
-The smoke drives the chart's EXTERNAL-datastore path (Journey B) against an
-in-cluster official ``pgvector`` + ``redis`` (``datastores.yaml``) rather than the
-bundled Bitnami subcharts, whose versioned images were withdrawn from Docker Hub
-in Bitnami's 2025 catalog deprecation. It exercises the SAME migrate hook (the
-real Alembic chain, incl. ``CREATE EXTENSION vector``, on real in-cluster
-pgvector), the SAME four workloads to ``Available``, and the SAME ``helm test``
-probe of the deployed API over its in-cluster Service. To run the bundled path
-instead, override the three subchart images to ``bitnamilegacy/*`` (see
-docs/self-hosting/kubernetes.md).
+The smoke installs the chart's own evaluation datastores at their default values. It
+runs the migrate hook (the real Alembic chain, incl. ``CREATE EXTENSION vector``), the
+four workloads to ``Available``, and the ``helm test`` probe of the deployed API over
+its in-cluster Service.
 
 Run locally:
     make build-images  # produce swarm-code-factory/{api,worker,web,mcp-gateway}:<ver>
@@ -27,14 +22,17 @@ Reuse an existing cluster (skip create/delete):
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -45,8 +43,8 @@ pytestmark = pytest.mark.kind
 
 E2E_DIR = Path(__file__).resolve().parent
 CHART_DIR = E2E_DIR.parents[1] / "swarm-code-factory"
-VALUES_KIND = CHART_DIR / "tests" / "e2e" / "values.kind.yaml"
-DATASTORES = CHART_DIR / "tests" / "e2e" / "datastores.yaml"
+E2E_VALUES = CHART_DIR / "tests" / "e2e"
+VALUES_KIND = E2E_VALUES / "values.kind.yaml"
 
 NAMESPACE = "scf"
 RELEASE = "scf"
@@ -60,8 +58,9 @@ APP_VERSION = str(yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["appVer
 SCF_IMAGES = [
     f"swarm-code-factory/{c}:{APP_VERSION}" for c in ("api", "worker", "web", "mcp-gateway")
 ]
-# Datastore + test images pre-loaded so the cluster never has to pull them.
-DATASTORE_IMAGES = ["pgvector/pgvector:pg16", "redis:7-alpine", "curlimages/curl:8.11.1"]
+# The `helm test` pod's image, pre-loaded. The datastores are pinned by digest, which an
+# image archive does not keep: the node pulls them.
+TEST_IMAGE = "curlimages/curl:8.11.1"
 DEPLOYMENTS = ["scf-api", "scf-worker", "scf-web", "scf-mcp-gateway"]
 
 
@@ -79,7 +78,7 @@ def _tooling_ready() -> bool:
         return False
     if subprocess.run([DOCKER, "info"], capture_output=True, check=False).returncode != 0:
         return False
-    # The SCF images must exist; datastore/test images are pulled on demand.
+    # The SCF images must exist; the others are pulled on demand.
     return all(_image_present(img) for img in SCF_IMAGES)
 
 
@@ -125,7 +124,7 @@ def _load_image(cluster_name: str, image: str, tmp: Path) -> None:
 
 @pytest.fixture(scope="module")
 def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    """Provide a ready kind context: cluster + loaded images + external datastores."""
+    """Provide a ready kind context: cluster + loaded images."""
     reuse = getenv("SCF_KIND_CLUSTER")
     name = reuse or f"scf-e2e-{uuid.uuid4().hex[:8]}"
     ctx = f"kind-{name}"
@@ -134,19 +133,12 @@ def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         if not reuse:
             assert _run([KIND, "create", "cluster", "--name", name]).returncode == 0
             created = True
-        # Pre-pull datastore/test images on the host, then load everything into kind.
-        for img in DATASTORE_IMAGES:
-            if not _image_present(img):
-                _run([DOCKER, "pull", img])
+        if not _image_present(TEST_IMAGE):
+            _run([DOCKER, "pull", TEST_IMAGE])
         tmp = tmp_path_factory.mktemp("images")
-        for img in SCF_IMAGES + DATASTORE_IMAGES:
+        for img in [*SCF_IMAGES, TEST_IMAGE]:
             _load_image(name, img, tmp)
         _kubectl(ctx, "create", "namespace", NAMESPACE)  # ignore "already exists"
-        apply = _run([KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", str(DATASTORES)])
-        assert apply.returncode == 0, apply.stderr
-        for dep in ("scf-ext-postgres", "scf-ext-redis"):
-            wait = _kubectl(ctx, "rollout", "status", f"deploy/{dep}", "--timeout=180s")
-            assert wait.returncode == 0, wait.stderr
         yield ctx
     finally:
         if created:
@@ -174,8 +166,8 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
         "--timeout",
         "10m",
     )
-    # helm only returns 0 here if the pre-install migrate hook Completed AND every
-    # Deployment reached Available under --wait.
+    # helm only returns 0 here if every Deployment and StatefulSet became ready under
+    # --wait AND the migrate hook, which follows them, Completed.
     assert install.returncode == 0, install.stdout + install.stderr
 
     for dep in DEPLOYMENTS:
@@ -195,7 +187,7 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
         "get",
         "pod",
         "-l",
-        "app=scf-ext-postgres",
+        "app.kubernetes.io/name=postgresql",
         "-o",
         "jsonpath={.items[0].metadata.name}",
     ).stdout.strip()
@@ -367,6 +359,86 @@ def _revisions(ctx: str, which: str) -> list[str]:
     return sorted(line.split()[0] for line in out.stdout.splitlines() if line.strip())
 
 
+# --------------------------------------------------------------------------- #
+# #943: a real Prometheus and collector take what the chart installs.         #
+# --------------------------------------------------------------------------- #
+OPERATOR_BUNDLE = (
+    "https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.96.0/bundle.yaml",
+    "c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2",
+)
+
+
+def _prometheus(ctx: str, path: str) -> dict[str, Any]:
+    asked = _run(
+        [KUBECTL, "--context", ctx, "-n", "monitoring", "exec", "prometheus-main-0",
+         "-c", "prometheus", "--", "wget", "-qO-", f"http://localhost:9090/api/v1/{path}"]
+    )  # fmt: skip
+    return json.loads(asked.stdout)["data"] if asked.returncode == 0 else {}
+
+
+def _until(what: str, found: Callable[[], Any], expected: Any, seconds: int = 180) -> None:
+    deadline = time.monotonic() + seconds
+    while (last := found()) != expected:
+        assert time.monotonic() < deadline, f"{what}: {last!r}, not {expected!r}"
+        time.sleep(5)
+
+
+@requires_kind
+def test_monitoring_scrapes_loads_the_rules_and_collects_traces(
+    cluster: str, tmp_path: Path
+) -> None:
+    ctx = cluster
+    url, checksum = OPERATOR_BUNDLE
+    with urllib.request.urlopen(url, timeout=60) as response:
+        manifest = response.read()
+    assert hashlib.sha256(manifest).hexdigest() == checksum
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_bytes(manifest)
+    apply = [KUBECTL, "--context", ctx, "apply", "--server-side", "-f"]
+    for step in (
+        [*apply, str(bundle)],
+        [KUBECTL, "--context", ctx, "wait", "--for=condition=Established", "--timeout=60s",
+         "crd/prometheuses.monitoring.coreos.com"],
+        [*apply, str(E2E_VALUES / "monitoring.yaml")],
+    ):  # fmt: skip
+        done = _run(step)
+        assert done.returncode == 0, done.stderr
+
+    upgrade = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "-f", str(E2E_VALUES / "values.monitoring.yaml"), "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    def jobs_up() -> dict[str, str]:
+        targets = _prometheus(ctx, "targets?state=active").get("activeTargets", [])
+        return {target["labels"]["job"]: target["health"] for target in targets}
+
+    jobs = ("scf-api", "scf-mcp-gateway", "otel-collector")
+    _until("scraped jobs", jobs_up, dict.fromkeys(jobs, "up"), seconds=300)
+
+    files = (CHART_DIR / "files" / "prometheus-rules").glob("*.yml")
+    groups = [group for file in files for group in yaml.safe_load(file.read_text())["groups"]]
+
+    def rules() -> dict[str, str]:
+        loaded = _prometheus(ctx, "rules").get("groups", [])
+        return {rule["name"]: rule["health"] for group in loaded for rule in group["rules"]}
+
+    names = {rule.get("alert") or rule["record"] for group in groups for rule in group["rules"]}
+    _until("rules", rules, dict.fromkeys(names, "ok"))
+
+    # A tenth of the traces are kept: none of 200 is as good as impossible.
+    with _api_url(ctx) as base:
+        for _ in range(200):
+            urllib.request.urlopen(f"{base}/health", timeout=10).close()
+
+    def traced() -> bool:
+        logs = _kubectl(ctx, "logs", f"deploy/{RELEASE}-otel-collector", "--tail=-1").stdout
+        return "ResourceSpans" in logs and "service.name: Str(scf-api)" in logs
+
+    _until("spans from the api", traced, True, seconds=60)
+
+
 @requires_kind
 @pytest.mark.upgrade_e2e
 def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) -> None:
@@ -382,21 +454,38 @@ def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) 
         )
     ctx = cluster
 
-    # A fresh install on an empty database (the datastore pod keeps data in emptyDir).
+    # A fresh install on an empty database.
     _helm(ctx, "uninstall", RELEASE, "--wait")
-    assert _kubectl(ctx, "rollout", "restart", "deploy/scf-ext-postgres").returncode == 0
-    assert (
-        _kubectl(ctx, "rollout", "status", "deploy/scf-ext-postgres", "--timeout=180s").returncode
-        == 0
-    )
+    _kubectl(ctx, "delete", "pvc", "-l", "app.kubernetes.io/name in (postgresql,redis)")
 
     # The previous release's own kind overlay, pointed at its released images.
     old_values = tmp_path / "values.previous.yaml"
-    show = _run(
-        ["git", "-C", str(REPO_ROOT), "show", f"{tag}:{VALUES_KIND.relative_to(REPO_ROOT)}"]
-    )
+
+    def released_file(path: Path) -> subprocess.CompletedProcess[str]:
+        return _run(["git", "-C", str(REPO_ROOT), "show", f"{tag}:{path.relative_to(REPO_ROOT)}"])
+
+    show = released_file(VALUES_KIND)
     assert show.returncode == 0, show.stderr
     old_values.write_text(show.stdout)
+    # Before #382 that overlay used stand-ins for managed datastores: run them, and keep
+    # the upgraded release on them, as an operator with managed datastores would.
+    kept_values = tmp_path / "values.datastores.yaml"
+    kept_values.write_text("{}")
+    stand_ins = released_file(VALUES_KIND.with_name("datastores.yaml"))
+    if stand_ins.returncode == 0:
+        manifest = stand_ins.stdout.replace(
+            "imagePullPolicy: Never", "imagePullPolicy: IfNotPresent"
+        )
+        applied = _run(
+            [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"], input=manifest
+        )
+        assert applied.returncode == 0, applied.stderr
+        for name in ("scf-ext-postgres", "scf-ext-redis"):
+            ready = _kubectl(ctx, "rollout", "status", f"deploy/{name}", "--timeout=180s")
+            assert ready.returncode == 0, ready.stderr
+        old = yaml.safe_load(show.stdout)
+        keys = ("postgresql", "externalDatabase", "redis", "externalRedis")
+        kept_values.write_text(yaml.safe_dump({k: old[k] for k in keys}))
     released = [
         "--set",
         f"image.registry={RELEASED_REGISTRY}",
@@ -423,6 +512,8 @@ def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) 
         str(CHART_DIR),
         "-f",
         str(VALUES_KIND),
+        "-f",
+        str(kept_values),
         "--wait",
         "--timeout",
         "10m",

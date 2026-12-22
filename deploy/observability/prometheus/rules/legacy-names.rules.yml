@@ -18,8 +18,6 @@ groups:
         expr: scf_unpriced_model_total
       - record: forge_workflow_runs_total
         expr: scf_workflow_runs_total
-      - record: forge_task_completions_total
-        expr: scf_task_completions_total
       - record: forge_approval_decisions_total
         expr: scf_approval_decisions_total
       - record: forge_pr_outcomes_total
@@ -110,7 +108,5 @@ groups:
         expr: scf:agent_confidence_seconds:p50
       - record: forge:workflow_runs:rate5m
         expr: scf:workflow_runs:rate5m
-      - record: forge:task_completions:rate5m
-        expr: scf:task_completions:rate5m
       - record: forge:mcp_call_latency_seconds:p99
         expr: scf:mcp_call_latency_seconds:p99

@@ -173,7 +173,6 @@ Compared with the full stack (`deploy/docker-compose.yml`):
 
 | Left out | What that means here |
 |---|---|
-| Object store (`minio`) | Nothing in the API or the worker reads an object store today: benchmark bundles are stored in Postgres, and sandbox output over the size cap is truncated in the full stack too. No feature is lost, and the API starts and reports healthy without one |
 | TLS | The API, and the edge when you start it, speak plain HTTP on loopback only |
 | Web app and edge (`web`, `caddy`), by default | Use the API, `scf-cli` or a desktop client, or [start them](#the-board-in-a-browser) |
 | MCP gateway (`mcp-gateway`) | The standalone gateway service is not started. The API serves its own `/mcp` routes |

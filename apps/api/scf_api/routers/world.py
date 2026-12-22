@@ -18,16 +18,19 @@ domain errors (404/403/409/422/503).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.rbac import Permission, can
+from scf_api.db import get_session_factory
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.world import (
@@ -66,6 +69,7 @@ from scf_api.schemas.world import (
     FeedbackOut,
     IngestIn,
     IngestOut,
+    IngestQueuedOut,
     MergeIn,
     MergeListOut,
     MergeOut,
@@ -101,6 +105,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
+from scf_contracts.redaction import redact_secrets
 from scf_db.models import User, Workspace, WorldDocument
 from scf_db.models.enums import KnowledgeSourceKind
 from scf_world import (
@@ -125,7 +130,9 @@ from scf_world import (
     WorldModelService,
     WorldValidationError,
 )
-from scf_world.documents import documents_of
+from scf_world.documents import content_hash, documents_of, latest_version
+from scf_world.export import Counts, ExportFormat, export_facts, export_vocabulary
+from scf_world.reading import split_pages
 from scf_world.removal import (
     MAX_OPTIONAL,
     RemovalChangedError,
@@ -133,6 +140,7 @@ from scf_world.removal import (
     plan_removal,
     remove_fact,
 )
+from scf_world.time import ensure_utc
 from scf_world.versions import can_restore, delete_document, restore_document, versions_of
 
 router = APIRouter(
@@ -933,15 +941,31 @@ def remove_fact_for_good(
     return RemovalOut(id=request_id, fact_ids=list(fact_ids), counts=plan.counts)
 
 
-@router.post("/ingest", response_model=IngestOut)
+#: Pages read in the request: a page is one model call, which can take a minute, about what a
+#: reverse proxy waits (#932).
+MAX_PAGES_IN_REQUEST = 1
+
+
+@router.post("/ingest", response_model=IngestOut | IngestQueuedOut)
 def ingest(
     principal: WriterDep,
     session: DbSession,
     client: ModelClientDep,
     body: IngestIn,
-) -> IngestOut:
-    """Extract facts from a document (503 when no model is configured)."""
+    response: Response,
+) -> IngestOut | IngestQueuedOut:
+    """Extract facts from a document (503 when no model is configured).
+
+    One of more than a page is queued for the worker (202), to be followed at
+    ``GET /world/documents/{document_id}``.
+    """
     service = make_world_service(session, model_client=client)
+    removals = service.repository.removals(principal.workspace_id)
+    text = removals.mask(redact_secrets(body.text))
+    pages = len(split_pages(body.source_ref, text))
+    if pages > MAX_PAGES_IN_REQUEST:
+        response.status_code = status.HTTP_202_ACCEPTED
+        return _queue_ingest(service, principal, body, text=text, pages=pages)
     with _world_errors():
         result = service.ingest(
             principal.workspace_id,
@@ -979,6 +1003,59 @@ def ingest(
         drops_by_reason=result.drops_by_reason,
         fact_ids=list(result.fact_ids),
         facts_withdrawn=result.facts_withdrawn,
+    )
+
+
+def _queue_ingest(
+    service: WorldModelService, principal: Principal, body: IngestIn, *, text: str, pages: int
+) -> IngestQueuedOut:
+    """Leave a document for the worker, whose sweep starts it within a minute."""
+    session, digest = service.session, content_hash(text)
+    service.repository.lock_names(principal.workspace_id)  # one version number at a time
+    of_document = (
+        WorldDocument.workspace_id == principal.workspace_id,
+        WorldDocument.source_ref == body.source_ref,
+        WorldDocument.handed.is_not(None),
+        WorldDocument.status.in_(("pending", "running")),
+    )
+    row = session.scalar(
+        select(WorldDocument).where(*of_document).order_by(WorldDocument.version.desc()).limit(1)
+    )
+    if row is None or row.content_hash != digest:  # else a client that asks again
+        session.execute(
+            update(WorldDocument)
+            .where(*of_document, WorldDocument.status == "pending")
+            .values(status="cancelled", error="a newer version was handed in", handed=None)
+        )
+        version = latest_version(session, principal.workspace_id, body.source_ref) + 1
+        row = WorldDocument(
+            workspace_id=principal.workspace_id,
+            source_ref=body.source_ref,
+            handed={
+                "title": redact_secrets(body.title),
+                "doc_time": body.doc_time.isoformat() if body.doc_time else None,
+                "actor": _actor(principal),
+            },
+            version=version,
+            content_hash=digest,
+            text=text,
+            status="pending",
+            pages=pages,
+            created_at=datetime.now(UTC),
+        )
+        session.add(row)
+        session.flush()
+        _audit(
+            service,
+            principal,
+            "document_queued",
+            target_type="world_document",
+            target_id=row.id,
+            details={"pages": pages},
+        )
+    session.commit()
+    return IngestQueuedOut(
+        source_ref=row.source_ref, document_id=row.id, status=row.status, pages=row.pages
     )
 
 
@@ -1620,6 +1697,115 @@ def _workspace(session: DbSession, principal: Principal) -> Workspace:
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workspace not found")
     return workspace
+
+
+def get_export_session_factory() -> sessionmaker[Session]:
+    """The sessions an export reads and records with (override in tests)."""
+    return get_session_factory()
+
+
+ExportFactoryDep = Annotated[sessionmaker[Session], Depends(get_export_session_factory)]
+_EXPORT_FILES = {
+    ExportFormat.TURTLE: ("text/turtle; charset=utf-8", "ttl"),
+    ExportFormat.JSONLD: ("application/ld+json", "jsonld"),
+}
+
+
+def _exported(
+    factory: sessionmaker[Session],
+    principal: Principal,
+    what: str,
+    format: ExportFormat,
+    write: Callable[[WorldModelService, Counts], Iterator[str]],
+    details: dict[str, Any],
+) -> StreamingResponse:
+    """The file, made while it is sent. However it ends, the log says what left."""
+
+    def lines() -> Iterator[str]:
+        counts, result = Counts(), "failure"
+        try:
+            with factory() as session:
+                if session.get_bind().dialect.name == "postgresql":
+                    # One moment in the whole file, however long it takes.
+                    session.connection(
+                        execution_options={
+                            "isolation_level": "REPEATABLE READ",
+                            "postgresql_readonly": True,
+                        }
+                    )
+                yield from write(make_world_service(session), counts)
+            result = "success"
+        finally:
+            with factory() as session:
+                SqlAuditWriter(session).emit(
+                    AuditEvent(
+                        workspace_id=principal.workspace_id,
+                        action="world.exported",
+                        actor_id=principal.user_id,
+                        target_type="workspace",
+                        target_id=principal.workspace_id,
+                        result=result,
+                        details={
+                            "what": what,
+                            "format": format.value,
+                            "facts": counts.facts,
+                            "things": counts.things,
+                            **details,
+                        },
+                    )
+                )
+                session.commit()
+
+    media_type, suffix = _EXPORT_FILES[format]
+    return StreamingResponse(
+        lines(),
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="world-{what}.{suffix}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@router.get("/export", response_class=StreamingResponse)
+def export_world(
+    principal: AdminDep,
+    factory: ExportFactoryDep,
+    format: ExportFormat = ExportFormat.TURTLE,
+    at: datetime | None = None,
+    as_of: datetime | None = None,
+) -> StreamingResponse:
+    """Every thing and fact, as Turtle or JSON-LD, as they stood at a moment (admin, audited)."""
+    now = datetime.now(UTC)
+    # A time without a zone is UTC, in the file and in the log.
+    at, as_of = ensure_utc(at or now), ensure_utc(as_of or now)
+    return _exported(
+        factory,
+        principal,
+        "facts",
+        format,
+        lambda service, counts: export_facts(
+            service, principal.workspace_id, format=format, counts=counts, at=at, as_of=as_of
+        ),
+        {"at": at.isoformat(), "as_of": as_of.isoformat()},
+    )
+
+
+@router.get("/export/ontology", response_class=StreamingResponse)
+def export_ontology(
+    principal: AdminDep, factory: ExportFactoryDep, format: ExportFormat = ExportFormat.TURTLE
+) -> StreamingResponse:
+    """The kinds and relations, as OWL (admin, audited)."""
+    return _exported(
+        factory,
+        principal,
+        "vocabulary",
+        format,
+        lambda service, counts: export_vocabulary(
+            service, principal.workspace_id, format=format, counts=counts
+        ),
+        {},
+    )
 
 
 @router.get("/settings/run-lessons", response_model=RunLessonsSettings)

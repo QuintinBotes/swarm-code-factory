@@ -100,6 +100,6 @@ async def test_reap_sweeps_orphaned_jailer_chroots(fake_docker_client, tmp_path)
     orphan = jailer_root / "11111111-1111-1111-1111-111111111111"
     orphan.mkdir(parents=True)
     provider = _provider(fake_docker_client, jailer_root=str(jailer_root))
-    removed = await provider.reap_orphans(terminal_run_ids=set())
+    removed = await provider.reap_orphans(ended_runs={})
     assert removed == 0  # no containers to reap
     assert not orphan.exists()  # but the orphaned VM artifact is swept

@@ -113,7 +113,7 @@ from scf_knowledge import (
     full_sync,
 )
 from scf_knowledge.chunking import csv_to_markdown
-from scf_knowledge.html_text import html_title, html_to_markdown
+from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.sync import (
     DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
@@ -130,7 +130,7 @@ from scf_knowledge.sync import (
 )
 from scf_knowledge.text import strip_uri_credentials
 from scf_reader.client import READER_URL_ENV, readable
-from scf_reader.kinds import KINDS, MAX_FILE_BYTES, Refused, kind_of
+from scf_reader.kinds import KINDS, MAX_FILE_BYTES, MAX_TEXT_CHARS, Refused, kind_of
 from scf_world import WorldModelService
 from scf_world.added import add_document, add_statements
 from scf_world.documents import (
@@ -501,6 +501,9 @@ def sync(
                 detail="incremental sync requires 'root' and 'base_ref'",
             )
     elif request.files is not None:
+        with factory() as session:  # inline files are no commit, also when this fails halfway
+            session.get_one(KnowledgeSource, source.id).last_synced_commit = None
+            session.commit()
         result = full_sync(svc, request.source_id, request.files, prune=request.prune)
         if not result.errors:  # a sync that reported errors is not fresh
             _record_sync(factory, source.id)
@@ -670,6 +673,7 @@ def _summary(
         sync_status=run.status.value if run else None,
         sync_error=run.error if run else None,
         last_synced_at=_utc(source.last_synced_at),
+        last_synced_commit=source.last_synced_commit,
         freshness_sla_minutes=freshness_sla_minutes(source),
         stale=is_stale(source, now),
         chunk_count=source.chunk_count,
@@ -813,9 +817,10 @@ def add_text(
     """
     if len(request.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
-    text = html_to_markdown(request.text) if request.format == "html" else request.text
-    title = request.title or (html_title(request.text) if request.format == "html" else None)
-    return _add_document(principal, session, text, title, request.client_ref)
+    title, text = (
+        _read_html(request.text) if request.format == "html" else HtmlPage(None, request.text)
+    )
+    return _add_document(principal, session, text, request.title or title, request.client_ref)
 
 
 @router.post("/documents/file", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
@@ -845,7 +850,7 @@ def add_file(
     if len(body) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
     if suffix in (".html", ".htm") and b"\0" not in body:
-        text, title = html_to_markdown(body), html_title(body)
+        title, text = _read_html(body)
     else:
         decoded, _ = decode_text(body)
         if decoded is None or body.startswith(b"%PDF-"):
@@ -854,7 +859,21 @@ def add_file(
                 detail="this is not a text file in UTF-8 or UTF-16",
             )
         text, title = csv_to_markdown(decoded) if suffix == ".csv" else decoded, None
+        if len(text) > MAX_TEXT_CHARS:  # a table is larger than its rows
+            raise _too_large()
     return _add_document(principal, session, text, title or name, client_ref)
+
+
+def _read_html(source: str | bytes) -> HtmlPage:
+    try:
+        page = read_html(source)
+    except HtmlRefused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"it can't be read: {exc}"
+        ) from exc
+    if len(page.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    return page
 
 
 def _too_large(limit: int = DEFAULT_MAX_FILE_BYTES) -> HTTPException:

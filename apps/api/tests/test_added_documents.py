@@ -168,11 +168,16 @@ def test_a_file_is_added_by_what_is_in_it(factory, indexed) -> None:
     assert html.status_code == 202, html.text
     assert html.json()["document"]["title"] == "Runbook"
     wide = _file(client, "wide.txt", "Zoë knows".encode("utf-16"))
+    assert _file(client, "prices.csv", b"Part;Price\nHull;12\n").status_code == 202
     assert wide.status_code == 202, wide.text
     assert wide.json()["document"]["title"] == "wide.txt"
     with factory() as session:
         texts = {row.title: row.text for row in session.scalars(select(WorldDocument))}
-    assert texts == {"Runbook": "# Restart\n\nPress the button.", "wide.txt": "Zoë knows"}
+    assert texts == {
+        "Runbook": "# Restart\n\nPress the button.",
+        "wide.txt": "Zoë knows",
+        "prices.csv": "| Part | Price |\n| --- | --- |\n| Hull | 12 |",
+    }
 
 
 @pytest.mark.parametrize(
@@ -187,6 +192,10 @@ def test_a_file_is_added_by_what_is_in_it(factory, indexed) -> None:
         ("a.txt", b"x" * 9_000_000, 413),
         ("a.txt", b"  \n ", 422),
         ("a.html", b"<script>only()</script>", 422),
+        ("a.html", b"<p " + b"a " * 200_000 + b">text", 422),
+        ("a.html", b"<div>" * 300 + b"text", 422),
+        # small enough as a page, but not as the text it becomes
+        ("a.html", b"<ul><li>" * 100 + b"x<br>" * 180_000, 413),
     ],
 )
 def test_a_file_that_cannot_be_kept_is_refused(factory, indexed, name, body, status) -> None:
@@ -224,7 +233,7 @@ def test_a_pdf_is_kept_for_the_reader_and_can_be_tried_again(factory, indexed, m
         ("a.pdf", b"%PDF-" + b"0" * 25_000_000, 413),
     ):
         assert _file(client, name, body).status_code == status
-    assert _file(client, "a.exe", b"MZ").json()["detail"].endswith(".pdf, .docx")
+    assert _file(client, "a.exe", b"MZ").json()["detail"].endswith(".pdf, .docx, .pptx, .xlsx")
     assert _count(factory, WorldDocument) == 1
 
 
@@ -232,6 +241,9 @@ def test_text_too_large_or_not_storable_is_refused(factory, indexed) -> None:
     client = _client(factory)
     for text, status in (("x" * 1_000_001, 413), ("a\0b", 422), (" \n", 422)):
         assert client.post("/knowledge/documents", json={"text": text}).status_code == status
+    for text, status in (("<ul><li>" * 100 + "x<br>" * 180_000, 413), ("<div>" * 300 + "x", 422)):
+        page = {"text": text, "format": "html"}
+        assert client.post("/knowledge/documents", json=page).status_code == status
 
 
 def test_a_document_that_was_deleted_is_not_added_again(factory, indexed) -> None:

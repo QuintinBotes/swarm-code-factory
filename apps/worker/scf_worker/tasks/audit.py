@@ -43,7 +43,7 @@ __all__ = [
     "verify_chain_all",
 ]
 
-logger = logging.getLogger("forge.audit")
+logger = logging.getLogger("scf.audit")
 
 AUDIT_RECORD_TASK = "audit.record"
 AUDIT_VERIFY_TASK = "audit.verify_chain_all"

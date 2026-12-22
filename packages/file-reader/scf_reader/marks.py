@@ -12,6 +12,11 @@ from collections.abc import Sequence
 
 __all__ = ["cell", "left_out", "markdown_table", "page_mark", "plain"]
 
+#: Past this many columns, or this many cells for each one the file has, a table is written
+#: as plain lines. ``scf_knowledge.html_text`` does the same for a page.
+MAX_COLUMNS = 100
+MAX_FILL = 4
+
 # What XML and Postgres can't hold, and what would end a line that has to stay one.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\ud800-\udfff\ufffe\uffff]")
 
@@ -36,12 +41,15 @@ def cell(text: str | None) -> str:
 
 
 def markdown_table(rows: Sequence[Sequence[str | None]]) -> str:
-    """Rows of cells as a Markdown table, whose first row is the heading."""
+    """Rows of cells as a Markdown table, whose first row is the heading; lines if it is odd."""
     cells = [[cell(text) for text in row] for row in rows]
     cells = [row for row in cells if any(row)]
     if not cells:
         return ""
     width = max(map(len, cells))
+    if width > MAX_COLUMNS or width * len(cells) > MAX_FILL * sum(map(len, cells)):
+        # One wide row would pad every other one to its width: many times the file's text.
+        return "\n".join(" | ".join(row) for row in cells)
     lines = ["| " + " | ".join([*row, *[""] * (width - len(row))]) + " |" for row in cells]
     lines.insert(1, "|" + " --- |" * width)
     return "\n".join(lines)

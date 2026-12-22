@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
+from scf_agent.interrupts import soft_time_limit
 from scf_agent.providers.config import ModelClientConfig, ProviderName
 from scf_contracts import ModelClient
 
@@ -50,6 +52,19 @@ def _identity(value: str) -> str:
     return value
 
 
+def _within_task_limit(config: ModelClientConfig) -> ModelClientConfig:
+    """``config``, its timeout short enough that one call, with its retries, ends in the task.
+
+    Otherwise a call that hangs takes the whole task with it, and is never reported as a
+    model timeout. The SDKs retry a timeout, so each attempt gets its share.
+    """
+    limit = soft_time_limit()
+    if limit is None:
+        return config
+    attempts = 1 if config.provider is ProviderName.local_cli else 1 + config.max_retries
+    return replace(config, timeout_s=min(config.timeout_s, 0.9 * limit / attempts))
+
+
 def build_model_client(
     config: ModelClientConfig,
     *,
@@ -57,6 +72,7 @@ def build_model_client(
     client: Any | None = None,
 ) -> ModelClient:
     """Build the adapter for ``config.provider`` (unknown -> ``ModelClientError``)."""
+    config = _within_task_limit(config)
     provider = config.provider
     if provider is ProviderName.anthropic:
         from scf_agent.providers.anthropic_client import AnthropicModelClient

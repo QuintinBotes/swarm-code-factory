@@ -29,6 +29,7 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     sync_status: null,
     sync_error: null,
     last_synced_at: "2026-11-01T00:00:00Z",
+    last_synced_commit: "0123456789abcdef0123456789abcdef01234567",
     freshness_sla_minutes: 60,
     stale: true,
     chunk_count: 340,
@@ -58,6 +59,7 @@ const tracker = source({
   tracker: "github",
   syncable: true,
   last_synced_at: null,
+  last_synced_commit: null,
   stale: false,
   freshness_sla_minutes: null,
   chunk_count: 0,
@@ -188,6 +190,7 @@ describe("KnowledgeView", () => {
       within(row).getByRole("meter", { name: "Embedding coverage for forge repo" }),
     ).toHaveAttribute("aria-valuenow", "4");
     expect(within(row).getByText("Stale")).toBeInTheDocument();
+    expect(within(row).getByText("0123456789ab")).toBeInTheDocument();
 
     const trackerRow = screen.getByText("forge tracker", { selector: "div" }).closest("tr") as HTMLElement;
     expect(within(trackerRow).queryByText("Stale")).toBeNull();

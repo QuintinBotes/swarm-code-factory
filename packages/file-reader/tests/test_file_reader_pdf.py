@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from scf_reader.kinds import Refused
+from scf_reader.marks import markdown_table
 from scf_reader.pdf import read
 
 Line = tuple[float, float, str]
@@ -98,6 +99,13 @@ def test_names_and_their_values_are_read_across() -> None:
     values = ["Ada", "Main 1", "Delft", "NL", "12"]
     lines = column(50, 100, names) + column(320, 100, values)
     assert "Name  Ada\nStreet  Main 1" in read(pdf(lines))["text"]
+
+
+def test_one_wide_row_does_not_pad_every_other() -> None:
+    rows = [["a"]] * 1000 + [["b"] * 90]
+    assert markdown_table(rows).splitlines()[0] == "a"
+    assert len(markdown_table(rows)) < 4000
+    assert markdown_table([["a"], ["b", "c"]]).splitlines()[0] == "| a |  |"
 
 
 def test_a_ruled_table_becomes_a_markdown_table() -> None:

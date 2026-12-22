@@ -295,6 +295,35 @@ Other errors that may name a server path are reported by their type only. A
 run that ends `succeeded` with `resources_seen: 0` read nothing: check the
 worker's mount (see above).
 
+### Syncing on a push
+
+A source on a repository connection is synced by itself when the connection's
+default branch is pushed. This needs no checkout: the worker fetches the
+repository with the connection's own credentials, as it does for a run, so
+`SCF_KNOWLEDGE_SYNC_ROOT` need not be set.
+
+- **GitHub App**: pushes arrive at the App's webhook
+  (`https://<domain>/api/integration/github/webhooks`), signed with `SCF_GITHUB_WEBHOOK_SECRET`.
+  An App made with `scf-cli github create-app` subscribes to **Push** events, with
+  its webhook off until you give it that URL and the secret; on another App,
+  tick **Push** under **Permissions & events**.
+- **GitLab, or GitHub without an App webhook**: pushes to the webhook of a
+  GitLab or GitHub Issues connection count too, for that connection's
+  workspace. SCF asks for push events when it registers a GitLab hook; on a
+  hook made before, tick **Push events**.
+
+The run starts a minute after the push, and the pushes that follow meanwhile
+join it. If another sync of the source is running, it waits for that one. It
+reads the files that changed since the source's `last_synced_commit`, so a
+delivery that went missing is made up for by the next. It reads the whole
+repository when that commit is not known, when it is gone from the repository,
+or when `.scf/policy.yaml` changed. So the first push to a source that was
+filled from a `root` that is only part of the repository indexes all of it.
+
+`GET /knowledge/sources` and the knowledge page show `last_synced_commit`. It
+is empty before the first sync, while a sync writes, after a sync that failed,
+and after one of a checkout with uncommitted changes.
+
 ### 4. `DELETE /knowledge/sources/{id}`: remove the source
 
 ```bash
@@ -432,6 +461,15 @@ and costs tokens.
 - **Cost**: each reading records its model, tokens and cost. The Knowledge
   page shows a source's total, and `GET /world/documents` each document's.
 
+**Handing in a document**: `POST /world/ingest` reads one document of up to
+50,000 characters for facts, without a source. One page (6,000 characters) is
+read in the request and answered with `200` and the counts. A longer one is
+answered with `202` and a `document_id`, and read in the background within the
+same limits on failures, but no daily limit. Follow it at
+`GET /world/documents/{document_id}` until `status` is `done` or `failed`; a
+failed one says why in `error`. Sending the same text again while it waits
+returns the same `document_id`.
+
 A document is data to the model: its text cannot call a tool. A reading adds
 facts and suggestions, and withdraws a fact only as described below.
 
@@ -439,8 +477,9 @@ facts and suggestions, and withdraws a fact only as described below.
 
 A document needs no source: a member adds one on the Knowledge page, and a
 program does it with a person's key that has write access. A text, Markdown, CSV or
-HTML document of up to 1 MB is taken, and a PDF or Office file of up to 25 MB;
-secrets in it are masked before it is kept.
+HTML document of up to 1 MB is taken, before and after an HTML page is turned into
+text, and a PDF or Office file of up to 25 MB; secrets in it are masked before it is
+kept.
 
 | Call | What it does |
 | --- | --- |

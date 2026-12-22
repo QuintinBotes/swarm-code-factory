@@ -333,8 +333,6 @@ jobs:
               assert n == 1, f"values.yaml has no single {svc} image block"
           path.write_text(text)
           PY
-          helm repo add bitnami https://charts.bitnami.com/bitnami
-          helm dependency build "$CHART"
           helm package "$CHART" --version "$VERSION" --app-version "$VERSION" -d dist-chart
           echo "$GH_TOKEN" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
           helm push "dist-chart/swarm-code-factory-${VERSION}.tgz" "oci://${CHART_REGISTRY}" 2>&1 | tee helm-push.txt

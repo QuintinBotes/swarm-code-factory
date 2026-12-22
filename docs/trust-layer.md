@@ -201,6 +201,26 @@ binds every activity except `scf.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Mutation testing** (#401) shows the reviewer where the tests pin nothing. A policy may
+  declare a command that writes a
+  [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements)
+  JSON report, which several engines produce:
+
+  ```yaml
+  mutation:
+    command: "npx stryker run"
+    report_path: "reports/mutation/mutation.json"   # from the repository root
+    timeout_seconds: 900       # the default; never above the sandbox's limit
+  ```
+
+  It runs once the checks and the criterion proof passed, on a fresh worktree of the
+  head commit, with the same network as the checks: none. Paths in the report are read
+  from the repository root. Mutants that survive on lines the change adds go to the
+  reviewer, up to 20 of them, and to the attestation with their counts. They block
+  nothing. A report that is missing, malformed or late is recorded as `not_run` with
+  its reason, and a policy without the block as `none_declared`; neither counts as a
+  pass. Like every check, the block is read from the base branch, so a change cannot
+  alter it for itself.
 - **Admission** (#609) is a governed run's first step, before any model spend. It
   checks what every later step needs of the repository: a readable policy on the base
   branch that declares a `tests_command` and at least one check, a usable reviewer and
@@ -609,8 +629,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   - `change` (the default): each test must fail on the code before the change and
     pass on the change;
   - `keep`: each test must pass on both;
-  - `check`: proven when the named declared policy command passed on the head in
-    the same run;
+  - `check`: proven when the named declared policy command, or `e2e` for the
+    policy's end-to-end check (#404), passed on the head in the same run. A change
+    that touches no path in `e2e.paths` runs no journey, so `e2e` proves nothing there;
   - `person`: neither run nor proven; listed as waiting for a person.
 
   An unknown criterion id or a malformed entry invalidates the whole map
@@ -1088,6 +1109,12 @@ workspace's API and the deployment's public key, and no access to its database:
    It exits `0` and prints `VERIFIED` and each subject.
 4. Check that a subject's `gitCommit` is the full id of the commit, and that its
    name is the repository and branch expected.
+
+**A run's evidence as a bundle.** `scf-verify --export-evidence <run> --workspace <id>
+--out <dir>` writes what SCF recorded for a completed workflow run in the
+[Software Factory Specification](./software-factory-spec/v0.1/spec.md)'s format, which
+its conformance suite checks offline. What it holds and the level SCF claims are in
+[SCF's conformance](./software-factory-spec/scf-conformance.md).
 
 The envelope is a standard DSSE envelope with an in-toto v1 Statement and an
 Ed25519 signature over the PAE. Other DSSE and in-toto tooling can verify it with

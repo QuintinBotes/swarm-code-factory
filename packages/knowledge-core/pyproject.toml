@@ -9,6 +9,8 @@ authors = [{ name = "The Swarm Code Factory Authors" }]
 dependencies = [
     "scf-contracts",
     "scf-db",
+    # Each search is recorded in the process's metrics.
+    "scf-obs",
     # A source's knowledge_rules come from its repository policy file.
     "scf-policy",
     # Asks the file-reader service what is in a PDF or an Office file (#784).

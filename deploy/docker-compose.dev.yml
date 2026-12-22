@@ -14,7 +14,7 @@
 #     compose project / standalone container on the host. A dev stack from before
 #     the rename ran as `forge-dev`: scripts/dev.sh copies its volumes once
 #     (deploy/scripts/migrate-names.sh).
-#   * Internal services (db, redis, minio, mcp-gateway) are NOT published to the
+#   * Internal services (db, redis, mcp-gateway) are NOT published to the
 #     host — services reach them over the compose network by name (db:5432,
 #     redis:6379, ...), so the host ports 5432/6379/etc. are never touched.
 #   * Only web (3000), api (8000) and caddy (8080) publish host ports, and every
@@ -83,7 +83,6 @@ x-python-env: &python-env
   SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:-http://localhost:${CADDY_PORT:-8080}/api}}
   MCP_GATEWAY_URL: http://mcp-gateway:8001
   SCF_FILE_READER_URL: ${SCF_FILE_READER_URL-http://file-reader:8090}
-  MINIO_ENDPOINT: http://minio:9000
   # The workflow engine (#638). Off by default: a repository run here has no
   # workflow run, reports `governance: "none"` and is delivered by the direct path.
   # For the governed path (spec, plan, diff and scope gates, then the pr gate) set
@@ -197,23 +196,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-
-  minio:
-    # Same image and user as the production file; see the comments there.
-    image: cgr.dev/chainguard/minio:latest-dev@sha256:a528be9d4779833156f611086b00ce3e6c3663983e6ee4b53038cd50b0346fbb
-    user: "0:0"
-    command: ["server", "/data", "--console-address", ":9001"]
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-scf}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-scf-dev-password}
-    volumes:
-      - dev-minio-data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "wget -q --spider http://localhost:9000/minio/health/live || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 20
-      start_period: 10s
 
   # --------------------------------------------------------------------- #
   # One-shot init: migrations then demo seed (gate the app tier)          #
@@ -549,7 +531,6 @@ volumes:
   dev-worktrees:
   dev-db-data:
   dev-redis-data:
-  dev-minio-data:
   dev-caddy-data:
   dev-caddy-config:
   dev-temporal-data:
