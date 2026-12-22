@@ -507,6 +507,15 @@ def test_many_events_give_one_fact_with_a_bounded_reason() -> None:
     assert (slow.derived, "30 seconds" in slow.problems["r"]) == ([], True)
 
 
+def test_the_fact_that_starts_a_span_is_always_a_reason() -> None:
+    first = datetime(2024, 1, 1, tzinfo=UTC)
+    orders = [_fact("ordered", "10", valid_from=first + timedelta(days=n)) for n in range(150)]
+    [given] = _run([_rule("r", ("ordered.count", "gte", 130))], *orders).derived
+    assert given.valid_from.instant == orders[129].valid_from
+    assert orders[129].id in given.premise_ids
+    assert len(given.premise_ids) == 100
+
+
 def test_a_rule_gives_only_so_many_facts(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("scf_world.rules.MAX_GIVEN", 2)
     rule = _rule("r", ("city", "is_null"))
