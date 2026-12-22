@@ -1,0 +1,116 @@
+{{- /* The pod sandbox backend (#234): the namespace sandbox pods run in, what the
+worker may do there, and the network rules on those pods. Nothing is granted
+cluster-wide or on secrets, and no other workload's account is bound. */ -}}
+{{- $k := .Values.sandbox.kubernetes -}}
+{{- if $k.enabled }}
+{{- $labels := include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "sandbox") }}
+{{- if $k.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $k.namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+    pod-security.kubernetes.io/enforce: restricted
+  annotations:
+    # Deleting a namespace deletes every claim in it, the operator's worktree claim too.
+    helm.sh/resource-policy: keep
+---
+{{- end }}
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "swarm-code-factory.workerServiceAccountName" . }}
+  labels:
+    {{- $labels | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-sandbox
+  namespace: {{ $k.namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, watch, delete]
+  # An exec over a websocket is authorised as get, and as create from Kubernetes 1.35.
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [create, get]
+  # The worker's preflight reads its own sandbox namespace, by name.
+  - apiGroups: [""]
+    resources: [namespaces]
+    resourceNames: [{{ $k.namespace | quote }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-sandbox
+  namespace: {{ $k.namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "swarm-code-factory.fullname" . }}-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "swarm-code-factory.workerServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Every sandbox pod: nothing in, nothing out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-sandbox
+  namespace: {{ $k.namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      scf.sandbox: "true"
+  policyTypes: [Ingress, Egress]
+---
+# A sandbox whose network is `egress` may also reach cluster DNS and the pods that
+# sandbox.kubernetes.egressTo names. Peers are pods only (the schema takes no ipBlock),
+# so no rule can open the API server or the cloud metadata address.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-sandbox-egress
+  namespace: {{ $k.namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      scf.sandbox: "true"
+      scf.sandbox_network: egress
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    {{- with $k.egressTo }}
+    - to:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+{{- end }}

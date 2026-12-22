@@ -3900,7 +3900,7 @@ source = { editable = "apps/worker" }
 dependencies = [
     { name = "celery" },
     { name = "redis" },
-    { name = "scf-agent" },
+    { name = "scf-agent", extra = ["kubernetes"] },
     { name = "scf-api" },
     { name = "scf-approval" },
     { name = "scf-board" },
@@ -3922,7 +3922,7 @@ dependencies = [
 requires-dist = [
     { name = "celery", specifier = ">=5.3" },
     { name = "redis", specifier = ">=5.0" },
-    { name = "scf-agent", editable = "packages/agent-runtime" },
+    { name = "scf-agent", extras = ["kubernetes"], editable = "packages/agent-runtime" },
     { name = "scf-api", editable = "apps/api" },
     { name = "scf-approval", editable = "packages/approval-sdk" },
     { name = "scf-board", editable = "packages/board-core" },

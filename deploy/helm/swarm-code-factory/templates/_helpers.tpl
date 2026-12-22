@@ -142,6 +142,37 @@ appVersion when tag is empty). Honours a shared image.registry / global registry
 {{- end -}}
 {{- end -}}
 
+{{/*
+The Celery and Temporal workers' account. With the pod sandbox backend they get one
+of their own, which alone may manage sandbox pods; an operator's account
+(serviceAccount.create=false) is used as it is.
+*/}}
+{{- define "swarm-code-factory.workerServiceAccountName" -}}
+{{- if and .Values.sandbox.kubernetes.enabled .Values.serviceAccount.create -}}
+{{- printf "%s-worker" (include "swarm-code-factory.serviceAccountName" . | trunc 56 | trimSuffix "-") -}}
+{{- else -}}
+{{- include "swarm-code-factory.serviceAccountName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The workers' worktrees volume: the claim sandbox pods mount too, else private to the pod. */}}
+{{- define "swarm-code-factory.worktreesVolume" -}}
+- name: worktrees
+  {{- if .Values.sandbox.kubernetes.enabled }}
+  persistentVolumeClaim:
+    claimName: {{ .Values.sandbox.kubernetes.worktreeClaim }}
+  {{- else }}
+  emptyDir: {}
+  {{- end }}
+{{- end -}}
+
+{{- define "swarm-code-factory.validateSandbox" -}}
+{{- $k := .Values.sandbox.kubernetes -}}
+{{- if and $k.enabled (not $k.worktreeClaim) -}}
+{{- fail (printf "sandbox.kubernetes.enabled=true requires sandbox.kubernetes.worktreeClaim: a ReadWriteMany claim of that name over the same storage, in the release namespace and in %s (docs/self-hosting/kubernetes.md#sandbox-pods)." $k.namespace) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* image pull secrets block (global). */}}
 {{- define "swarm-code-factory.imagePullSecrets" -}}
 {{- if and .Values.global .Values.global.imagePullSecrets -}}
@@ -506,6 +537,7 @@ mirror's global.imageRegistry. Call with (dict "ctx" . "image" .Values.redis.ima
 {{- include "swarm-code-factory.validateIngress" . -}}
 {{- include "swarm-code-factory.validateTemporal" . -}}
 {{- include "swarm-code-factory.validateSpecStore" . -}}
+{{- include "swarm-code-factory.validateSandbox" . -}}
 {{- include "swarm-code-factory.validateRename" . -}}
 {{- include "swarm-code-factory.validateBitnamiUpgrade" . -}}
 {{- end -}}

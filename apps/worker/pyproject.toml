@@ -9,7 +9,8 @@ authors = [{ name = "The Swarm Code Factory Authors" }]
 dependencies = [
     "scf-contracts",
     "scf-db",
-    "scf-agent",
+    # The pod sandbox backend (#234) runs in the worker.
+    "scf-agent[kubernetes]",
     "scf-knowledge",
     "scf-mcp",
     "scf-board",

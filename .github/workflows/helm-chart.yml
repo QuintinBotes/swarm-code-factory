@@ -87,7 +87,7 @@ jobs:
   helm-kind:
     name: helm (kind smoke install)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -112,6 +112,11 @@ jobs:
           for svc in api worker web mcp-gateway; do
             docker build -t swarm-code-factory/$svc:0.1.0 -f deploy/docker/$svc.Dockerfile .
           done
+          docker build -t swarm-code-factory/sandbox-base:0.1.0 \
+            -f deploy/sandbox/base.Dockerfile deploy/sandbox
+          docker build -t swarm-code-factory/sandbox-python:0.1.0 \
+            --build-arg SCF_SANDBOX_BASE=swarm-code-factory/sandbox-base:0.1.0 \
+            -f deploy/sandbox/python.Dockerfile deploy/sandbox
 
       - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback)
         env:

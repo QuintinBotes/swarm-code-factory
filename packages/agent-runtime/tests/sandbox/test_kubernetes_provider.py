@@ -546,6 +546,13 @@ async def test_preflight_fails_when_the_runtime_class_is_missing(kind: SandboxKi
     assert kube.created == []  # never a pod under the cluster's default (weaker) runtime
 
 
+async def test_a_role_that_cannot_read_runtime_classes_still_requests_the_tier() -> None:
+    """The chart's role is namespaced (#234); the API server refuses an unknown class."""
+    kube = FakeKubernetes(runtime_classes=set(), missing_status=403)
+    await _provider(kube, SandboxKind.GVISOR).create(_spec(SandboxKind.GVISOR))
+    assert kube.created[0]["spec"]["runtimeClassName"] == "scf-gvisor"
+
+
 @pytest.mark.parametrize("kind", [SandboxKind.GVISOR, SandboxKind.MICROVM])
 def test_the_factory_preflights_kernel_tiers_at_build(kind: SandboxKind) -> None:
     with pytest.raises(SandboxRuntimeUnavailable):
