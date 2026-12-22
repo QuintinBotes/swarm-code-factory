@@ -12,10 +12,11 @@ implies semantic ranking that did not happen.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from scf_contracts import RetrievedChunk
 
@@ -36,6 +37,20 @@ class KnowledgePassage(RetrievedChunk):
 
     source: str
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def url(self) -> str | None:
+        """Where a GitHub issue or pull request of a tracker source can be opened (#757)."""
+        item = _TRACKER_ITEM.fullmatch(self.path or "")
+        repo = (self.source_uri or "").removesuffix(".git").rstrip("/")
+        if item is None or not repo.startswith("https://github.com/"):
+            return None
+        return f"{repo}/{'pull' if item[1] == 'pulls' else 'issues'}/{item[2]}"
+
+
+#: A tracker item's path (:mod:`scf_knowledge.tracker`).
+_TRACKER_ITEM = re.compile(r"(issues|pulls)/([0-9]+)")
+
 
 class KnowledgeSearchResponse(BaseModel):
     """Envelope for ``POST /knowledge/search``."""
@@ -44,6 +59,8 @@ class KnowledgeSearchResponse(BaseModel):
     legs: list[str] = Field(default_factory=lambda: ["bm25"])
     vector_leg: str = "unconfigured"
     rerank: str = "off"
+    #: The ``offset`` of the next page; ``None`` after the last one.
+    next_offset: int | None = None
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -52,7 +69,8 @@ class KnowledgeDocumentResponse(BaseModel):
     ``passages`` are whole chunks in document order, each labelled with its
     source (ADR-0014), until the next would pass ``max_tokens``
     (``ceil(len / 4)`` of each serialized passage, metadata included);
-    ``truncated`` says the rest was left out.
+    ``truncated`` says the rest was left out, and ``next_cursor`` reads on from there.
+    A part without passages means the next one alone is larger than ``max_tokens``.
     """
 
     source_id: str
@@ -62,6 +80,7 @@ class KnowledgeDocumentResponse(BaseModel):
     tokens: int = 0
     total_chunks: int = 0
     truncated: bool = False
+    next_cursor: str | None = None
 
 
 class KnowledgeSyncEnqueued(BaseModel):

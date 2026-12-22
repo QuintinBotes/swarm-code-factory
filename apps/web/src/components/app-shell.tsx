@@ -16,6 +16,7 @@ import {
   Layers,
   LayoutList,
   Library,
+  LifeBuoy,
   Menu,
   Network,
   Rocket,
@@ -110,6 +111,7 @@ export const NAV_SECTIONS: NavSection[] = [
 
 /** Standalone footer links (help / onboarding), kept out of the main sections. */
 export const NAV_FOOTER: NavItem[] = [
+  { label: "Help", href: "/help", icon: LifeBuoy },
   { label: "Walkthrough", href: "/walkthrough", icon: Compass },
 ];
 
