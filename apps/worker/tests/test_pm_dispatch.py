@@ -473,6 +473,30 @@ def test_dispatch_refusals_enqueue_none_and_record_why(
     assert _delivery(factory, row_id).error == f"dispatch_skipped: {reason}"
 
 
+def test_an_issue_for_a_repository_on_another_github_server_is_skipped_with_the_reason(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+) -> None:
+    connection_id = _seed_connection(factory, project_id)
+    with factory() as session:
+        for repository in session.scalars(select(RepositoryConnection)):
+            repository.host = "git.example.test"
+        session.commit()
+    row_id = _seed_delivery(factory, connection_id)
+    enqueued: list[AgentObjective] = []
+
+    result = process_webhook(
+        factory, row_id, connections=connections, payload=_payload(), enqueue_run=enqueued.append
+    )
+
+    assert result["dispatch_action"] == "skipped"
+    assert "registered on git.example.test" in result["dispatch_reason"]
+    assert "SCF_GITHUB_API_URL" in result["dispatch_reason"]
+    assert enqueued == [] and _runs(factory) == []
+
+
 def test_the_route_matching_the_issue_starts_one_run_on_its_repository(
     factory: sessionmaker[Session],
     connections: PMConnectionService,

@@ -24,6 +24,8 @@ TIMEOUT="${SMOKE_TIMEOUT_SECONDS:-300}"
 export CADDY_HTTP_PORT="${CADDY_HTTP_PORT:-0}" CADDY_HTTPS_PORT="${CADDY_HTTPS_PORT:-0}"
 
 DC=(docker compose -p "$PROJECT" -f "$REPO_ROOT/$COMPOSE_FILE")
+# These two have one name for every stack on the machine: `down -v` must not remove another's.
+export SCF_WORKTREE_VOLUME="${PROJECT}_repos" SCF_SANDBOX_EGRESS_NETWORK="${PROJECT}_sandbox_egress"
 # Every service with a healthcheck (autoheal has none — it is the watcher).
 # The durable engine (#377): the Temporal server and the Temporal worker.
 WAIT_SERVICES=(db redis api mcp-gateway web worker caddy docker-proxy sandbox-proxy temporal temporal-worker)
@@ -95,5 +97,10 @@ fetch("http://localhost:3000/")
   .then((r) => { console.log("web /", r.status); process.exit(r.ok ? 0 : 1); })
   .catch((e) => { console.error(e); process.exit(1); });
 '
+
+for service in api worker; do
+  "${DC[@]}" exec -T "$service" python -c 'import anthropic, openai'
+  echo "$service: model SDKs import"
+done
 
 RESULT="PASS"
