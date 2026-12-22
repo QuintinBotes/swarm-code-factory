@@ -321,6 +321,8 @@ class RunChecksInput:
     workspace_id: uuid.UUID
     attempt: int
     idempotency_key: str
+    # Set by the activity itself: which one of a run's several repositories (#381).
+    repository: str | None = None
 
 
 @dataclass
@@ -345,6 +347,8 @@ class OpenPrInput:
     review: dict[str, Any] | None = None
     # The attempt whose commit is delivered; unset in histories recorded before it.
     attempt: int | None = None
+    # Set by the activity itself: which one of a run's several repositories (#381).
+    repository: str | None = None
 
 
 @dataclass

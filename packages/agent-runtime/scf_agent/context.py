@@ -76,6 +76,32 @@ _MAX_FAILED_CHECKS = 10
 _MAX_CHECK_OUTPUT_CHARS = 4_000
 
 
+def _repositories_section(context: dict[str, Any]) -> list[str]:
+    """How to work in a run over several repositories, and each one's instructions (#381)."""
+    repositories = context.get("repositories")
+    if not isinstance(repositories, list) or not repositories:
+        return []
+    lines = []
+    for repo in repositories:
+        proves = repo.get("tests_command")
+        runs = f"; a mapped test runs as `{proves} <test>`" if proves else ""
+        lines.append(f"- {repo['repo']} ({repo['role']}, base {repo['base_branch']}){runs}")
+    parts = [
+        "# Repositories\n"
+        "This run changes several repositories, each in its own worktree. Every tool that "
+        "reads, writes or runs something takes 'repo', the repository it acts on. Commit in "
+        "each repository you change; leave one that needs no change alone. A path in "
+        "'criterion_proof' is relative to the primary repository; when the proof is in "
+        "another one, add its name to that entry as 'repo'.\n" + "\n".join(lines)
+    ]
+    parts += [  # the primary's is the prompt's own AGENTS.md
+        f"# AGENTS.md of {repo['repo']} (repository instructions)\n{repo['instructions'].strip()}"
+        for repo in repositories
+        if repo["role"] != "primary" and repo.get("instructions")
+    ]
+    return parts
+
+
 def _fenced(heading: str, end: str, preface: str, body: list[str]) -> str:
     """``body`` as untrusted data, between delimiters that carry a hash of it (ADR-0014)."""
     tag = hashlib.sha256("\n\n".join(body).encode("utf-8")).hexdigest()[:12]
@@ -376,6 +402,7 @@ def build_system_prompt(
     parts.extend(_spec_section(context))
     parts.extend(_question_section(context))
     parts.extend(_audit_section(context))
+    parts.extend(_repositories_section(context))
     if agents_md:
         parts.append("# AGENTS.md (repository instructions)\n" + agents_md.strip())
     return "\n\n".join(parts)

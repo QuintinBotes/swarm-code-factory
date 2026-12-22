@@ -59,7 +59,7 @@ from scf_api.services.agent_dispatch import (
     route_task_run,
     start_governed_run,
 )
-from scf_api.services.board_routes import NotRouted, board_repositories, routed_target
+from scf_api.services.board_routes import NotRouted, board_repositories, routed_targets
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
@@ -463,10 +463,10 @@ def _objective_from_tracker_ref(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"repository {outside[0]!r} is not a target of this board's routes",
             )
-        repo_target = body.primary_repo_target
+        targets = body.repo_targets
     else:
         try:
-            repo_target = routed_target(
+            targets = routed_targets(
                 store.session, principal.workspace_id, external.routing, pm_connection_id=board
             )
         except NotRouted as exc:
@@ -476,7 +476,7 @@ def _objective_from_tracker_ref(
     return build_tracker_objective(
         external,
         connection_id=resolved.connection.id,
-        repo_target=repo_target,
+        repo_targets=targets,
         actor=f"user:{principal.user_id}",
         task_id=resolved.task_id,
     )

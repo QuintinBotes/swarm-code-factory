@@ -144,6 +144,10 @@ class GitHubCodeHost:
         with self._client(token) as client:
             client.create_issue_comment(repo, number, body)
 
+    def update_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        with self._client(token) as client:
+            client.update_pr_body(repo, number, body)
+
     def ci_verdict(
         self, repo: str, ref: str, *, token: str
     ) -> tuple[bool, str, list[dict[str, Any]]]:

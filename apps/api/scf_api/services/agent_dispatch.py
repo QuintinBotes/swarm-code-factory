@@ -36,7 +36,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_api.services.board_routes import routed_target, routes_of
+from scf_api.services.board_routes import MULTI_REPOSITORY_ROUTE, routed_targets, routes_of
 from scf_api.services.factory_pause import FactoryPaused, refuse_paused
 from scf_api.services.observability_analytics_service import (
     ObservabilityAnalyticsService,
@@ -85,6 +85,9 @@ SERVER_OWNED_CONTEXT = frozenset(
         "requested_changes",
         # The plan a person approved for the run (#821).
         "approved_plan",
+        # Each repository of a run over several, and the branch a revision continues (#381).
+        "repositories",
+        "revision_branches",
     }
 )
 
@@ -241,11 +244,11 @@ def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
 def route_task_run(
     session: Session, workspace_id: uuid.UUID, objective: AgentObjective
 ) -> AgentObjective:
-    """A native task run naming no repository gets its project's routed one (#374).
+    """A native task run naming no repository gets its project's routed ones (#374).
 
     Only when neither the run nor its task names a repository and the project has
     routes: a task that names one keeps it, and a project without routes runs as
-    before. ``NotRouted`` when the routes give no single repository.
+    before. ``NotRouted`` when the routes give no repository.
     """
     if objective.task_id is None or objective.repo_targets:
         return objective
@@ -255,8 +258,8 @@ def route_task_run(
     if not routes_of(session, workspace_id, project_id=task.project_id):
         return objective
     facts = RoutingFacts(labels=[str(label) for label in task.labels or []])
-    target = routed_target(session, workspace_id, facts, project_id=task.project_id)
-    return objective.model_copy(update={"repo_targets": [target]})
+    targets = routed_targets(session, workspace_id, facts, project_id=task.project_id)
+    return objective.model_copy(update={"repo_targets": targets})
 
 
 def session_analytics(session: Session) -> ObservabilityAnalyticsService:
@@ -332,6 +335,11 @@ def create_and_enqueue_run(
     factory is paused for it (``FactoryPaused``, #610).
     """
     refuse_ungoverned(objective)
+    if len(objective.repo_targets) > 1 and objective.execution_mode == ExecutionMode.SINGLE_AGENT:
+        # This path works in one repository and opens one pull request (#381).
+        raise GovernedRunRefused(
+            f"{MULTI_REPOSITORY_ROUTE}: only a run of the durable engine takes several repositories"
+        )
     project_id = None
     if objective.task_id is not None:
         task = session.get(Task, objective.task_id)
@@ -387,10 +395,10 @@ def create_and_enqueue_run(
 
 
 def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
-    """Make ``task`` name the objective's repository; ``False`` when it names another.
+    """Make ``task`` name the objective's repositories; ``False`` when it names others.
 
     Every step of a governed run (the guard, the agent, the checks, the pull
-    request) reads the task's repository, and a task with none gets the objective's.
+    requests) reads the task's repositories, and a task with none gets the objective's.
     The caller commits.
     """
     target = objective.primary_repo_target
@@ -398,9 +406,13 @@ def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
         return True
     current = AgentObjective(objective="claim", repo_targets=task.repo_targets)
     if current.primary_repo_target is None:
-        task.repo_targets = [stored_target(target)]
+        task.repo_targets = [stored_target(t) for t in objective.repo_targets]
         return True
-    return current.primary_repo_target.repo.lower() == target.repo.lower()
+    named = {t.repo.lower() for t in current.repo_targets}
+    return (
+        current.primary_repo_target.repo.lower() == target.repo.lower()
+        and {t.repo.lower() for t in objective.repo_targets} == named
+    )
 
 
 #: What a governed run's agent step takes from the kept objective; the task sets the
@@ -413,7 +425,7 @@ _GOVERNED_FIELDS = frozenset(
 #: Where a setting goes instead, when that is not the task's field of its name.
 _SETTING_GOES = {
     "instructions": "put it in the task's description",
-    "repo_targets": "name one repository, and set its skill profile on the task",
+    "repo_targets": "set the skill profile on the task",
     "execution_mode": "set single_agent on the task",
 } | dict.fromkeys(("model", "run_kind", "confidence_threshold", "max_retries"), "leave it out")
 
@@ -421,9 +433,8 @@ _SETTING_GOES = {
 def _unsupported_settings(objective: AgentObjective, task: Task | None) -> list[str]:
     """The settings a governed run's agent would not apply, so must not be accepted."""
     unsupported = set(objective.model_dump(exclude_defaults=True)) - _GOVERNED_FIELDS
-    targets = objective.repo_targets
-    if len(targets) > 1 or (targets and targets[0].skill_profile):
-        unsupported.add("repo_targets")  # one repository, with the task's skill profile
+    if any(target.skill_profile for target in objective.repo_targets):
+        unsupported.add("repo_targets")  # every repository takes the task's skill profile
     if task is not None and task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
         unsupported.add("execution_mode")  # the agent step refuses it (ADR-0007)
     return [
@@ -450,7 +461,8 @@ def start_governed_run(
     SCF's own provenance for a tracker reference.
     """
     from scf_api.services.workflow_engine import select_workflow_engine
-    from scf_workflow.exceptions import DuplicateRunError
+    from scf_workflow.exceptions import DuplicateRunError, WorkflowError
+    from scf_workflow.multi_repo import MergePlanBuilder
     from scf_workflow.temporal.engine import TemporalWorkflowEngine
     from scf_workflow.temporal.ids import agent_run_id
 
@@ -484,15 +496,22 @@ def start_governed_run(
     # A refusal commits nothing, so the claim is not kept.
     if task is not None and not claim_task_repository(task, objective):
         problems.append("task_repository_mismatch")
+    if task is not None and task.repo_targets:
+        try:  # what the run does with several repositories, before anything is cloned (#381)
+            MergePlanBuilder.build([RepoTarget.model_validate(t) for t in task.repo_targets])
+        except WorkflowError as exc:
+            problems.append(f"repo_targets: {exc}")
     if problems or task is None:
         raise GovernedRunRefused("; ".join(problems))
-    refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
-        session_analytics(session),
-        workspace_id=workspace_id,
-        project_id=task.project_id,
-        repository=target.repo if (target := objective.primary_repo_target) else None,
-        task_id=task.id,
-    )
+    repositories: list[str | None] = [*target_repos(task.repo_targets)]
+    for repository in repositories or [None]:
+        refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
+            session_analytics(session),
+            workspace_id=workspace_id,
+            project_id=task.project_id,
+            repository=repository,
+            task_id=task.id,
+        )
     refuse_paused(session, workspace_id, target_repos(task.repo_targets))
     objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
@@ -550,7 +569,7 @@ def build_tracker_objective(
     external: ExternalTask,
     *,
     connection_id: uuid.UUID,
-    repo_target: RepoTarget | None,
+    repo_targets: list[RepoTarget],
     actor: str,
     sender_login: str | None = None,
     delivery_id: str | None = None,
@@ -572,7 +591,7 @@ def build_tracker_objective(
         key=external.external_key,
         objective=external.title,
         description=body,
-        repo_targets=[repo_target] if repo_target else [],
+        repo_targets=repo_targets,
         acceptance_criteria=parse_acceptance_criteria(body),
     )
     server_context = {

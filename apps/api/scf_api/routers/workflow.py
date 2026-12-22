@@ -83,7 +83,6 @@ from scf_api.services.workflow_runs import list_workflow_runs, parse_cursor
 from scf_approval import ApprovalService
 from scf_approval.models import GateStatus, GateType
 from scf_contracts import (
-    AgentObjective,
     LineDefinition,
     WorkflowDefinition,
     WorkflowRun,
@@ -500,15 +499,16 @@ def start_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no task {request.task_id}"
         )
-    targets = AgentObjective(objective="start", repo_targets=task.repo_targets or [])
+    repositories: list[str | None] = [*target_repos(task.repo_targets)]
     try:  # as a direct run is, before any gate runs (#898)
-        refuse_spent_caps(
-            session_analytics(session),
-            workspace_id=principal.workspace_id,
-            project_id=task.project_id,
-            repository=target.repo if (target := targets.primary_repo_target) else None,
-            task_id=task.id,
-        )
+        for repository in repositories or [None]:
+            refuse_spent_caps(
+                session_analytics(session),
+                workspace_id=principal.workspace_id,
+                project_id=task.project_id,
+                repository=repository,
+                task_id=task.id,
+            )
     except SpendCapRefused as exc:
         # 402, as POST /agent/runs: retrying before the cap's period rolls over cannot succeed.
         raise HTTPException(

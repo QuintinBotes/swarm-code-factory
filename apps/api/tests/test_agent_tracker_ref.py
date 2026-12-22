@@ -399,14 +399,70 @@ def test_an_item_the_routes_do_not_place_is_422_with_the_reason(
     assert enqueued == []
 
 
-def test_a_route_with_two_repositories_is_refused_and_starts_nothing(
+def test_a_route_with_two_repositories_starts_one_governed_run_on_both(
     client: TestClient, agent_session: Session, enqueued: list[AgentObjective], fake_temporal: Any
+) -> None:
+    """#381: the task then names both, the route's first one as its primary."""
+    _, task_id = _seed_tracker(
+        agent_session, with_link=True, routes=[(1, {}, ["acme/widgets", "acme/web"])]
+    )
+    resp = client.post("/agent/runs", json=REF)
+    assert resp.status_code == 202, resp.text
+    [run] = agent_session.scalars(select(WorkflowRun)).all()
+    assert run.task_id == task_id and len(fake_temporal.started) == 1 and enqueued == []
+    agent_session.expire_all()
+    task = agent_session.get(Task, task_id)
+    assert task is not None
+    assert [(t["repo"], t["role"]) for t in task.repo_targets] == [
+        ("acme/widgets", "primary"),
+        ("acme/web", "secondary"),
+    ]
+
+
+def test_a_route_with_two_repositories_is_refused_without_the_durable_engine(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
 ) -> None:
     _seed_tracker(agent_session, with_link=True, routes=[(1, {}, ["acme/widgets", "acme/web"])])
     resp = client.post("/agent/runs", json=REF)
-    assert resp.status_code == 422
+    assert resp.status_code == 409
     assert resp.json()["detail"].startswith("multi_repository_route: ")
-    assert enqueued == [] and fake_temporal.started == []
+    assert enqueued == []
+
+
+@pytest.mark.parametrize(
+    ("targets", "why"),
+    [
+        ([("acme/widgets", "primary", []), ("acme/widgets", "secondary", [])], "more than once"),
+        ([("acme/widgets", "primary", []), ("acme/web", "primary", [])], "exactly one primary"),
+        (
+            [
+                ("acme/widgets", "primary", ["acme/web"]),
+                ("acme/web", "secondary", ["acme/widgets"]),
+            ],
+            "cyclic repo dependency",
+        ),
+    ],
+    ids=["duplicate", "two-primaries", "cycle"],
+)
+def test_repositories_no_run_can_order_are_refused_before_anything_starts(
+    client: TestClient,
+    agent_session: Session,
+    fake_temporal: Any,
+    targets: list[tuple[str, str, list[str]]],
+    why: str,
+) -> None:
+    _, task_id = _seed_tracker(agent_session, with_link=True)
+    task = agent_session.get(Task, task_id)
+    assert task is not None
+    task.repo_targets = [{"repo": r, "role": role, "depends_on": d} for r, role, d in targets]
+    agent_session.commit()
+    resp = client.post(
+        "/agent/runs",
+        json={"objective": "x", "task_id": str(task_id), "repo_targets": task.repo_targets},
+    )
+    assert resp.status_code == 409, resp.text
+    assert "repo_targets: " in resp.json()["detail"] and why in resp.json()["detail"]
+    assert fake_temporal.started == []
     assert agent_session.scalars(select(WorkflowRun)).all() == []
 
 
@@ -503,22 +559,23 @@ def test_a_native_run_routed_away_from_its_tasks_repository_is_refused(
 
 
 @pytest.mark.parametrize(
-    ("routes", "detail"),
+    ("routes", "code", "detail"),
     [
-        ([(1, {"labels": ["web"]}, ["acme/web"])], "unroutable: "),
-        ([(1, {}, ["acme/web", "acme/docs"])], "multi_repository_route: "),
+        ([(1, {"labels": ["web"]}, ["acme/web"])], 422, "unroutable: "),
+        ([(1, {}, ["acme/web", "acme/docs"])], 409, "multi_repository_route: "),
     ],
 )
-def test_a_native_task_its_routes_do_not_place_is_422(
+def test_a_native_task_its_routes_do_not_place_is_refused(
     client: TestClient,
     agent_session: Session,
     enqueued: list[AgentObjective],
     routes: list[tuple[int, dict, list[str]]],
+    code: int,
     detail: str,
 ) -> None:
     task_id = _native_task(agent_session, routes)
     resp = client.post("/agent/runs", json={"objective": "x", "task_id": str(task_id)})
-    assert resp.status_code == 422
+    assert resp.status_code == code
     assert resp.json()["detail"].startswith(detail)
     assert enqueued == []
 

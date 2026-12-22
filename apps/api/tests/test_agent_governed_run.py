@@ -320,7 +320,7 @@ def test_a_task_on_another_repository_is_refused(
     agent_session: Session,
     fake_temporal: Any,
 ) -> None:
-    """Every step of a governed run reads the task's repository: it cannot be two."""
+    """Every step of a governed run reads the task's repository, never another the request names."""
     task = _task(agent_session, repo_targets=[{"repo": "acme/other"}])
 
     resp = client.post("/agent/runs", json=_body(task))
@@ -356,10 +356,6 @@ def test_a_task_of_another_workspace_is_not_found(
         # A supervised request is not refused here: it stays on its direct path,
         # run in development and refused elsewhere (#277, test_agent_ungoverned.py).
         ({"allowed_actions": ["run_command"]}, "allowed_actions"),
-        (
-            {"repo_targets": [{"repo": REPO}, {"repo": "acme/other"}]},
-            "repo_targets",
-        ),
         ({"repo_targets": [{"repo": REPO, "skill_profile": "strict"}]}, "repo_targets"),
     ],
     ids=lambda v: v if isinstance(v, str) else None,

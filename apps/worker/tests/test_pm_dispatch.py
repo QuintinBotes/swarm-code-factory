@@ -502,7 +502,7 @@ def test_the_route_matching_the_issue_starts_one_run_on_its_repository(
             [(1, {"labels": ["bug"]}, ["acme/web"]), (1, {}, ["acme/widgets"])],
             "ambiguous: 2 routes of priority 1 match the item",
         ),
-        ([(1, {}, ["acme/widgets", "acme/web"])], "multi_repository_route: route "),
+        ([(1, {}, ["acme/widgets", "acme/web"])], "multi_repository_route: only a labelled"),
     ],
     ids=["no-routes", "no-match", "ambiguous", "two-repositories"],
 )
