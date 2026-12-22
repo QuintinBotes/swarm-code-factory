@@ -153,9 +153,7 @@ class AgentRunStore:
     def owner_of(self, run_id: uuid.UUID) -> uuid.UUID | None:
         """Return the workspace that owns ``run_id``, or ``None`` if unknown.
 
-        Read-only, cross-tenant-safe resolution mirroring
-        :meth:`~scf_api.routers.integration.ApprovalStore.owner_of`: the Slack
-        ``/forge status`` slash command
+        Read-only: the Slack ``/forge status`` slash command
         is unauthenticated untrusted intake (it carries no SCF principal), so
         the handler resolves the owning workspace from the run id and then reads
         the run back through the normal workspace-scoped :meth:`get`. An unknown
