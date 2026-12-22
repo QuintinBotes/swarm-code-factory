@@ -1,4 +1,5 @@
 suite: datastore bundled-XOR-external guard (AC10, AC11)
+values: [./run-storage.yaml]
 tests:
   - it: fails when both bundled and external postgres are configured
     template: templates/configmap-env.yaml

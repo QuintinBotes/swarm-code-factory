@@ -9,6 +9,12 @@
 # digests below with the released scf-{api,worker,web,mcp-gateway} digests
 # (verify against the release notes / `cosign verify`) before rollout.
 
+# Each agent run is a Job over shared storage. Create this ReadWriteMany claim first, in the
+# release namespace and in scf-sandbox (docs/self-hosting/kubernetes.md, "Before you install").
+sandbox:
+  kubernetes:
+    worktreeClaim: scf-worktrees
+
 scf:
   domain: scf.example.com
   logLevel: info

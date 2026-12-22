@@ -64,9 +64,9 @@ def walk_images(node: Any) -> Iterator[str]:
 
 
 def chart_images(helm: str = "helm", args: list[str] = CHART_ARGS) -> set[str]:
-    out = subprocess.run(
-        [helm, "template", "forge", str(CHART), *args], capture_output=True, text=True, check=False
-    )
+    # Inline runs use the same images and need no storage named.
+    argv = [helm, "template", "forge", str(CHART), "--set", "runs.executor=inline", *args]
+    out = subprocess.run(argv, capture_output=True, text=True, check=False)
     if out.returncode != 0:
         raise RuntimeError(f"helm template failed:\n{out.stderr}")
     return {ref for doc in yaml.safe_load_all(out.stdout) for ref in walk_images(doc)}

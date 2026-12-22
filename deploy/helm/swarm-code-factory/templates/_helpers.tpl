@@ -142,13 +142,34 @@ appVersion when tag is empty). Honours a shared image.registry / global registry
 {{- end -}}
 {{- end -}}
 
+{{/* "true" when each agent run is its own Job (#242). */}}
+{{- define "swarm-code-factory.runJobs" -}}
+{{- if eq .Values.runs.executor "kubernetes" -}}true{{- end -}}
+{{- end -}}
+
+{{/* "true" when sandboxes are pods: asked for, or implied by run Jobs, which have no daemon. */}}
+{{- define "swarm-code-factory.podSandboxes" -}}
+{{- if or .Values.sandbox.kubernetes.enabled (include "swarm-code-factory.runJobs" .) -}}true{{- end -}}
+{{- end -}}
+
+{{/* What a run pod runs as: an account of its own, never the workers'. */}}
+{{- define "swarm-code-factory.runServiceAccountName" -}}
+{{- if .Values.runs.serviceAccountName -}}
+{{- .Values.runs.serviceAccountName -}}
+{{- else if .Values.serviceAccount.create -}}
+{{- printf "%s-run" (include "swarm-code-factory.serviceAccountName" . | trunc 59 | trimSuffix "-") -}}
+{{- else -}}
+{{- fail "runs.executor=kubernetes with serviceAccount.create=false requires runs.serviceAccountName: a service account of its own for run pods, in the release namespace." -}}
+{{- end -}}
+{{- end -}}
+
 {{/*
 The Celery and Temporal workers' account. With the pod sandbox backend they get one
 of their own, which alone may manage sandbox pods; an operator's account
 (serviceAccount.create=false) is used as it is.
 */}}
 {{- define "swarm-code-factory.workerServiceAccountName" -}}
-{{- if and .Values.sandbox.kubernetes.enabled .Values.serviceAccount.create -}}
+{{- if and (include "swarm-code-factory.podSandboxes" .) .Values.serviceAccount.create -}}
 {{- printf "%s-worker" (include "swarm-code-factory.serviceAccountName" . | trunc 56 | trimSuffix "-") -}}
 {{- else -}}
 {{- include "swarm-code-factory.serviceAccountName" . -}}
@@ -158,7 +179,7 @@ of their own, which alone may manage sandbox pods; an operator's account
 {{/* The workers' worktrees volume: the claim sandbox pods mount too, else private to the pod. */}}
 {{- define "swarm-code-factory.worktreesVolume" -}}
 - name: worktrees
-  {{- if .Values.sandbox.kubernetes.enabled }}
+  {{- if include "swarm-code-factory.podSandboxes" . }}
   persistentVolumeClaim:
     claimName: {{ .Values.sandbox.kubernetes.worktreeClaim }}
   {{- else }}
@@ -168,9 +189,38 @@ of their own, which alone may manage sandbox pods; an operator's account
 
 {{- define "swarm-code-factory.validateSandbox" -}}
 {{- $k := .Values.sandbox.kubernetes -}}
+{{- if and (include "swarm-code-factory.runJobs" .) (not $k.worktreeClaim) -}}
+{{- fail (printf "each agent run is a Job (runs.executor=kubernetes, the default), which requires sandbox.kubernetes.worktreeClaim: a ReadWriteMany claim of that name over the same storage, in the release namespace and in %s (docs/self-hosting/kubernetes.md#before-you-install-storage-for-runs). Set runs.executor=inline to run agents inside the worker pods instead." $k.namespace) -}}
+{{- end -}}
 {{- if and $k.enabled (not $k.worktreeClaim) -}}
 {{- fail (printf "sandbox.kubernetes.enabled=true requires sandbox.kubernetes.worktreeClaim: a ReadWriteMany claim of that name over the same storage, in the release namespace and in %s (docs/self-hosting/kubernetes.md#sandbox-pods)." $k.namespace) -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The cluster API as egress rules for run pods: runs.egress.clusterApi, else the addresses
+the cluster itself publishes. `helm template` sees no cluster, so there it must be set.
+*/}}
+{{- define "swarm-code-factory.clusterApiEgress" -}}
+{{- $rules := list -}}
+{{- range .Values.runs.egress.clusterApi -}}
+{{- $rules = append $rules (dict "to" (list (dict "ipBlock" (dict "cidr" .cidr))) "ports" (list (dict "protocol" "TCP" "port" (int .port)))) -}}
+{{- end -}}
+{{- if not $rules -}}
+{{- range (lookup "v1" "Endpoints" "default" "kubernetes" | default dict).subsets | default list -}}
+{{- $to := list -}}
+{{- range .addresses -}}
+{{- $to = append $to (dict "ipBlock" (dict "cidr" (printf "%s/%s" .ip (ternary "128" "32" (contains ":" .ip))))) -}}
+{{- end -}}
+{{- range .ports -}}
+{{- $rules = append $rules (dict "to" $to "ports" (list (dict "protocol" "TCP" "port" (int .port)))) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if not $rules -}}
+{{- fail "run pods create their sandbox pods, so their NetworkPolicy must name the cluster API and none was found: set runs.egress.clusterApi, for example [{cidr: 10.0.0.1/32, port: 6443}], from `kubectl -n default get endpoints kubernetes`. It is found by itself when Helm renders against the cluster." -}}
+{{- end -}}
+{{- with $rules -}}{{- toYaml . -}}{{- end -}}{{/* helm lint goes on after a fail */}}
 {{- end -}}
 
 {{/* image pull secrets block (global). */}}

@@ -2,7 +2,7 @@
 worker may do there, and the network rules on those pods. Nothing is granted
 cluster-wide or on secrets, and no other workload's account is bound. */ -}}
 {{- $k := .Values.sandbox.kubernetes -}}
-{{- if $k.enabled }}
+{{- if include "swarm-code-factory.podSandboxes" . }}
 {{- $labels := include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "sandbox") }}
 {{- if $k.createNamespace }}
 apiVersion: v1

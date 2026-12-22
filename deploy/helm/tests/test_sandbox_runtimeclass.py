@@ -11,13 +11,13 @@ import subprocess
 from functools import cache
 
 import yaml
-from helm_chart_lib import CHART_DIR, require_helm
+from helm_chart_lib import CHART_DIR, RUN_STORAGE, require_helm
 
 
 @cache
 def _render(*set_args: str) -> list[dict]:
     helm = require_helm()
-    args = [helm, "template", "scf", str(CHART_DIR)]
+    args = [helm, "template", "scf", str(CHART_DIR), *RUN_STORAGE]
     for pair in set_args:
         args += ["--set", pair]
     result = subprocess.run(args, capture_output=True, text=True, check=False)

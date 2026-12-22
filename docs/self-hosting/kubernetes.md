@@ -16,6 +16,25 @@ smoke install that reaches `/readyz` and checks that boards, API keys and specs
 survive an API pod restart). The `kind` job runs on every pull request that
 changes the chart, the images or the migrations.
 
+## Before you install: storage for runs
+
+By default the chart runs each agent run as [its own Job](#one-job-per-agent-run), and
+each of the run's sandboxes as [a pod](#sandbox-pods). The worker, the run pod and the
+sandbox pods all mount the same checkouts, so you must provide one ReadWriteMany volume
+(EFS, Filestore, Azure Files, NFS) before you install. The chart creates no storage and
+does not render without the claim's name:
+
+1. Create two claims with the same name, one in the release namespace and one in the
+   sandbox namespace (`scf-sandbox`), each bound to a PersistentVolume over the same
+   export or access point. uid 10001 must be able to write to it.
+2. Set `sandbox.kubernetes.worktreeClaim` to that name.
+
+A cluster with one node can use a claim that every pod on the node mounts, as the kind
+test does. More than one node needs a ReadWriteMany class.
+
+Without such storage, set `runs.executor=inline`: the loop then runs inside the worker
+pods, and container-backed sandboxes need a Docker daemon that the workers can reach.
+
 ## What the chart deploys
 
 Four stateless workloads, each with multiple replicas, a `HorizontalPodAutoscaler`,
@@ -55,6 +74,8 @@ each, no backups and no failover: evaluation only) or **external/managed mode**
 - (Recommended) cert-manager for automatic TLS.
 - (Optional) the KEDA operator for Redis-queue-length worker autoscaling.
 - (Production) managed Postgres with `CREATE EXTENSION vector` and managed Redis.
+- A ReadWriteMany volume for the runs' checkouts
+  ([above](#before-you-install-storage-for-runs)).
 - A storage class for the spec store (below). On more than one node it must
   offer `ReadWriteMany`.
 
@@ -64,6 +85,7 @@ each, no backups and no failover: evaluation only) or **external/managed mode**
 kubectl create namespace scf
 helm install scf deploy/helm/swarm-code-factory -n scf \
   --set scf.domain=scf.example.com \
+  --set sandbox.kubernetes.worktreeClaim=scf-worktrees \
   --set ingress.tls.certManager.enabled=true \
   --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
@@ -343,12 +365,74 @@ Key blocks:
 | `metrics.serviceMonitor.enabled` | Prometheus Operator scraping of the api and the MCP gateway, on port 9100. |
 | `metrics.serviceMonitor.namespace` | The namespace Prometheus runs in, `monitoring` by default: the network policies let only it reach port 9100. |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
+| `runs` | Where agent runs execute: [one Job per run](#one-job-per-agent-run) or `inline`; limits and network destinations. |
 | `sandbox` | Agent sandboxes: workspace minimum `kind`, [sandbox pods](#sandbox-pods) (`kubernetes`), runtime names, `RuntimeClass` renderings (below). |
+
+## One Job per agent run
+
+With `runs.executor: kubernetes`, the default, the worker prepares a run, creates one Job
+for it in the release namespace and closes the run out when the Job ends
+([life cycle](reliability.md#run-executor)). Runs then use the cluster's capacity, not the
+worker's, and a worker can be replaced while a run goes on. Close-out removes the Job, its
+pod, its Secret and any sandbox it left.
+
+```yaml
+runs:
+  executor: kubernetes      # or inline
+  timeLimitSeconds: 3600
+  cpus: 2                   # request and limit of each run pod
+  memoryMb: 2048
+sandbox:
+  kubernetes:
+    worktreeClaim: scf-worktrees
+```
+
+**Two identities.** Neither has a right outside these two namespaces.
+
+| Service account | Release namespace | Sandbox namespace |
+|---|---|---|
+| `<release>-worker` (Celery and Temporal workers) | create, get, list, watch and delete Jobs; get and list pods; create Secrets, never read them | manage pods and exec into them |
+| `<release>-run` (run pods) | nothing | manage pods and exec into them |
+
+With `serviceAccount.create: false`, create an account for run pods yourself and name it in
+`runs.serviceAccountName`.
+
+**What a run pod holds.** The model credentials, by reference to their keys in the chart's
+Secret, and a token for its own run, in a Secret that its Job owns. It never holds the
+database credential, the master key or the source-control key. It mounts its own run's
+directory and, read-only, the mirror of its repository.
+
+**What a run pod can reach.** No traffic comes in. It goes out to SCF's API, cluster DNS,
+the cluster API (to start its sandboxes) and the model. A NetworkPolicy knows addresses and
+not host names, so `runs.egress.model` allows HTTPS to every public address until you name
+your provider's ranges or your gateway's pods. The cluster API's addresses are read from
+the cluster at install. Set `runs.egress.clusterApi` when Helm renders without a cluster
+(`helm template`, Argo CD), and upgrade the release when those addresses change. The policy
+needs `networkPolicy.enabled` and a network plugin that enforces NetworkPolicy.
+
+**What this does and does not isolate:**
+
+- A run cannot see another run's checkout, token or memory, and the loop no
+  longer shares a process or a pod with the platform's own secrets.
+- A run pod's account can manage every pod in the sandbox namespace, other runs' sandboxes
+  included. The model's commands run in the sandbox and not in the run pod.
+- The worker still holds every secret, and whoever can create Jobs in a namespace can mount
+  any Secret or service account there. Give the release a namespace of its own.
+- Run pods share the node's kernel with other pods. The sandbox tier decides how the
+  repository's own code is isolated ([below](#stronger-sandbox-isolation-gvisor--kata-firecracker--f34)).
+
+Run pods meet the `restricted` Pod Security Standard. The chart does not create the release
+namespace, so label it yourself:
+
+```bash
+kubectl label namespace scf pod-security.kubernetes.io/enforce=restricted
+```
 
 ## Sandbox pods
 
 An agent runs a repository's commands in a sandbox. With the pod backend each sandbox is
-one pod in a namespace of its own, and no container daemon is needed:
+one pod in a namespace of its own, and no container daemon is needed. It is always on with
+one Job per run; `enabled: true` turns it on for inline runs:
 
 ```yaml
 sandbox:

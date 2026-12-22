@@ -43,6 +43,11 @@ ingress:
 networkPolicy:
   enabled: false
 
+# The smoke's default storage class has no ReadWriteMany; the per-run Job case brings its
+# own claim and turns the chart's default executor on.
+runs:
+  executor: inline
+
 # Kind's default storage class (local-path) is ReadWriteOnce only; every pod that
 # mounts the spec store runs a single replica above, which the chart requires.
 specs:

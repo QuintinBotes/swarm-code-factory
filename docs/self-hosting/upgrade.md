@@ -162,6 +162,20 @@ docker compose -f deploy/docker-compose.yml exec redis \
   redis-cli DEL knowledge auth marketplace
 ```
 
+## The chart runs each agent run as a Job (#242)
+
+The chart's default changed from running agents inside the worker pods to one Job per run.
+Until you choose, `helm upgrade` stops with a message and changes nothing. Either:
+
+- create the [shared storage](kubernetes.md#before-you-install-storage-for-runs) and set
+  `sandbox.kubernetes.worktreeClaim`; or
+- set `runs.executor=inline` to keep what you have.
+
+Upgrade while no run is active and no run's branch is waiting for its pull request: the
+mirrors on the worker pods are not copied to the new volume, they are fetched again. The
+installer needs the right to create
+Roles in the release and sandbox namespaces.
+
 ## Object storage is gone (#382)
 
 SCF never stored anything in MinIO, so the Compose files and the chart no longer run it.

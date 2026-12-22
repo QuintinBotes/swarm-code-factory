@@ -1,4 +1,5 @@
 suite: the reranker pulls its own registry, not the first-party one (#370)
+values: [./run-storage.yaml]
 templates:
   - templates/reranker/deployment.yaml
 set:

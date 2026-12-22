@@ -1,4 +1,5 @@
 suite: Gateway API edge (#409)
+values: [./run-storage.yaml]
 release:
   name: scf
   namespace: scf

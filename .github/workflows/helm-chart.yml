@@ -63,9 +63,9 @@ jobs:
 
       - name: helm template (three profiles)
         run: |
-          helm template scf ${CHART} > /dev/null
-          helm template scf ${CHART} -f ${CHART}/values.example.yaml > /dev/null
-          helm template scf ${CHART} -f ${CHART}/values-production.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml -f ${CHART}/values.example.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml -f ${CHART}/values-production.yaml > /dev/null
 
       - name: helm unittest
         run: helm unittest ${CHART}
@@ -73,7 +73,7 @@ jobs:
       - name: kubeconform (three profiles)
         run: |
           for profile in "" "-f ${CHART}/values.example.yaml" "-f ${CHART}/values-production.yaml"; do
-            helm template scf ${CHART} $profile | \
+            helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml $profile | \
               kubeconform -strict -ignore-missing-schemas \
                 -kubernetes-version 1.28.0 -schema-location default -summary
           done

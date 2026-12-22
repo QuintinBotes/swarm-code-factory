@@ -339,6 +339,37 @@
         }
       }
     },
+    "runs": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where an agent run's loop runs: one Job per run, or inside the worker pods.",
+      "properties": {
+        "executor": {"type": "string", "enum": ["kubernetes", "inline"]},
+        "timeLimitSeconds": {"type": "integer", "minimum": 1},
+        "cpus": {"type": "number", "exclusiveMinimum": 0},
+        "memoryMb": {"type": "integer", "minimum": 1},
+        "serviceAccountName": {"type": "string"},
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "model": {"type": "array", "items": {"type": "object", "required": ["to"]}},
+            "clusterApi": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr", "port"],
+                "properties": {
+                  "cidr": {"type": "string", "minLength": 1},
+                  "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "sandbox": {
       "type": "object",
       "description": "F34 kernel-boundary sandbox isolation: workspace minimum kind, OCI runtime names, and RuntimeClass renderings (the K8s analogue of daemon.json runtimes).",
