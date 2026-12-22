@@ -56,7 +56,8 @@ def _run(kind: Kind, data: bytes, room: str) -> dict[str, Any]:
             stdout=answer,
             stderr=subprocess.PIPE,
             cwd=room,
-            env={"HOME": room, "TMPDIR": room, "LANG": "C.UTF-8"},
+            # One thread for numpy, which openpyxl loads: it may start no more.
+            env={"HOME": room, "TMPDIR": room, "LANG": "C.UTF-8", "OPENBLAS_NUM_THREADS": "1"},
             start_new_session=True,
         )
         try:

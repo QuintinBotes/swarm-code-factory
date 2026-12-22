@@ -11,6 +11,7 @@ import pytest
 from openpyxl import Workbook
 
 from scf_reader.kinds import Refused
+from scf_reader.server import read_apart
 from scf_reader.sheets import read
 
 
@@ -95,3 +96,10 @@ def test_a_cell_far_away_costs_nothing_and_limits_hold(monkeypatch: pytest.Monke
     with pytest.raises(Refused, match="no text"):
         monkeypatch.undo()
         read(saved(Workbook()))
+
+
+def test_it_is_read_in_the_process_that_may_start_nothing() -> None:
+    # On Linux that limit is real, and what openpyxl loads must keep to it.
+    book = Workbook()
+    book.active.append(["Part", "Price"])
+    assert "Part" in read_apart("a.xlsx", saved(book))["text"]
