@@ -73,9 +73,16 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[..., Any]]:
             raise self.retry(exc=TransientError("the database went away"), countdown=0)
         return "ran"
 
+    @app.task(name="t.next", shared=False)
+    def following() -> None:
+        pass
+
     def _run(*args: Any, **options: Any) -> Any:
-        result = app.send_task("t.flaky", args=args, **options)
-        return result.get(timeout=30, propagate=False)
+        result = app.send_task("t.flaky", args=args, **options).get(timeout=60, propagate=False)
+        # The result is there before the failure is recorded; the one worker thread takes
+        # this task only after that.
+        app.send_task("t.next").get(timeout=60)
+        return result
 
     _run.calls = calls  # type: ignore[attr-defined]
     with start_worker(app, perform_ping_check=False, pool="solo"):
