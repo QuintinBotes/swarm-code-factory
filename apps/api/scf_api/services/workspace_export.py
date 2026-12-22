@@ -58,8 +58,9 @@ DERIVED_COLUMNS = {
     "retrieval_chunk_past": {"embedding", "tsv"},
     "world_entity_vector": {"embedding"},
 }
-#: A chat is only for the person who had it (#774), so an admin does not get it either.
-PRIVATE_TABLES = frozenset({"world_conversation", "world_message"})
+#: A chat is only for the person who had it (#774), so an admin does not get it either, nor
+#: what it asked a database (#786): with the audit log, that would say who asked.
+PRIVATE_TABLES = frozenset({"world_conversation", "world_database_question", "world_message"})
 
 
 def exported_columns(table: Table) -> list[Any]:

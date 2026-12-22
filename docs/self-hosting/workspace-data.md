@@ -20,8 +20,8 @@ Not in it:
 - **Secrets.** Stored credentials, API keys, token hashes and private keys are left
   out; the header's `left_out` lists the columns. Text that looks like a
   credential, such as a token pasted into a task, is replaced by `[redacted]`.
-- **Chats with the world model.** A chat is only for the person who had it. Deleting the
-  workspace deletes the chats too.
+- **Chats with the world model**, and the questions people asked a connected database.
+  They are only for the person who asked. Deleting the workspace deletes them too.
 - Search vectors, which indexing builds from the text that is in the export.
 - Repository checkouts and mirrors, which are on the code host.
 

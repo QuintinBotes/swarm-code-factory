@@ -42,6 +42,11 @@ router = APIRouter(
 )
 
 
+#: No replay store keeps a question's rows, nor a refusal that repeats its words: a removal for
+#: good would miss them.
+_NO_STORE = {"Cache-Control": "no-store"}
+
+
 def get_world_databases(
     session: DbSession,
     principal: Annotated[Principal, Depends(get_current_principal)],
@@ -204,9 +209,13 @@ def ask_database(
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail="only a signed-in person asks a database"
         )
-    response.headers["Cache-Control"] = "no-store"  # no replay store keeps the rows
-    with _database_errors(principal):
-        return databases.ask(database_id, body.question, body.query)
+    response.headers.update(_NO_STORE)
+    try:
+        with _database_errors(principal):
+            return databases.ask(database_id, body.question, body.query)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_NO_STORE}
+        raise
 
 
 __all__ = ["get_world_databases", "router"]

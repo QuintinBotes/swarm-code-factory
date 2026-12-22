@@ -29,7 +29,7 @@ from alembic.operations import Operations
 from conftest import T0, FakeClock, FakeModelClient
 from sqlalchemy import JSON, Engine, String, Text, cast, event, func, inspect, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
@@ -81,7 +81,7 @@ from scf_world import (
     rules,
 )
 from scf_world import removal as removal_module
-from scf_world.added import add_document
+from scf_world.added import add_document, index_added
 from scf_world.documents import claim_document, document_ref, needle, prune_versions, reserve
 from scf_world.duplicates import (
     Answer,
@@ -1757,6 +1757,23 @@ def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     session.commit()
     live = [f for f in world.query_facts(WS) if f.predicate_key != "known_as"]
     assert [(f.phrase, f.value) for f in live] == [("costs", "40")]
+
+
+def test_a_document_goes_into_search_after_a_removal_that_is_under_way(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    """Or the removal would look before the passages are there, and leave its words in them."""
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        world = WorldModelService(WorldRepository(session))
+        row, _ = add_document(world, workspace_id, text="Acme runs billing.", added_by="someone")
+        document_id = row.id
+        session.commit()
+    with pg_factory() as removing, pg_factory() as sweep:
+        WorldRepository(removing).lock_names(workspace_id)
+        sweep.execute(text("SET LOCAL lock_timeout = '300ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            index_added(WorldModelService(WorldRepository(sweep)), document_id)
 
 
 def test_two_who_add_the_same_document_at_once_get_one(pg_factory: sessionmaker[Session]) -> None:

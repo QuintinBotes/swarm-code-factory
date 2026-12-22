@@ -1255,8 +1255,15 @@ def test_a_removal_reaches_the_chats_that_read_a_database(site: Site) -> None:
             ],
         ),
         ("Lunch with Ada", [("user", "My own note: lunch with Ada", [])]),
+        # An answer that cites nothing, or a question that was refused.
+        ("Did Ada order?", [("user", "Did Ada order?", []), ("assistant", "I can't say.", [])]),
     ]
     with site.factory() as session:
+        session.add(
+            WorldDatabaseQuestion(
+                workspace_id=WS, database_id=uuid.uuid4(), question="Did Ada order?", parameters=[]
+            )
+        )
         for title, messages in chats:
             chat = WorldConversation(
                 workspace_id=WS, user_id=PERSON, title=title, last_asked_at=datetime.now(UTC)
@@ -1279,10 +1286,10 @@ def test_a_removal_reaches_the_chats_that_read_a_database(site: Site) -> None:
         sources = json.dumps(list(session.scalars(select(WorldMessage.sources))))
     assert titles == {"[removed]", "Lunch with Ada"}  # a person's own notes stay
     assert kept == [
+        "I can't say.",
         "My own note: lunch with Ada",
         "Thanks, and the depot?",
-        "[removed]",
-        "[removed]",
+        *["[removed]"] * 3,
     ]
     assert "Ada" not in sources
 
@@ -1290,7 +1297,10 @@ def test_a_removal_reaches_the_chats_that_read_a_database(site: Site) -> None:
 def test_a_database_answer_is_not_kept_to_replay(site: Site) -> None:
     url = site.connected()
     answer = site.client().post(f"{url}/ask", json=_about(site.shop, "Ada"))
-    assert answer.headers["cache-control"] == "no-store"
+    odd = {"question": "Who?", "query": {"table": "ada", "columns": ["x"]}}
+    refused = site.client().post(f"{url}/ask", json=odd)
+    assert (answer.status_code, refused.status_code) == (200, 422)
+    assert {answer.headers["cache-control"], refused.headers["cache-control"]} == {"no-store"}
 
 
 @pytest.mark.parametrize("change", ["link", "tick"])

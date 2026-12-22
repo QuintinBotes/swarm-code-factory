@@ -171,6 +171,13 @@ def pending_added(session: Session) -> list[uuid.UUID]:
 def index_added(world: WorldModelService, document_id: uuid.UUID) -> uuid.UUID | None:
     """Put an added document's text in search; its source, or ``None`` if there is no need."""
     session = world.session
+    workspace_id = session.scalar(
+        select(WorldDocument.workspace_id).where(WorldDocument.id == document_id)
+    )
+    if workspace_id is None:
+        return None
+    # A removal for good and this go one after the other, or it would miss the new passages.
+    world.repository.lock_names(workspace_id)
     row = session.scalar(
         select(WorldDocument)
         .where(

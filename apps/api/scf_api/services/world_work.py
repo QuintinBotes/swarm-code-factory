@@ -291,7 +291,7 @@ def _readings(session: Session, workspace_id: uuid.UUID, *, limit: int) -> list[
             WorldJobOut(
                 kind="document",
                 id=row.id,
-                name=row.path or row.source_ref,
+                name=(row.title if row.added_by else None) or row.path or row.source_ref,
                 state="waiting" if row.status == "pending" else row.status,  # type: ignore[arg-type]
                 reason=row.error,
                 cost_usd=float(row.cost_usd),

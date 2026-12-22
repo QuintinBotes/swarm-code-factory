@@ -198,10 +198,11 @@ class _Planner:
         # A thing that nothing else is said of loses its names too.
         lost = {words(name) for thing in things for name in names[thing]}
         read = self._read_in_database(covered, names, lost, match)
+        asked = self._asked(read)
         edits["world_message"], edits["world_conversation"] = self._chats(
-            covered, names, match, read
+            covered, names, match, read, set(asked.values())
         )
-        edits["world_database_question"] = self._asked(read)
+        edits["world_database_question"] = dict.fromkeys(asked, REMOVED_TEXT)
         documents = list(edits["world_document"])
         edits["retrieval_chunk"] = self._passages(match, documents)
         edits["retrieval_chunk_past"] = self._past_passages(match, documents)
@@ -669,6 +670,7 @@ class _Planner:
         names: dict[uuid.UUID, set[str]],
         match: _Match,
         read: _Read,
+        asked: set[str],
     ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
         """The chat messages and titles that go (#774), in every conversation of the workspace.
 
@@ -699,12 +701,16 @@ class _Planner:
                 for about, values in pairs
             )
 
-        # An earlier removal took the sources of what it blanked, so those chats count too.
+        # An answer need not cite the rows, and an earlier removal took the sources of what it
+        # blanked: a chat with one of the questions that go, or a blank message, counts too.
         in_database = set(
             self.session.scalars(
                 select(of.conversation_id).where(
                     of.workspace_id == self.workspace_id,
-                    or_(cast(of.sources, Text).contains('"kind": "rows"'), of.text == REMOVED_TEXT),
+                    or_(
+                        cast(of.sources, Text).contains('"kind": "rows"'),
+                        of.text.in_({REMOVED_TEXT, *asked}),
+                    ),
                 )
             )
         )
@@ -771,7 +777,7 @@ class _Planner:
         )
 
     def _asked(self, read: _Read) -> dict[uuid.UUID, str]:
-        """The questions to a connected database that repeat what goes (#786)."""
+        """The questions to a connected database that repeat what goes (#786), as asked."""
         of = WorldDatabaseQuestion
         rows = self.session.scalars(
             select(of).where(
@@ -780,7 +786,7 @@ class _Planner:
             )
         )
         texts = {row.id: (row.question, row.parameters, row.error or "") for row in rows}
-        return {row_id: REMOVED_TEXT for row_id, said in texts.items() if read.goes(said)}
+        return {row_id: said[0] for row_id, said in texts.items() if read.goes(said)}
 
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""

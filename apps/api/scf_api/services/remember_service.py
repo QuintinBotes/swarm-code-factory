@@ -77,10 +77,8 @@ def remember(
     text = world.repository.removals(workspace_id).mask(redact_secrets(sentence)).strip()
     if not text:
         raise WorldValidationError("there is no text in it")
-    digest = content_hash(text)
-    ref = f"remembered:{hashlib.sha256(digest.encode()).hexdigest()[:32]}"
-    of_ref = (WorldDocument.workspace_id == workspace_id, WorldDocument.source_ref == ref)
-    known = session.scalar(select(WorldDocument.id).where(*of_ref))
+    digest, ref = _named(text)
+    known = _known(session, workspace_id, ref)
     if known is not None:
         return known, []
 
@@ -106,7 +104,10 @@ def remember(
     items, _ = parse_reply(response.content)
 
     world.repository.lock_names(workspace_id)
-    known = session.scalar(select(WorldDocument.id).where(*of_ref))
+    # Again: something may have been removed for good while the model answered.
+    text = world.repository.removals(workspace_id).mask(text)
+    digest, ref = _named(text)
+    known = _known(session, workspace_id, ref)
     if known is not None:  # said twice at once
         session.commit()
         return known, []
@@ -150,6 +151,20 @@ def remember(
             except RemovedError:
                 continue
     return document_id, proposals
+
+
+def _named(text: str) -> tuple[str, str]:
+    """The hash of a sentence, and the name of the document that keeps it."""
+    digest = content_hash(text)
+    return digest, f"remembered:{hashlib.sha256(digest.encode()).hexdigest()[:32]}"
+
+
+def _known(session: Session, workspace_id: uuid.UUID, ref: str) -> uuid.UUID | None:
+    return session.scalar(
+        select(WorldDocument.id).where(
+            WorldDocument.workspace_id == workspace_id, WorldDocument.source_ref == ref
+        )
+    )
 
 
 def _verified(text: str, item: RawStatement) -> list[tuple[StatementInput, dict[str, Any]]]:

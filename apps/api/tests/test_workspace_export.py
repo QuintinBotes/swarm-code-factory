@@ -89,7 +89,7 @@ def test_every_table_is_in_it_and_nothing_of_another_workspace(
     assert response.status_code == 200
     header, *body, end = [json.loads(line) for line in response.text.splitlines()]
     rows = [line for line in body if "row" in line]
-    # A chat is only for the person who had it.
+    # A chat is only for the person who had it, with what it asked a database.
     assert {line["table"] for line in rows} == {t.name for t in owned_tables()} - PRIVATE_TABLES
     assert header["left_out"].keys() >= PRIVATE_TABLES
     assert header["workspace"]["name"] == "ws-mine"

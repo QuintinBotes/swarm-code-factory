@@ -28,6 +28,7 @@ from scf_api.services.world_service import make_world_service
 from scf_db.models.world import (
     REMOVED_TEXT,
     WorldConversation,
+    WorldDatabase,
     WorldFact,
     WorldMessage,
     WorldRemoval,
@@ -140,9 +141,11 @@ def begin(session: Session, principal: Principal, asked: ChatIn) -> tuple[ChatIn
             created_at=now,
         )
         session.add(question)
-        conversation.title = conversation.title or " ".join(question.text.split())[:MAX_TITLE]
+        conversation.title = conversation.title or _title(question.text)
     else:
         first, question = _retried(session, conversation.id, asked.retry_of)
+        if question.text == REMOVED_TEXT:
+            raise ConflictError("the question was removed, so it can't be asked again")
     conversation.last_asked_at = now
     history = _said_before(session, conversation.id, question.created_at)
     answer = WorldMessage(
@@ -178,8 +181,6 @@ def _retried(
         .order_by(of.created_at.desc())
         .limit(1)
     ).one()
-    if question.text == REMOVED_TEXT:
-        raise ConflictError("the question was removed, so it can't be asked again")
     return answer, question
 
 
@@ -229,6 +230,8 @@ def keep(
     gone = bool(meanwhile or removed) or repository.removals(workspace_id).found_in(
         (answer.text, sources)
     )
+    if meanwhile:
+        _blank_question(session, message_id)
     session.execute(
         update(WorldMessage)
         .where(WorldMessage.id == message_id)
@@ -242,6 +245,28 @@ def keep(
             cost_usd=answer.cost_usd,
         )
     )
+
+
+def _blank_question(session: Session, answer_id: uuid.UUID) -> None:
+    """Take away the question too, and the title made of it, where a database could be asked.
+
+    The removal looked before the chat was known to read a database, and so kept the person's
+    words. The question that the database got is blanked in the same case.
+    """
+    answer = session.get(WorldMessage, answer_id)
+    if answer is None or not session.scalar(
+        select(WorldDatabase.id).where(WorldDatabase.workspace_id == answer.workspace_id).limit(1)
+    ):
+        return
+    _, question = _retried(session, answer.conversation_id, answer_id)
+    conversation = session.get_one(WorldConversation, answer.conversation_id)
+    if conversation.title == _title(question.text):
+        conversation.title = REMOVED_TEXT
+    question.text = REMOVED_TEXT
+
+
+def _title(question: str) -> str:
+    return " ".join(question.split())[:MAX_TITLE]
 
 
 __all__ = ["begin", "create", "detail", "keep", "listed", "owned", "remove"]

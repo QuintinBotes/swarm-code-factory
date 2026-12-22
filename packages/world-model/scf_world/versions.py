@@ -246,7 +246,10 @@ def forget_deleted(session: Session, *, now: datetime) -> None:
     )
     session.execute(
         update(WorldDocument)
-        .where(WorldDocument.deleted_at < now - UNDO_FOR, WorldDocument.text.is_not(None))
+        .where(
+            WorldDocument.deleted_at < now - UNDO_FOR,
+            or_(WorldDocument.text.is_not(None), WorldDocument.title.is_not(None)),
+        )
         .values(text=None, title=None)
         .execution_options(synchronize_session=False)
     )
