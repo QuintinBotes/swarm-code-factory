@@ -153,6 +153,15 @@ export function formatValidRange(fact: FactOut): string {
   return `${from} – ${to}`;
 }
 
+/** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
+export function toIso(value: string): string | undefined {
+  if (value === "") {
+    return undefined;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 /** A recorded-at / created-at instant, in the viewer's locale. */
 export function formatTimestamp(iso: string): string {
   const date = new Date(iso);

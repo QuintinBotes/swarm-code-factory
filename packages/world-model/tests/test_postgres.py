@@ -38,10 +38,13 @@ from scf_db.models import (
     KnowledgeSource,
     RetrievalChunk,
     RetrievalTermStat,
+    User,
     Workspace,
     WorldAllowance,
+    WorldConversation,
     WorldDocument,
     WorldFact,
+    WorldMessage,
     WorldRemoval,
 )
 from scf_knowledge.stores import PgVectorStore, rebuild_bm25_stats
@@ -822,6 +825,27 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             )
         )
     session.commit()
+    # An answer that says it in its own words, in a chat that says it too (#774).
+    user = User(workspace_id=WS, email="a@test.local")
+    session.add(user)
+    session.flush()
+    chat = WorldConversation(
+        workspace_id=WS, user_id=user.id, title="Zanzibarite Ltd?", last_asked_at=clock.now
+    )
+    session.add(chat)
+    session.flush()
+    said: list[tuple[str, str, list[dict[str, str]]]] = [
+        ("user", "Who is Zanzibarite Ltd?", []),
+        ("assistant", "A Zanzibarite partnership [1].", [{"id": str(newest.id)}]),
+        ("assistant", "It sells nails [1].", [{"id": "another"}]),
+    ]
+    for role, words_, sources in said:
+        session.add(
+            WorldMessage(
+                workspace_id=WS, conversation_id=chat.id, role=role, text=words_, sources=sources
+            )
+        )
+    session.commit()
     return newest.id
 
 
@@ -846,6 +870,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_decision.title",
         "world_decision.outcome",
         "world_decision.links",
+        "world_message.text",
+        "world_conversation.title",
         "retrieval_chunk.content",
         "retrieval_chunk.tsv",
         "retrieval_term_stats.term",
@@ -862,6 +888,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     session.commit()
 
     assert _marked(session) == []
+    chat = session.scalars(select(WorldMessage.text)).all()
+    assert sorted(chat) == ["It sells nails [1].", "[removed]", "[removed]"]
     # Nothing was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages

@@ -1,4 +1,4 @@
-"""``POST /world/chat`` (#773): answers with numbered sources, on SQLite and Postgres."""
+"""``POST /world/chat`` (#773) and saved conversations (#774), on SQLite and Postgres."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ import re
 import threading
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 import pytest
@@ -27,6 +28,7 @@ from scf_api.routers import world_chat as chat_router
 from scf_api.routers.knowledge import get_knowledge_service
 from scf_api.routers.world_chat import get_chat_model, get_chat_session_factory
 from scf_api.schemas.world_chat import ChatIn
+from scf_api.services import world_conversations
 from scf_api.services.observability_analytics_service import CapRefusal
 from scf_api.services.world_chat import Chat, ChatModel, reading_tools
 from scf_api.services.world_service import make_world_service
@@ -47,10 +49,12 @@ from scf_db.models import (
     User,
     Workspace,
     WorldFact,
+    WorldMessage,
 )
 from scf_knowledge import KnowledgeService
 from scf_knowledge.stores import PgVectorStore
 from scf_world import Mood, RelationKind, SourceKind, StatementInput
+from scf_world.removal import plan_removal, remove_fact
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000dd01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000dd02")
@@ -604,3 +608,231 @@ def test_a_client_that_goes_away_sets_stop(monkeypatch) -> None:
 
     assert asyncio.run(read()) == ['event: text\ndata: {"text": "one"}\n\n']
     assert ended.wait(5)
+
+
+# --- saved conversations (#774) --------------------------------------------- #
+
+COLLEAGUE = uuid.UUID("00000000-0000-0000-0000-00000000dd13")
+
+
+def conversation(factory: sessionmaker[Session], **body: Any) -> str:
+    response = client(factory, None).post("/world/conversations", json=body)
+    assert response.status_code == 201, response.text
+    return str(response.json()["id"])
+
+
+def opened(factory: sessionmaker[Session], conversation_id: str) -> dict[str, Any]:
+    response = client(factory, None).get(f"/world/conversations/{conversation_id}")
+    assert response.status_code == 200, response.text
+    found: dict[str, Any] = response.json()
+    return found
+
+
+def test_a_conversation_is_saved_listed_renamed_and_deleted(factory) -> None:
+    say(factory, "is led by", "Ana", quote="Ana leads Apollo")
+    older, chat_id = conversation(factory), conversation(factory)
+    model = ScriptedModel(FACTS, text="Ana leads it [[Ana]].")
+    events = ask(factory, model, "Who  leads\nApollo?", conversation_id=chat_id)
+
+    assert events[0][0] == "started"
+    saved = opened(factory, chat_id)
+    assert saved["title"] == "Who leads Apollo?"  # the first question names it
+    question, answer = saved["messages"]
+    assert (question["role"], question["text"]) == ("user", "Who  leads\nApollo?")
+    assert answer["id"] == events[0][1]["message_id"]
+    assert (answer["status"], answer["text"]) == ("done", "Ana leads it [1].")
+    assert answer["sources"] == sources_of(events)  # it opens as it was shown
+    assert Decimal(answer["cost_usd"]) == Decimal(events[-1][1]["cost_usd"])
+
+    # What was said goes with the next question, and it moves to the top.
+    follow_up = ScriptedModel(FACTS, text="Since January [[Ana]].")
+    ask(factory, follow_up, "Since when?", conversation_id=chat_id)
+    assert [m.content for m in follow_up.requests[0].messages] == [
+        "Who  leads\nApollo?",
+        "Ana leads it [1].",
+        "Since when?",
+    ]
+    http = client(factory, None)
+    listed = http.get("/world/conversations").json()
+    assert ([c["id"] for c in listed["items"]], listed["total"]) == ([chat_id, older], 2)
+
+    renamed = http.patch(f"/world/conversations/{chat_id}", json={"title": "Apollo"})
+    assert renamed.json()["title"] == "Apollo"
+    assert http.delete(f"/world/conversations/{chat_id}").status_code == 204
+    assert http.get(f"/world/conversations/{chat_id}").status_code == 404
+    with factory() as session:
+        assert session.scalars(select(WorldMessage)).all() == []
+
+
+@pytest.mark.parametrize("who", ["a member", "an admin", "their own key", "another workspace"])
+def test_nobody_else_opens_a_conversation(factory, who: str) -> None:
+    with factory() as session:
+        session.add(User(id=COLLEAGUE, workspace_id=WS, email="colleague@test.local"))
+        session.commit()
+    chat_id = conversation(factory, title="Mine")
+    ask(factory, ScriptedModel(FACTS), "A private question", conversation_id=chat_id)
+    answer_id = opened(factory, chat_id)["messages"][1]["id"]
+    colleague = principal().model_copy(update={"user_id": COLLEAGUE})
+    asker = {
+        "a member": colleague,
+        "an admin": colleague.model_copy(update={"role": UserRole.ADMIN}),
+        "their own key": principal(UserRole.ADMIN).model_copy(update={"auth_method": "api_key"}),
+        "another workspace": principal(UserRole.ADMIN, workspace_id=WS2),
+    }[who]
+
+    http = client(factory, ScriptedModel(), asker)
+    path = f"/world/conversations/{chat_id}"
+    refused = [
+        http.get(path),
+        http.patch(path, json={"title": "Taken"}),
+        http.delete(path),
+        http.post("/world/chat", json={"question": "Hi", "conversation_id": chat_id}),
+        http.post("/world/chat", json={"retry_of": answer_id, "conversation_id": chat_id}),
+    ]
+
+    assert [r.status_code for r in refused] == [404] * 5
+    listed = http.get("/world/conversations")
+    assert listed.status_code == 404 if who == "their own key" else listed.json()["total"] == 0
+    kept = opened(factory, chat_id)
+    assert (kept["title"], len(kept["messages"])) == ("Mine", 2)
+
+
+def test_a_retry_keeps_the_first_answer_and_can_move_the_moment(factory) -> None:
+    say(factory, "is led by", "Ana")
+    chat_id = conversation(factory)
+    ask(factory, ScriptedModel(FACTS, text="Ana [[Ana]]."), "Who?", conversation_id=chat_id)
+    ask(factory, ScriptedModel(FACTS, text="Yes [[Ana]]."), "Sure?", conversation_id=chat_id)
+    first = opened(factory, chat_id)["messages"][1]
+
+    def retry(answer_id: str, model: ScriptedModel, **more: Any) -> None:
+        body = {"retry_of": answer_id, "conversation_id": chat_id, **more}
+        response = client(factory, model).post("/world/chat", json=body)
+        assert response.status_code == 200, response.text
+
+    again = ScriptedModel(FACTS, text="Still Ana [[Ana]].")
+    retry(first["id"], again, at="2026-03-14T00:00:00Z")
+
+    messages = opened(factory, chat_id)["messages"]
+    second = messages[-1]
+    assert messages[1] == first
+    assert (second["retry_of"], second["text"]) == (first["id"], "Still Ana [1].")
+    assert second["at"].startswith("2026-03-14")
+    assert [m.content for m in again.requests[0].messages] == ["Who?"]  # nothing said later
+    # A retry of a retry is one more answer to the same question.
+    retry(second["id"], ScriptedModel(FACTS, text="Ana, once more [[Ana]]."))
+    assert opened(factory, chat_id)["messages"][-1]["retry_of"] == first["id"]
+    # What goes with the next question is the answer that was given last.
+    after = ScriptedModel(FACTS)
+    ask(factory, after, "And now?", conversation_id=chat_id)
+    assert "Ana, once more [1]." in [m.content for m in after.requests[0].messages]
+    assert "Ana [1]." not in [m.content for m in after.requests[0].messages]
+
+
+def test_a_stopped_answer_is_saved_as_far_as_it_got(factory) -> None:
+    say(factory, "is led by", "Ana")
+    chat_id = conversation(factory)
+    stop = threading.Event()
+
+    class Slow(ScriptedModel):
+        def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+            for event in super().stream(request):
+                if event.delta == "some ":
+                    stop.set()
+                yield event
+
+    model = Slow(FACTS, text="Ana leads it [[Ana]]. And then some more.")
+    with factory() as session:
+        asked, message_id = world_conversations.begin(
+            session, principal(), ChatIn(question="Who?", conversation_id=uuid.UUID(chat_id))
+        )
+        session.commit()
+    chat = Chat(
+        asked,
+        principal=principal(),
+        model=ChatModel(model, "test-model", "anthropic"),
+        registry=chat_router.get_mcp_tool_registry(),
+        factory=factory,
+        stop=stop,
+        keep=partial(world_conversations.keep, workspace_id=WS, message_id=message_id),
+    )
+
+    list(chat.run())
+
+    assert model.closed
+    answer = opened(factory, chat_id)["messages"][1]
+    assert (answer["status"], answer["text"].strip()) == ("stopped", "Ana leads it [1].")
+
+
+def test_an_answer_whose_server_went_away_is_not_running_for_ever(factory) -> None:
+    chat_id = conversation(factory)
+    with factory() as session:
+        world_conversations.begin(
+            session, principal(), ChatIn(question="Who?", conversation_id=uuid.UUID(chat_id))
+        )
+        session.commit()
+    assert opened(factory, chat_id)["messages"][1]["status"] == "running"
+    with factory() as session:
+        row = session.scalars(select(WorldMessage).where(WorldMessage.role == "assistant")).one()
+        row_id, row.created_at = row.id, row.created_at - timedelta(hours=1)
+        session.commit()
+    answers = [m for m in opened(factory, chat_id)["messages"] if m["id"] == str(row_id)]
+    assert [answer["status"] for answer in answers] == ["failed"]
+
+
+def test_a_fact_removed_while_it_is_answered_is_not_saved(factory) -> None:
+    fact = say(factory, "is led by", "Ana", quote="Ana leads Apollo")
+    chat_id = conversation(factory)
+
+    class Removing(ScriptedModel):
+        def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+            with factory() as session:
+                service = make_world_service(session)
+                plan = plan_removal(service, WS, fact.id)
+                remove_fact(
+                    service,
+                    WS,
+                    fact.id,
+                    digest=plan.digest,
+                    reason_kind="personal_data",
+                    actor="user:admin",
+                )
+                session.commit()
+            yield from super().stream(request)
+
+    ask(factory, Removing(FACTS, text="Ana [[Ana]]."), "Who leads it?", conversation_id=chat_id)
+
+    answer = opened(factory, chat_id)["messages"][1]
+    assert (answer["status"], answer["text"], answer["sources"]) == ("done", "[removed]", [])
+
+
+def test_a_conversation_deleted_while_it_is_answered_stays_deleted(factory) -> None:
+    say(factory, "is led by", "Ana")
+    chat_id = conversation(factory)
+
+    class Deleting(ScriptedModel):
+        def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+            assert client(factory, None).delete(f"/world/conversations/{chat_id}").is_success
+            yield from super().stream(request)
+
+    events = ask(factory, Deleting(FACTS, text="Ana [[Ana]]."), conversation_id=chat_id)
+
+    assert events[-1][0] == "done"
+    with factory() as session:
+        assert session.scalars(select(WorldMessage)).all() == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"question": "Who?", "retry_of": str(WS), "conversation_id": str(WS)},
+        {"retry_of": str(WS)},
+        {
+            "question": "Who?",
+            "conversation_id": str(WS),
+            "history": [{"role": "user", "text": "I said"}],
+        },
+    ],
+)
+def test_a_question_is_asked_in_one_way(factory, body: dict[str, Any]) -> None:
+    assert client(factory, ScriptedModel()).post("/world/chat", json=body).status_code == 422

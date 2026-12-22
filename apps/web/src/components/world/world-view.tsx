@@ -51,6 +51,7 @@ import {
   errorDetail,
   factPhrase,
   shortId,
+  toIso,
 } from "./world-format";
 
 type WorldTab =
@@ -64,15 +65,6 @@ const TABS: { id: WorldTab; label: string }[] = [
   { id: "vocabulary", label: "Vocabulary" },
   { id: "drops", label: "Thrown out" },
 ];
-
-/** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
-function toIso(value: string): string | undefined {
-  if (value === "") {
-    return undefined;
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-}
 
 export interface WorldViewProps {
   client?: ScfApiClient;

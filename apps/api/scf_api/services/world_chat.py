@@ -148,9 +148,10 @@ class Chat:
         factory: sessionmaker[Session],
         overrides: Mapping[Any, Callable[[], Any]] | None = None,
         stop: Event | None = None,
+        keep: Callable[[Session, Answer], None] | None = None,
     ) -> None:
         self.answer = Answer()
-        self._question = redact_secrets(asked.question)
+        self._question = redact_secrets(asked.question or "")
         self._history = [
             ModelMessage(role=turn.role, content=redact_secrets(turn.text))
             for turn in asked.history
@@ -168,6 +169,7 @@ class Chat:
         self._factory = factory
         self._overrides = overrides or {}
         self._stop = stop or Event()
+        self._keep_answer = keep
         self._id = uuid.uuid4()
         self._calls = 0
         self._meter = UsageMeter(ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory))
@@ -189,7 +191,7 @@ class Chat:
             logger.exception("a chat answer failed")
             answer.status, answer.error = "failed", "Something went wrong. Try again."
         finally:
-            self._audit()
+            self._finish()
         if answer.error is not None:
             yield "error", {"message": answer.error, "cost_usd": str(answer.cost_usd)}
         else:
@@ -335,6 +337,8 @@ class Chat:
         #: Sentences without a source, until one has a source.
         held: list[str] = []
         for sentence in _sentences(self._stream(request)):
+            if self._stop.is_set():
+                break  # half a sentence would look like one without a source
             text, numbers = _renumbered(sentence, by_number, shown)
             new = [n for n in numbers if n > len(self.answer.sources)]
             if new:
@@ -416,9 +420,12 @@ class Chat:
             )
         ).cost_usd
 
-    def _audit(self) -> None:
-        """That a question was asked, by whom, and its cost: not its words."""
+    def _finish(self) -> None:
+        """Keep the answer, and record that a question was asked, by whom, and its cost: not
+        its words."""
         with self._factory() as session:
+            if self._keep_answer is not None:
+                self._keep_answer(session, self.answer)
             SqlAuditWriter(session).emit(
                 AuditEvent(
                     workspace_id=self._principal.workspace_id,
@@ -515,6 +522,7 @@ def _fact_sources(
             source=quotes[0].source_ref if quotes else f"{fact.source_kind.value}:{fact.actor}",
             text=f"{things[fact.subject_id].label} {fact.phrase} {said}",
             quote=quotes[0].quote if quotes else None,
+            document_id=str(quotes[0].document_id) if quotes and quotes[0].document_id else None,
             labels=labels,
             subject_id=str(fact.subject_id),
             valid_from=_shown(fact.valid_from, fact.valid_from_precision),

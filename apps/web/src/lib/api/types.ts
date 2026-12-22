@@ -256,6 +256,87 @@ export interface WorldDocumentPageOut extends WorldDocumentOut {
   }[];
 }
 
+// --- Chat with the world model (`/world/chat`, `/world/conversations`) ------- //
+
+/** What a number in an answer stands for, as it was shown. */
+export interface ChatSource {
+  number: number;
+  kind: "fact" | "passage";
+  id: string;
+  source: string;
+  text: string;
+  quote: string | null;
+  document_id?: string | null;
+  labels: string[];
+  subject_id: string | null;
+  valid_from: string | null;
+  valid_to: string | null;
+  recorded_at: string | null;
+  path: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  at: string | null;
+  as_of: string | null;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  sources: ChatSource[];
+  /** World time, and what was known by when; null is now. */
+  at: string | null;
+  as_of: string | null;
+  status: "running" | "done" | "stopped" | "failed";
+  error: string | null;
+  /** The first answer to the same question. */
+  retry_of: string | null;
+  cost_usd: string;
+  created_at: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  last_asked_at: string;
+}
+
+export interface ChatConversationList {
+  items: ChatConversation[];
+  total: number;
+}
+
+export interface ChatConversationDetail extends ChatConversation {
+  messages: ChatMessage[];
+}
+
+/** A question, or with `retry_of` the answer whose question is asked again. */
+export interface ChatQuestion {
+  conversation_id: string;
+  question?: string;
+  retry_of?: string;
+  at?: string;
+  as_of?: string;
+}
+
+/** One server-sent event of `POST /world/chat`. */
+export type ChatEvent =
+  | { name: "started"; data: { message_id: string } }
+  | { name: "step"; data: { tool: string; error: string | null } }
+  | { name: "sources"; data: { items: ChatSource[] } }
+  | { name: "text"; data: { text: string; sources: number[] } }
+  | {
+      name: "done";
+      data: { status: "done" | "stopped"; at: string | null; as_of: string | null };
+    }
+  | { name: "error"; data: { message: string } };
+
+export interface ChatSettings {
+  /** 0 switches chat off. */
+  questions_per_day: number;
+}
+
 // --- Service / stub envelopes (apps/api) ----------------------------------- //
 
 export interface ServiceInfo {

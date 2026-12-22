@@ -452,6 +452,51 @@ class WorldAllowance(WorkspaceScopedModel):
     used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
 
+class WorldConversation(WorkspaceScopedModel):
+    """One person's chat with the world model (#774); nobody else reads it, an admin neither."""
+
+    __tablename__ = "world_conversation"
+    __table_args__ = (
+        Index("ix_world_conversation_owner", "workspace_id", "user_id", "last_asked_at"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Empty until the first question gives it one.
+    title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    last_asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorldMessage(WorkspaceScopedModel):
+    """A question, or an answer with the sources it was shown with (#774)."""
+
+    __tablename__ = "world_message"
+    __table_args__ = (Index("ix_world_message_conversation", "conversation_id", "created_at"),)
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_conversation.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    #: ``user`` | ``assistant``.
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    #: What each number stood for when it was shown, so that an old answer still opens.
+    sources: Mapped[list[dict[str, Any]]] = mapped_column(json_type(), default=list, nullable=False)
+    #: The moment it is about: world time, and what was known by when. Null is now.
+    at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: ``running`` | ``done`` | ``stopped`` | ``failed``.
+    status: Mapped[str] = mapped_column(String(16), default="done", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The first answer to the same question.
+    retry_of: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_message.id", ondelete="CASCADE"), nullable=True
+    )
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 8), default=Decimal(0), nullable=False)
+
+
 class WorldProposal(WorkspaceScopedModel):
     """A machine-proposed fact awaiting a person's decision."""
 
@@ -617,6 +662,7 @@ __all__ = [
     "REMOVED_TEXT",
     "WorldAllowance",
     "WorldClass",
+    "WorldConversation",
     "WorldDecision",
     "WorldDerivation",
     "WorldDocument",
@@ -627,6 +673,7 @@ __all__ = [
     "WorldExtractionDrop",
     "WorldFact",
     "WorldFactFeedback",
+    "WorldMessage",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",

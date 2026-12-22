@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, Text, cast, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import Chunk
@@ -25,6 +25,7 @@ from scf_db.models import IdempotencyKey, RetrievalChunk
 from scf_db.models.world import (
     REMOVAL_BLANKS,
     REMOVED_TEXT,
+    WorldConversation,
     WorldDecision,
     WorldDerivation,
     WorldDocument,
@@ -34,6 +35,7 @@ from scf_db.models.world import (
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
+    WorldMessage,
     WorldProposal,
     WorldRemoval,
 )
@@ -167,6 +169,7 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
+        edits["world_message"], edits["world_conversation"] = self._chats(covered, match)
         edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
@@ -497,6 +500,40 @@ class _Planner:
         masked = {row_id: match.quotes.mask(text or "") for row_id, text in rows}
         return {row_id: masked[row_id] for row_id, text in rows if masked[row_id] != text}
 
+    def _chats(
+        self, covered: dict[uuid.UUID, FactData], match: _Match
+    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
+        """The chat messages and titles that go (#774): an answer that rests on such a fact
+        says it in its own words, and the rest of its conversation may repeat the value."""
+        of = WorldMessage
+        cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
+        ids = {str(fact_id) for fact_id in covered}
+        gone: set[uuid.UUID] = set()
+        talks: set[uuid.UUID] = set()
+        for row in self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                or_(holds_any(match.needles, of.text, of.sources), *cites),
+            )
+        ):
+            if match.holds((row.text, row.sources)) or any(s["id"] in ids for s in row.sources):
+                gone.add(row.id)
+                talks.add(row.conversation_id)
+        for row_id, text in self.session.execute(
+            select(of.id, of.text).where(of.conversation_id.in_(talks))
+        ):
+            if match.says_any(text):
+                gone.add(row_id)
+        titles = self.session.execute(
+            select(WorldConversation.id, WorldConversation.title).where(
+                WorldConversation.id.in_(talks)
+            )
+        )
+        return (
+            dict.fromkeys(gone, REMOVED_TEXT),
+            {i: REMOVED_TEXT for i, title in titles if match.holds(title) or match.says_any(title)},
+        )
+
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""
         if not match.needles:
@@ -641,6 +678,16 @@ def remove_fact(
         document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    session.execute(
+        update(WorldMessage)
+        .where(WorldMessage.id.in_(plan.rows["world_message"]))
+        .values(text=REMOVED_TEXT, sources=[], updated_at=now)
+    )
+    session.execute(
+        update(WorldConversation)
+        .where(WorldConversation.id.in_(plan.rows["world_conversation"]))
+        .values(title=REMOVED_TEXT, updated_at=now)
+    )
     session.flush()
     _rewrite_passages(world, plan)
     _forget_responses(session, plan)

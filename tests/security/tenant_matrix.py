@@ -83,6 +83,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("PMConnection", "POST /integrations/pm/connections", {"project_id": "{Project}"}),
     ("MCPConnection", "POST /mcp/connections", {"id": "a-conn", "name": "a-conn"}),
     ("MarketplaceRegistry", "POST /marketplace/registries", {"name": "a-reg", "url": "x"}),
+    ("WorldConversation", "POST /world/conversations", {"title": "a-conversation"}),
     ("WorldClass", "POST /world/ontology/classes", {"key": "a_class", "label": "A"}),
     ("ClassKey", "=a_class", {}),
     ("WorldProposal", "POST /world/proposals", {"phrase": "a proposal"}),
@@ -476,6 +477,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
     "GET /world/facts/{fact_id}/removal": ("WorldFact",),
     "POST /world/facts/{fact_id}/removal": ("WorldFact",),
+    "GET /world/conversations/{conversation_id}": ("WorldConversation",),
+    "PATCH /world/conversations/{conversation_id}": ("WorldConversation",),
+    "DELETE /world/conversations/{conversation_id}": ("WorldConversation",),
     "GET /world/documents/{document_id}": ("WorldDocument",),
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
@@ -914,6 +918,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources": ("KnowledgeSource",),
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
+    "GET /world/conversations": ("WorldConversation",),
     "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/merges": ("WorldEntityMerge",),
@@ -1178,6 +1183,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldDerivation": ("POST /world/derive",),
     "WorldAllowance": ("GET /knowledge/sources/{source_id}/reading",),
     "WorldDocument": ("POST /world/ingest",),
+    "WorldMessage": ("GET /world/conversations/{conversation_id}",),
     "WorldEntityPast": ("PATCH /world/entities/{entity_id}", "GET /world/entities"),
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
@@ -1320,6 +1326,11 @@ NOT_NAMED: dict[str, str] = {
         ],
         "A spec's id derives from its key, which each workspace numbers from SPEC-1: it "
         "names the caller's own spec",
+    ),
+    **dict.fromkeys(
+        ["POST /world/chat conversation_id", "POST /world/chat retry_of"],
+        "Refused before any lookup in the matrix: chat needs a model provider. "
+        "apps/api/tests/test_world_chat.py asks in someone else's conversation",
     ),
     **dict.fromkeys(
         ["POST /spec/draft epic_id", "POST /spec/draft project_id"],

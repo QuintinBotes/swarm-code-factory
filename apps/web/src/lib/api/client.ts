@@ -47,6 +47,12 @@ import type {
   CapacityReport,
   CFDSeries,
   ChainVerifyResult,
+  ChatConversation,
+  ChatConversationDetail,
+  ChatConversationList,
+  ChatEvent,
+  ChatQuestion,
+  ChatSettings,
   BurndownSeries,
   CompleteSprintRequest,
   Constitution,
@@ -303,8 +309,14 @@ export class ScfApiClient {
   }
 
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const response = await this.send(path, options, "application/json");
+    return (await parseBody(response)) as T;
+  }
+
+  /** The answer to a request, not read yet; an {@link ApiError} when it was refused. */
+  private async send(path: string, options: RequestOptions, accept: string): Promise<Response> {
     const url = buildUrl(this.baseUrl, path, options.query);
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: accept };
     const token = options.token ?? this.token;
     if (token) {
       headers.Authorization = `Bearer ${token}`;
@@ -322,7 +334,6 @@ export class ScfApiClient {
       signal: options.signal,
     });
 
-    const payload = await parseBody(response);
     if (response.status === 401 && typeof window !== "undefined") {
       window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
     }
@@ -330,10 +341,10 @@ export class ScfApiClient {
       throw new ApiError(
         response.status,
         `${options.method ?? "GET"} ${path} failed with ${response.status}`,
-        payload,
+        await parseBody(response),
       );
     }
-    return payload as T;
+    return response;
   }
 
   // --- Service ------------------------------------------------------------ //
@@ -1953,6 +1964,62 @@ export class ScfApiClient {
     return this.request<WorldDropsOut>("/world/drops", {
       query: { ...query },
     });
+  }
+
+  // --- Chat with the world model (/world/chat, #773 and #774) --------------- //
+
+  listConversations(): Promise<ChatConversationList> {
+    return this.request("/world/conversations", { query: { limit: 200 } });
+  }
+
+  createConversation(): Promise<ChatConversation> {
+    return this.request("/world/conversations", { method: "POST", body: {} });
+  }
+
+  getConversation(id: string): Promise<ChatConversationDetail> {
+    return this.request(`/world/conversations/${encodeURIComponent(id)}`);
+  }
+
+  renameConversation(id: string, title: string): Promise<ChatConversation> {
+    return this.request(`/world/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: { title },
+    });
+  }
+
+  deleteConversation(id: string): Promise<void> {
+    return this.request(`/world/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  getChatSettings(): Promise<ChatSettings> {
+    return this.request("/world/settings/chat");
+  }
+
+  setChatSettings(body: ChatSettings): Promise<ChatSettings> {
+    return this.request("/world/settings/chat", { method: "PUT", body });
+  }
+
+  /** Ask, and get each event of the answer as it arrives. Aborting `signal` stops the answer. */
+  async *askChat(body: ChatQuestion, signal: AbortSignal): AsyncGenerator<ChatEvent> {
+    const response = await this.send(
+      "/world/chat",
+      { method: "POST", body, signal },
+      "text/event-stream",
+    );
+    if (!response.body) return;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let rest = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      const blocks = (rest + decoder.decode(value, { stream: true })).split("\n\n");
+      rest = blocks.pop() ?? "";
+      for (const block of blocks) {
+        const event = /^event: (.*)\ndata: (.*)$/.exec(block);
+        if (event) yield { name: event[1], data: JSON.parse(event[2]) } as ChatEvent;
+      }
+    }
   }
 
   /** Functional conflicts and reasoning violations at a world time. */
