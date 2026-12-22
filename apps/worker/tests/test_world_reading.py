@@ -438,6 +438,7 @@ def test_a_documents_text_can_only_add_facts(
         "world_entity",
         "world_evidence",
         "world_fact",
+        "world_job",  # only that the facts changed, so the upkeep is due (#762)
     }
     # What was recorded before stays exactly as it was; the document only added to it.
     for name in ("world_entity", "world_evidence", "world_fact"):
