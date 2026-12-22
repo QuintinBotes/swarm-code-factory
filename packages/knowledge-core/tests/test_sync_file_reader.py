@@ -1,0 +1,133 @@
+"""A repository's PDF and Word files, read by the file reader during a sync (#784)."""
+
+from __future__ import annotations
+
+import io
+import threading
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from docx import Document
+from sqlalchemy import Engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
+from scf_knowledge.stores import PgVectorStore
+from scf_knowledge.sync import sync_source
+from scf_reader import server
+from scf_reader.client import READER_URL_ENV
+
+SOURCE = uuid.UUID(int=2)
+
+
+@pytest.fixture
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    factory = sessionmaker(bind=db_engine, expire_on_commit=False)
+    with factory() as session:
+        session.add(Workspace(id=uuid.UUID(int=1), name="W", slug="w"))
+        session.flush()
+        session.add(
+            KnowledgeSource(
+                id=SOURCE, workspace_id=uuid.UUID(int=1), name="r", kind="repo", uri="r"
+            )
+        )
+        session.commit()
+    return factory
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """The names of the files a running reader was asked for."""
+    names: list[str] = []
+    read_apart = server.read_apart
+
+    def noted(name: str, data: bytes) -> dict[str, object]:
+        names.append(name)
+        return read_apart(name, data)
+
+    monkeypatch.setattr(server, "read_apart", noted)
+    running = server.serve("127.0.0.1", 0)
+    threading.Thread(target=running.serve_forever, daemon=True).start()
+    monkeypatch.setenv(READER_URL_ENV, f"http://127.0.0.1:{running.server_address[1]}")
+    yield names
+    running.shutdown()
+    running.server_close()
+
+
+def word(*paragraphs: str) -> bytes:
+    document = Document()
+    for paragraph in paragraphs:
+        document.add_paragraph(paragraph)
+    out = io.BytesIO()
+    document.save(out)
+    return out.getvalue()
+
+
+def stored(factory: sessionmaker[Session]) -> dict[str, str]:
+    with factory() as session:
+        rows = session.scalars(select(RetrievalChunk).order_by(RetrievalChunk.path))
+        return {row.path or "": row.content.partition("\n")[2] for row in rows}
+
+
+def test_a_file_is_read_once_until_it_changes(
+    factory: sessionmaker[Session], asked: list[str], tmp_path: Path
+) -> None:
+    store = PgVectorStore(factory, None)
+    (tmp_path / "docs").mkdir()
+    plan = tmp_path / "docs" / "Plan.docx"
+    plan.write_bytes(word("We ship in May."))
+    (tmp_path / "a.md").write_text("Hello.")
+    result = sync_source(store, str(SOURCE), tmp_path)
+    assert (result.files_skipped, asked) == ({}, ["Plan.docx"])
+    assert stored(factory) == {"a.md": "Hello.", "docs/Plan.docx": "We ship in May."}
+
+    sync_source(store, str(SOURCE), tmp_path)
+    assert asked == ["Plan.docx"]
+    assert len(stored(factory)) == 2
+
+    # Other bytes with the same text are read once too, not at every sync from then on.
+    plan.write_bytes(word("We ship in May.", ""))
+    for _ in range(2):
+        sync_source(store, str(SOURCE), tmp_path)
+    assert asked == ["Plan.docx"] * 2
+    plan.write_bytes(word("We ship in June."))
+    sync_source(store, str(SOURCE), tmp_path)
+    assert stored(factory)["docs/Plan.docx"] == "We ship in June."
+
+    plan.unlink()
+    sync_source(store, str(SOURCE), tmp_path)
+    assert stored(factory) == {"a.md": "Hello."}
+
+
+def test_one_that_is_refused_has_its_reason_and_the_others_are_synced(
+    factory: sessionmaker[Session], asked: list[str], tmp_path: Path
+) -> None:
+    (tmp_path / "broken.pdf").write_bytes(b"%PDF-1.7 and no more")
+    (tmp_path / "ok.docx").write_bytes(word("Fine."))
+    result = sync_source(PgVectorStore(factory, None), str(SOURCE), tmp_path)
+    assert result.errors == []
+    assert result.files_skipped_sample == ["broken.pdf (it is broken: it could not be read)"]
+    assert stored(factory) == {"ok.docx": "Fine."}
+
+
+def test_without_a_reader_what_was_read_stays(
+    factory: sessionmaker[Session],
+    asked: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = PgVectorStore(factory, None)
+    plan = tmp_path / "Plan.docx"
+    plan.write_bytes(word("We ship in May."))
+    (tmp_path / "a.md").write_text("Hello.")
+    sync_source(store, str(SOURCE), tmp_path)
+    plan.write_bytes(word("We ship in June."))
+    with monkeypatch.context() as without:
+        without.delenv(READER_URL_ENV)
+        result = sync_source(store, str(SOURCE), tmp_path)
+    assert result.files_skipped == {"no_file_reader": 1}
+    assert stored(factory)["Plan.docx"] == "We ship in May."
+    sync_source(store, str(SOURCE), tmp_path)
+    assert stored(factory)["Plan.docx"] == "We ship in June."

@@ -12,7 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { SearchX } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 
-import { errorDetail } from "@/components/world/world-format";
+import { errorDetail, passagePlace } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -92,6 +92,18 @@ function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
 export interface KnowledgeSearchProps {
   client: ScfApiClient;
   sources?: KnowledgeSourceSummary[];
+}
+
+/** What a document that was added by hand is called, else where it is. */
+function nameOf(passage: KnowledgePassage): string {
+  const title = passage.metadata?.title;
+  return typeof title === "string" ? title : (passage.path ?? "");
+}
+
+/** "page 12", for a passage of a file that isn't text itself. */
+function Place({ passage }: { passage: KnowledgePassage }) {
+  const place = passagePlace(passage.metadata);
+  return place === null ? null : <span className="text-muted-foreground">{place}</span>;
 }
 
 export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
@@ -186,13 +198,14 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                       }}
                       className="break-all text-left text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      {passage.path}
+                      {nameOf(passage)}
                     </button>
                   ) : (
                     <span className="break-all text-sm font-medium text-foreground">
                       {passage.path ?? "(no path)"}
                     </span>
                   )}
+                  <Place passage={passage} />
                   <span>{sourceName(passage)}</span>
                   <span>{passage.chunk_type ?? "chunk"}</span>
                   <span>score {passage.score.toFixed(3)}</span>
@@ -265,7 +278,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
           }}
         >
           <DialogHeader>
-            <DialogTitle className="break-all pr-6">{open?.path}</DialogTitle>
+            <DialogTitle className="break-all pr-6">{open ? nameOf(open) : null}</DialogTitle>
             <DialogDescription className="break-all">
               {open ? `${sourceName(open)} · ${open.source}` : null}
             </DialogDescription>
@@ -290,7 +303,10 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                 </p>
               ) : null}
               {doc.data.passages.map((passage, index) => (
-                <PlainText key={passage.id ?? index} text={passage.content} />
+                <div key={passage.id ?? index} className="flex flex-col gap-1 text-xs">
+                  <Place passage={passage} />
+                  <PlainText text={passage.content} />
+                </div>
               ))}
             </div>
           ) : null}

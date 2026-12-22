@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import enum
 import json
+import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -174,6 +175,8 @@ Field rules:
 - "quote" comes first and must be copied character-for-character from the
   chunk: the smallest span that supports the statement. Statements whose
   quote is not verbatim in the chunk are discarded, so never paraphrase.
+  For a statement from a table, quote the table's heading row, a line break,
+  and the one row that says it: nothing else may be joined like this.
 - "subject" is who or what the statement is about, written as it appears in
   the text. "subject_kind" is "named" for a proper name, or "described" when
   the text only describes the thing (for example "the vendor") without
@@ -345,6 +348,36 @@ def _parse_stated_bound(text: str | None, *, is_end: bool, words: str | None = N
     return bound
 
 
+#: The row of dashes under a table's heading row, without its spaces.
+_RULE = re.compile(r"(?=[^|]*\|)(?=[^-]*-)[|:-]+")
+
+
+def table_row(quote: str, text: str) -> tuple[int, int] | None:
+    """Where the row is that ``quote`` gives with its table's heading row above it (#784).
+
+    Only this is a quote whose parts don't follow each other in the text. How the cells
+    are spaced doesn't count.
+    """
+    asked = ["".join(line.split()) for line in quote.strip().splitlines()]
+    if len(asked) == 3 and _RULE.fullmatch(asked[1]):  # with the row of dashes
+        del asked[1]
+    if len(asked) != 2 or not all("|" in line for line in asked):
+        return None
+    at = 0
+    above, under_it = "", False  # the line above, and whether this is a row under the heading
+    for line in text.splitlines(keepends=True):
+        plain = "".join(line.split())
+        if _RULE.fullmatch(plain) and "|" in above:
+            under_it = above == asked[0]
+        elif "|" not in plain:
+            under_it = False
+        elif under_it and plain == asked[1]:
+            return at, at + len(line.rstrip())
+        above = plain
+        at += len(line)
+    return None
+
+
 def verify(
     chunk_text: str,
     doc_head: str,
@@ -364,6 +397,9 @@ def verify(
     for item in items:
         raw = _raw_item_dict(item)
         start = chunk_text.find(item.quote)
+        end = start + len(item.quote)
+        if start < 0 and (row := table_row(item.quote, chunk_text)) is not None:
+            start, end = row
         if start < 0:
             drops.append(ExtractionDrop(DropReason.QUOTE_NOT_IN_CHUNK, raw))
             continue
@@ -417,7 +453,7 @@ def verify(
                 mood=item.mood,
                 qualifiers=dict(item.qualifiers),
                 start_offset=start,
-                end_offset=start + len(item.quote),
+                end_offset=end,
                 object_kind=item.object_kind,
             )
         )
@@ -432,5 +468,6 @@ __all__ = [
     "VerifiedStatement",
     "build_request",
     "parse_reply",
+    "table_row",
     "verify",
 ]

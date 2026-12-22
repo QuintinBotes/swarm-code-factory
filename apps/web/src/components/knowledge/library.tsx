@@ -71,7 +71,8 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           Add a document
         </h3>
         <p className="text-xs text-muted-foreground">
-          A text, Markdown or HTML file, or pasted text. Everyone in this workspace can find it.
+          A text, Markdown, HTML, PDF or Word file, or pasted text. Everyone in this workspace can
+          find it. Of a PDF or Word file only the text is kept.
         </p>
       </div>
       <div className="flex flex-col gap-1">
@@ -82,7 +83,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           key={added}
           id="knowledge-add-file"
           type="file"
-          accept=".md,.markdown,.txt,.html,.htm"
+          accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className={FIELD}
         />
@@ -271,7 +272,11 @@ function Choice({
 }
 
 function Row({ document }: { document: WorldDocumentOut }) {
-  const state = document.deleted_at ? "Deleted" : (STATES[document.status] ?? document.status);
+  const state = document.deleted_at
+    ? "Deleted"
+    : document.index_state === "failed"
+      ? `Could not be read: ${document.index_error}`
+      : (STATES[document.status] ?? document.status);
   return (
     <li className="flex flex-wrap items-baseline justify-between gap-x-4 border-b border-border px-3 py-2 text-sm last:border-0">
       <Link

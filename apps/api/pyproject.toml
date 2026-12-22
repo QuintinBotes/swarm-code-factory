@@ -31,6 +31,7 @@ dependencies = [
     # F31 — deployment gates: engine, gate evaluator, providers, health, rollback.
     "scf-deploy",
     "scf-policy",
+    "scf-reader",
     # F35 — benchmark suite & public leaderboard (frozen suites, deterministic
     # scoring, replay verification, ranking — the pure core the service wires).
     "scf-eval",

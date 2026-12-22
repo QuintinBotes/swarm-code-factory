@@ -265,6 +265,7 @@ DECLARED: dict[str, Permission] = {
             "POST /knowledge/documents",
             "POST /knowledge/documents/file",
             "POST /knowledge/documents/{document_id}/statements",
+            "POST /knowledge/documents/{document_id}/retry",
             "DELETE /knowledge/sources/{source_id}",
             "POST /world/facts",
             "PATCH /world/entities/{entity_id}",

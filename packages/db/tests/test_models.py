@@ -240,6 +240,7 @@ EXPECTED_MODELS = [
     # #760: the documents read for facts, and what a daily limit has used.
     "WorldDocument",
     "WorldAllowance",
+    "KnowledgeUpload",
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",

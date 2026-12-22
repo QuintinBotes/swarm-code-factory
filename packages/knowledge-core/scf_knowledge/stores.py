@@ -795,6 +795,17 @@ class PgVectorStore:
             )
             return {path for path in rows if path is not None}
 
+    def files_read(self, source_id: str) -> dict[str, str]:
+        """For each file the file reader read, what its bytes were known by (#784)."""
+        mark = RetrievalChunk.chunk_metadata["file"].as_string()
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(RetrievalChunk.path, mark)
+                .where(RetrievalChunk.knowledge_source_id == uuid.UUID(str(source_id)))
+                .where(RetrievalChunk.path.isnot(None), mark.isnot(None))
+            )
+            return {path or "": found for path, found in rows}
+
     def delete_source_paths(self, source_id: str, paths: Iterable[str]) -> int:
         """Delete every chunk of ``source_id`` whose ``path`` is in ``paths``.
 

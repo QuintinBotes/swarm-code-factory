@@ -40,6 +40,7 @@ from scf_db.models.world import (
 from scf_knowledge.removed import Removals, strings, widened, words
 from scf_knowledge.stores import PgVectorStore
 from scf_world.documents import content_hash, holds_any, needle
+from scf_world.extraction import table_row
 from scf_world.ledger import (
     ALSO_ENTERED,
     KNOWN_AS_KEY,
@@ -112,6 +113,12 @@ def plan_removal(
 ) -> RemovalPlan:
     """What removing ``fact_id``, and the optional facts ``also``, takes with it."""
     return _Planner(world, workspace_id).plan([fact_id, *also])
+
+
+def _parts(quote: str, text: str) -> list[str]:
+    """``quote``, or the row alone when it is a table's heading row and one row of it."""
+    row = table_row(quote, text)
+    return [quote, text[slice(*row)]] if row is not None else [quote]
 
 
 class _Planner:
@@ -364,7 +371,12 @@ class _Planner:
             texts.setdefault(ref, []).append(text or "")
         out: dict[uuid.UUID, dict[str, Any]] = {}
         for row in rows:
-            found = {q for text in texts.get(row.source_ref, ()) for q in widened(row.quote, text)}
+            found = {
+                quote
+                for text in texts.get(row.source_ref, ())
+                for part in _parts(row.quote, text)
+                for quote in widened(part, text)
+            }
             if len(words(row.quote).split()) >= 5:
                 found.add(row.quote)
             hashes = [digest for quote in found for digest in Removals(self.key).quote(quote)]

@@ -10,11 +10,25 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 
-__all__ = ["KINDS", "MAX_TEXT_CHARS", "OFFICE_MACROS", "Kind", "Refused", "kind_of"]
+__all__ = [
+    "KINDS",
+    "MAX_FILE_BYTES",
+    "MAX_TEXT_CHARS",
+    "OFFICE_MACROS",
+    "READER_VERSION",
+    "Kind",
+    "Refused",
+    "kind_of",
+]
 
 MB = 1_000_000
+#: The largest file, unless its kind says less.
+MAX_FILE_BYTES = 25 * MB
 #: The most text one file may hold. More is refused, not cut.
 MAX_TEXT_CHARS = 2_000_000
+
+#: Goes up when a file would be read differently, so that syncs read theirs again.
+READER_VERSION = 1
 
 #: Office files that can hold a program.
 OFFICE_MACROS = (".docm", ".dotm", ".xlsm", ".xltm", ".xlsb", ".pptm", ".potm", ".ppsm")
@@ -30,7 +44,7 @@ class Kind:
     handler: str
     #: Whether the file's first bytes are those of this kind.
     starts: Callable[[bytes], bool]
-    max_bytes: int = 25 * MB
+    max_bytes: int = MAX_FILE_BYTES
     seconds: int = 120
 
 

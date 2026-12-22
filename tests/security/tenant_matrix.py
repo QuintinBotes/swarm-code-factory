@@ -481,6 +481,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
+    "POST /knowledge/documents/{document_id}/retry": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
@@ -1199,6 +1200,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
 NO_API_SURFACE: dict[str, str] = {
+    "KnowledgeUpload": "The bytes of an added file until the worker has read them; written with "
+    "the caller's own document, and no route serves them",
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "

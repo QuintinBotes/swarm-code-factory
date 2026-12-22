@@ -15,6 +15,7 @@ has takes its facts with it, and brings them back when it returns.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import replace
@@ -38,6 +39,7 @@ from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
+from scf_reader.client import FileRefusedError, ReaderUnavailableError, ask_reader
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -55,6 +57,13 @@ from scf_world.documents import (
     versions_kept,
 )
 from scf_world.reading import read_pages
+from scf_world.uploads import (
+    forget_uploads,
+    keep_text,
+    refuse_upload,
+    take_upload,
+    wait_with_upload,
+)
 from scf_world.versions import changed_by_syncs, follow_sync, forget_deleted
 
 if TYPE_CHECKING:
@@ -71,6 +80,8 @@ MAX_READINGS = 2
 #: Seconds a reading may take; the lease on its document is five minutes longer.
 TIME_LIMIT = 1_800
 _MAX_TOKENS = 4_096
+#: Seconds one run reads uploaded files for; the next one, a minute later, goes on.
+FILES_FOR = 600
 
 #: A model client, its cheap tier model and its provider.
 Reader = tuple[ModelClient, str, str]
@@ -299,10 +310,16 @@ def index_documents(service: KnowledgeService) -> int:
     """
     factory = service.session_factory
     with factory() as session:
+        forget_uploads(session, now=_utc_now())
+        session.commit()
         waiting = pending_added(session)
     indexed, sources = 0, set()
+    reader_there = True
+    until = time.monotonic() + FILES_FOR
     for document_id in waiting:
         try:
+            if reader_there and time.monotonic() < until:
+                reader_there = _read_file(factory, document_id)
             with factory() as session:
                 source_id = index_added(make_world_service(session), document_id)
                 session.commit()
@@ -325,6 +342,34 @@ def index_documents(service: KnowledgeService) -> int:
                 source.last_synced_at = _utc_now()
                 session.commit()
     return indexed
+
+
+def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
+    """Read an uploaded file that waits for it, outside any transaction (#784).
+
+    ``False`` when there is no file reader to ask: the files wait for it.
+    """
+    with factory() as session:
+        taken = take_upload(session, document_id, now=_utc_now())
+        session.commit()
+    if taken is None:
+        return True
+    there = True
+    try:
+        text, refused, waits = str(ask_reader(*taken)["text"]), None, None
+    except FileRefusedError as exc:
+        text, refused, waits = "", str(exc), None
+    except ReaderUnavailableError as exc:
+        text, refused, waits, there = "", None, str(exc), False
+    with factory() as session:
+        if waits is not None:
+            wait_with_upload(session, document_id, waits)
+        elif refused is not None:
+            refuse_upload(session, document_id, refused)
+        else:
+            keep_text(make_world_service(session), document_id, text)
+        session.commit()
+    return there
 
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam

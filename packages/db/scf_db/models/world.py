@@ -38,6 +38,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Table,
@@ -415,8 +416,8 @@ class WorldDocument(WorkspaceScopedModel):
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     #: Who added it; null for a synced one.
     added_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    #: ``pending`` until an added document's text is in search, then ``done``; null for a
-    #: synced one, which its sync puts there.
+    #: ``pending`` until an added document's text is in search, then ``done``, or ``failed``
+    #: for a file that can't be read (#784); null for a synced one, which its sync puts there.
     index_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
     index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
@@ -444,6 +445,21 @@ class WorldDocument(WorkspaceScopedModel):
     #: The person who deleted it. For one gone from its source, null until its facts are
     #: withdrawn and ``SYNC_ACTOR`` from then on.
     deleted_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class KnowledgeUpload(WorkspaceScopedModel):
+    """A part of an uploaded file, kept until the file reader has read the file (#784)."""
+
+    __tablename__ = "knowledge_upload"
+    __table_args__ = (UniqueConstraint("document_id", "part", name="uq_knowledge_upload_part"),)
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_document.id", ondelete="CASCADE"), nullable=False
+    )
+    part: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: The ending of the file's name, without the dot: how it is to be read.
+    suffix: Mapped[str] = mapped_column(String(16), nullable=False)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class WorldAllowance(WorkspaceScopedModel):
@@ -623,6 +639,7 @@ for _append_only in (
 
 __all__ = [
     "REMOVED_TEXT",
+    "KnowledgeUpload",
     "WorldAllowance",
     "WorldClass",
     "WorldDecision",

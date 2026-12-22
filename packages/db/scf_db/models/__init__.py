@@ -207,6 +207,7 @@ from scf_db.models.workflow_editor import (
 )
 from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
 from scf_db.models.world import (
+    KnowledgeUpload,
     WorldAllowance,
     WorldClass,
     WorldDecision,
@@ -306,6 +307,7 @@ __all__ = [
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",
+    "KnowledgeUpload",
     "LineIntegrationSlot",
     "LinePathClaim",
     "MCPAuthType",

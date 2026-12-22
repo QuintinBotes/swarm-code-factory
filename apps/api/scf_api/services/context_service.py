@@ -344,9 +344,15 @@ def source_label(kind: str | None, uri: str | None, path: str | None) -> str:
 
 
 def chunk_label(chunk: RetrievedChunk) -> str:
-    """:func:`source_label` of a retrieved chunk (the store sets ``source_kind``)."""
+    """:func:`source_label` of a retrieved chunk (the store sets ``source_kind``).
+
+    With its place in a file that isn't text itself: ``#page=12`` (#784).
+    """
     uri = chunk.source_uri or f"knowledge_source:{chunk.source_id}"
-    return source_label(chunk.metadata.get("source_kind"), uri, chunk.path)
+    label = source_label(chunk.metadata.get("source_kind"), uri, chunk.path)
+    names = ("page", "slide", "sheet", "cells")
+    place = [f"{name}={chunk.metadata[name]}" for name in names if name in chunk.metadata]
+    return f"{label}#{'&'.join(place)}" if place else label
 
 
 def _chunk_id(chunk: RetrievedChunk) -> str:

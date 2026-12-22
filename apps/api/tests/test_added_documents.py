@@ -24,6 +24,7 @@ from scf_db.models import (
     AuditLog,
     CostEvent,
     KnowledgeSource,
+    KnowledgeUpload,
     User,
     Workspace,
     WorldDocument,
@@ -31,6 +32,7 @@ from scf_db.models import (
     WorldFact,
     WorldProposal,
 )
+from scf_world.uploads import refuse_upload
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000dd01")
 CALLER = uuid.UUID("00000000-0000-0000-0000-00000000dd11")
@@ -176,7 +178,8 @@ def test_a_file_is_added_by_what_is_in_it(factory, indexed) -> None:
 @pytest.mark.parametrize(
     ("name", "body", "status"),
     [
-        ("a.docx", b"PK", 415),
+        ("a.docx", b"PK\x03\x04", 503),  # there is no file reader here
+        ("a.exe", b"MZ", 415),
         ("a", b"text", 415),
         ("a.txt", b"%PDF-1.7 text", 415),
         ("a.txt", b"\x00\x01\x02\xff\xfe\x00", 415),
@@ -190,6 +193,38 @@ def test_a_file_that_cannot_be_kept_is_refused(factory, indexed, name, body, sta
     resp = _file(_client(factory), name, body)
     assert resp.status_code == status, resp.text
     assert (_count(factory, WorldDocument), indexed) == (0, [])
+
+
+def test_a_pdf_is_kept_for_the_reader_and_can_be_tried_again(factory, indexed, monkeypatch) -> None:
+    monkeypatch.setenv("SCF_FILE_READER_URL", "http://file-reader:8090")
+    client = _client(factory)
+    big = b"%PDF-" + b"0" * 9_000_000  # more than any text may be
+    added = _file(client, "Plan.pdf", big)
+    assert added.status_code == 202, added.text
+    document = added.json()["document"]
+    assert (document["title"], document["index_state"]) == ("Plan.pdf", "pending")
+    assert _count(factory, KnowledgeUpload) == 10
+    assert len(indexed) == 1
+    page = client.get(f"/world/documents/{document['id']}").json()
+    assert page["text"] is None
+
+    retry = f"/knowledge/documents/{document['id']}/retry"
+    assert client.post(retry).status_code == 409  # it did not fail
+    with factory() as session:
+        refuse_upload(session, uuid.UUID(document["id"]), "it is locked with a password")
+        session.commit()
+    assert _client(factory, agent=True).post(retry).status_code == 403
+    again = client.post(retry)
+    assert (again.status_code, again.json()["index_state"]) == (200, "pending")
+    assert len(indexed) == 2
+
+    for name, body, status in (
+        ("a.pdf", b"PK\x03\x04", 415),
+        ("a.docm", b"PK\x03\x04", 415),
+        ("a.pdf", b"%PDF-" + b"0" * 25_000_000, 413),
+    ):
+        assert _file(client, name, body).status_code == status
+    assert _count(factory, WorldDocument) == 1
 
 
 def test_text_too_large_or_not_storable_is_refused(factory, indexed) -> None:
