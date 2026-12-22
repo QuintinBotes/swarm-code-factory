@@ -991,7 +991,7 @@ def test_a_search_timeout_is_a_503_and_a_tool_error(factory, clock, knowledge, e
     def _timed_out(*_args: object, **_kwargs: object) -> None:
         raise SearchTimeoutError("knowledge search took longer than 5000 ms")
 
-    monkeypatch.setattr(knowledge, "search", _timed_out)
+    monkeypatch.setattr(knowledge, "search_page", _timed_out)
     member = _client(factory, clock, knowledge, engine, _principal())
 
     rest = member.post("/knowledge/search", json={"query": "walrus"})
@@ -1068,6 +1068,143 @@ def test_knowledge_document_counts_metadata_against_max_tokens(factory, clock, k
         assert 0 < len(body["passages"]) < 200
         assert len(json.dumps(body["passages"], separators=(",", ":"))) <= 4 * 2_000
         assert body["tokens"] <= 2_000
+
+
+def test_a_long_document_is_read_in_parts_that_join_to_the_original(
+    factory, clock, knowledge, engine
+):
+    """#753: ``next_cursor`` reads on, in the tool as over REST."""
+    member = _client(factory, clock, knowledge, engine, _principal())
+    original = [f"Line {i} of the long document.\n" for i in range(1, 61)]
+    _index(
+        knowledge,
+        WS,
+        [
+            Chunk(content=text, path="docs/long.md", start_line=i, end_line=i)
+            for i, text in enumerate(original, start=1)
+        ],
+    )
+    params = {"source": str(_source_id(WS)), "path": "docs/long.md", "max_tokens": 1_500}
+
+    read, parts, cursor, first_cursor = "", 0, None, None
+    while parts == 0 or cursor is not None:
+        args = {**params, **({"cursor": cursor} if cursor else {})}
+        part = _tool(member, "knowledge_document", args)["result"]["structuredContent"]
+        assert part == member.get("/knowledge/document", params=args).json()
+        assert part["passages"] and part["tokens"] <= 1_500
+        assert part["truncated"] is (part["next_cursor"] is not None)
+        read += "".join(p["content"] for p in part["passages"])
+        parts, cursor = parts + 1, part["next_cursor"]
+        first_cursor = first_cursor or cursor
+
+    assert parts >= 3
+    assert read == "".join(original)
+
+    # The document changed: a cursor into the old one is refused, never a mix of both.
+    _index(
+        knowledge,
+        WS,
+        [Chunk(content="A new last line.", path="docs/long.md", start_line=61, end_line=61)],
+    )
+    stale = _tool(member, "knowledge_document", {**params, "cursor": first_cursor})["result"]
+    assert stale["isError"] is True
+    assert "changed" in stale["structuredContent"]["error"]
+    bad = member.get("/knowledge/document", params={**params, "cursor": "nonsense"})
+    assert bad.status_code == 422
+
+
+def test_search_narrows_by_source_path_and_date_in_the_tool_as_over_rest(
+    factory, clock, knowledge, engine
+):
+    member = _client(factory, clock, knowledge, engine, _principal())
+    second = uuid.uuid5(uuid.NAMESPACE_DNS, "ctx-source-second")
+    with factory() as session:
+        session.add(
+            KnowledgeSource(
+                id=second, workspace_id=WS, kind="repo", name="web", uri="github.com/o/web"
+            )
+        )
+        session.commit()
+    paths = ["docs/a.md", "docs/deep/b.md", "docs_old/c.md", "src/docs/d.py"]
+    _index(knowledge, WS, [Chunk(content=f"walrus in {path}", path=path) for path in paths])
+    knowledge.index(str(second), [Chunk(content="walrus on the web", path="docs/w.md")])
+    _index(knowledge, WS2, [Chunk(content="walrus of the other tenant", path="docs/a.md")])
+    with factory() as session:
+        old = session.scalars(select(RetrievalChunk).where(RetrievalChunk.path == "docs/a.md"))
+        for chunk in old:
+            chunk.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        session.commit()
+
+    def found(scope: dict, **tool_args: object) -> set[str]:
+        rest = member.post("/knowledge/search", json={"query": "walrus", "scope": scope})
+        assert rest.status_code == 200, rest.text
+        tool = _tool(member, "knowledge_search", {"query": "walrus", **tool_args})["result"]
+        ids = [r["id"] for r in rest.json()["results"]]
+        assert ids == [r["id"] for r in tool["structuredContent"]["results"]]
+        return {r["path"] for r in rest.json()["results"]}
+
+    assert found({"source_ids": [str(second)]}, source="web") == {"docs/w.md"}
+    assert found({"path_globs": ["docs/"]}, path="docs/") == {
+        "docs/a.md",
+        "docs/deep/b.md",
+        "docs/w.md",
+    }
+    assert found({"path_globs": ["*.py"]}, path="*.py") == {"src/docs/d.py"}
+    assert found({"path_globs": ["docs/?.md"]}, path="docs/?.md") == {"docs/a.md", "docs/w.md"}
+    since = "2026-06-01T00:00:00Z"
+    assert "docs/a.md" not in found({"indexed_after": since}, indexed_after=since)
+    assert found({"indexed_before": since}, indexed_before=since) == {"docs/a.md"}
+
+    # Another tenant's source: nothing over REST, not found in the tool.
+    foreign = {"query": "walrus", "scope": {"source_ids": [str(_source_id(WS2))]}}
+    assert member.post("/knowledge/search", json=foreign).json()["results"] == []
+    refused = _tool(member, "knowledge_search", {"query": "walrus", "source": "secret"})["result"]
+    assert refused["isError"] is True
+
+
+def test_the_tool_pages_through_search_results(factory, clock, knowledge, engine):
+    member = _client(factory, clock, knowledge, engine, _principal())
+    _index(knowledge, WS, [Chunk(content=f"walrus {i}", path=f"p{i}.md") for i in range(5)])
+    seen, offset = [], 0
+    while offset is not None:
+        args = {"query": "walrus", "k": 2, "offset": offset}
+        page = _tool(member, "knowledge_search", args)["result"]["structuredContent"]
+        seen.append([r["path"] for r in page["results"]])
+        offset = page["next_offset"]
+    assert [len(page) for page in seen] == [2, 2, 1]
+    assert len({path for page in seen for path in page}) == 5
+
+
+def test_help_search_finds_the_passage_and_its_page_with_no_network(
+    factory, clock, knowledge, engine, monkeypatch
+):
+    """#753: SCF's own guides, from the files that ship with it."""
+    import socket
+
+    member = _client(factory, clock, knowledge, engine, _principal(UserRole.VIEWER))
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the help search opened a connection")
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    query = "SCF_KNOWLEDGE_SYNC_ROOT directory layout"
+    found = _tool(member, "help_search", {"query": query})["result"]
+    assert found["isError"] is False
+    body = found["structuredContent"]
+    assert body == member.get("/help/search", params={"q": query}).json()
+    assert body["version"]
+    best = body["results"][0]
+    assert best["page"] == "self-hosting/knowledge-sync.md"
+    assert "SCF_KNOWLEDGE_SYNC_ROOT" in best["text"]
+
+    guide = member.get("/help/guide", params={"page": best["page"]}).json()
+    assert guide["title"] == best["title"]
+    # ``line`` is where the passage starts in the whole guide.
+    assert guide["text"].splitlines()[best["line"] - 1] == best["text"].splitlines()[0]
+    # Only the guides, never another file of the server.
+    for page in ("../pyproject.toml", "/etc/passwd", "agent-handoffs/current-task.md"):
+        assert member.get("/help/guide", params={"page": page}).status_code == 404
 
 
 def test_assemble_lists_a_few_dropped_items_per_kind_and_counts_them_all(client, knowledge):

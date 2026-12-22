@@ -158,6 +158,28 @@ def test_a_past_search_keeps_to_its_scope(index: Index, db_engine: Engine) -> No
     assert index.service.search("launch", elsewhere) == []
 
 
+def test_filters_and_pages_work_on_a_past_date(index: Index) -> None:
+    for name in ("a", "b", "c"):
+        index.write(MARCH, f"docs/{name}.md", f"The zeppelin of {name} was red.")
+        index.write(MAY, f"docs/{name}.md", f"The zeppelin of {name} is blue.")
+    index.write(APRIL, "notes/d.md", "The zeppelin of d was red.")
+    index.drop(MAY, "notes/d.md")
+
+    assert index.search("zeppelin", at=APRIL, path_globs=["notes"]) == [
+        "The zeppelin of d was red."
+    ]
+    assert len(index.search("zeppelin", at=APRIL, indexed_before=APRIL)) == 3
+    assert index.search("zeppelin", at=APRIL, indexed_after=APRIL) == ["The zeppelin of d was red."]
+    assert index.search("zeppelin", at=APRIL, source_ids=[uuid.uuid4()]) == []
+
+    scope = KnowledgeScope(workspace_id=WS, at=APRIL)
+    first = index.service.search_page("zeppelin", scope, k=3)
+    second = index.service.search_page("zeppelin", scope, k=3, offset=3)
+    assert (first.more, second.more) == (True, False)
+    found = [chunk.content for chunk in [*first.results, *second.results]]
+    assert sorted(found) == [f"The zeppelin of {name} was red." for name in "abcd"]
+
+
 def test_before_its_history_a_source_says_nothing_and_says_so(index: Index) -> None:
     _three_versions(index)
     early = MARCH - timedelta(days=1)

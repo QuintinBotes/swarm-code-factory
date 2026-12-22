@@ -268,6 +268,23 @@ def _idf(doc_freq: int, n_docs: int) -> float:
     return math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
 
 
+def _rarest_first(
+    idf: Mapping[str, float], df: Mapping[str, int]
+) -> Iterator[tuple[list[str], float]]:
+    """Growing sets of the rarest terms of ``idf``, and the summed IDF of the rest.
+
+    The first set can fill the candidate pool, each next one matches about four
+    times as many chunks, and the last holds every term.
+    """
+    terms = sorted(idf, key=lambda term: (-idf[term], term))
+    matches, wanted = 0, _BM25_CANDIDATE_LIMIT
+    for count, term in enumerate(terms, start=1):
+        matches += df.get(term, 0)
+        if matches >= wanted or count == len(terms):
+            yield terms[:count], sum(idf[left] for left in terms[count:])
+            wanted = 4 * matches
+
+
 def _defined_symbol(row: Passage, identifiers: frozenset[str]) -> str | None:
     """The query identifier ``row`` defines (its class or function name), if any."""
     symbol = (row.chunk_metadata or {}).get("symbol")
@@ -285,10 +302,22 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _path_patterns(glob: str) -> list[str]:
+    """``KnowledgeScope.path_globs`` entry ``glob`` as LIKE patterns (escaped with a backslash)."""
+    literal = re.sub(r"([\\%_])", r"\\\1", glob.strip().removeprefix("./"))
+    if "*" in glob or "?" in glob:
+        return [literal.replace("*", "%").replace("?", "_")]
+    return [literal.rstrip("/"), f"{literal.rstrip('/')}/%"]
+
+
+def _as_utc(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
 def _scope_filter(
     stmt: Select, scope: KnowledgeScope | None, of: type[Passage] = RetrievalChunk
 ) -> Select:
-    """Apply ``KnowledgeScope`` predicates (workspace, source kind, repos, moment).
+    """Apply ``KnowledgeScope`` predicates (workspace, source, path, dates, repos).
 
     The statement must already select from / join ``of``; this joins
     ``KnowledgeSource`` for source-level predicates.
@@ -300,6 +329,20 @@ def _scope_filter(
         stmt = stmt.where(of.workspace_id == scope.workspace_id)
     stmt = stmt.where(*source_filter(scope))
     stmt = stmt.where(*there_at(of, scope.at))
+    if scope.path_globs:
+        stmt = stmt.where(
+            or_(
+                *(
+                    of.path.like(pattern, escape="\\")
+                    for glob in scope.path_globs
+                    for pattern in _path_patterns(glob)
+                )
+            )
+        )
+    if scope.indexed_after is not None:
+        stmt = stmt.where(of.created_at >= _as_utc(scope.indexed_after))
+    if scope.indexed_before is not None:
+        stmt = stmt.where(of.created_at < _as_utc(scope.indexed_before))
     if scope.namespaces:
         # F40 MCP ACL re-check: an indexed MCP chunk records its origin namespace
         # in ``metadata.mcp_namespace`` (see McpResourceChunker). Re-enforce the
@@ -321,6 +364,8 @@ def source_filter(scope: KnowledgeScope) -> list[ColumnElement[bool]]:
     where: list[ColumnElement[bool]] = []
     if scope.source_types:
         where.append(KnowledgeSource.kind.in_(list(scope.source_types)))
+    if scope.source_ids:
+        where.append(KnowledgeSource.id.in_(list(scope.source_ids)))
     if scope.repos:
         # The whole repository, never a prefix: ``org/api`` matches a uri equal
         # to it or ending in ``/org/api`` (``.git`` optional), not ``org/api-v2``.
@@ -1211,20 +1256,17 @@ class Bm25Store:
         # ``ts_rank_cd`` has no IDF: chunks dense in a common term (a file
         # extension) filled the pool and pushed out the one holding the rare
         # term (#564). Rank first by the summed IDF of the terms a chunk holds.
+        idf = {term: _idf(df.get(term, 0), n_docs) for term in query_terms}
         idf_held = sum(
             (
                 case(
-                    (
-                        of.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
-                        _idf(df.get(term, 0), n_docs),
-                    ),
+                    (of.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)), weight),
                     else_=0.0,
                 )
-                for term in query_terms
+                for term, weight in idf.items()
             ),
             start=cast_(0.0, Float),
         )
-        stmt: Select = select(of).where(of.tsv.op("@@")(ts_query))
         # Ties at either cut break on a stable key, so every index of the same
         # corpus yields the same candidates (spec J §2.4.1). Never a random id:
         # chunk and source ids are minted per ingest.
@@ -1233,12 +1275,24 @@ class Bm25Store:
             of.start_line,
             of.content_hash,
         )
-        stmt = (
-            _scope_filter(stmt, scope, of)
+        ranked = (
+            _scope_filter(select(of, idf_held), scope, of)
             .order_by(idf_held.desc(), rank.desc(), *stable_key)
             .limit(_BM25_CANDIDATE_LIMIT)
         )
-        pool = {row.id: row for row in session.scalars(stmt)}
+        # Common words match much of the corpus, and unpacking all those vectors to
+        # rank them took seconds (#927). So look for the rarest terms first: once a full
+        # pool holds more IDF than all the terms left out add up to, no chunk without
+        # one of the rare terms can be in it, and the pool is the one all terms give.
+        pool: dict[uuid.UUID, Passage] = {}
+        for rare, left_out in _rarest_first(idf, df):
+            rows = session.execute(
+                ranked.where(of.tsv.op("@@")(cast_(tsquery_literal(rare), TSQUERY)))
+            ).all()
+            pool = {row.id: row for row, _ in rows}
+            # Not on a tie: ``ts_rank_cd`` decides those.
+            if len(rows) == _BM25_CANDIDATE_LIMIT and rows[-1][1] > left_out + 1e-6:
+                break
         if identifiers:
             # A definition names its symbol once, so ``ts_rank_cd`` cuts it
             # below its users; add the chunks defining a queried symbol so the
@@ -1247,7 +1301,8 @@ class Bm25Store:
             defining = (
                 _scope_filter(
                     select(of).where(
-                        of.tsv.op("@@")(ts_query),
+                        # The boost needs the name in the chunk, so no other term counts.
+                        of.tsv.op("@@")(cast_(tsquery_literal(sorted(identifiers)), TSQUERY)),
                         symbol.in_(sorted(identifiers)),
                     ),
                     scope,

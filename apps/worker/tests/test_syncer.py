@@ -6,6 +6,7 @@ embedding, fixture reranker. No network, no live Redis/Celery broker.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -14,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from celery.app.trace import get_log_policy, log_policy_expected, log_policy_unexpected
 from celery.exceptions import SoftTimeLimitExceeded
@@ -25,18 +27,22 @@ from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
 from scf_api.observability.audit import AuditLog
 from scf_api.services.pm_service import PMConnectionService
+from scf_contracts import KnowledgeScope
 from scf_contracts.enums import APIKeyKind, SyncMode
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
     KnowledgeSyncRun,
     Project,
+    RepositoryConnection,
     RetrievalChunk,
     Workspace,
 )
 from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.models.pm import PMConnection
 from scf_db.session import create_session_factory
+from scf_integrations.code_hosts.github import GitHubAppCredentials
+from scf_integrations.errors import GitHubError
 from scf_integrations.github import RetryPolicy
 from scf_knowledge import (
     DeterministicEmbeddingClient,
@@ -57,6 +63,7 @@ from scf_worker.syncer import (
     sync_files,
     sync_repo,
     sync_source_task,
+    workspace_tracker_client,
 )
 
 WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -826,6 +833,123 @@ def test_github_tracker_client_is_built_from_the_workspace_connection(
     assert str(client._client.base_url) == "https://ghe.test/api/"
     assert client._retry == RetryPolicy()
     client.close()
+
+
+@pytest.fixture
+def issues_source(
+    session_factory: sessionmaker[Session],
+    tracker_id: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """The tracker source bound to a connected repository, and a pending run of it."""
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with session_factory() as session:
+        source = session.get_one(KnowledgeSource, tracker_id)
+        repository = RepositoryConnection(
+            workspace_id=source.workspace_id, repo_id="1", name="org/api", host="github.com"
+        )
+        session.add(repository)
+        session.flush()
+        source.repository_connection_id = repository.id
+        run = KnowledgeSyncRun(
+            workspace_id=source.workspace_id,
+            knowledge_source_id=tracker_id,
+            mode=SyncMode.FULL,
+            status=RunStatus.PENDING,
+        )
+        session.add(run)
+        session.commit()
+        return tracker_id, run.id
+
+
+def _github_app(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    answer: Callable[[httpx.Request], httpx.Response],
+) -> None:
+    """The workspace has a GitHub App and no GitHub Issues connection; GitHub is ``answer``."""
+    monkeypatch.setattr(
+        "scf_worker.finalizer.workspace_credentials",
+        lambda *_a, **_kw: GitHubAppCredentials("1", "2", "key"),
+    )
+    monkeypatch.setattr("scf_integrations.github_auth.build_app_jwt", lambda *_a, **_kw: "jwt")
+    connections = _connections(session_factory, _vault())
+    monkeypatch.setattr(
+        "scf_worker.syncer.tracker_client_factory",
+        lambda source: workspace_tracker_client(
+            source, connections, session_factory, transport=httpx.MockTransport(answer)
+        ),
+    )
+
+
+def test_an_issue_read_with_the_repositorys_github_app_is_found_by_its_text_with_a_link(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    issues_source: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    from scf_api.schemas.knowledge import KnowledgePassage
+
+    source_id, run_id = issues_source
+    minted: list[Any] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/access_tokens"):
+            minted.append(json.loads(request.content))
+            return httpx.Response(
+                201, json={"token": "ghs_one_repo", "expires_at": "2099-01-01T00:00:00Z"}
+            )
+        assert request.headers["authorization"] == "Bearer ghs_one_repo"
+        path = request.url.path.removeprefix("/repos/org/api/")
+        return httpx.Response(200, json=list(_FakeGitHub().iter_pages("org/api", path)))
+
+    _github_app(monkeypatch, session_factory, github)
+
+    sync_source_task(str(source_id), sync_run_id=str(run_id))
+
+    assert minted == [
+        {"repositories": ["api"], "permissions": {"issues": "read", "pull_requests": "read"}}
+    ]
+    assert _run(session_factory, str(run_id)).status == RunStatus.SUCCEEDED
+    workspace_id = _tracker(session_factory, source_id).workspace_id
+    [hit] = service.search("drops hits", KnowledgeScope(workspace_id=workspace_id))
+    passage = KnowledgePassage(**hit.model_dump(), source="")
+    assert (passage.path, passage.url) == ("issues/7", "https://github.com/org/api/issues/7")
+
+
+def test_a_missing_or_refused_connection_fails_the_run_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    issues_source: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    source_id, run_id = issues_source
+    _github_app(
+        monkeypatch,
+        session_factory,
+        lambda _r: httpx.Response(401, json={"message": "Bad credentials"}),
+    )
+    with pytest.raises(GitHubError):
+        sync_source_task(str(source_id), sync_run_id=str(run_id))
+    refused = _run(session_factory, str(run_id))
+    assert (refused.status, refused.error) == (
+        RunStatus.FAILED,
+        "GitHub API error 401: Bad credentials",
+    )
+
+    # The App of a workspace is not used for a repository that is no longer connected.
+    with session_factory() as session:
+        for repository in session.scalars(select(RepositoryConnection)):
+            repository.is_active = False
+        run = session.get_one(KnowledgeSyncRun, run_id)
+        run.status, run.error = RunStatus.PENDING, None
+        session.commit()
+    with pytest.raises(TrackerNotConnectedError):
+        sync_source_task(str(source_id), sync_run_id=str(run_id))
+    missing = _run(session_factory, str(run_id))
+    assert missing.status == RunStatus.FAILED
+    assert (missing.error or "").startswith("tracker_not_connected: ")
+    assert _last_synced(session_factory, source_id) is None
 
 
 @pytest.mark.parametrize(

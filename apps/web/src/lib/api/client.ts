@@ -77,6 +77,8 @@ import type {
   InstallPlan,
   InstallRequest,
   InstallResult,
+  HelpGuide,
+  HelpSearchResponse,
   KnowledgeDocumentResponse,
   KnowledgeHistorySettings,
   KnowledgeSearchRequest,
@@ -505,6 +507,17 @@ export class ScfApiClient {
     });
   }
 
+  /** Create a source for the issues and pull requests of a connected repository. */
+  createIssuesKnowledgeSource(
+    repositoryConnectionId: string,
+    name?: string,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { repository_connection_id: repositoryConnectionId, content: "issues", name },
+    });
+  }
+
   /** Sync one source now (a tracker source is enqueued for the worker). */
   syncKnowledgeSource(sourceId: string): Promise<unknown> {
     return this.request<unknown>("/knowledge/sync", {
@@ -578,10 +591,10 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
-    at?: string,
+    { at, cursor }: { at?: string; cursor?: string } = {},
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path, at },
+      query: { source, path, at, cursor },
     });
   }
 
@@ -596,6 +609,16 @@ export class ScfApiClient {
       method: "PUT",
       body: { days },
     });
+  }
+
+  // --- Help: the guides shipped with the running version ------------------- //
+
+  searchHelp(q: string): Promise<HelpSearchResponse> {
+    return this.request<HelpSearchResponse>("/help/search", { query: { q } });
+  }
+
+  getHelpGuide(page: string): Promise<HelpGuide> {
+    return this.request<HelpGuide>("/help/guide", { query: { page } });
   }
 
   // --- Approvals (F36 unified /approvals router) -------------------------- //

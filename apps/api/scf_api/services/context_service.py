@@ -661,6 +661,7 @@ def assemble_context(
     spec_ids: Sequence[str] | None = None,
     repos: Sequence[str] | None = None,
     at: datetime | None = None,
+    only_repo: str | None = None,
 ) -> AssembleOut:
     """Build the bundle; with ``agent_run_id``, record ``context_refs`` on it.
 
@@ -671,6 +672,11 @@ def assemble_context(
     With ``at``, the facts are those that held and were known at that moment, and the
     passages and instruction files as SCF had them then (#781). Specs are today's: git has
     the earlier ones.
+
+    ``only_repo`` is for a run that publishes to one repository from a task a stranger
+    may have written: only that repository's own passages, facts and lessons are used,
+    whatever else the task names. Its instruction files are not items of their own,
+    because the agent reads them from its checkout.
 
     Workspace-scoped throughout: a foreign run raises
     :class:`AgentRunNotFoundError`; foreign entities, facts and chunks
@@ -692,8 +698,13 @@ def assemble_context(
             )
 
     resolved_entities, labels = _resolve_entities(
-        world, workspace_id, task=task, entities=entities, at=at
+        world, workspace_id, task=only_repo or task, entities=entities, at=at
     )
+    if only_repo is not None:
+        repos = []
+        resolved_entities = [
+            e for e in resolved_entities if e.label.casefold() == only_repo.casefold()
+        ]
     fact_items, memory_items = _fact_candidates(world, workspace_id, resolved_entities, labels, at)
 
     # Instructions come only from repo sources (found by path, labelled
@@ -702,7 +713,7 @@ def assemble_context(
     # plain chunk in the knowledge section.
     if repos is None and run is not None:
         repos = _run_repos(run)
-    scope = KnowledgeScope(workspace_id=workspace_id, at=at)
+    scope = KnowledgeScope(workspace_id=workspace_id, repos=[only_repo] if only_repo else [], at=at)
     instructions = _instruction_candidates(
         session, workspace_id, repos=repos, seen_ids=set(), at=scope.at
     )
