@@ -46,6 +46,7 @@ celery_app = Celery(
         "scf_worker.world_reading",
         "scf_worker.workspace_deletion",
         "scf_worker.world_upkeep",
+        "scf_worker.retention",
         "scf_worker.tasks.incident",
         "scf_worker.tasks.sandbox",
         "scf_worker.tasks.knowledge_mcp",

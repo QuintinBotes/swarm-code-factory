@@ -42,6 +42,7 @@ Start here and follow the path that fits you.
 | **[Backup](./self-hosting/backup.md)** · **[Restore](./self-hosting/restore.md)** · **[Workspace data](./self-hosting/workspace-data.md)** · **[Upgrade](./self-hosting/upgrade.md)** · **[Rename to Swarm Code Factory](./self-hosting/rename-to-swarm-code-factory.md)** | Day-2 operations |
 | **[Observability](./self-hosting/observability.md)** · **[Reliability](./self-hosting/reliability.md)** · **[Performance](./self-hosting/performance.md)** | Running it well |
 | **[Troubleshooting](./self-hosting/troubleshooting.md)** | When something won't come up |
+| **[Retention](./self-hosting/retention.md)** | Delete old run logs and unused search content |
 
 ## Security
 

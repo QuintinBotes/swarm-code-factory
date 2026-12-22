@@ -1181,6 +1181,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
     "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "PagingSetting": ("GET /integration/slack/paging", "PUT /integration/slack/paging"),
+    "WorkspaceRetention": ("GET /workspace/retention", "PUT /workspace/retention"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),

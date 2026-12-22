@@ -598,6 +598,8 @@ DECLARED: dict[str, Permission] = {
             "POST /failed-tasks/{failed_task_id}/retry",
             "POST /failed-tasks/{failed_task_id}/discard",
             "GET /workspace/export",
+            "GET /workspace/retention",
+            "PUT /workspace/retention",
             "POST /observability/analytics/budgets",
             "PUT /observability/analytics/budgets/{budget_id}",
             "DELETE /observability/analytics/budgets/{budget_id}",

@@ -75,6 +75,8 @@ AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
 AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
 # #627: queue the benchmark checks now due in workspaces that have them on (hourly).
 BENCHMARK_CHECK_TASK = "scf.benchmark.check"
+# #949: delete what workspaces with a retention setting keep no longer (daily).
+RETENTION_TASK = "scf.retention.sweep"
 
 
 def reap_interval_seconds() -> float:
@@ -280,6 +282,11 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": BENCHMARK_CHECK_TASK,
             "schedule": 3600.0,
         },
+        # At a fixed hour: an interval would start over each time the beat restarts.
+        "retention-sweep": {
+            "task": RETENTION_TASK,
+            "schedule": crontab(hour=3, minute=30),
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -320,6 +327,7 @@ __all__ = [
     "PAGING_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
+    "RETENTION_TASK",
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
     "SLACK_DIGEST_TASK",
