@@ -61,8 +61,14 @@ from scf_knowledge.removed import redacted_chunks
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
-from scf_reader.client import FileRefusedError, ReaderUnavailableError, ask_reader, readable
-from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION
+from scf_reader.client import (
+    FileRefusedError,
+    FileWaitsError,
+    ReaderUnavailableError,
+    ask_reader,
+    readable,
+)
+from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION, is_picture
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
@@ -275,6 +281,20 @@ class ReadFilesStore(Protocol):
     def files_read(self, source_id: str) -> dict[str, str]: ...
 
 
+@runtime_checkable
+class ScanStore(Protocol):
+    """A store that knows how many pages of scans may be read, and counts them (#785)."""
+
+    def scan_pages(self, source_id: str) -> tuple[int, int] | None: ...
+
+    def scans_used(self, source_id: str, pages: int) -> None: ...
+
+
+def scans_too_many(pages: int, limit: int) -> str:
+    """Why a file with more scanned pages than a day allows is not read."""
+    return f"it has {pages} scanned pages, more than the daily limit of {limit}"
+
+
 class FileReading:
     """The files of one sync that only the file reader can read, such as a PDF (#784).
 
@@ -287,8 +307,12 @@ class FileReading:
         store: object = None,
         source_id: str = "",
         *,
-        ask: Callable[[str, bytes], Mapping[str, Any]] = ask_reader,
+        ask: Callable[..., Mapping[str, Any]] = ask_reader,
     ) -> None:
+        self._source = source_id
+        self._scans = store if isinstance(store, ScanStore) else None
+        #: Whether scans and pictures are read too.
+        self.scans = self._scans is not None and self._scans.scan_pages(source_id) is not None
         self._known = store.files_read(source_id) if isinstance(store, ReadFilesStore) else {}
         self._ask = ask
         self._gone = False  # nobody waits for a missing reader once for each file
@@ -300,13 +324,17 @@ class FileReading:
     def read(self, path: str, data: bytes) -> tuple[str | None, str | None]:
         """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``."""
         mark = f"{READER_VERSION}.{CHUNKER_VERSION}:{hashlib.sha256(data).hexdigest()}"
+        mark += ":scans" if self.scans else ""
         if self._known.get(path) == mark:
             self.kept.add(path)
             return None, None
         try:
             if self._gone:
                 raise ReaderUnavailableError
-            text = str(self._ask(path.rsplit("/", 1)[-1], data)["text"])
+            text = self._text(path.rsplit("/", 1)[-1], data)
+        except FileWaitsError as exc:
+            self.kept.add(path)
+            return None, str(exc)
         except FileRefusedError as exc:
             return None, str(exc)
         except ReaderUnavailableError:
@@ -315,6 +343,21 @@ class FileReading:
             return None, "no_file_reader"
         self.marks[path] = mark
         return text, None
+
+    def _text(self, name: str, data: bytes) -> str:
+        pages = self._scans.scan_pages(self._source) if self._scans and self.scans else None
+        if self._scans is None or pages is None:
+            return str(self._ask(name, data)["text"])
+        left, limit = pages
+        try:
+            found = self._ask(name, data, scans=left)
+        except FileRefusedError as exc:
+            self._scans.scans_used(self._source, exc.scanned)
+            if isinstance(exc, FileWaitsError) and exc.pages > limit:
+                raise FileWaitsError(scans_too_many(exc.pages, limit)) from None
+            raise
+        self._scans.scans_used(self._source, found.get("scanned", 0))
+        return str(found["text"])
 
     def marked(self, path: str, chunks: list[Chunk]) -> list[Chunk]:
         """``chunks`` of the file at ``path``, the first one saying which bytes they are from."""
@@ -592,9 +635,11 @@ def _walk(
                 skipped.setdefault("excluded_dir", []).extend(left_out)
         dirnames[:] = kept
         for filename in sorted(filenames):
-            if Path(filename).suffix.lower() in exclude_suffix_set or any(
-                fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
-            ):
+            picture = is_picture(filename)
+            if (
+                Path(filename).suffix.lower() in exclude_suffix_set
+                and not (picture and reading.scans)
+            ) or any(fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS):
                 continue
             rel_path = prefix + filename
             if (
@@ -605,7 +650,7 @@ def _walk(
             ):
                 continue
             try:
-                by_reader = readable(filename)
+                by_reader = readable(filename) and (reading.scans or not picture)
                 limit = MAX_FILE_BYTES if by_reader else max_bytes
                 data, reason = _read_at(dir_fd, filename, limit)
             except OSError as exc:

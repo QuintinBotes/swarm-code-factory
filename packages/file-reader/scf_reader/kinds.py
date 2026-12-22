@@ -1,7 +1,8 @@
 """The kinds of file the reader takes, by ending, and what each is read by.
 
 To add one, write ``read(data: bytes) -> dict`` in a module of its own, raise :class:`Refused`
-for a file it won't read, and name it in :data:`KINDS`. What it returns must be JSON.
+for a file it won't read, and name it in :data:`KINDS`. What it returns must be JSON. One with
+``scans`` gets a second argument: how many pages it may read as pictures, or ``None``.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 __all__ = [
     "KINDS",
@@ -16,8 +18,10 @@ __all__ = [
     "MAX_TEXT_CHARS",
     "OFFICE_MACROS",
     "READER_VERSION",
+    "SCAN_SECONDS",
     "Kind",
     "Refused",
+    "is_picture",
     "kind_of",
 ]
 
@@ -35,7 +39,17 @@ OFFICE_MACROS = (".docm", ".dotm", ".xlsm", ".xltm", ".xlsb", ".pptm", ".potm", 
 
 
 class Refused(Exception):  # what happened to the file, not a fault of the reader
-    """A file that is not read; the message is the reason, for a person."""
+    """A file that is not read; the message is the reason, for a person.
+
+    ``later``: it can be, once something else changed. ``pages``: how many of a day's pages it
+    needs. ``scanned``: how many it used to find out.
+    """
+
+    def __init__(
+        self, reason: str, *, later: bool = False, pages: int = 0, scanned: int = 0
+    ) -> None:
+        super().__init__(reason)
+        self.later, self.pages, self.scanned = later, pages, scanned
 
 
 @dataclass(frozen=True)
@@ -46,6 +60,13 @@ class Kind:
     starts: Callable[[bytes], bool]
     max_bytes: int = MAX_FILE_BYTES
     seconds: int = 120
+    #: Whether its pages may be pictures of text (#785), and whether it is nothing else.
+    scans: bool = False
+    picture: bool = False
+
+
+#: The time for a file with pages to read as pictures.
+SCAN_SECONDS = 1_200
 
 
 def _pdf(head: bytes) -> bool:
@@ -58,11 +79,32 @@ def _zip_or_ole(head: bytes) -> bool:
 
 
 KINDS: dict[str, Kind] = {
-    ".pdf": Kind("scf_reader.pdf:read", _pdf),
+    ".pdf": Kind("scf_reader.pdf:read", _pdf, scans=True),
     ".docx": Kind("scf_reader.word:read", _zip_or_ole),
     ".pptx": Kind("scf_reader.slides:read", _zip_or_ole),
     ".xlsx": Kind("scf_reader.sheets:read", _zip_or_ole),
 }
+
+
+_PICTURES = {
+    b"\x89PNG\r\n\x1a\n": (".png",),
+    b"\xff\xd8\xff": (".jpg", ".jpeg"),
+    (b"II*\0", b"MM\0*"): (".tif", ".tiff"),
+}
+for _start, _ends in _PICTURES.items():
+    for _end in _ends:
+        KINDS[_end] = Kind(
+            "scf_reader.scans:read",
+            partial(lambda start, head: head.startswith(start), _start),
+            scans=True,
+            picture=True,
+        )
+
+
+def is_picture(name: str) -> bool:
+    """Whether a file of this name is read only where scans are."""
+    kind = KINDS.get(os.path.splitext(name)[1].lower())
+    return kind is not None and kind.picture
 
 
 def kind_of(name: str, data: bytes) -> Kind:

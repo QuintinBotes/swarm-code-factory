@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-__all__ = ["cell", "left_out", "markdown_table", "page_mark", "plain"]
+__all__ = ["UNSURE", "cell", "left_out", "markdown_table", "page_mark", "plain"]
 
 #: Past this many columns, or this many cells for each one the file has, a table is written
 #: as plain lines. ``scf_knowledge.html_text`` does the same for a page.
@@ -19,6 +19,10 @@ MAX_FILL = 4
 
 # What XML and Postgres can't hold, and what would end a line that has to stay one.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\ud800-\udfff\ufffe\uffff]")
+
+
+#: After a word or a stretch of speech that may be wrong. A quote with it makes no fact.
+UNSURE = "[?]"
 
 
 def page_mark(number: int) -> str:

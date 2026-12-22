@@ -26,7 +26,7 @@ PART_BYTES = 1_000_000
 #: How long a file is kept when it can't be read.
 KEPT_FOR = timedelta(days=7)
 #: Longer than one file takes to read, its wait for a turn included.
-LEASE = timedelta(minutes=10)
+LEASE = timedelta(minutes=25)
 #: The most files of one workspace that may wait at once.
 MAX_WAITING = 100
 
@@ -149,9 +149,11 @@ def keep_text(world: WorldModelService, document_id: uuid.UUID, text: str) -> No
     replace_older(world, row)
 
 
-def wait_with_upload(session: Session, document_id: uuid.UUID, reason: str) -> None:
-    """Leave a file to be tried again soon, saying why it still waits."""
-    _set(session, document_id, index_error=reason, lease_until=None)
+def wait_with_upload(
+    session: Session, document_id: uuid.UUID, reason: str, *, until: datetime | None = None
+) -> None:
+    """Leave a file to be tried again soon, or after ``until``, saying why it still waits."""
+    _set(session, document_id, index_error=reason, lease_until=until)
 
 
 def refuse_upload(session: Session, document_id: uuid.UUID, reason: str) -> None:

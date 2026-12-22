@@ -75,7 +75,10 @@ DEFAULT_MAX_CHARS: int = 1200
 _HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(\S.*)$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 #: Markdown, and what the file reader turns into it (#784).
-_MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx", ".csv")
+_MARKDOWN_SUFFIXES = (
+    *(".md", ".mdx", ".mdc", ".markdown", ".csv"),
+    *(".pdf", ".docx", ".pptx", ".xlsx", ".png", ".jpg", ".jpeg", ".tif", ".tiff"),
+)
 #: The row of dashes under a table's heading row, and what ends a cell.
 _TABLE_RULE_RE = re.compile(r"^\s*(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
 _CELL_END_RE = re.compile(r"(?<!\\)\|")

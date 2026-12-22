@@ -112,6 +112,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
+from scf_knowledge.allowance import reads_scans
 from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.sync import (
@@ -130,13 +131,14 @@ from scf_knowledge.sync import (
 )
 from scf_knowledge.text import strip_uri_credentials
 from scf_reader.client import READER_URL_ENV, readable
-from scf_reader.kinds import KINDS, MAX_FILE_BYTES, MAX_TEXT_CHARS, Refused, kind_of
+from scf_reader.kinds import KINDS, MAX_FILE_BYTES, MAX_TEXT_CHARS, Refused, is_picture, kind_of
 from scf_world import WorldModelService
-from scf_world.added import add_document, add_statements
+from scf_world.added import ADDED_NAME, add_document, add_statements, added_config
 from scf_world.documents import (
     document_counts,
     pages_per_day,
     set_pages_per_day,
+    set_read_scans,
     set_versions_kept,
     used_today,
     versions_kept,
@@ -748,6 +750,8 @@ def set_source_reading(
         set_pages_per_day(session, source, request.pages_per_day)
         if request.versions_kept is not None:
             set_versions_kept(session, source, request.versions_kept)
+        if request.read_scans is not None:
+            set_read_scans(source, request.read_scans)
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=principal.workspace_id,
@@ -767,6 +771,7 @@ def _reading_settings(source: KnowledgeSource) -> dict[str, int]:
     return {
         "pages_per_day": pages_per_day(source.config),
         "versions_kept": versions_kept(source.config),
+        "read_scans": reads_scans(source.config),
     }
 
 
@@ -899,6 +904,12 @@ def _add_upload(
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
         ) from None
+    if is_picture(name) and not reads_scans(added_config(session, principal.workspace_id)):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="pictures are not read: an admin can switch that on, "
+            f"with a daily limit, at the source {ADDED_NAME!r}",
+        )
     world = make_world_service(session)
     with world_router._world_errors():
         document, created = add_upload(

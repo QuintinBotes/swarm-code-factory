@@ -26,22 +26,23 @@ def _limit(kind: int, value: int) -> None:
         resource.setrlimit(kind, (value, value))
 
 
-def _limits(seconds: int) -> None:
+def _limits(seconds: int, *, programs: bool = False) -> None:
     _limit(resource.RLIMIT_AS, MEMORY_BYTES)
     _limit(resource.RLIMIT_CORE, 0)
     _limit(resource.RLIMIT_CPU, seconds)
     _limit(resource.RLIMIT_FSIZE, OUTPUT_BYTES)
-    _limit(resource.RLIMIT_NPROC, 0)  # it starts no other program
+    if not programs:  # else the container's own limit holds: this one counts all of the host's
+        _limit(resource.RLIMIT_NPROC, 0)
 
 
-def _read(handler: str, data: bytes) -> dict[str, object]:
+def _read(handler: str, data: bytes, *scans: int | None) -> dict[str, object]:
     module, _, function = handler.partition(":")
     try:
-        result = getattr(importlib.import_module(module), function)(data)
+        result = getattr(importlib.import_module(module), function)(data, *scans)
         if len(result.get("text", "")) > MAX_TEXT_CHARS:
             raise Refused(f"it holds more than {MAX_TEXT_CHARS:,} characters of text")
     except Refused as exc:
-        return {"reason": str(exc)}
+        return {"reason": str(exc)} | {name: value for name, value in vars(exc).items() if value}
     except MemoryError:
         return {"reason": "it needs too much memory to read"}
     except Exception as exc:  # a parser's own trouble with a file from anywhere
@@ -51,9 +52,10 @@ def _read(handler: str, data: bytes) -> dict[str, object]:
 
 
 def main() -> None:
-    handler, seconds = sys.argv[1], int(sys.argv[2])
-    _limits(seconds)
-    answer = json.dumps(_read(handler, sys.stdin.buffer.read())).encode()
+    handler, seconds, *scans = sys.argv[1], int(sys.argv[2]), *sys.argv[3:]
+    allowed = [int(pages) if pages else None for pages in scans]
+    _limits(seconds, programs=any(pages is not None for pages in allowed))
+    answer = json.dumps(_read(handler, sys.stdin.buffer.read(), *allowed)).encode()
     sys.stdout.buffer.write(answer)
     sys.stdout.buffer.flush()
     os._exit(0)  # nothing a parser left behind runs

@@ -22,7 +22,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import func, select, update
@@ -37,12 +37,13 @@ from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import KnowledgeSource
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge import KnowledgeService
-from scf_knowledge.sync import embed_backlog, refresh_counts
+from scf_knowledge.allowance import scan_pages, scans_used
+from scf_knowledge.sync import embed_backlog, refresh_counts, scans_too_many
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
-from scf_reader.client import FileRefusedError, ReaderUnavailableError, ask_reader
+from scf_reader.client import FileRefusedError, FileWaitsError, ReaderUnavailableError, ask_reader
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -87,7 +88,9 @@ MAX_READINGS = 2
 TIME_LIMIT = 1_800
 _MAX_TOKENS = 4_096
 #: Seconds one run reads uploaded files for; the next one, a minute later, goes on.
-FILES_FOR = 600
+FILES_FOR = 300
+#: When a scan that needs more pages than today has left is tried again.
+SCANS_AGAIN = timedelta(hours=1)
 
 #: A model client, its cheap tier model and its provider.
 Reader = tuple[ModelClient, str, str]
@@ -431,29 +434,50 @@ def index_documents(service: KnowledgeService) -> int:
 def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
     """Read an uploaded file that waits for it, outside any transaction (#784).
 
-    ``False`` when there is no file reader to ask: the files wait for it.
+    ``False`` when there is no file reader to ask: the files wait for it. A scan that needs
+    more pages than are left of today is tried again every hour (#785).
     """
     with factory() as session:
         taken = take_upload(session, document_id, now=_utc_now())
+        source = _source_of(session, document_id)
+        pages = scan_pages(session, source, now=_utc_now()) if source else None
         session.commit()
     if taken is None:
         return True
-    there = True
+    there, scanned, again = True, 0, None
     try:
-        text, refused, waits = str(ask_reader(*taken)["text"]), None, None
+        found = ask_reader(*taken, scans=pages[0] if pages else None)
+        text, refused, waits = str(found["text"]), None, None
+        scanned = int(found.get("scanned", 0))
+    except FileWaitsError as exc:
+        text, refused, waits, scanned = "", None, str(exc), exc.scanned
+        again = _utc_now() + SCANS_AGAIN
+        if pages and exc.pages > pages[1]:
+            refused, waits = scans_too_many(exc.pages, pages[1]), None
     except FileRefusedError as exc:
-        text, refused, waits = "", str(exc), None
+        text, refused, waits, scanned = "", str(exc), None, exc.scanned
     except ReaderUnavailableError as exc:
         text, refused, waits, there = "", None, str(exc), False
     with factory() as session:
+        source = _source_of(session, document_id)
+        if source is not None:
+            scans_used(session, source, scanned, now=_utc_now())
         if waits is not None:
-            wait_with_upload(session, document_id, waits)
+            wait_with_upload(session, document_id, waits, until=again)
         elif refused is not None:
             refuse_upload(session, document_id, refused)
         else:
             keep_text(make_world_service(session), document_id, text)
         session.commit()
     return there
+
+
+def _source_of(session: Session, document_id: uuid.UUID) -> KnowledgeSource | None:
+    return session.scalar(
+        select(KnowledgeSource)
+        .join(WorldDocument, WorldDocument.knowledge_source_id == KnowledgeSource.id)
+        .where(WorldDocument.id == document_id)
+    )
 
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
@@ -487,7 +511,10 @@ def _index_documents_task() -> int:  # pragma: no cover - prod seam
 
 
 celery_app.task(name=WORLD_SWEEP_TASK)(_sweep_task)
-celery_app.task(name=INDEX_DOCUMENTS_TASK)(_index_documents_task)
+# The longest that one file takes, a scan of 200 pages, comes on top of FILES_FOR.
+celery_app.task(name=INDEX_DOCUMENTS_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)(
+    _index_documents_task
+)
 celery_app.task(name=READ_DOCUMENT_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)(
     _read_document_task
 )

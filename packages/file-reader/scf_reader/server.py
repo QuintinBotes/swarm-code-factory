@@ -1,7 +1,8 @@
 """The file reader as a service: ``python -m scf_reader.server``.
 
 ``POST /read?name=<name>`` with the file as the body answers ``200 {"result": ...}``,
-``422 {"reason": ...}`` for a file that won't be read, or ``503`` when it is busy.
+``422 {"reason": ...}`` for a file that won't be read, or ``503`` when it is busy. With
+``&scans=<number>`` up to that many of its pages are read as pictures (#785).
 ``GET /health`` answers 200. It keeps nothing, and needs no key: only the API and the worker
 can reach it.
 """
@@ -17,12 +18,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from scf_reader.child import OUTPUT_BYTES
-from scf_reader.kinds import KINDS, Kind, Refused, kind_of
+from scf_reader.kinds import KINDS, SCAN_SECONDS, Kind, Refused, kind_of
 
 __all__ = ["PORT", "read_apart", "serve"]
 
@@ -36,14 +38,16 @@ MAX_BODY_BYTES = max(kind.max_bytes for kind in KINDS.values())
 logger = logging.getLogger("scf_reader")
 
 
-def read_apart(name: str, data: bytes) -> dict[str, Any]:
+def read_apart(name: str, data: bytes, scans: int | None = None) -> dict[str, Any]:
     """Read one file in a process of its own; :class:`Refused` when it can't be."""
     kind = kind_of(name, data)
     with tempfile.TemporaryDirectory(prefix="scf-reader-") as room:
-        return _run(kind, data, room)
+        return _run(kind, data, room, scans)
 
 
-def _run(kind: Kind, data: bytes, room: str) -> dict[str, Any]:
+def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any]:
+    seconds = SCAN_SECONDS if kind.scans and scans is not None else kind.seconds
+    more = [] if not kind.scans else ["" if scans is None else str(scans)]
     with (
         tempfile.TemporaryFile(dir=room) as given,
         tempfile.TemporaryFile(dir=room) as answer,
@@ -51,22 +55,23 @@ def _run(kind: Kind, data: bytes, room: str) -> dict[str, Any]:
         given.write(data)
         given.seek(0)
         process = subprocess.Popen(  # nosec B603  # fixed argv, and no name from outside in it
-            [sys.executable, "-I", "-m", "scf_reader.child", kind.handler, str(kind.seconds)],
+            [sys.executable, "-I", "-m", "scf_reader.child", kind.handler, str(seconds), *more],
             stdin=given,
             stdout=answer,
             stderr=subprocess.PIPE,
             cwd=room,
-            # One thread for numpy, which openpyxl loads: it may start no more.
-            env={"HOME": room, "TMPDIR": room, "LANG": "C.UTF-8", "OPENBLAS_NUM_THREADS": "1"},
+            # One thread each for numpy, which openpyxl loads, and for Tesseract.
+            env={"HOME": room, "TMPDIR": room, "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
+            | {"OPENBLAS_NUM_THREADS": "1", "OMP_THREAD_LIMIT": "1"},
             start_new_session=True,
         )
         try:
-            _, said = process.communicate(timeout=kind.seconds)
+            _, said = process.communicate(timeout=seconds)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.communicate()
-            raise Refused(f"it took more than {kind.seconds} seconds to read") from None
+            raise Refused(f"it took more than {seconds} seconds to read") from None
         if said:
             logger.warning("reading a file: %s", said[-500:].decode("utf-8", "replace").strip())
         answer.seek(0)
@@ -76,12 +81,25 @@ def _run(kind: Kind, data: bytes, room: str) -> dict[str, Any]:
             logger.warning("a reading ended with status %s", process.returncode)
             raise Refused("it could not be read: reading it needs too much") from None
     if "reason" in found:
-        raise Refused(found["reason"])
+        raise Refused(found.pop("reason"), **found)
     return dict(found["result"])
+
+
+@contextlib.contextmanager
+def _turn(turns: threading.Semaphore | None) -> Iterator[bool]:
+    """A turn of ``turns``, or ``False`` when none came free in time."""
+    mine = turns is None or turns.acquire(timeout=WAIT_SECONDS)
+    try:
+        yield mine
+    finally:
+        if mine and turns is not None:
+            turns.release()
 
 
 class _Handler(BaseHTTPRequestHandler):
     turns = threading.BoundedSemaphore(AT_ONCE)
+    #: Scans take minutes: one at a time, so that other files still get a turn.
+    scan_turn = threading.BoundedSemaphore(1)
     #: Seconds for one read or write of the connection.
     timeout = 60
     server_version = "scf-reader"
@@ -95,25 +113,27 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parts = urlsplit(self.path)
-        name = parse_qs(parts.query).get("name", [""])[0]
+        asked = parse_qs(parts.query)
+        name, scans = (asked.get(key, [""])[0] for key in ("name", "scans"))
         length = self.headers.get("content-length", "")
-        if parts.path != "/read" or not name:
+        if parts.path != "/read" or not name or not (scans or "0").isdecimal():
             self._answer(404, {"reason": "not found"})
         elif not (length.isascii() and length.isdigit()):
             self._answer(411, {"reason": "the length of the file is needed"})
         elif int(length) > MAX_BODY_BYTES:
             self._answer(422, {"reason": f"it is larger than {MAX_BODY_BYTES // 1_000_000} MB"})
-        elif not self.turns.acquire(timeout=WAIT_SECONDS):  # before its body takes any memory
-            self._answer(503, {"reason": "busy"})
         else:
-            try:
-                data = self.rfile.read(int(length))
-                if len(data) == int(length):  # else whoever sent it is gone
-                    self._answer(200, {"result": read_apart(name, data)})
-            except Refused as exc:
-                self._answer(422, {"reason": str(exc)})
-            finally:
-                self.turns.release()
+            with _turn(self.scan_turn if scans else None) as mine, _turn(self.turns) as ours:
+                if not (mine and ours):  # before its body takes any memory
+                    self._answer(503, {"reason": "busy"})
+                    return
+                try:
+                    data = self.rfile.read(int(length))
+                    if len(data) == int(length):  # else whoever sent it is gone
+                        found = read_apart(name, data, int(scans) if scans else None)
+                        self._answer(200, {"result": found})
+                except Refused as exc:
+                    self._answer(422, {"reason": str(exc), **vars(exc)})
 
     def _answer(self, status: int, body: dict[str, Any]) -> None:
         sent = json.dumps(body).encode()

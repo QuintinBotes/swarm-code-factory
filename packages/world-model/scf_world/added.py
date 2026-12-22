@@ -76,6 +76,12 @@ def _source(session: Session, workspace_id: uuid.UUID) -> KnowledgeSource:
     return source
 
 
+def added_config(session: Session, workspace_id: uuid.UUID) -> dict[str, Any]:
+    """The settings of the source for added documents; empty where nothing was added yet."""
+    of = (KnowledgeSource.workspace_id == workspace_id, KnowledgeSource.uri == ADDED_URI)
+    return session.scalar(select(KnowledgeSource.config).where(*of)) or {}
+
+
 def _title(given: str | None, text: str) -> str:
     first = next((line.strip("# \t") for line in text.splitlines() if line.strip("# \t")), "")
     return " ".join((given or first).split())[:255] or "Untitled"
@@ -296,6 +302,7 @@ __all__ = [
     "StatementOutcome",
     "add_document",
     "add_statements",
+    "added_config",
     "index_added",
     "pending_added",
     "replace_older",
