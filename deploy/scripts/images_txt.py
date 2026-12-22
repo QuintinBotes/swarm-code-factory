@@ -1,7 +1,7 @@
 """Print every image an install can pull, one reference per line (#370).
 
 The list covers the Helm chart with every optional part switched on (bundled
-datastores, reranker, durable engine, Temporal dev server, the `helm test` pod) and
+datastores, reranker, OTel collector, durable engine, Temporal dev server, the `helm test` pod) and
 the production and single-user compose stacks, including the sandbox images the
 worker starts. Air-gapped operators mirror this list; the release attaches it as
 ``images.txt``.
@@ -11,7 +11,7 @@ worker starts. Air-gapped operators mirror this list; the release attaches it as
 ``--version`` sets ``SCF_VERSION`` for the compose references. ``--resolve`` pins
 every reference without a digest to the digest its tag points at now; one that does
 not resolve stays in the list without a digest and is named on stderr. Needs
-``helm`` with the chart dependencies built.
+``helm``.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ COMPOSE_FILES = [
 # digest, once the release sets it); the other profiles add no third-party image.
 CHART_ARGS = [
     "--set", "reranker.enabled=true",
+    "--set", "otelCollector.enabled=true",
     "--set", "temporal.enabled=true",
     "--set", "temporal.dev.enabled=true",
     "--set", "secrets.data.TEMPORAL_CODEC_KEY=images-txt",

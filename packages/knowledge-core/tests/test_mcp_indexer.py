@@ -165,6 +165,23 @@ def test_change_reindexes_only_changed_resource() -> None:
     assert h.ledger.rows[(SOURCE_ID, "confluence://engineering/page-2")].last_indexed_at == before
 
 
+def test_a_page_that_cannot_be_read_keeps_its_text_and_stops_no_other() -> None:
+    pages = [
+        FakeResource(uri=f"wiki://{name}", body=f"<p>{name} one", mime_type="text/html")
+        for name in ("a", "b")
+    ]
+    fetcher = FakeMcpResourceFetcher(pages)
+    h = _indexer(fetcher)
+    _sync(h, SyncDirection.full)
+    fetcher.mutate("wiki://a", body="<div>" * 300 + "a two")
+    fetcher.mutate("wiki://b", body="<p>b two")
+    report = _sync(h, SyncDirection.full)
+
+    assert (report.error, report.resources_skipped, report.resources_deleted) == (None, 1, 0)
+    texts = [h.store.by_path[provenance_uri(SLUG, f"wiki://{n}")][-1].content for n in "ab"]
+    assert [text.splitlines()[-1] for text in texts] == ["a one", "b two"]
+
+
 def test_tombstone_removes_resource_chunks() -> None:
     fetcher = FakeMcpResourceFetcher(_resources())
     h = _indexer(fetcher)

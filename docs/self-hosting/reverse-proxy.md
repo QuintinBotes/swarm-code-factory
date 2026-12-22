@@ -38,6 +38,7 @@ from `docker-compose.yml`.
 | `/api/integrations/pm/webhooks/{provider}/{connection_id}` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; HMAC'd raw body) |
 | `/api/integration/github/webhooks` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; see below) |
 | `/public/*` | `handle` | `api:8000` | No |
+| `/.well-known/agent-card.json` | `handle` | `api:8000` | No |
 | `/ws`, `/ws/spec/*` | `handle` | `api:8000` | No |
 | `/api/*` | `handle_path` | `api:8000` | Yes (`/api` stripped) |
 | `/mcp/health` | `handle` + `rewrite` | `mcp-gateway:8001` | Yes (sent as `/health`) |

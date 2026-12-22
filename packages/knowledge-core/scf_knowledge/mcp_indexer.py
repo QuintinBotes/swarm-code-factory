@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from scf_contracts.dtos import Chunk, IndexResult
 from scf_knowledge.chunking import CHUNKER_VERSION
+from scf_knowledge.html_text import HtmlRefused
 from scf_knowledge.mcp_chunking import (
     McpResourceSnapshot,
     provenance_uri,
@@ -302,7 +303,14 @@ class McpSyncIndexer:
                 "change_token": ref.change_token,
             }
         )
-        chunks = self._chunker.chunk(snapshot)
+        try:
+            chunks = self._chunker.chunk(snapshot)
+        except HtmlRefused as exc:  # it stops no other; what was read of it before stays
+            _logger.warning("mcp sync %s: a page can't be read: %s", run_id, exc)
+            report.resources_skipped += 1
+            if live:
+                self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
+            return
 
         full_path = provenance_uri(connection_slug, ref.uri)
         if live and live.chunk_count > 0:

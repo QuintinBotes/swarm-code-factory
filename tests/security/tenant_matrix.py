@@ -1209,6 +1209,8 @@ NO_API_SURFACE: dict[str, str] = {
     "the caller's own document, and no route serves them",
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
+    "AutomationTrigger": "Written by the producer of a trigger in its own workspace and read by "
+    "the worker's evaluation and sweep (#415); no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
@@ -2004,6 +2006,7 @@ def sweep(world: Tenants) -> list[str]:
             own = of(mine, ROUTES.get(key, ()))
             _expect_named_hidden(world, wrong, key, param, theirs[name], own)
     wrong += mcp_sweep(world)
+    wrong += a2a_sweep(world)
     world.act_as(WORKSPACE_B)
     for key in paths.keys() - set(reads) - UPSERTS.keys():
         _expect_hidden(world, wrong, key, paths[key])
@@ -2135,6 +2138,30 @@ def mcp_sweep(world: Tenants) -> list[str]:
             tool == "world_propose" and not answer[0]
         ):
             wrong.append(f"MCP {entry}: A's -> {answer[1][:200]}")
+    return wrong
+
+
+def a2a_sweep(world: Tenants) -> list[str]:
+    """B naming A's workflow run as an A2A task gets the not-found error (``POST /a2a``)."""
+    theirs = world.ids[WORKSPACE_A]["WorkflowRun"]
+
+    def ask(method: str, task_id: Any) -> str:
+        message = {"messageId": "m", "role": "ROLE_USER", "parts": [{"text": "x"}]}
+        params: dict[str, Any] = {"id": str(task_id)}
+        if method == "SendMessage":
+            params = {"message": {**message, "taskId": str(task_id)}}
+        body = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+        return world.client.post("/a2a", json=body, headers={"A2A-Version": "1.0"}).text
+
+    wrong: list[str] = []
+    world.act_as(WORKSPACE_A)
+    if '"result"' not in ask("GetTask", theirs):
+        wrong.append("A2A GetTask: A's own is not found")
+    world.act_as(WORKSPACE_B)
+    for method in ("GetTask", "CancelTask", "SendMessage"):
+        answer = ask(method, theirs)
+        if answer != ask(method, _missing(theirs)) or "TASK_NOT_FOUND" not in answer:
+            wrong.append(f"A2A {method}: A's -> {answer[:200]}")
     return wrong
 
 

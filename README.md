@@ -108,7 +108,7 @@ cp .env.example .env     # then set SCF_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, .
 make dev                 # build + start the dev stack, migrate, seed, wait healthy
 ```
 
-`make dev` brings up Postgres (pgvector), Redis, MinIO, the API, worker, MCP
+`make dev` brings up Postgres (pgvector), Redis, the API, worker, MCP
 gateway, web UI, and the Caddy edge proxy, then runs migrations and seeds a demo
 workspace. When it reports healthy:
 
@@ -144,7 +144,7 @@ For a production deployment use the production stack from the
 - **Agents / workflow:** LangGraph, Postgres FSM, Temporal, Redis + Celery
 - **Knowledge / RAG:** pgvector (cosine) + Postgres full-text, RRF fusion (k=60), reranker
 - **Frontend:** Next.js 16, React 19, TypeScript, Tailwind CSS v4, shadcn/ui, TanStack Query/Table
-- **Infra:** Docker Compose, Caddy, MinIO
+- **Infra:** Docker Compose, Caddy
 - **Tooling:** uv + Ruff + mypy (Python), pnpm (Node)
 
 ## Repository layout

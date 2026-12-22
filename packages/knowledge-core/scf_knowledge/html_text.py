@@ -2,16 +2,20 @@
 
 Headings, paragraphs, lists, tables, code and links survive. Scripts, styles, frames, form
 controls, comments and hidden parts go, with what is in them. Nothing is run or fetched.
+
+A page is read whole or not at all: :class:`HtmlRefused` says why not.
 """
 
 from __future__ import annotations
 
+import codecs
 import re
 from collections.abc import Iterator
+from typing import NamedTuple
 
 from lxml import etree, html
 
-__all__ = ["html_title", "html_to_markdown"]
+__all__ = ["HtmlPage", "HtmlRefused", "decoded", "html_to_markdown", "read_html"]
 
 _DROPPED = frozenset(
     [
@@ -94,38 +98,108 @@ _MAX_FILL = 4
 _MAX_NESTED = 8
 
 
-def _parse(source: str | bytes, charset: str | None = None) -> html.HtmlElement | None:
-    """The page's root. Bytes with no ``charset`` are read as UTF-8, else as the page says."""
-    if isinstance(source, bytes):
+#: More attributes in one tag than any page has; the parser's time grows with their square.
+_MAX_ATTRIBUTES = 3_000
+_MAX_ALL_ATTRIBUTES = 1_000_000
+_ATTRIBUTE = re.compile(r"""[\s/]*[^\s/>][^\s/>=]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?""")
+_TAG = re.compile(r"<[a-zA-Z][^\s/>]*")
+_SCRIPT = re.compile(r"(?i)<script(?=[\s/>])[^<>]*>")
+_SCRIPT_END = re.compile(r"(?i)</script")
+_CHARSET = re.compile(rb"""(?i)charset\s*=\s*["']?([\w.:-]+)""")
+#: Python has these, no page does, and one of them is slow on purpose-made text.
+_NO_CHARSETS = ("idna", "punycode", "raw-unicode-escape", "unicode-escape")
+
+
+class HtmlRefused(ValueError):
+    """The page can't be read whole; the message says why."""
+
+
+class HtmlPage(NamedTuple):
+    """``text`` is Markdown, and empty when the page has none."""
+
+    title: str | None
+    text: str
+
+
+def decoded(source: bytes, charset: str | None = None) -> str:
+    """``source`` in ``charset``, or in UTF-8 when nobody knows that one; never an error."""
+    try:
+        if codecs.lookup(charset or "utf-8").name not in _NO_CHARSETS:
+            return source.decode(charset or "utf-8", "replace")
+    except (LookupError, UnicodeError):
+        pass
+    return source.decode("utf-8", "replace")
+
+
+def _as_text(source: bytes, charset: str | None) -> str:
+    """Bytes with no ``charset`` are read as UTF-8, else as the page says."""
+    if charset is None:
         try:
-            source = source.decode(charset or "utf-8")
-        except (UnicodeDecodeError, LookupError):
-            charset = None
-    if isinstance(source, str):
-        # As bytes: lxml refuses text that declares an encoding. XML has no NUL or surrogate.
-        source, charset = source.replace("\0", "").encode("utf-8", "ignore"), "utf-8"
+            return source.decode("utf-8")
+        except UnicodeDecodeError:
+            named = _CHARSET.search(source[:4096])
+            charset = named[1].decode("ascii", "ignore") if named else "cp1252"
+            if source.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+                charset = "utf-16"
+    return decoded(source, charset)
+
+
+def _without_scripts(source: str) -> str:
+    """Nothing of them is kept, and what is in them can look like tags."""
+    parts, at = [], 0
+    while (start := _SCRIPT.search(source, at)) and (
+        end := _SCRIPT_END.search(source, start.end())
+    ):
+        parts += [source[at : start.start()], "<script>"]
+        at = end.start()
+    return "".join([*parts, source[at:]])
+
+
+def _check_attributes(source: str) -> None:
+    """Refuse what the parser would take minutes for."""
+    total = 0
+    # Each start of a tag, also one inside another's quotes: the parser may see that otherwise.
+    for tag in _TAG.finditer(source):
+        at, count = tag.end(), 0
+        while found := _ATTRIBUTE.match(source, at):
+            at, count = found.end(), count + 1
+            if count > _MAX_ATTRIBUTES:
+                raise HtmlRefused(f"a tag has more than {_MAX_ATTRIBUTES:,} attributes")
+        total += count
+        if total > _MAX_ALL_ATTRIBUTES:
+            raise HtmlRefused("its tags have too many attributes")
+
+
+def _parse(source: str | bytes, charset: str | None = None) -> html.HtmlElement | None:
+    if isinstance(source, bytes):
+        source = _as_text(source, charset)
+    source = _without_scripts(source.replace("\0", ""))
     if not source.strip():
         return None
+    _check_attributes(source)
+    # As bytes: lxml refuses text that declares an encoding. XML has no surrogate.
+    parser = html.HTMLParser(encoding="utf-8", no_network=True, remove_comments=True)
     try:
-        parser = html.HTMLParser(encoding=charset, no_network=True, remove_comments=True)
-        return html.document_fromstring(source, parser=parser)
+        root = html.document_fromstring(source.encode("utf-8", "ignore"), parser=parser)
     except (etree.ParserError, etree.XMLSyntaxError):
-        return None
+        root = None
+    if any(error.type == etree.ErrorTypes.ERR_RESOURCE_LIMIT for error in parser.error_log):
+        raise HtmlRefused("its tags are nested too deeply")  # the parser stopped there
+    return root
 
 
-def html_title(source: str | bytes, charset: str | None = None) -> str | None:
-    """The page's own title, if it has one."""
+def read_html(source: str | bytes, charset: str | None = None) -> HtmlPage:
+    """The page's own title, if it has one, and its readable text."""
     root = _parse(source, charset)
-    title = _flat(root.findtext(".//title") or "") if root is not None else ""
-    return title or None
+    if root is None:
+        return HtmlPage(None, "")
+    title = _flat(root.findtext(".//title") or "")
+    return HtmlPage(title or None, "\n\n".join(_blocks(root)).strip())
 
 
 def html_to_markdown(source: str | bytes, charset: str | None = None) -> str:
     """``source``'s readable text; empty when there is none."""
-    root = _parse(source, charset)
-    if root is None:
-        return ""
-    return "\n\n".join(_blocks(root)).strip()
+    return read_html(source, charset).text
 
 
 def _flat(text: str) -> str:
@@ -238,15 +312,23 @@ def _items(element: html.HtmlElement) -> Iterator[str]:
         yield "\n".join([mark + first, *(" " * len(mark) + line for line in rest)])
 
 
+def _outermost(element: html.HtmlElement, *tags: str) -> Iterator[html.HtmlElement]:
+    """What is shown of ``tags``, but not what is inside another one of them."""
+    for child in element:
+        if _shown(child):
+            if child.tag in tags:
+                yield child
+            else:
+                yield from _outermost(child, *tags)
+
+
 def _table(element: html.HtmlElement) -> str | None:
     """A Markdown table, its first row the headings; ``None`` for one that only lays out a page."""
     if element.find(".//table") is not None:
         return None
     rows: list[list[str]] = []
-    for row in element.iter("tr"):
-        if not _shown(row):
-            continue
-        cells = [cell for cell in row if cell.tag in ("td", "th") and _shown(cell)]
+    for row in _outermost(element, "tr"):
+        cells = list(_outermost(row, "td", "th"))
         if cells:
             rows.append(
                 [" ".join(_blocks(c)).replace("\n", " ").replace("|", "\\|") for c in cells]

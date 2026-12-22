@@ -738,3 +738,33 @@ def test_the_deploy_provider_e2e_names_every_fixed_name_volume_and_network_after
         assert fixed <= set(e2e[kind]), kind
         for key in fixed:
             assert e2e[kind][key]["name"].startswith("${COMPOSE_PROJECT_NAME}_"), key
+
+
+@pytest.mark.parametrize("script", ["smoke.sh", "upgrade-test.sh"])
+def test_a_script_that_removes_volumes_names_them_after_its_project(
+    script: str, tmp_path: Path
+) -> None:
+    # A docker that only notes its environment and fails: the script cleans up at once.
+    docker = tmp_path / "docker"
+    docker.write_text(
+        '#!/bin/sh\necho "$* $SCF_WORKTREE_VOLUME $SCF_SANDBOX_EGRESS_NETWORK" >>"$DOCKER_LOG"\n'
+        "exit 1\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    log = tmp_path / "calls"
+    env = os.environ | {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "DOCKER_LOG": str(log),
+        "SMOKE_PROJECT": "mine",
+        "UPGRADE_PROJECT": "mine",
+        "UPGRADE_FROM": "HEAD",
+        "SCF_WORKTREE_VOLUME": "scf_repos",
+    }
+    result = subprocess.run(
+        ["bash", str(DEPLOY / "scripts" / script)], env=env, capture_output=True, timeout=120
+    )
+    assert result.returncode != 0
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert any(" down -v " in call for call in calls)
+    assert all(call.endswith(" mine_repos mine_sandbox_egress") for call in calls), calls

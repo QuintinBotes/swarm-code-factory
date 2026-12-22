@@ -12,7 +12,12 @@ from scf_db.models.approval import ApprovalDecision, PolicyOverrideGrant
 from scf_db.models.attestation import Attestation
 from scf_db.models.attestation_key import AttestationSigningKey
 from scf_db.models.audit import AuditChainHead, AuditLog, AuditLogImmutableError
-from scf_db.models.automation import AutomationExecution, AutomationRule, HeldAutomationAction
+from scf_db.models.automation import (
+    AutomationExecution,
+    AutomationRule,
+    AutomationTrigger,
+    HeldAutomationAction,
+)
 from scf_db.models.autonomy import RepositoryAutonomy
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
 from scf_db.models.change_audit import ChangeAudit
@@ -251,6 +256,7 @@ __all__ = [
     "AutomationExecution",
     "AutomationExecutionStatus",
     "AutomationRule",
+    "AutomationTrigger",
     "AutomationTriggerSource",
     "AutomationTriggerType",
     "BenchmarkSubmission",

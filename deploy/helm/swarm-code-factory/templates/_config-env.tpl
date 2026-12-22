@@ -53,6 +53,11 @@ TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
 TEMPORAL_LEGACY_NAMESPACE: {{ .Values.temporal.legacyNamespace | default "" | quote }}
 TEMPORAL_LEGACY_TASK_QUEUE: {{ .Values.temporal.legacyTaskQueue | default "" | quote }}
 {{- end }}
+{{- if .Values.otelCollector.enabled }}
+# --- Traces, and the libraries' own metrics, go to the chart's collector ---
+OBS_ENABLED: "true"
+OTEL_EXPORTER_OTLP_ENDPOINT: {{ printf "http://%s-otel-collector:4318" (include "swarm-code-factory.fullname" .) | quote }}
+{{- end }}
 MCP_GATEWAY_URL: {{ printf "http://%s-mcp-gateway:%d" (include "swarm-code-factory.fullname" .) (int .Values.mcpGateway.service.port) | quote }}
 {{- if .Values.fileReader.enabled }}
 # Where PDF and Word files are opened (#784). Unset: they are refused and not indexed.
@@ -106,11 +111,6 @@ REDIS_PORT: {{ $r.port | quote }}
 # refuses a rediss:// URL without ssl_cert_reqs. The operator Secret's URL wins.
 SCF_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
 {{- end }}
-# --- Object store: endpoint/bucket/region env is PARKED with the object-storage
-#     scope. No code reads MINIO_ENDPOINT / MINIO_BUCKET / MINIO_REGION yet, so
-#     they are omitted until wired. Object-store CREDENTIALS still flow via the
-#     Secret (MINIO_ROOT_USER/PASSWORD) + the minio subchart / externalObjectStore
-#     config; only the dead app-facing knobs are dropped here. ---
 # --- retrieval / reranker (F05) ---
 RERANK_ENABLED: {{ .Values.config.rerankEnabled | quote }}
 {{- with include "swarm-code-factory.rerankerUrl" . }}
