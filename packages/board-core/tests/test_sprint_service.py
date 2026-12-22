@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from datetime import date
 
 import pytest
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import StaticPool, create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_board.exceptions import ActiveSprintExistsError
@@ -25,6 +25,7 @@ from scf_contracts.automation import (
 from scf_contracts.enums import CarryoverTarget, SprintScopeEventType, SprintState, TaskStatus
 from scf_db.base import Base
 from scf_db.models import (
+    AutomationTrigger,
     Project,
     Sprint,
     SprintBurndownSnapshot,
@@ -701,3 +702,55 @@ def test_scale_and_capacity_refuse_another_workspaces_records_as_none(
     assert refused(capacity, their_user) == refused(capacity, uuid.uuid4())
     assert svc.list_estimation_scales(workspace_id=WS, project_id=their_project) == []
     assert svc.capacity_report(workspace_id=WS, sprint_id=sid) == []
+
+
+# --------------------------------------------------------------------------- #
+# #415: the trigger is stored in the transaction of its cause                  #
+# --------------------------------------------------------------------------- #
+
+
+class _BrokerDown:
+    def dispatch(self, envelope: AutomationTriggerEnvelope) -> None:
+        raise ConnectionError("broker down")
+
+
+def test_a_started_sprint_keeps_its_trigger_when_the_broker_is_down(
+    sf: sessionmaker[Session],
+) -> None:
+    with sf() as session:
+        sid = _make_sprint(session).id
+        session.commit()
+
+    with pytest.raises(ConnectionError):
+        SprintService(sf, dispatcher=_BrokerDown()).start(workspace_id=WS, sprint_id=sid)
+
+    with sf() as session:
+        assert session.get(Sprint, sid).status == SprintState.ACTIVE.value
+        [trigger] = session.scalars(select(AutomationTrigger)).all()
+        assert trigger.envelope["entity_id"] == str(sid)
+        assert trigger.envelope["trigger_type"] == "sprint_started"
+        assert trigger.processed_at is None
+
+
+def test_a_sprint_change_that_does_not_commit_stores_and_sends_no_trigger(
+    sf: sessionmaker[Session],
+) -> None:
+    with sf() as session:
+        sid = _make_sprint(session).id
+        session.commit()
+
+    def fail(session: Session) -> None:
+        raise RuntimeError("the database refused the commit")
+
+    dispatcher = _RecordingDispatcher()
+    event.listen(sf, "before_commit", fail)
+    try:
+        with pytest.raises(RuntimeError):
+            SprintService(sf, dispatcher=dispatcher).start(workspace_id=WS, sprint_id=sid)
+    finally:
+        event.remove(sf, "before_commit", fail)
+
+    assert dispatcher.dispatched == []
+    with sf() as session:
+        assert session.get(Sprint, sid).status == SprintState.PLANNED.value
+        assert session.scalars(select(AutomationTrigger)).all() == []
