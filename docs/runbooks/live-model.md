@@ -65,9 +65,34 @@ per-workspace vault):
 | `SCF_MODEL_EFFORT` | `low\|medium\|high\|xhigh\|max` (anthropic) |
 | `SCF_MODEL_MAX_TOKENS` | per-response cap (default 16000) |
 | `SCF_MODEL_TIMEOUT_S` | SDK request timeout (default 600) |
-| `SCF_MODEL_MAX_RETRIES` | SDK auto-retries on 429/5xx (default 2) |
+| `SCF_MODEL_MAX_RETRIES` | SDK auto-retries on 429/5xx (default 2) in the API's own calls. A run waits as below instead; `0` turns that off too |
+| `SCF_MODEL_FALLBACKS` | the model that takes over per role, such as `builder=gpt-6.1-sol,reviewer=claude-opus-5-5` (unset: none) |
 | `SCF_MODEL_BASE_URL` | optional gateway/proxy base URL |
 | `SCF_MODEL_PROMPT_CACHE` | anthropic system-prompt caching (default true) |
+
+### A busy provider, and a second one (#944)
+
+On a rate limit, a 5xx or a lost connection a run waits and asks again: as long as
+`Retry-After` says, else 1 s, 2 s, 4 s and so on up to a minute. One call waits at most
+5 minutes in all, and never so long that the run's own time limit would pass. After that,
+or after 30 s when a fallback is configured, or at once when the account has no credit
+left, the role's model in `SCF_MODEL_FALLBACKS` takes over for the rest of the run.
+
+- The roles are `builder`, `reviewer` (which also audits proofs and drafts held-out
+  scenarios) and `adversary`. A model's name gives its provider, whose own key
+  (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`) must be set. A model behind a gateway cannot
+  be a fallback, unless it is the builder's own provider with another model.
+- **The reviewer stays independent.** It must be of another family than every model that
+  wrote the change, the fallback included. A builder that starts on Anthropic and falls
+  back to OpenAI has used both, so with only these two providers the run then pauses for a
+  person (`reviewer_same_family`). A builder fallback of the same family, such as a
+  smaller model, keeps the review automatic. A reviewer or adversary never falls back to
+  the builder's family.
+- Each wait and the fallback are events of the run (`model_retry`, `model_fallback`), its
+  result keeps `artifacts.model_fallback`, each commit's `Assisted-by:` names the model
+  that ran, and the cost ledger records every call under the provider and model that
+  answered it. The checks after a run have no event stream: their verdict and ledger rows
+  name the model that answered.
 
 ---
 

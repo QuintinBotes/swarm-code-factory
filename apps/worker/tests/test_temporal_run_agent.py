@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import StaticPool, create_engine, select
@@ -20,10 +21,18 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 import scf_worker.agent_runner as agent_runner_module
+import scf_worker.model_fallback as model_fallback_module
 import scf_worker.temporal_services as temporal_services_module
-from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_agent.providers import ModelProviderBusy
+from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_api.services.spec_version_service import record_version
-from scf_contracts import SpecManifest
+from scf_contracts import (
+    ModelRequest,
+    ModelResponse,
+    ModelStreamEvent,
+    SpecManifest,
+    TokenUsage,
+)
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
@@ -37,7 +46,9 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.models.enums import ExecutionMode, RunStatus
+from scf_obs.cost.models import ModelUsage
 from scf_worker.approval_activity import make_create_approval_fn
+from scf_worker.review import builder_models
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.ids import activity_idempotency_key, agent_run_id
 from scf_workflow.temporal.payloads import (
@@ -719,3 +730,70 @@ async def test_a_plan_no_person_approved_is_not_given_to_the_builder(
     with factory() as s:
         given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
     assert given == {"missing": "No person approved one."}
+
+
+class _Provider:
+    """A provider's SDK client: not the scripted one, whose calls are never metered."""
+
+    def __init__(self, *responses: ModelResponse | Exception) -> None:
+        self.responses = list(responses)
+        self.requests: list[ModelRequest] = []
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        turn = self.responses.pop(0)
+        if isinstance(turn, Exception):
+            raise turn
+        return turn
+
+    def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+        raise NotImplementedError
+
+
+async def test_a_run_falls_back_to_its_second_provider_and_says_so(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#944: the outage is in the run's events, its result, its commits and the ledger."""
+    usage = TokenUsage(input_tokens=10, output_tokens=1)
+    spare = _Provider(
+        *(
+            turn.model_copy(update={"model": "gpt-6.1-sol", "usage": usage})
+            for turn in (
+                tool_response("write_file", {"path": "health.py", "content": "OK = True\n"}),
+                tool_response("git_commit", {"message": "feat: add health"}),
+                finish_response("Done", confidence=0.9),
+            )
+        )
+    )
+    built = {
+        "anthropic": _Provider(ModelProviderBusy("overloaded", retry_after=3600)),
+        "openai": spare,
+    }
+    monkeypatch.setattr(
+        model_fallback_module, "build_model_client", lambda config, **_: built[config.provider]
+    )
+    recorded: list[ModelUsage] = []
+    meter = SimpleNamespace(record=recorded.append)
+    monkeypatch.setattr(agent_runner_module, "process_usage_meter", lambda: meter)
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-a")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-b")
+    monkeypatch.setenv("SCF_MODEL_FALLBACKS", "builder=gpt-6.1-sol")
+    run_id, task_id = _seed(factory)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert result.status == "succeeded" and len(spare.requests) == 3
+    assert {(u.provider, u.model) for u in recorded} == {("openai", "gpt-6.1-sol")}
+    assert "Assisted-by: scf-agent:gpt-6.1-sol" in _git(
+        mirror, "log", "-1", "--format=%B", str(result.head_commit_sha)
+    )
+    with factory() as s:
+        row = s.get_one(AgentRun, result.agent_run_id)
+        assert row.output is not None
+        fell_back = row.output["artifacts"]["model_fallback"]
+        assert (fell_back["from"], fell_back["to"]) == ("claude-opus-5-5", "gpt-6.1-sol")
+        events = [e.payload for e in s.scalars(select(AgentRunEvent))]
+        assert [e["to"] for e in events if e.get("kind") == "model_fallback"] == ["gpt-6.1-sol"]
+        # The reviewer has to be independent of both.
+        assert builder_models(s, row) == ["gpt-6.1-sol", "claude-opus-5-5"]

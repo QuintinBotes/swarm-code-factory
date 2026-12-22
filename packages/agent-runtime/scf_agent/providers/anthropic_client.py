@@ -23,6 +23,7 @@ from scf_agent.providers.base import (
     ModelClientError,
     ModelClientUnavailable,
     ModelCreditExhausted,
+    busy_error,
 )
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
 
@@ -112,8 +113,10 @@ class AnthropicModelClient:
         return request.model or self._model
 
     def _error(self, exc: Exception) -> ModelClientError:
-        kind = ModelCreditExhausted if _credit_exhausted(exc) else ModelClientError
-        return kind(self._redactor(str(exc)))
+        message = self._redactor(str(exc))
+        if _credit_exhausted(exc):
+            return ModelCreditExhausted(message)
+        return busy_error(exc, message) or ModelClientError(message)
 
     def _log(self, message: Any, model: str) -> None:
         usage = getattr(message, "usage", None)

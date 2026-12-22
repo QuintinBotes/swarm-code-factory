@@ -30,6 +30,7 @@ from scf_contracts.run_context import RED_TEAM_CHECK
 from scf_coordinator.red_team import HomogeneousAdversaryError, RedTeamError, run_red_team
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
+from scf_worker.model_fallback import model_used
 from scf_worker.review import _TIERS, DIFF_CAP_CHARS, ReviewerRefused
 from scf_worker.run_workspace import (
     SetupFailed,
@@ -153,6 +154,6 @@ def attack_change(
         verdict=REDTEAM_BLOCKED if found.blocked else REDTEAM_SURVIVED,
         kind=found.kind,
         evidence=evidence,
-        adversary_model=found.adversary_model,
+        adversary_model=model_used(model_client, found.adversary_model),
         coder_model=found.coder_model,
     )

@@ -35,6 +35,7 @@ from scf_worker.agent_runner import (
     configured_model,
     run_objective,
 )
+from scf_worker.model_fallback import BUILDER, fallback_model, model_used
 from scf_worker.review import (
     HomogeneousReviewerError,
     ReviewerRefused,
@@ -155,6 +156,8 @@ def draft_scenarios_service(
                     workflow_run_id=inp.workflow_run_id,
                     task=task,
                     repository=target.repo if target is not None else None,
+                    # No builder has run yet: these are the models that may write the change.
+                    builders=[builder, *filter(None, [fallback_model(BUILDER)])],
                 )(model)
             except ReviewerRefused as refused:
                 reason = refused.reason.replace("reviewer_", "verifier_")
@@ -212,7 +215,7 @@ def _run_verifier(
                 workspace_id=inp.workspace_id,
                 task_id=task_id,
                 body=body,
-                drafted_by=f"agent:{run_id}/{model}",
+                drafted_by=f"agent:{run_id}/{model_used(client, model)}",
                 agent_run_id=run_id,
                 workflow_run_id=inp.workflow_run_id,
             )

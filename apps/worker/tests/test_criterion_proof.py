@@ -12,7 +12,7 @@ import functools
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +45,7 @@ from scf_worker import criterion_audit, temporal_main, temporal_services
 from scf_worker.agent_runner import with_tests_command
 from scf_worker.criterion_audit import audit_criteria
 from scf_worker.criterion_proof import prove_criteria, single_test_command
-from scf_worker.review import ensure_heterogeneous
+from scf_worker.review import independent_model
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, GuardInputsRequest, RunChecksInput
@@ -588,19 +588,19 @@ async def test_each_proven_change_or_keep_criterion_is_audited_by_a_toolless_ver
     verifier: Verifier,
 ) -> None:
     """#399 criteria 1 and 6: one verifier run per proven change or keep criterion, of
-    another family (checked by ``ensure_heterogeneous``) and with no tools; its answer
+    another family (checked by ``independent_model``) and with no tools; its answer
     is stored with the criterion; a retry of the attempt reuses it."""
-    families: list[tuple[str | None, str]] = []
+    families: list[tuple[Sequence[str | None], str]] = []
 
-    def checked(builder: str | None, model: str) -> None:
-        families.append((builder, model))
-        ensure_heterogeneous(builder, model)
+    def checked(model: str, role: str, builders: Sequence[str | None]) -> str:
+        families.append((builders, model))
+        return independent_model(model, role, builders)
 
-    monkeypatch.setattr(criterion_audit, "ensure_heterogeneous", checked)
+    monkeypatch.setattr(criterion_audit, "independent_model", checked)
     mirror = _mirror(tmp_path, monkeypatch)
     run_id, _ = await _seeded_checks(factory, mirror, PROVING)
 
-    assert families == [("claude-opus-5-5", "gpt-6-astra")]
+    assert families == [(["claude-opus-5-5"], "gpt-6-astra")]
     assert len(verifier.requests) == 2  # AC-1 (change) and AC-2 (keep); not AC-3, AC-4
     assert all({t["name"] for t in r.tools} <= {"finish"} for r in verifier.requests)
     runs = _verifier_runs(factory)

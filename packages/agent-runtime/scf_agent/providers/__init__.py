@@ -14,6 +14,7 @@ from scf_agent.providers.base import (
     ModelClientError,
     ModelClientUnavailable,
     ModelCreditExhausted,
+    ModelProviderBusy,
     build_model_client,
 )
 from scf_agent.providers.bridge_client import LocalCliBridgeClient
@@ -22,6 +23,7 @@ from scf_agent.providers.local_cli.client import LocalCliModelClient
 from scf_agent.providers.local_cli.detect import CliName, detect_clis
 from scf_agent.providers.openai_client import OpenAIModelClient
 from scf_agent.providers.pricing import MODEL_PRICING, cost_usd
+from scf_agent.providers.resilient import ResilientModelClient
 from scf_agent.providers.router import (
     DEFAULT_TIER_MODELS,
     ModelRouter,
@@ -42,9 +44,11 @@ __all__ = [
     "ModelClientError",
     "ModelClientUnavailable",
     "ModelCreditExhausted",
+    "ModelProviderBusy",
     "ModelRouter",
     "OpenAIModelClient",
     "ProviderName",
+    "ResilientModelClient",
     "RouteDecision",
     "UsageAccumulator",
     "build_model_client",

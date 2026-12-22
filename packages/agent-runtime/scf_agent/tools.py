@@ -402,7 +402,7 @@ def agent_tool_belt(
     root: str | Path,
     *,
     run_id: str,
-    model: str | None = None,
+    model: str | Callable[[], str | None] | None = None,
     commands: Mapping[str, str] | None = None,
     run_command: CommandRunner | None = None,
     ci_client: GitHubCIClient | None = None,
@@ -417,7 +417,8 @@ def agent_tool_belt(
     when a sandbox ``run_command`` is supplied. ``git_commit`` commits locally
     with hooks disabled; pushing and opening PRs happen in the run finalizer,
     never from a tool (ADR-0014). Each commit carries ``Assisted-by:`` (the agent
-    and ``model``, the agent alone when the model is unknown) and ``Scf-Run:``
+    and ``model``, the agent alone when the model is unknown; a callable names the one
+    that runs at each commit, as a run may fall back to another, #944) and ``Scf-Run:``
     trailers, and never ``Signed-off-by`` (#214); its author is ``identity``, the
     policy's ``commit_identity`` (#640). Optional CI reads use a host-side
     integration client bound to one repository; no client or credentials enter the
@@ -502,8 +503,6 @@ def agent_tool_belt(
                 input_schema={"type": "object", "properties": {}},
             )
 
-    assistance = AssistanceIdentity(model=model or None).trailer
-
     def git_commit(args: dict[str, Any]) -> ToolResult:
         lines = str(args.get("message", "")).splitlines()
         removed = [line.strip() for line in lines if _owned(line)]
@@ -530,6 +529,8 @@ def agent_tool_belt(
         )
         if staged.returncode == 0:
             return ToolResult(ok=False, error="nothing to commit")
+        running = model() if callable(model) else model
+        assistance = AssistanceIdentity(model=running or None).trailer
         trailers = f"Assisted-by: {assistance}\n{RUN_TRAILER}: {run_id}"
         subprocess.run(
             [*git, "commit", "--no-verify", "-m", f"{message}\n\n{trailers}"],

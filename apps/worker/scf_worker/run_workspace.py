@@ -270,7 +270,7 @@ def prepared_workspace(
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
-    model: str | None = None,
+    model: str | Callable[[], str | None] | None = None,
 ) -> Iterator[RunWorkspace | None]:
     """Yield a ready workspace, or ``None`` when the objective names no repository.
 
