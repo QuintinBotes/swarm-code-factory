@@ -39,3 +39,19 @@ def test_contributing_has_green_gate_and_conventional_commits() -> None:
 def test_code_of_conduct_is_contributor_covenant() -> None:
     text = _read("CODE_OF_CONDUCT.md")
     assert "Contributor Covenant" in text
+
+
+def test_governance_says_who_decides_the_specification_and_what_is_still_open() -> None:
+    text = _read("GOVERNANCE.md")
+    for section in (
+        "Who decides",
+        "How a change is proposed and reviewed",
+        "How a version is published",
+        "How a second implementer gains a say",
+        "How this document changes",
+    ):
+        _, heading, body = text.partition(f"\n## {section}\n")
+        assert heading, f"GOVERNANCE.md has no section {section!r}"
+        assert body.partition("\n## ")[0].strip(), f"section {section!r} is empty"
+    # A draft: the choices the owner has not made are marked, never stated as rules.
+    assert "**Status: draft.**" in text and "**Awaiting the owner:**" in text
