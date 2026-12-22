@@ -49,6 +49,20 @@ class RemoteError(Exception):
         self.code = code
 
 
+def server_url(args: argparse.Namespace, env: Mapping[str, str]) -> str:
+    base = (args.url or getenv("SCF_URL", environ=env) or "").rstrip("/")
+    if not base:
+        raise RemoteError("no server: set SCF_URL or pass --url", EXIT_CONFIG)
+    return base
+
+
+def token_from(name: str, env: Mapping[str, str]) -> str:
+    token = getenv(name, "", env)
+    if not token:
+        raise RemoteError(f"no token: set the {name} environment variable", EXIT_CONFIG)
+    return token
+
+
 def _endpoint(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     """The server path and query for one command."""
     if args.group == "board":
@@ -77,12 +91,8 @@ def fetch(
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
     """Call the server and wrap its answer in the provenance envelope."""
-    base = (args.url or getenv("SCF_URL", environ=env) or "").rstrip("/")
-    if not base:
-        raise RemoteError("no server: set SCF_URL or pass --url", EXIT_CONFIG)
-    token = getenv(args.token_env, "", env)
-    if not token:
-        raise RemoteError(f"no token: set the {args.token_env} environment variable", EXIT_CONFIG)
+    base = server_url(args, env)
+    token = token_from(args.token_env, env)
     path, params = _endpoint(args)
     with httpx.Client(base_url=base, transport=transport, timeout=args.timeout) as client:
         try:
@@ -261,9 +271,7 @@ def login(
             raise RemoteError(
                 f"--token-env must be a shell variable name, not {args.token_env!r}", EXIT_CONFIG
             )
-        base = (args.url or getenv("SCF_URL", environ=env) or "").rstrip("/")
-        if not base:
-            raise RemoteError("no server: set SCF_URL or pass --url", EXIT_CONFIG)
+        base = server_url(args, env)
         with httpx.Client(base_url=base, transport=transport, timeout=args.timeout) as client:
             token = _device_sign_in(client, args.client_name, err, sleep)
     except RemoteError as exc:
@@ -300,4 +308,6 @@ __all__ = [
     "login",
     "render",
     "run",
+    "server_url",
+    "token_from",
 ]

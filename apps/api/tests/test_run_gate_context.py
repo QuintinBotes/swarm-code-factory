@@ -250,6 +250,31 @@ def test_the_spec_gate_shows_the_tasks_spec_as_last_saved(gates: Gates) -> None:
     assert _rows(context, "Out of scope") == ["The changelog"]
 
 
+def test_a_gate_warns_of_a_spec_criterion_that_no_task_carries(gates: Gates) -> None:
+    """#828: a run proves its own task's criteria, so one without a task is said out loud."""
+    both = [{"id": i, "text": f"{i} holds", "req_refs": ["R1"]} for i in ("AC-1", "AC-2")]
+    with gates.factory() as s:
+        record_version(
+            s,
+            workspace_id=WS,
+            manifest=_manifest(
+                requirements=[{"id": "R1", "text": "Show it"}], acceptance_criteria=both
+            ),
+            spec_md="",
+            manifest_yaml="",
+            created_by=None,
+        )
+    spec_id = spec_id_for_key("SPEC-9")
+    run_id = gates.start(gates.task(spec_id=spec_id, acceptance_criteria=both[:1]), *TO_SPEC)
+    gate = _pending(gates, run_id)
+
+    [warning] = gates.context(gate)["risk_flags"]
+    assert warning["message"] == "No task of SPEC-9 carries AC-2: no run will prove it."
+
+    gates.task(spec_id=spec_id, acceptance_criteria=both[1:])
+    assert gates.context(gate)["risk_flags"] == []
+
+
 def test_a_task_that_is_only_a_title_says_so(gates: Gates) -> None:
     run_id = gates.start(gates.task(), *TO_SPEC)
 

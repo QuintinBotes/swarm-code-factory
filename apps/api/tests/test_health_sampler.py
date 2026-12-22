@@ -201,8 +201,8 @@ def _workflow(engine: Engine, client: TestClient, *events: str) -> str:
     started = client.post("/workflow/runs", json={"task_id": str(task_id)})
     assert started.status_code == 201, started.text
     run_id: str = started.json()["id"]
-    for event in events:
-        moved = client.post(f"/workflow/runs/{run_id}/transition", json={"event": event})
+    for action in events:
+        moved = client.post(f"/workflow/runs/{run_id}/transition", json={"event": action})
         assert moved.status_code == 200, moved.text
     return run_id
 
