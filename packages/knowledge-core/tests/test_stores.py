@@ -866,10 +866,7 @@ def test_rebuild_bm25_stats_repairs_drift_idempotently(
         session.delete(retry_row)
         session.commit()
 
-    with session_factory() as session:
-        rebuilt = rebuild_bm25_stats(session, workspace_id)
-        session.commit()
-    assert rebuilt == 3
+    assert rebuild_bm25_stats(session_factory, workspace_id) == 3
 
     def _snapshot() -> tuple[tuple[int, int], dict[str, int], dict[str | None, int]]:
         with session_factory() as session:
@@ -889,9 +886,7 @@ def test_rebuild_bm25_stats_repairs_drift_idempotently(
     }
 
     # Idempotent: a second rebuild derives exactly the same state.
-    with session_factory() as session:
-        assert rebuild_bm25_stats(session, workspace_id) == 3
-        session.commit()
+    assert rebuild_bm25_stats(session_factory, workspace_id) == 3
     assert _snapshot() == ((chunk_count, total_tokens), df, token_counts)
 
 
