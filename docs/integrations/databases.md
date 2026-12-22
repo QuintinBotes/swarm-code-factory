@@ -33,6 +33,19 @@ and window functions can't be asked for.
 
 Every question is in the audit log, with its query, its values and the number of rows, but not the rows.
 
+## Say what a table means
+
+On the same screen, a member can link a table to a kind in the vocabulary: which column holds the name of
+the thing, and which columns give a relation. When a chat answer is about a thing of that kind, SCF then
+reads its row and shows it beside the facts. Where a relation has one value and the two differ, both are
+marked as disputed. The row is found by the exact name of the thing, or one of its other names.
+
+SCF suggests a link when a table or column has the name of a kind or relation. It looks at the names only,
+never at the rows, and nothing is linked until a person accepts. A rejected suggestion doesn't come back.
+Nothing from the database is copied into the world model.
+
+A column that holds a foreign key gives a number, not a name, so linking one is rarely useful.
+
 ## Where SCF may connect
 
 The connection is encrypted, and the certificate must match the name of the host. For a certificate from

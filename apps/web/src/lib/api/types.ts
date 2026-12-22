@@ -337,6 +337,38 @@ export interface WorldDatabaseEditIn extends Partial<WorldDatabaseIn> {
   tables?: { table: string; columns: string[] }[];
 }
 
+/** What a table means: each row is a thing of a kind, and columns give relations. */
+export interface DatabaseTableLinkIn {
+  table: string;
+  type_key: string;
+  /** The column with the thing's name. */
+  key_column: string;
+  /** The key of a relation, by the name of the column. */
+  columns: Record<string, string>;
+}
+
+export interface DatabaseTableLinkOut extends DatabaseTableLinkIn {
+  id: string;
+  decided_by: string;
+  decided_by_name: string | null;
+}
+
+/** A suggested meaning of a table, or of one column of a linked table. */
+export interface DatabaseTableLinkSuggestion {
+  proposal_id: string;
+  table: string;
+  column: string | null;
+  /** The kind, or for a column the relation. */
+  target_key: string;
+  key_column: string | null;
+  why: string;
+}
+
+export interface DatabaseTableLinksOut {
+  items: DatabaseTableLinkOut[];
+  suggestions: DatabaseTableLinkSuggestion[];
+}
+
 export interface DatabaseCatalogue {
   tables: DatabaseTable[];
   /** There are more columns than are listed. */

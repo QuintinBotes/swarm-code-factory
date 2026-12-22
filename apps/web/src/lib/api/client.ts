@@ -154,6 +154,9 @@ import type {
   ChangesOut,
   ConflictsOut,
   DatabaseCatalogue,
+  DatabaseTableLinkIn,
+  DatabaseTableLinkOut,
+  DatabaseTableLinksOut,
   EntityListOut,
   EntityOut,
   EntityProfileOut,
@@ -2011,6 +2014,29 @@ export class ScfApiClient {
   getWorldDatabaseCatalogue(id: string): Promise<DatabaseCatalogue> {
     return this.request(
       `/world/databases/${encodeURIComponent(id)}/catalogue`,
+    );
+  }
+
+  /** What the tables mean in the vocabulary, and what SCF suggests. */
+  listWorldDatabaseLinks(id: string): Promise<DatabaseTableLinksOut> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}/links`);
+  }
+
+  /** Say what a table means, in place of what was said before. */
+  linkWorldDatabaseTable(
+    id: string,
+    body: DatabaseTableLinkIn,
+  ): Promise<DatabaseTableLinkOut> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}/links`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  unlinkWorldDatabaseTable(id: string, linkId: string): Promise<void> {
+    return this.request(
+      `/world/databases/${encodeURIComponent(id)}/links/${encodeURIComponent(linkId)}`,
+      { method: "DELETE" },
     );
   }
 

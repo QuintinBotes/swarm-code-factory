@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from scf_db.models.world import WorldCheck, WorldPhraseLink
+from scf_db.models.world import WorldCheck, WorldPhraseLink, WorldTableLink
 from scf_world.identity import ancestors
 from scf_world.ledger import (
     ClassDef,
@@ -245,6 +245,16 @@ def retarget(
             world.session.delete(link)
         else:
             link.target_key, link.target_fingerprint = to.key, target_fingerprint(to)
+    for table in world.session.scalars(
+        select(WorldTableLink).where(WorldTableLink.workspace_id == workspace_id)
+    ):
+        if kind == "relation":
+            meant = {c: to.key if to and r == key else r for c, r in table.columns.items()}
+            table.columns = {c: r for c, r in meant.items() if to or r != key}
+        elif table.type_key == key and to is None:
+            world.session.delete(table)
+        elif table.type_key == key and to is not None:
+            table.type_key = to.key
     world.session.flush()
 
 

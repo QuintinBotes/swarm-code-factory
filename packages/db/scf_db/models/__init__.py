@@ -228,13 +228,14 @@ from scf_db.models.world import (
     WorldExtractionDrop,
     WorldFact,
     WorldFactFeedback,
-    WorldMessage,
     WorldFactLink,
     WorldJob,
+    WorldMessage,
     WorldPhraseLink,
     WorldProposal,
     WorldRelation,
     WorldRemoval,
+    WorldTableLink,
 )
 
 __all__ = [
@@ -453,12 +454,13 @@ __all__ = [
     "WorldExtractionDrop",
     "WorldFact",
     "WorldFactFeedback",
-    "WorldMessage",
     "WorldFactLink",
     "WorldJob",
+    "WorldMessage",
     "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
+    "WorldTableLink",
     "enums",
 ]

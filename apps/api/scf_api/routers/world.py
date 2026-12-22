@@ -1309,7 +1309,10 @@ def decide_proposal(
             ),
             "gate_decision": outcome.proposal.gate.get("decision"),
             **(
-                {"link_id": str(outcome.link.id), "target_key": outcome.link.target_key}
+                {
+                    "link_id": str(outcome.link.id),
+                    "target_key": body.target_key or outcome.proposal.payload.get("target_key"),
+                }
                 if outcome.link is not None
                 else {}
             ),

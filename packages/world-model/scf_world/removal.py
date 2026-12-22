@@ -35,8 +35,8 @@ from scf_db.models.world import (
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
-    WorldMessage,
     WorldFactLink,
+    WorldMessage,
     WorldProposal,
     WorldRemoval,
 )

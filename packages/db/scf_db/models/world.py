@@ -510,6 +510,31 @@ class WorldDatabase(WorkspaceScopedModel):
     )
 
 
+class WorldTableLink(WorkspaceScopedModel):
+    """What a table of a connected database means in the vocabulary (#786)."""
+
+    __tablename__ = "world_table_link"
+    __table_args__ = (
+        UniqueConstraint("database_id", "table_name", name="uq_world_table_link_table"),
+    )
+
+    database_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_database.id", ondelete="CASCADE"), nullable=False
+    )
+    #: ``schema.name``, as a question names it.
+    table_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The kind that each row is one of.
+    type_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    #: The column with the thing's name.
+    key_column: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The relation that each of the other linked columns gives, by the column's name.
+    columns: Mapped[dict[str, str]] = mapped_column(json_type(), default=dict, nullable=False)
+    decided_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_proposal.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class WorldMessage(WorkspaceScopedModel):
     """A question, or an answer with the sources it was shown with (#774)."""
 
@@ -815,11 +840,12 @@ __all__ = [
     "WorldExtractionDrop",
     "WorldFact",
     "WorldFactFeedback",
-    "WorldMessage",
     "WorldFactLink",
     "WorldJob",
+    "WorldMessage",
     "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
+    "WorldTableLink",
 ]

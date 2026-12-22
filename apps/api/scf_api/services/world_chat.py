@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from threading import Event
 from typing import Any
 
@@ -33,8 +33,9 @@ from scf_api.deps import Principal
 from scf_api.mcp_server.protocol import JsonRpcError
 from scf_api.mcp_server.registry import ToolContext, ToolRegistry, _clean
 from scf_api.schemas.world_chat import ChatIn, ChatSource
+from scf_api.services.database_query import DatabaseRefusedError
 from scf_api.services.observability_analytics_service import build_analytics_service
-from scf_api.services.world_databases import database_tool, described
+from scf_api.services.world_databases import database_tool, described, for_chat, shortened
 from scf_api.services.world_service import make_world_service
 from scf_contracts import (
     PROVIDER_FAILURE_STOP_REASONS,
@@ -46,13 +47,15 @@ from scf_contracts import (
 )
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
-from scf_db.models import WorldDatabase
+from scf_db.models import WorldDatabase, WorldTableLink
 from scf_knowledge.redaction import redact_secrets
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
-from scf_world import FactData
+from scf_world import EntityProfile, FactData, RelationDef, WorldModelError
+from scf_world.identity import ancestors, normalise_name
+from scf_world.table_links import table_links
 from scf_world.time import Precision, ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -62,6 +65,8 @@ MAX_ROUNDS = 4
 MAX_CALLS = 8
 #: Facts and passages an answer is written from.
 MAX_SOURCES = 60
+#: Things whose row in a linked table is read beside the facts.
+MAX_LINKED = 3
 #: Characters of one tool result that the model reads while it looks.
 MAX_RESULT_CHARS = 20_000
 NO_SOURCE = "I found no source for this."
@@ -190,11 +195,14 @@ class Chat:
         self._calls = 0
         self._meter = UsageMeter(ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory))
         self._found: dict[tuple[str, str], ChatSource] = {}
+        #: The things the model asked about, in order.
+        self._things: dict[uuid.UUID, None] = {}
 
     def run(self) -> Iterator[Emitted]:
         answer = self.answer
         try:
             yield from self._read()
+            yield from self._read_linked()
             if not self._stop.is_set():
                 yield from self._write()
             answer.status = "stopped" if self._stop.is_set() else "done"
@@ -290,6 +298,9 @@ class Chat:
                 return found["error"], found["error"]
             at = _moment(arguments.get("at"))
             as_of = _moment(arguments.get("as_of")) or self._fixed["as_of"]
+            for name in ("entity_id", "subject_id", "object_id", "from_id", "to_id"):
+                if arguments.get(name):
+                    self._things.setdefault(uuid.UUID(str(arguments[name])))
             if at or as_of:
                 self._moment = (at, as_of)
             self._keep(session, found, at=at, as_of=as_of)
@@ -325,6 +336,63 @@ class Chat:
         if ids:
             for source in _fact_sources(session, self._principal, ids, at=at, as_of=as_of):
                 self._add(source)
+
+    # --- rows about the same things (#786) ---------------------------------- #
+
+    def _read_linked(self) -> Iterator[Emitted]:
+        """The rows of linked tables about the things that the question turned out to be about."""
+        if not self._databases:
+            return
+        subjects = [uuid.UUID(s.subject_id) for s in self._found.values() if s.subject_id]
+        with self._factory() as session:
+            pairs = _linked(session, self._principal, [*self._things, *subjects])
+        for link, thing in pairs:
+            if self._stop.is_set():
+                return
+            error = None
+            with self._factory() as session:
+                databases = for_chat(ToolContext(self._principal, session, self._overrides))
+                try:
+                    found = shortened(databases.about(link, thing, self._question))
+                    if found.rows:
+                        self._add_row(session, link, thing, _rows_source(found.model_dump()))
+                except (DatabaseRefusedError, WorldModelError) as exc:
+                    error = str(exc)
+                except Exception:
+                    logger.exception("chat could not read a linked row")
+                    error = "the tool failed"
+            yield "step", {"tool": "database_ask", "error": error}
+
+    def _add_row(
+        self, session: Session, link: WorldTableLink, thing: EntityProfile, source: ChatSource
+    ) -> None:
+        """A row beside the facts on the same thing, both marked where they disagree."""
+        service, workspace_id = make_world_service(session), self._principal.workspace_id
+        # A row is about now, so it disagrees with nothing about another moment.
+        now = not any(self._moment) and len(source.rows) == 1
+        relations = {r.key: r for r in service.list_relations(workspace_id)} if now else {}
+        differs = _differing(link, thing, source, relations)
+        labels = [f"disputed: {relation.label}" for relation in differs]
+        rows = len(source.rows)
+        self._put(
+            source,
+            {
+                "text": f"{link.table_name} about {thing.entity.label}: {rows} "
+                + ("row" if rows == 1 else "rows with this name"),
+                "labels": [*source.labels, *labels],
+            },
+        )
+        ids = [fact.id for facts in differs.values() for fact in facts]
+        for fact in _fact_sources(session, self._principal, ids, at=None, as_of=None):
+            said = [f"disputed: {source.source} says otherwise"] if fact.id in map(str, ids) else []
+            self._put(fact, {"labels": [*fact.labels, *said]})
+
+    def _put(self, source: ChatSource, update: dict[str, Any]) -> None:
+        """Add a source or change it. Past MAX_SOURCES too: one side of a disagreement never
+        stands alone."""
+        key = (source.kind, source.id)
+        number = self._found[key].number if key in self._found else len(self._found) + 1
+        self._found[key] = source.model_copy(update={**update, "number": number})
 
     def _add(self, source: ChatSource) -> None:
         key = (source.kind, source.id)
@@ -503,6 +571,65 @@ def _rows_source(found: dict[str, Any]) -> ChatSource:
         labels=[f"no longer there: {', '.join(found['missing'])}"] if found["missing"] else [],
         **{key: found[key] for key in ("sql", "parameters", "columns", "rows")},
     )
+
+
+def _linked(
+    session: Session, principal: Principal, ids: list[uuid.UUID]
+) -> list[tuple[WorldTableLink, EntityProfile]]:
+    """The first things among ``ids`` of a kind that a table stands for, with that table."""
+    service, workspace_id = make_world_service(session), principal.workspace_id
+    links = table_links(service, workspace_id)
+    if not links:
+        return []
+    classes = {entry.key: entry for entry in service.list_classes(workspace_id)}
+    things = service.repository.entities_by_ids(workspace_id, ids)
+    pairs: dict[tuple[uuid.UUID, uuid.UUID], tuple[WorldTableLink, EntityProfile]] = {}
+    for id_ in dict.fromkeys(ids):
+        if id_ not in things:
+            continue
+        thing = service.get_entity_profile(workspace_id, id_)
+        kinds = ancestors(thing.entity.type_key, classes) if thing.entity.type_key else set()
+        for link in links:
+            if link.type_key in kinds:
+                pairs.setdefault((link.id, thing.resolved_id), (link, thing))
+        if len(pairs) >= MAX_LINKED:
+            break
+    return list(pairs.values())[:MAX_LINKED]
+
+
+def _differing(
+    link: WorldTableLink,
+    thing: EntityProfile,
+    source: ChatSource,
+    relations: Mapping[str, RelationDef],
+) -> dict[RelationDef, list[FactData]]:
+    """The relations with one value where the row's isn't the facts', with those facts."""
+    [row] = source.rows if relations else [[]]
+    given = dict(zip(source.columns, row, strict=True)) if row else {}
+    differs = {}
+    for column, key in link.columns.items():
+        value, relation = given.get(f"{link.table_name}.{column}"), relations.get(key)
+        # A relation that may have several values holds the row's beside the others.
+        if value is None or relation is None or not relation.functional:
+            continue
+        facts = [f for f in thing.facts if f.predicate_key == key and f.mood is None]
+        said = [
+            f.value if f.object_id is None else thing.neighbours[f.object_id].label for f in facts
+        ]
+        if facts and not any(_same(value, other or "") for other in said):
+            differs[relation] = facts
+    return differs
+
+
+def _same(one: str, other: str) -> bool:
+    """Whether two values say the same: 10.50 and 10.5, or Paris and paris.
+
+    shortcut: "3 M" and 3000000 differ here; use ``value_norm`` once #769 is merged.
+    """
+    try:
+        return Decimal(one) == Decimal(other)
+    except InvalidOperation:
+        return normalise_name(one) == normalise_name(other)
 
 
 def _fact_sources(

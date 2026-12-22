@@ -226,6 +226,7 @@ EXPECTED_MODELS = [
     "WorldClass",
     "WorldRelation",
     "WorldRemoval",
+    "WorldTableLink",
     "WorldEntity",
     "WorldFact",
     "WorldEvidence",

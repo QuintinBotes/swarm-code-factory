@@ -12,7 +12,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from scf_api.auth.rbac import Permission, can
 from scf_api.auth.service import AuthServiceDep
 from scf_api.deps import DbSession, Principal, get_current_principal
-from scf_api.routers.world import ReaderDep, SignedInAdminDep, _world_errors
+from scf_api.routers.world import (
+    PersonDep,
+    ReaderDep,
+    SignedInAdminDep,
+    _actor,
+    _people,
+    _world_errors,
+)
 from scf_api.schemas.world_databases import (
     DatabaseAnswer,
     DatabaseAskIn,
@@ -20,10 +27,15 @@ from scf_api.schemas.world_databases import (
     DatabaseIn,
     DatabaseOut,
     DatabasesOut,
+    TableLinkIn,
+    TableLinkOut,
+    TableLinksOut,
 )
 from scf_api.services.database_query import Catalogue, DatabaseRefusedError
 from scf_api.services.world_databases import WorldDatabases
+from scf_api.services.world_service import make_world_service
 from scf_api.settings import Settings, get_settings
+from scf_db.models import WorldTableLink
 
 router = APIRouter(
     prefix="/world/databases", tags=["world"], dependencies=[Depends(get_current_principal)]
@@ -117,6 +129,66 @@ def get_catalogue(
     """Every table and column that the login can read, to choose from."""
     with _database_errors(principal):
         return databases.catalogue(database_id)
+
+
+def _links_out(
+    session: DbSession, principal: Principal, rows: list[WorldTableLink]
+) -> list[TableLinkOut]:
+    names = _people(
+        make_world_service(session), principal.workspace_id, [row.decided_by for row in rows]
+    )
+    return [
+        TableLinkOut(
+            id=row.id,
+            table=row.table_name,
+            type_key=row.type_key,
+            key_column=row.key_column,
+            columns=row.columns,
+            decided_by=row.decided_by,
+            decided_by_name=names.get(row.decided_by),
+        )
+        for row in rows
+    ]
+
+
+@router.get("/{database_id}/links", response_model=TableLinksOut)
+def list_table_links(
+    principal: ReaderDep, session: DbSession, databases: DatabasesDep, database_id: uuid.UUID
+) -> TableLinksOut:
+    """What the tables mean in the vocabulary, and what SCF suggests."""
+    with _world_errors():
+        rows, suggestions = databases.links(database_id)
+    return TableLinksOut(items=_links_out(session, principal, rows), suggestions=suggestions)
+
+
+@router.put("/{database_id}/links", response_model=TableLinkOut)
+def link_a_table(
+    principal: PersonDep,
+    session: DbSession,
+    databases: DatabasesDep,
+    database_id: uuid.UUID,
+    body: TableLinkIn,
+) -> TableLinkOut:
+    """Say what a table means, in place of what was said before (WRITE, signed in on the web)."""
+    with _world_errors():
+        row = databases.link(database_id, body, actor=_actor(principal))
+    out = _links_out(session, principal, [row])[0]
+    session.commit()
+    return out
+
+
+@router.delete("/{database_id}/links/{link_id}", status_code=status.HTTP_204_NO_CONTENT)
+def unlink_a_table(
+    principal: PersonDep,
+    session: DbSession,
+    databases: DatabasesDep,
+    database_id: uuid.UUID,
+    link_id: uuid.UUID,
+) -> None:
+    """Take a link back (WRITE, signed in on the web). SCF doesn't suggest it again."""
+    with _world_errors():
+        databases.unlink(database_id, link_id, actor=_actor(principal))
+    session.commit()
 
 
 @router.post("/{database_id}/ask", response_model=DatabaseAnswer)

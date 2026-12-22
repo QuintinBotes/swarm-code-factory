@@ -50,6 +50,17 @@ function show(role: string, over: Record<string, unknown> = {}) {
     updateWorldDatabase: vi.fn(() => Promise.resolve(shop)),
     connectWorldDatabase: vi.fn(() => Promise.resolve(shop)),
     removeWorldDatabase: vi.fn(() => Promise.resolve()),
+    listWorldDatabaseLinks: vi.fn(() => Promise.resolve({ items: [], suggestions: [] })),
+    linkWorldDatabaseTable: vi.fn(() => Promise.resolve()),
+    unlinkWorldDatabaseTable: vi.fn(() => Promise.resolve()),
+    decideWorldProposal: vi.fn(() => Promise.resolve()),
+    listWorldClasses: vi.fn(() =>
+      Promise.resolve({ items: [{ key: "customer", label: "Customer" }] }),
+    ),
+    listWorldRelations: vi.fn(() =>
+      Promise.resolve({ items: [{ key: "joined", label: "joined on" }] }),
+    ),
+    checkWorldVocabulary: vi.fn(() => Promise.resolve({ items: [] })),
     ...over,
   };
   render(
@@ -63,9 +74,9 @@ function show(role: string, over: Record<string, unknown> = {}) {
 }
 
 describe("Databases", () => {
-  it("shows a member what may be read, and nothing to change", async () => {
+  it("shows a viewer what may be read, and nothing to change", async () => {
     const hidden = { host: null, port: null, database: null, username: null, tls: null };
-    show("member", {
+    show("viewer", {
       listWorldDatabases: vi.fn(() => Promise.resolve({ items: [{ ...shop, ...hidden }] })),
     });
     expect(await screen.findByRole("heading", { name: "Shop" })).toBeInTheDocument();
@@ -171,6 +182,106 @@ describe("Databases", () => {
     await waitFor(() => expect(client.removeWorldDatabase).toHaveBeenCalledWith("d1"));
     await waitFor(() =>
       expect(screen.getByRole("heading", { name: "Databases" })).toHaveFocus(),
+    );
+  });
+
+  const customers = { ...shop, tables: [table("customers", ["id", "name", "joined"])] };
+  const suggested = {
+    items: [],
+    suggestions: [
+      {
+        proposal_id: "p1",
+        table: "public.customers",
+        column: null,
+        target_key: "customer",
+        key_column: "name",
+        why: "The table has the name of the kind.",
+      },
+    ],
+  };
+
+  it("shows a suggested meaning, which waits for a person", async () => {
+    const user = userEvent.setup();
+    const client = show("member", {
+      listWorldDatabases: vi.fn(() => Promise.resolve({ items: [customers] })),
+      listWorldDatabaseLinks: vi.fn(() => Promise.resolve(suggested)),
+    });
+    expect(
+      await screen.findByText(/each row is one Customer, by the name in name/),
+    ).toBeInTheDocument();
+    expect(await seriousAxeViolations()).toEqual([]);
+    await user.click(
+      screen.getByRole("button", { name: "Reject the suggestion for public.customers" }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    await user.type(dialog.getByLabelText("Reason"), "They are leads");
+    await user.click(dialog.getByRole("button", { name: "Reject" }));
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenCalledWith("p1", {
+        accept: false,
+        reason: "They are leads",
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(
+      screen.getByRole("button", { name: "Accept the suggestion for public.customers" }),
+    );
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenLastCalledWith("p1", { accept: true }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("list", { name: "Tables of Shop" })).toHaveFocus(),
+    );
+  });
+
+  it("shows a viewer a suggestion without its buttons", async () => {
+    show("viewer", { listWorldDatabaseLinks: vi.fn(() => Promise.resolve(suggested)),
+      listWorldDatabases: vi.fn(() => Promise.resolve({ items: [customers] })) });
+    expect(await screen.findByText(/each row is one/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("says what a table means, changes it and takes it back", async () => {
+    const user = userEvent.setup();
+    const link = {
+      id: "l1",
+      table: "public.customers",
+      type_key: "customer",
+      key_column: "name",
+      columns: { gone: "joined" },
+      decided_by: "user:1",
+      decided_by_name: "Ada",
+    };
+    const client = show("member", {
+      listWorldDatabases: vi.fn(() => Promise.resolve({ items: [customers] })),
+      listWorldDatabaseLinks: vi.fn(() => Promise.resolve({ items: [link], suggestions: [] })),
+    });
+    expect(
+      await screen.findByText("Kind: Customer, by the name in name; gone is “joined on”"),
+    ).toBeInTheDocument();
+    await user.click(
+      screen.getByRole("button", { name: "Change what public.customers means" }),
+    );
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.queryByLabelText("name gives")).not.toBeInTheDocument();
+    await user.selectOptions(dialog.getByLabelText("joined gives"), "joined");
+    expect(await seriousAxeViolations()).toEqual([]);
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(client.linkWorldDatabaseTable).toHaveBeenCalledWith("d1", {
+        table: "public.customers",
+        type_key: "customer",
+        key_column: "name",
+        columns: { joined: "joined" },
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Unlink public.customers" }));
+    await user.click(
+      within(screen.getByRole("dialog")).getByRole("button", { name: "Unlink" }),
+    );
+    await waitFor(() =>
+      expect(client.unlinkWorldDatabaseTable).toHaveBeenCalledWith("d1", "l1"),
     );
   });
 });

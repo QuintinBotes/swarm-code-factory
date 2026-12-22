@@ -26,6 +26,7 @@ from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.mcp_server.registry import ToolRegistry
+from scf_api.mcp_server.world_tools import WORLD_TOOLS
 from scf_api.routers.mcp_server import get_mcp_tool_registry
 from scf_api.routers.world_chat import get_chat_model, get_chat_session_factory
 from scf_api.services.database_query import (
@@ -43,6 +44,7 @@ from scf_api.services.database_query import (
     tick,
 )
 from scf_api.services.world_chat import ChatModel
+from scf_api.services.world_service import make_world_service
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
     ModelRequest,
@@ -52,7 +54,9 @@ from scf_contracts import (
     TokenUsage,
     UserRole,
 )
-from scf_db.models import AuditLog, User, Workspace, WorldDatabase
+from scf_db.models import AuditLog, User, Workspace, WorldDatabase, WorldFact
+from scf_world import RelationKind, SourceKind, StatementInput
+from scf_world.table_links import suggest_table_links
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000de01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000de02")
@@ -458,6 +462,7 @@ class Site:
         workspace_id: uuid.UUID = WS,
         method: str = "session_jwt",
         model: Any = None,
+        tools: Any = (),
     ) -> TestClient:
         app = create_app()
 
@@ -478,7 +483,7 @@ class Site:
             get_auth_service: lambda: self.auth,
             get_settings: lambda: Settings(outbound_allowlist=[self.shop.owner.host]),
             get_chat_session_factory: lambda: self.factory,
-            get_mcp_tool_registry: lambda: ToolRegistry([]),
+            get_mcp_tool_registry: lambda: ToolRegistry(tools),
             get_chat_model: lambda: ChatModel(model, "test-model", "anthropic"),
         }
         return TestClient(app)
@@ -686,8 +691,15 @@ def test_who_may_do_what(site: Site) -> None:
 class Model:
     """Asks the database once, then writes one sentence from source 1."""
 
-    def __init__(self, arguments: dict[str, Any]) -> None:
-        self._calls = [[ModelToolCall(name="database_ask", arguments=arguments)]]
+    def __init__(
+        self,
+        arguments: dict[str, Any],
+        *,
+        tool: str = "database_ask",
+        text: str = "Two orders are open [1].",
+    ) -> None:
+        self._calls = [[ModelToolCall(name=tool, arguments=arguments)]]
+        self._text = text
         self.requests: list[ModelRequest] = []
 
     def complete(self, request: ModelRequest) -> ModelResponse:
@@ -697,8 +709,7 @@ class Model:
 
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
         self.requests.append(request)
-        text = "Two orders are open [1]."
-        yield ModelStreamEvent(type="text", text=text, delta=text)
+        yield ModelStreamEvent(type="text", text=self._text, delta=self._text)
         usage = TokenUsage(input_tokens=10, output_tokens=1)
         yield ModelStreamEvent(type="end", response=ModelResponse(usage=usage))
 
@@ -770,3 +781,224 @@ def test_chat_keeps_no_more_rows_than_the_model_read(site: Site) -> None:
     assert source["text"] == f"The first {len(source['rows'])} rows; there are more"
     listed = model.requests[-1].messages[-1].content
     assert listed.count("x" * 500) == sum(row[0] == "x" * 500 for row in source["rows"])
+
+
+# --- links to the vocabulary (part two) -------------------------------------- #
+
+
+def _vocabulary(site: Site) -> None:
+    with site.factory() as session:
+        world = make_world_service(session)
+        world.create_class(WS, key="party", label="Party")
+        world.create_class(WS, key="customer", label="Customer", parent_keys=["party"])
+        world.create_class(WS, key="depot", label="Depot")
+        for key, functional, domain in (
+            ("joined", True, "party"),
+            ("salary", False, "party"),
+            ("total", True, "depot"),
+        ):
+            world.create_relation(
+                WS,
+                key=key,
+                label=key,
+                kind=RelationKind.STATE,
+                domain_class=domain,
+                range_class="value",
+                functional=functional,
+            )
+        session.commit()
+
+
+def _said(client: TestClient, url: str) -> list[tuple[str, str | None, str]]:
+    found = client.get(f"{url}/links")
+    assert found.status_code == 200, found.text
+    return [(s["table"], s["column"], s["target_key"]) for s in found.json()["suggestions"]]
+
+
+def _decide(client: TestClient, url: str, accept: bool, **more: Any) -> Any:
+    [first, *_] = client.get(f"{url}/links").json()["suggestions"]
+    body = {"accept": accept, "reason": None if accept else "no", **more}
+    return client.post(f"/world/proposals/{first['proposal_id']}/decision", json=body)
+
+
+def test_a_suggested_link_waits_for_a_person(site: Site) -> None:
+    shop = site.shop
+    customers, member = shop.table("customers"), site.client(UserRole.MEMBER)
+    _vocabulary(site)
+    url = site.connected({**shop.ticks, customers: ["id", "name", "joined", "salary"]})
+
+    # Only the table, by its name: nothing is linked, and no row was read for it.
+    assert _said(member, url) == [(customers, None, "customer")]
+    assert member.get(f"{url}/links").json()["items"] == []
+    assert site.audited("asked") == []
+    assert _decide(site.client(UserRole.VIEWER), url, True).status_code == 403
+    assert _decide(site.client(method="api_key"), url, True).status_code == 403
+
+    assert _decide(member, url, True).status_code == 200
+    [link] = member.get(f"{url}/links").json()["items"]
+    assert (link["table"], link["type_key"], link["key_column"], link["columns"]) == (
+        customers,
+        "customer",
+        "name",
+        {},
+    )
+    assert link["decided_by"] == f"user:{PERSON}" or str(PERSON) in link["decided_by"]
+    # Then its columns, each on its own.
+    assert _said(member, url) == [
+        (customers, "joined", "joined"),
+        (customers, "salary", "salary"),
+    ]
+    assert _decide(member, url, True).status_code == 200
+    assert _decide(member, url, False).status_code == 200
+    [link] = member.get(f"{url}/links").json()["items"]
+    assert link["columns"] == {"joined": "joined"}
+
+    # What a person rejected or took back isn't suggested again.
+    assert member.delete(f"{url}/links/{link['id']}").status_code == 204
+    with site.factory() as session:
+        assert suggest_table_links(make_world_service(session), WS) == 0
+    assert member.get(f"{url}/links").json() == {"items": [], "suggestions": []}
+
+
+def test_a_vocabulary_made_later_gives_suggestions_too(site: Site) -> None:
+    url = site.connected()
+    assert _said(site.client(), url) == []
+    _vocabulary(site)
+    with site.factory() as session:
+        world = make_world_service(session)
+        assert (suggest_table_links(world, WS), suggest_table_links(world, WS)) == (1, 0)
+        session.commit()
+    # Accepted, but as another kind.
+    assert _decide(site.client(), url, True, target_key="party").status_code == 200
+    [link] = site.client().get(f"{url}/links").json()["items"]
+    assert link["type_key"] == "party"
+
+
+def test_a_person_links_a_table_whose_name_says_nothing(site: Site) -> None:
+    shop, member = site.shop, site.client(UserRole.MEMBER)
+    _vocabulary(site)
+    url = site.connected()
+    orders = shop.table("orders")
+    body = {
+        "table": orders,
+        "type_key": "depot",
+        "key_column": "state",
+        "columns": {"total": "total"},
+    }
+    for wrong in (
+        {"table": shop.table("vault")},
+        {"key_column": "secret"},
+        {"columns": {"secret": "total"}},
+        {"columns": {"state": "total"}},
+        {"columns": {"total": "none"}},
+        {"type_key": "none"},
+    ):
+        refused = member.put(f"{url}/links", json={**body, **wrong})
+        assert refused.status_code == 422, wrong
+    assert member.put(f"{url}/links", json=body).json()["columns"] == {"total": "total"}
+    # Said again, it replaces what was said.
+    assert member.put(f"{url}/links", json={**body, "columns": {}}).status_code == 200
+    [link] = member.get(f"{url}/links").json()["items"]
+    assert link["columns"] == {}
+    assert [details["table"] for _, details in site.audited("linked")] == [orders, orders]
+
+    # A kind that is replaced takes the link along.
+    with site.factory() as session:
+        make_world_service(session).delete_class(WS, "depot", replace_with="party")
+        session.commit()
+    [link] = member.get(f"{url}/links").json()["items"]
+    assert link["type_key"] == "party"
+    # Another database starts without links.
+    assert site.client().patch(url, json=site.body()).status_code == 200
+    assert member.get(f"{url}/links").json()["items"] == []
+    # And one with links can be removed.
+    tables = [{"table": orders, "columns": ["state"]}]
+    assert site.client().patch(url, json={"tables": tables}).status_code == 200
+    assert (
+        member.put(f"{url}/links", json={**body, "type_key": "party", "columns": {}}).status_code
+        == 200
+    )
+    assert site.client().delete(url).status_code == 204
+    assert member.get(f"{url}/links").status_code == 404
+
+
+def _ada(site: Site, joined: str) -> str:
+    """Ada, a customer, joined on ``joined`` as the ledger has it."""
+    with site.factory() as session:
+        world = make_world_service(session)
+        said = StatementInput(
+            subject_name="Ada",
+            subject_type="customer",
+            phrase="joined",
+            predicate_key="joined",
+            value=joined,
+        )
+        fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor=str(PERSON)).fact
+        session.commit()
+        return str(fact.subject_id)
+
+
+def _linked(site: Site) -> str:
+    _vocabulary(site)
+    url = site.connected()
+    body = {
+        "table": site.shop.table("customers"),
+        "type_key": "party",  # A customer is one too.
+        "key_column": "name",
+        "columns": {"joined": "joined"},
+    }
+    assert site.client().put(f"{url}/links", json=body).status_code == 200
+    return url
+
+
+def _sources(site: Site, thing: str, **asked: Any) -> list[dict[str, Any]]:
+    """What an answer about ``thing`` rests on; the model never names the database."""
+    model = Model({"entity_id": thing}, tool="world_entity", text="It says so [1][2][3].")
+    client = site.client(UserRole.MEMBER, model=model, tools=WORLD_TOOLS)
+    events = client.post("/world/chat", json={"question": "When did Ada join?", **asked}).text
+    items = json.loads(events.split("event: sources\ndata: ")[1].split("\n")[0])["items"]
+    return [item for item in items if "known as" not in item["text"]]
+
+
+def test_a_linked_row_stands_beside_the_facts_and_both_show_where_they_differ(site: Site) -> None:
+    _linked(site)
+    ada = _ada(site, "2023-06-01")
+    with site.factory() as session:
+        before = session.query(WorldFact).count()
+    fact, row = _sources(site, ada)
+    assert (fact["kind"], fact["text"]) == ("fact", "Ada joined 2023-06-01")
+    assert fact["labels"] == ["disputed: Shop says otherwise"]
+    assert (row["kind"], row["rows"]) == ("rows", [["Ada", "2024-01-05"]])
+    assert row["labels"] == ["disputed: joined"]
+    assert row["text"].endswith("customers about Ada: 1 row")
+    [(result, details)] = site.audited("asked")
+    assert (result, details["question"], details["parameters"][0]) == (
+        "success",
+        "When did Ada join?",
+        "Ada",
+    )
+    # Nothing of the row went into the ledger.
+    with site.factory() as session:
+        assert session.query(WorldFact).count() == before
+
+
+def test_a_linked_row_that_agrees_or_is_about_now_disputes_nothing(site: Site) -> None:
+    _linked(site)
+    ada = _ada(site, "2024-01-05")
+    assert [source["labels"] for source in _sources(site, ada)] == [[], []]
+    # A database holds what is so now, which says nothing about how it was.
+    _, row = _sources(site, ada, at="2025-01-01T00:00:00Z")
+    assert row["labels"] == ["as it is today"]
+
+
+def test_two_rows_with_one_name_are_shown_and_not_compared(site: Site) -> None:
+    _linked(site)
+    with _raw(site.shop.owner) as conn:
+        conn.execute(
+            sql.SQL("INSERT INTO {} VALUES (4, 'Ada', '2020-01-01', 1)").format(
+                sql.Identifier(site.shop.schema, "customers")
+            )
+        )
+    fact, row = _sources(site, _ada(site, "2023-06-01"))
+    assert (len(row["rows"]), row["labels"], fact["labels"]) == (2, [], [])
+    assert row["text"].endswith("2 rows with this name")

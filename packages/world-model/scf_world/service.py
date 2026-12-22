@@ -24,8 +24,8 @@ from sqlalchemy.orm import Session
 
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
-from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink
-from scf_world import linking
+from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink, WorldTableLink
+from scf_world import linking, table_links
 from scf_world.conflicts import Conflict, functional_conflicts
 from scf_world.decisions import DriftReport, drift
 from scf_world.documents import (
@@ -328,7 +328,7 @@ class ProposalDecisionOutcome:
     fact: FactData | None
     result: AssertResult | None = None
     #: What accepting a ``link`` gave.
-    link: WorldPhraseLink | None = None
+    link: WorldPhraseLink | WorldTableLink | None = None
 
 
 @dataclass(frozen=True)
@@ -2144,12 +2144,21 @@ class WorldModelService:
         now = self._now()
         fact: FactData | None = None
         assert_result: AssertResult | None = None
-        link: WorldPhraseLink | None = None
+        link: WorldPhraseLink | WorldTableLink | None = None
         if proposal.kind != "link" and (target_key is not None or inverse is not None):
             raise WorldValidationError("only a link can be accepted as something else")
         if not accept and not reason:
             raise WorldValidationError("rejecting a proposal needs a reason")
-        if proposal.kind == "link":
+        if proposal.kind == "link" and proposal.payload.get("kind") in table_links.TABLE_KINDS:
+            link = table_links.decide_table(
+                self,
+                workspace_id,
+                proposal,
+                decider=decider,
+                accept=accept,
+                target_key=target_key,
+            )
+        elif proposal.kind == "link":
             link = linking.decide(
                 self,
                 workspace_id,

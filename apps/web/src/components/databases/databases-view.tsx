@@ -26,6 +26,8 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { DatabaseTable, WorldDatabaseIn, WorldDatabaseOut } from "@/lib/api/types";
 
+import { TableMeanings } from "./table-meanings";
+
 const HEADING = "databases-heading";
 /** Tables listed at once; the filter finds the rest. */
 const SHOWN = 100;
@@ -151,16 +153,7 @@ function DatabaseCard({
       {item.tables.length === 0 ? (
         <p className="text-muted-foreground">Nothing in it may be read yet.</p>
       ) : (
-        <ul className="flex flex-col gap-1">
-          {item.tables.map((table) => (
-            <li key={table.table} className="break-words">
-              <span className="font-medium text-foreground">{table.table}</span>{" "}
-              <span className="text-muted-foreground">
-                {table.columns.map((column) => column.name).join(", ")}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <TableMeanings item={item} client={client} />
       )}
     </li>
   );

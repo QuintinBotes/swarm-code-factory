@@ -78,6 +78,46 @@ class DatabaseOut(BaseModel):
     tls: str | None = None
 
 
+class TableLinkIn(BaseModel):
+    """What a table means: a kind, the name of the thing, and relations."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    table: str = Field(max_length=255)
+    type_key: str = Field(max_length=40)
+    key_column: str = Field(max_length=255)
+    #: The key of a relation, by the name of the column that gives it.
+    columns: dict[str, str] = Field(default_factory=dict)
+
+
+class TableLinkOut(BaseModel):
+    id: uuid.UUID
+    table: str
+    type_key: str
+    key_column: str
+    columns: dict[str, str]
+    decided_by: str
+    decided_by_name: str | None = None
+
+
+class TableLinkSuggestionOut(BaseModel):
+    """A suggestion for a table, or for one ``column`` of a linked table. It is accepted or
+    rejected as any other: ``POST /world/proposals/{proposal_id}/decision``."""
+
+    proposal_id: uuid.UUID
+    table: str
+    column: str | None = None
+    #: The kind, or for a column the relation.
+    target_key: str
+    key_column: str | None = None
+    why: str
+
+
+class TableLinksOut(BaseModel):
+    items: list[TableLinkOut]
+    suggestions: list[TableLinkSuggestionOut]
+
+
 class DatabasesOut(BaseModel):
     items: list[DatabaseOut]
 
@@ -113,5 +153,9 @@ __all__ = [
     "DatabaseIn",
     "DatabaseOut",
     "DatabasesOut",
+    "TableLinkIn",
+    "TableLinkOut",
+    "TableLinkSuggestionOut",
+    "TableLinksOut",
     "TickedTable",
 ]

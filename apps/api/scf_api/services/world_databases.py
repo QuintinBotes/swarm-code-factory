@@ -30,6 +30,8 @@ from scf_api.schemas.world_databases import (
     DatabaseEditIn,
     DatabaseIn,
     DatabaseOut,
+    TableLinkIn,
+    TableLinkSuggestionOut,
 )
 from scf_api.services.database_query import (
     Catalogue,
@@ -47,18 +49,29 @@ from scf_api.services.database_query import (
     shown_sql,
     tick,
 )
+from scf_api.services.world_service import make_world_service
 from scf_api.settings import Settings, get_settings
 from scf_contracts import APIKeyKind
 from scf_contracts.audit import AuditEvent
+from scf_contracts.conditions import Condition, ConditionGroup, ConditionOp
 from scf_db.audit.writer import SqlAuditWriter
-from scf_db.models import WorldDatabase
+from scf_db.models import WorldDatabase, WorldTableLink
 from scf_knowledge.redaction import redact_secrets
-from scf_world import ConflictError, NotFoundError
+from scf_world import ConflictError, EntityProfile, NotFoundError
+from scf_world.table_links import (
+    link_table,
+    suggest_table_links,
+    table_links,
+    unlink_table,
+    waiting,
+)
 
 logger = logging.getLogger(__name__)
 
 #: Characters of rows that one question in a chat gives.
 MAX_CHAT_CHARS = 15_000
+#: Rows with the same name that are shown for one thing.
+MAX_ROWS_ABOUT = 5
 
 
 class WorldDatabases:
@@ -71,6 +84,7 @@ class WorldDatabases:
         self._principal = principal
         self._vault = vault
         self._settings = settings
+        self._world = make_world_service(session)
 
     # --- what is connected ------------------------------------------------- #
 
@@ -144,7 +158,9 @@ class WorldDatabases:
             if (value := getattr(body, field)) is not None:
                 setattr(row, field, value)
         if body.moves & {"host", "port", "database"}:
-            row.tables = []  # They were chosen in another database.
+            row.tables = []  # They were chosen in another database, and linked there.
+            for link in table_links(self._world, row.workspace_id, row.id):
+                self._session.delete(link)
         password = body.password.get_secret_value() if body.password else None
         chosen = (
             {table.table: table.columns for table in body.tables}
@@ -170,6 +186,8 @@ class WorldDatabases:
                 secret_id=uuid.UUID(row.secret_ref),
                 new_secret=password,
             )
+        if body.tables is not None:
+            suggest_table_links(self._world, row.workspace_id)
         details: dict[str, Any] = {"changed": sorted(body.model_fields_set)}
         if body.tables is not None:
             details["tables"] = chosen
@@ -193,6 +211,72 @@ class WorldDatabases:
         with self._reading(self._login(self.row(database_id))) as connection:
             check_login(connection)
             return catalogue(connection)
+
+    # --- what the tables mean ---------------------------------------------- #
+
+    def links(
+        self, database_id: uuid.UUID
+    ) -> tuple[list[WorldTableLink], list[TableLinkSuggestionOut]]:
+        """The links, and the suggestions that can still be accepted."""
+        row = self.row(database_id)
+        links = table_links(self._world, row.workspace_id, row.id)
+        by_table = {link.table_name: link for link in links}
+        names = _names(_ticked(row))
+        suggestions = []
+        for proposal in waiting(self._world, row.workspace_id, row.id):
+            said = TableLinkSuggestionOut.model_validate(
+                {**proposal.payload, "proposal_id": proposal.id, "why": proposal.rationale}
+            )
+            link = by_table.get(said.table)
+            if said.column is None:
+                open_ = link is None and said.key_column in names.get(said.table, [])
+            else:
+                open_ = (
+                    link is not None
+                    and said.column not in {link.key_column, *link.columns}
+                    and said.column in names.get(said.table, [])
+                )
+            if open_:
+                suggestions.append(said)
+        return links, suggestions
+
+    def link(self, database_id: uuid.UUID, body: TableLinkIn, *, actor: str) -> WorldTableLink:
+        link = link_table(
+            self._world,
+            self._principal.workspace_id,
+            database_id,
+            **body.model_dump(),
+            decided_by=actor,
+        )
+        self._audit("linked", self.row(database_id), body.model_dump())
+        return link
+
+    def unlink(self, database_id: uuid.UUID, link_id: uuid.UUID, *, actor: str) -> None:
+        row = self.row(database_id)
+        link = unlink_table(self._world, row.workspace_id, row.id, link_id, actor=actor)
+        self._audit("unlinked", row, {"table": link.table_name, "type_key": link.type_key})
+
+    def about(self, link: WorldTableLink, thing: EntityProfile, question: str) -> DatabaseAnswer:
+        """The rows of a linked table with one of the thing's names, read now."""
+        ticked = _names(_ticked(self.row(link.database_id))).get(link.table_name, [])
+        # What an admin no longer ticks is left out, but without the name there is no row.
+        columns = [link.key_column, *(name for name in link.columns if name in ticked)]
+        field = f"{link.table_name}.{link.key_column}"
+        # shortcut: the name has to be written the same, capitals too; compare loosely when
+        # people miss rows.
+        named = Condition(
+            field=field, op=ConditionOp.IN, value=[thing.entity.label, *thing.names][:200]
+        )
+        return self.ask(
+            link.database_id,
+            question,
+            DatabaseQuery(
+                table=link.table_name,
+                columns=[f"{link.table_name}.{name}" for name in columns],
+                where=ConditionGroup(conditions=[named]),
+                limit=MAX_ROWS_ABOUT,
+            ),
+        )
 
     # --- a question -------------------------------------------------------- #
 
@@ -328,30 +412,33 @@ class DatabaseToolIn(BaseModel):
     query: DatabaseQuery
 
 
+def for_chat(ctx: ToolContext) -> WorldDatabases:
+    return WorldDatabases(
+        ctx.session, ctx.principal, ctx.provide(get_auth_service).vault, ctx.provide(get_settings)
+    )
+
+
+def shortened(answer: DatabaseAnswer) -> DatabaseAnswer:
+    """What the model doesn't read, the answer can't rest on, and a saved chat doesn't keep."""
+    size, rows = 0, []
+    for row in answer.rows:
+        size += len(json.dumps(row))
+        if size > MAX_CHAT_CHARS:
+            break
+        rows.append(row)
+    return answer.model_copy(
+        update={"rows": rows, "cut": answer.cut or len(rows) < len(answer.rows)}
+    )
+
+
 def database_tool(question: str) -> McpTool:
     """What chat asks a database with, for the person who put ``question``. Not over MCP."""
 
     def handler(ctx: ToolContext, given: DatabaseToolIn) -> BaseModel:
-        databases = WorldDatabases(
-            ctx.session,
-            ctx.principal,
-            ctx.provide(get_auth_service).vault,
-            ctx.provide(get_settings),
-        )
         try:
-            answer = databases.ask(given.database_id, question, given.query)
+            return shortened(for_chat(ctx).ask(given.database_id, question, given.query))
         except (DatabaseRefusedError, NotFoundError, ConflictError) as exc:
             raise ToolError(str(exc)) from exc
-        # What the model doesn't read, the answer can't rest on, and a saved chat doesn't keep.
-        size, rows = 0, []
-        for row in answer.rows:
-            size += len(json.dumps(row))
-            if size > MAX_CHAT_CHARS:
-                break
-            rows.append(row)
-        return answer.model_copy(
-            update={"rows": rows, "cut": answer.cut or len(rows) < len(answer.rows)}
-        )
 
     return McpTool(
         name="database_ask",
@@ -362,4 +449,4 @@ def database_tool(question: str) -> McpTool:
     )
 
 
-__all__ = ["WorldDatabases", "database_tool", "described"]
+__all__ = ["WorldDatabases", "database_tool", "described", "for_chat", "shortened"]
