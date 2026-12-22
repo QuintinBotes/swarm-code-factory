@@ -5,8 +5,8 @@ Both default to false, which keeps today's behaviour for every relation there is
 Idempotent like 0089: ``upgrade`` adds only what is missing (a fresh chain's
 metadata-driven baseline already has the columns).
 
-Revision ID: 0099_world_relation_limits
-Revises: 0098_world_links
+Revision ID: 0106_world_relation_limits
+Revises: 0103_world_links
 Create Date: 2026-12-22
 """
 
@@ -18,8 +18,8 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "0099_world_relation_limits"
-down_revision: str | None = "0098_world_links"
+revision: str = "0106_world_relation_limits"
+down_revision: str | None = "0103_world_links"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

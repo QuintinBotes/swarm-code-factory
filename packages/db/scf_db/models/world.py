@@ -30,6 +30,7 @@ from typing import Any
 
 from sqlalchemy import (
     DDL,
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -48,6 +49,7 @@ from sqlalchemy import (
     false,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 
@@ -79,6 +81,8 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
         "valid_from_precision": "unknown",
         "valid_to": None,
         "valid_to_precision": "unknown",
+        "known_on": None,
+        "known_on_precision": "unknown",
     },
     "world_evidence": {
         "quote": REMOVED_TEXT,
@@ -336,6 +340,11 @@ class WorldFact(WorkspaceScopedModel):
     valid_from_precision: Mapped[str] = mapped_column(String(16), default="unknown", nullable=False)
     valid_to: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     valid_to_precision: Mapped[str] = mapped_column(String(16), default="unknown", nullable=False)
+    #: The day a document said it was so, when its start is unknown (#764).
+    known_on: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    known_on_precision: Mapped[str] = mapped_column(
+        String(16), default="unknown", server_default="unknown", nullable=False
+    )
     end_derived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     end_after_period: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     #: ``document`` | ``person`` | ``agent`` | ``rule`` | ``mcp``.
@@ -419,10 +428,20 @@ class WorldDocument(WorkspaceScopedModel):
     )
     source_ref: Mapped[str] = mapped_column(String(512), nullable=False)
     path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    #: ``title``, ``doc_time`` and ``actor`` of a document handed to ``POST /world/ingest`` that
+    #: waits to be read in the background (#932); null once that has ended.
+    handed: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     #: The text as read, credentials masked; null for one too long to read, or no longer kept.
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: When it was written, as it says itself or its caller did; never when it was synced (#764).
+    doc_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    doc_date_precision: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: The words the date was read from; null when the caller gave it.
+    doc_date_words: Mapped[str | None] = mapped_column(String(64), nullable=True)
     #: ``pending`` | ``running`` | ``done`` | ``failed`` | ``cancelled`` | ``waiting``
     #: (for the daily limit).
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)

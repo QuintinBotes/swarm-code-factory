@@ -13,7 +13,7 @@ import hashlib
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -143,6 +143,8 @@ class Statement:
     valid_from: WorldBound = field(default_factory=WorldBound.unknown)
     valid_to: WorldBound = field(default_factory=WorldBound.unknown)
     end_derived: bool = False
+    #: The day a document said it was so, for a fact whose start is unknown.
+    known_on: WorldBound = field(default_factory=WorldBound.unknown)
 
     def __post_init__(self) -> None:
         if not self.phrase.strip():
@@ -160,6 +162,15 @@ class Statement:
             # state span whose two ends are equal is refused.
             raise WorldValidationError("valid_from must be before valid_to")
 
+    def known_true_on(self, day: WorldBound) -> Statement:
+        """This statement, known true on ``day`` when its start is unknown and it had not ended."""
+        ended = self.valid_to.instant is not None and (
+            day.instant is None or ensure_utc(self.valid_to.instant) <= ensure_utc(day.instant)
+        )
+        if self.valid_from.instant is not None or ended:
+            day = WorldBound.unknown()
+        return replace(self, known_on=day)
+
 
 def _instant_part(bound: WorldBound) -> str:
     return "" if bound.instant is None else ensure_utc(bound.instant).isoformat()
@@ -171,7 +182,8 @@ def dedup_key(statement: Statement) -> str:
     ``sha256(subject_id | normalised predicate or phrase | object_id or
     normalised value | mood | layer | valid_from | valid_to)`` — bounds by
     stored instant, so a temporal-closed copy (different ``valid_to``) is a
-    different fact from the open-ended one it supersedes.
+    different fact from the open-ended one it supersedes. The day it was known
+    true on is no part of it: two documents of other dates state one fact.
     """
     predicate = statement.predicate_key or normalise_phrase(statement.phrase)
     target = (
@@ -221,6 +233,14 @@ class FactData:
     invalidated_reason: InvalidatedReason | None
     #: When its words were removed for good (#759).
     removed_at: datetime | None = None
+    known_on: datetime | None = None
+    known_on_precision: Precision = Precision.UNKNOWN
+
+    @property
+    def known_bound(self) -> WorldBound:
+        if self.known_on is None:
+            return WorldBound.unknown()
+        return WorldBound(instant=ensure_utc(self.known_on), precision=self.known_on_precision)
 
     @property
     def from_bound(self) -> WorldBound:
@@ -257,6 +277,7 @@ class FactData:
             valid_from=self.from_bound,
             valid_to=self.to_bound,
             end_derived=self.end_derived,
+            known_on=self.known_bound,
         )
 
 

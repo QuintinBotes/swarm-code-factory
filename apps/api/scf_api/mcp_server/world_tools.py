@@ -192,7 +192,7 @@ def _timeline(ctx: ToolContext, args: WorldTimelineIn) -> BaseModel:
                 TimelineFactOut(
                     **out[fact.id].model_dump(),
                     state=state,
-                    dated=(fact.valid_from or fact.valid_to) is not None,
+                    dated=(fact.valid_from or fact.known_on or fact.valid_to) is not None,
                 )
                 for fact, state in page
             ],
@@ -354,7 +354,9 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "world_entity",
         "One entity: its names and the facts holding at `at` as SCF knew them at `as_of`, "
-        "each with verbatim evidence. `neighbours` names the other entities in those facts.",
+        "each with verbatim evidence. `neighbours` names the other entities in those facts. "
+        "`known_on`, unlike `valid_from`, is a day a fact was known true on, not when it began; "
+        "`unknown` lists those known true only after `at`.",
         WorldEntityIn,
         _entity,
     ),
@@ -363,6 +365,7 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
         "Facts filtered by subject, relation, object or layer, on both clocks, with evidence, a "
         "page at a time. `mood` marks a plan, and `why` how a fact was worked out from others. "
         "A quote's `document_id` is the version of a document it is from. A fact with "
+        "`known_on` was known true on that day; when it began is unknown. A fact with "
         "`removed_at` had its words removed for good; `removed_reason` says why.",
         WorldFactsIn,
         _facts,

@@ -189,3 +189,11 @@ def test_object_side_mirrors_for_inverse_functional() -> None:
     assert len(closures) == 1
     assert closures[0].fact_id == a.id
     assert closures[0].new_valid_to.instant == _dt(2023)
+
+
+def test_a_day_a_fact_was_known_true_on_ends_no_other_fact() -> None:
+    berlin = make_fact(subject=SUBJECT, value="Berlin", valid_from=_dt(2020))
+    munich = make_fact(subject=SUBJECT, value="Munich", known_on=_dt(2023))
+    closures, conflicts = compute_ends([berlin, munich])
+    assert closures == []
+    assert [conflict.kind for conflict in conflicts] == ["unordered_succession"]

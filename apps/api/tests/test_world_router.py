@@ -1177,6 +1177,36 @@ def test_ingest_refuses_an_oversized_document_before_any_model_call(factory, clo
     assert fake.requests == []
 
 
+def test_a_document_of_more_than_a_page_is_queued_with_a_handle_to_poll(factory, clock) -> None:
+    fake = FakeModelClient([])
+    client = _client(factory, clock, _principal(), model_client=fake)
+    token = "ghp_" + "a1" * 15
+    text = "\n\n".join(f"Paragraph {n} says {'a word ' * 60}" for n in range(30)) + token
+    body = {"source_ref": "big.md", "title": f"Big {token}", "text": text}
+
+    resp = client.post("/world/ingest", json=body)
+
+    assert resp.status_code == 202, resp.text
+    queued = resp.json()
+    assert (queued["status"], queued["source_ref"]) == ("pending", "big.md")
+    assert queued["pages"] > 1
+    assert fake.requests == []
+    shown = client.get(f"/world/documents/{queued['document_id']}")
+    assert (shown.status_code, shown.json()["status"]) == (200, "pending")
+    with factory() as session:
+        row = session.get_one(WorldDocument, uuid.UUID(queued["document_id"]))
+        assert row.handed["actor"] and token not in f"{row.text}{row.handed}"
+
+    # The same document again is the same reading; a new text takes the place of the old one.
+    assert client.post("/world/ingest", json=body).json() == queued
+    newer = client.post("/world/ingest", json={**body, "text": f"New.\n\n{text}"}).json()
+    assert newer["document_id"] != queued["document_id"]
+    assert client.get(f"/world/documents/{queued['document_id']}").json()["status"] == "cancelled"
+
+    theirs = _client(factory, clock, _principal(workspace_id=WS2))
+    assert theirs.get(f"/world/documents/{newer['document_id']}").status_code == 404
+
+
 # --- fact feedback (GET /world/facts/{id}/feedback) -------------------------- #
 
 

@@ -7,8 +7,8 @@ changes: every proposal so far is a ``fact``.
 Idempotent like 0089: ``upgrade`` creates only what is missing (a fresh chain's
 metadata-driven baseline already has the tables and the check).
 
-Revision ID: 0098_world_links
-Revises: 0096_repair_items
+Revision ID: 0103_world_links
+Revises: 0102_world_dates
 Create Date: 2026-12-22
 """
 
@@ -23,8 +23,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0098_world_links"
-down_revision: str | None = "0096_repair_items"
+revision: str = "0103_world_links"
+down_revision: str | None = "0102_world_dates"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
