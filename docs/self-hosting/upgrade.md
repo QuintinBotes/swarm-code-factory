@@ -202,8 +202,19 @@ until you delete it.
 kubectl -n scf delete statefulset scf-redis-master
 ```
 
-**Postgres on the `pgvector/pgvector` image** (the chart's old default). No step: the new
-pod uses the same claim and data.
+**Postgres on the `pgvector/pgvector` image** (the chart's old default). No step before
+the upgrade: the new pod uses the same claim and data. The image is now pinned and may have
+an older C library than the one your data was created with. If the Postgres log then warns of
+a `collation version mismatch`, rebuild the indexes while no run is active:
+
+```bash
+kubectl -n scf exec scf-postgresql-0 -- sh -c 'for q in "REINDEX DATABASE scf" \
+  "ALTER DATABASE scf REFRESH COLLATION VERSION"; do
+  PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U scf -d scf -c "$q"; done'
+```
+
+If the old pod never became ready (its root filesystem was read-only, which this image could
+not start on), the StatefulSet waits for it: delete the pod `scf-postgresql-0` once.
 
 **Postgres on a Bitnami image** (`postgresql.image` set to `bitnami/*` or
 `bitnamilegacy/*`). The new image cannot start on that data, so dump it and restore it:

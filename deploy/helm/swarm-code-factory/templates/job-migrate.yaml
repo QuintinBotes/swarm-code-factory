@@ -32,7 +32,8 @@ spec:
           image: {{ include "swarm-code-factory.datastoreImage" (dict "ctx" . "image" .Values.postgresql.image) }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
-          command: ["sh", "-c", {{ printf "until pg_isready -h %s; do sleep 2; done" (include "swarm-code-factory.postgresHost" .) | quote }}]
+          # -U: this uid has no passwd entry, and libpq then refuses to try.
+          command: ["sh", "-c", {{ printf "until pg_isready -h %s -U %s; do sleep 2; done" (include "swarm-code-factory.postgresHost" .) .Values.postgresql.auth.username | quote }}]
           resources:
             {{- toYaml .Values.api.resources | nindent 12 }}
       {{- end }}
