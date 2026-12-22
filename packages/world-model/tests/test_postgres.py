@@ -1466,14 +1466,14 @@ def firms(library: Library) -> Library:
         )
     for label, kind in (("Acme", "supplier"), ("Globex", "firm"), ("Ada", None)):
         world.repository.insert_entity(WS, label=label, type_key=kind, now=library.clock())
-    _say(library, "owes", "€9,000")
-    _say(library, "owes", "€3,000")
+    _say(library, "owes", "€9000")
+    _say(library, "owes", "€3000")
     library.session.commit()
     return library
 
 
 def _say(library: Library, key: str, value: str, thing: str = "Acme", **more: Any) -> FactData:
-    library.clock.tick()
+    library.clock.tick(minutes=1)
     ids = {entity.label: entity.id for entity in library.world.search_entities(WS)}
     given = StatementInput(
         subject_id=ids[thing], phrase=key, predicate_key=key, value=value, **more
@@ -1483,7 +1483,7 @@ def _say(library: Library, key: str, value: str, thing: str = "Acme", **more: An
 
 def _labels(library: Library) -> list[FactData]:
     library.session.commit()
-    library.clock.tick()
+    library.clock.tick(minutes=1)
     return [f for f in library.world.query_facts(WS, at=FUTURE) if f.predicate_key == "label"]
 
 
@@ -1498,21 +1498,26 @@ def test_what_a_rule_gives_comes_with_its_facts_and_goes_with_them(firms: Librar
     owed = {f.value: f for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "owes"}
     why = world.why(WS, [risk])[risk.id]
     assert (risk.value, why.rule) == ("at risk", "rule:risk")
-    assert {fact.value for fact in why.premises} == {"€9,000", "€3,000"}
+    assert {fact.value for fact in why.premises} == {"€9000", "€3000"}
     again = world.derive(WS, actor="rules")
     assert (again.created, again.invalidated) == (0, 0)
 
     # It still holds, of other facts: the proof is of those.
-    _say(firms, "owes", "€8,000")
+    _say(firms, "owes", "€8000")
     world.derive(WS, actor="rules")
     [risk] = _labels(firms)
     assert len(world.why(WS, [risk])[risk.id].premises) == 3
 
-    # One goes, and it goes at once, before the rules run again.
-    world.retract(WS, owed["€9,000"].id, actor="user:a")
-    assert _labels(firms) == []
+    # One goes: what is left still makes it so, until that goes too.
+    world.retract(WS, owed["€9000"].id, actor="user:a")
     world.derive(WS, actor="rules")
     assert len(_labels(firms)) == 1  # 8,000 and 3,000
+    world.retract(WS, owed["€3000"].id, actor="user:a")
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == []
+    _say(firms, "owes", "€4000")
+    world.derive(WS, actor="rules")
+    assert len(_labels(firms)) == 1
     _say(firms, "contract", "C-1")
     world.derive(WS, actor="rules")
     assert _labels(firms) == []
@@ -1538,7 +1543,7 @@ def test_a_rule_answers_for_a_past_moment_and_for_what_was_known_then(firms: Lib
     before = firms.clock()
     _say(firms, "contract", "C-1", valid_from_text="2025-03-01")
     firms.session.commit()
-    firms.clock.tick()
+    firms.clock.tick(minutes=1)
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK)
 
     def matched(**when: datetime) -> int:
@@ -1566,7 +1571,7 @@ def test_a_rule_that_hits_a_limit_keeps_what_it_gave_and_says_so(
 def test_a_rule_follows_a_merge(firms: Library) -> None:
     world = firms.world
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
-    _say(firms, "owes", "€6,000", thing="Globex")
+    _say(firms, "owes", "€6000", thing="Globex")
     things = {e.label: e.id for e in world.search_entities(WS)}
     world.merge_entities(WS, survivor_id=things["Globex"], merged_id=things["Acme"], actor="user:a")
     world.derive(WS, actor="rules")
