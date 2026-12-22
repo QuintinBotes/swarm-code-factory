@@ -177,6 +177,22 @@ def test_a_refusal_names_every_problem_and_where_each_setting_belongs(
     assert _runs(agent_session) == [] and fake_temporal.started == []
 
 
+def test_a_repository_on_another_github_server_is_refused(
+    client: TestClient, agent_session: Session, fake_temporal: Any
+) -> None:
+    task = _task(agent_session)
+    connection = agent_session.scalars(select(RepositoryConnection)).one()
+    connection.host = "git.example.test"
+    agent_session.commit()
+
+    resp = client.post("/agent/runs", json=_body(task))
+
+    assert resp.status_code == 409, resp.text
+    for named in ("git.example.test", "server github.com", "SCF_GITHUB_API_URL"):
+        assert named in resp.json()["detail"]
+    assert _runs(agent_session) == [] and fake_temporal.started == []
+
+
 def test_a_refused_request_does_not_give_the_task_its_repository(
     client: TestClient, agent_session: Session, fake_temporal: Any
 ) -> None:

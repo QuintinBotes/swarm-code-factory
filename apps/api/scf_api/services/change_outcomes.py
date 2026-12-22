@@ -53,6 +53,7 @@ from scf_obs.analytics.factory import (
     REVIEW_CHANGES_REQUESTED,
     REVIEW_COMMENT,
 )
+from scf_obs.metrics import get_metrics
 from scf_workflow.temporal.payloads import ChangeIntegrated
 
 __all__ = [
@@ -114,6 +115,7 @@ def record_change_event(
     if not isinstance(pull_request, dict):
         return
     action = payload.get("action")
+    ended: tuple[str, float | None] | None = None
     if event_type == "pull_request" and action == "closed":
         merged = pull_request.get("merged") is True
         at = _time(pull_request.get("merged_at" if merged else "closed_at"))
@@ -124,7 +126,9 @@ def record_change_event(
             sha = pull_request.get("merge_commit_sha") if merged else None
             merge_sha = sha if isinstance(sha, str) and _SHA_RE.fullmatch(sha) else None
             first = _first_commit(run) if merged else None
-            _record_outcome(session, run, repo_full_name, number, outcome, at, merge_sha, first)
+            if _record_outcome(session, run, repo_full_name, number, outcome, at, merge_sha, first):
+                opened = pull_request.get("created_at") if merged else None
+                ended = outcome, (at - _time(opened)).total_seconds() if opened else None
     elif run is None:
         return
     elif event_type == "pull_request" and action == "reopened":
@@ -159,6 +163,9 @@ def record_change_event(
         session.commit()
     except IntegrityError:  # a concurrent redelivery wrote the same row first
         session.rollback()
+        return
+    if ended is not None:  # once per outcome: a redelivery records none
+        get_metrics().record_pr_outcome(outcome=ended[0], time_to_merge_seconds=ended[1])
 
 
 def _record_outcome(
@@ -170,7 +177,8 @@ def _record_outcome(
     at: datetime,
     merge_sha: str | None,
     first_commit_at: datetime | None,
-) -> None:
+) -> bool:
+    """Store the outcome; false when the row already says it."""
     existing = session.scalar(select(ChangeOutcome).where(ChangeOutcome.agent_run_id == run.id))
     if existing is None:
         session.add(
@@ -190,6 +198,9 @@ def _record_outcome(
         existing.outcome, existing.outcome_at = outcome, at
         existing.merge_commit_sha = merge_sha
         existing.first_commit_at = first_commit_at
+    else:
+        return False
+    return True
 
 
 def _first_commit(run: AgentRun) -> datetime | None:

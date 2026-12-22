@@ -560,7 +560,14 @@ def prepared_sandbox(
     )
     if policy is None or policy.setup is None:
         return spec, provider, None
-    if spec.kind not in CONTAINER_BACKED_KINDS or settings.backend != "docker":
+    if settings.backend == "kubernetes":
+        raise SandboxStartupError(
+            "the policy's setup does not run on SCF_SANDBOX_BACKEND=kubernetes: put the "
+            "dependencies in a sandbox image on SCF_SANDBOX_ALLOWED_IMAGES, name it in the "
+            "policy's `sandbox: {image: ...}` and remove `setup`, or run this "
+            "repository on a worker with the docker backend"
+        )
+    if spec.kind not in CONTAINER_BACKED_KINDS:
         raise SandboxStartupError(
             "the policy's setup needs a Docker container sandbox, which alone can limit it to "
             "its registries: set `sandbox: {isolation: container}` in the policy"

@@ -15,6 +15,19 @@ class CodeHostUnsupported(IntegrationError):
         super().__init__(f"no code host for provider {provider!r}: the run cannot reach it")
 
 
+class RepositoryOnOtherServer(CodeHostUnsupported):
+    """The repository is on another GitHub server than the one the deployment's runs use."""
+
+    def __init__(self, repo: str, host: str, server: str) -> None:
+        self.provider = "github"
+        IntegrationError.__init__(
+            self,
+            f"repository {repo!r} is registered on {host}, but runs use the GitHub server "
+            f"{server}, which SCF_GITHUB_API_URL names. Change SCF_GITHUB_API_URL on the API "
+            f"and the workers, or register the repository on {server} instead.",
+        )
+
+
 def token_git_env(username: str, token: str) -> dict[str, str]:
     """git configuration sending ``username:token`` as basic auth, through env alone.
 

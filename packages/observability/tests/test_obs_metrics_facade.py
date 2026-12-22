@@ -54,28 +54,25 @@ def test_facade_methods_emit_expected_instruments() -> None:
         workflow="default_feature", terminal_state="done", duration_seconds=42.0
     )
     assert m.counter_value("scf_workflow_runs_total", terminal_state="done") == 1
-    assert m.histogram_values("scf_task_duration_seconds", workflow="default_feature") == [42.0]
-
-    m.record_task_completion(status="completed", duration_seconds=None)
-    assert m.counter_value("scf_task_completions_total", status="completed") == 1
+    assert m.histogram_totals("scf_task_duration_seconds", workflow="default_feature") == (1, 42.0)
 
     m.record_approval_decision(gate="spec_approval", decision="approved")
     assert m.counter_value("scf_approval_decisions_total", gate="spec_approval") == 1
 
     m.record_pr_outcome(outcome="merged", time_to_merge_seconds=3600.0)
     assert m.counter_value("scf_pr_outcomes_total", outcome="merged") == 1
-    assert m.histogram_values("scf_time_to_merge_seconds") == [3600.0]
+    assert m.histogram_totals("scf_time_to_merge_seconds") == (1, 3600.0)
 
     m.observe_spec_completeness(score=0.9)
-    assert m.histogram_values("scf_spec_completeness") == [0.9]
+    assert m.histogram_totals("scf_spec_completeness") == (1, 0.9)
 
     m.record_agent_run(status="succeeded", skill_profile="backend-tdd", retries=2, confidence=0.8)
     assert m.counter_value("scf_agent_runs_total", status="succeeded") == 1
     assert m.counter_value("scf_agent_retries_total", skill_profile="backend-tdd") == 2
-    assert m.histogram_values("scf_agent_confidence") == [0.8]
+    assert m.histogram_totals("scf_agent_confidence") == (1, 0.8)
 
     m.observe_requirement_satisfaction(ratio=0.75)
-    assert m.histogram_values("scf_requirement_satisfaction_ratio") == [0.75]
+    assert m.histogram_totals("scf_requirement_satisfaction_ratio") == (1, 0.75)
 
     m.record_retrieval(
         hit=True,
@@ -84,10 +81,10 @@ def test_facade_methods_emit_expected_instruments() -> None:
         reranker_delta=0.2,
     )
     assert m.counter_value("scf_retrieval_requests_total", hit="true") == 1
-    assert m.histogram_values("scf_retrieval_latency_seconds", stage="total") == [0.5]
+    assert m.histogram_totals("scf_retrieval_latency_seconds", stage="total") == (1, 0.5)
     # Unknown stage is bounded to "other", never a new label value.
-    assert m.histogram_values("scf_retrieval_latency_seconds", stage="other") == [0.01]
-    assert m.histogram_values("scf_reranker_delta") == [0.2]
+    assert m.histogram_totals("scf_retrieval_latency_seconds", stage="other") == (1, 0.01)
+    assert m.histogram_totals("scf_reranker_delta") == (1, 0.2)
 
     m.record_mcp_call(connection="github", status="ok", latency_seconds=0.2)
     assert m.counter_value("scf_mcp_calls_total", connection="github", status="ok") == 1
@@ -140,10 +137,13 @@ def test_singleton_default_is_noop_and_settable() -> None:
 
 def test_render_prometheus_exposition() -> None:
     m = RecordingMetrics(service="scf-api")
-    m.record_task_completion(status="completed", duration_seconds=1.5)
+    m.record_workflow_terminal(
+        workflow="default_feature", terminal_state="succeeded", duration_seconds=1.5
+    )
     text = render_prometheus(m)
-    assert "# TYPE scf_task_completions_total counter" in text
-    assert 'scf_task_completions_total{status="completed"} 1.0' in text
+    assert "# TYPE scf_workflow_runs_total counter" in text
+    labels = 'workflow="default_feature",terminal_state="succeeded"'
+    assert f"scf_workflow_runs_total{{{labels}}} 1.0" in text
     assert "scf_task_duration_seconds_count" in text
 
 
@@ -160,3 +160,14 @@ def test_a_histogram_is_rendered_with_cumulative_buckets() -> None:
     assert f'{name}_bucket{{le="604800"}} 3' in page
     assert f'{name}_bucket{{le="+Inf"}} 4' in page
     assert f"{name}_count 4" in page
+
+
+def test_a_histogram_does_not_grow_with_what_it_observes() -> None:
+    m = RecordingMetrics()
+    m.record_run_start(delay_seconds=1)
+    (histogram,) = m.histograms["scf_run_start_delay_seconds"].values()
+    size = len(histogram.buckets)
+    for delay in range(1000):
+        m.record_run_start(delay_seconds=delay)
+    assert len(histogram.buckets) == size
+    assert m.histogram_totals("scf_run_start_delay_seconds") == (1001, 499501)
