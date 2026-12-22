@@ -8,7 +8,7 @@ from alembic import op
 from scf_db.base import json_type
 
 revision = "0098_world_document_handed"
-down_revision = "0096_repair_items"
+down_revision = "0097_source_synced_commit"
 branch_labels = None
 depends_on = None
 
