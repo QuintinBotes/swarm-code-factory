@@ -680,8 +680,10 @@ describe("KnowledgeView", () => {
     );
     renderView(makeClient({ searchKnowledge }));
     const user = userEvent.setup();
-    await screen.findByRole("option", { name: "forge tracker" });
-    await user.selectOptions(screen.getByLabelText("Source"), "forge tracker");
+    // The list of documents has a filter by source of its own.
+    const form = within(screen.getByRole("region", { name: "Search" }));
+    await form.findByRole("option", { name: "forge tracker" });
+    await user.selectOptions(form.getByLabelText("Source"), "forge tracker");
     await user.type(screen.getByLabelText("File path"), "docs/");
     fireEvent.change(screen.getByLabelText("Indexed from"), { target: { value: "2026-11-01" } });
     fireEvent.change(screen.getByLabelText("Indexed until"), { target: { value: "2026-11-02" } });
