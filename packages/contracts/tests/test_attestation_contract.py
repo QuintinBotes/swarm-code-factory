@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import uuid
 
@@ -10,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 import scf_contracts.attestation as att
+from scf_contracts.audit import canonical_json
 from scf_contracts.sandbox import SandboxKind
 
 WORKFLOW_RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -222,6 +224,41 @@ def test_changeset_provenance_sandbox_tier_is_the_shared_enum() -> None:
     assert provenance.sandbox_tier is SandboxKind.GVISOR
     with pytest.raises(ValidationError):
         _provenance(sandbox_tier="not-a-real-tier")
+
+
+def test_a_worker_made_changes_predicate_is_byte_for_byte_what_it_was() -> None:
+    """#262: the digest was taken before ``external_execution`` existed."""
+    payload = canonical_json(_provenance().model_dump(mode="json"))
+    assert "external_execution" not in payload
+    assert hashlib.sha256(payload.encode()).hexdigest() == (
+        "8a4fc3174efbc5cdd6a11287532f998649b5b9150825e0069765b47161bd918b"
+    )
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"sandbox_tier": SandboxKind.GVISOR},
+        {"model": "m"},
+        {"model_version": "1"},
+        {"tool_calls": ["edit_file"]},
+        {"external_execution": None},  # no tier, and nobody outside SCF to explain it
+        {"external_execution": {"runner": "laptop"}},
+    ],
+)
+def test_a_runners_value_cannot_sit_in_a_field_of_scfs_own(claim: dict[str, object]) -> None:
+    external: dict[str, object] = {
+        "sandbox_tier": None,
+        "model": "",
+        "model_version": None,
+        "tool_calls": [],
+        "external_execution": {"runner": f"runner:{AGENT_RUN_ID}"},
+    }
+    provenance = _provenance(**external)
+    assert provenance.external_execution is not None
+    assert provenance.external_execution.reported_by_runner == att.RunnerReport()
+    with pytest.raises(ValidationError):
+        _provenance(**{**external, **claim})
 
 
 def test_changeset_provenance_is_frozen() -> None:

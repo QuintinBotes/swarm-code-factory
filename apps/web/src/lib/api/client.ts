@@ -512,6 +512,17 @@ export class ScfApiClient {
     });
   }
 
+  /** Create a source for the issues and pull requests of a connected repository. */
+  createIssuesKnowledgeSource(
+    repositoryConnectionId: string,
+    name?: string,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { repository_connection_id: repositoryConnectionId, content: "issues", name },
+    });
+  }
+
   /** Sync one source now (a tracker source is enqueued for the worker). */
   syncKnowledgeSource(sourceId: string): Promise<unknown> {
     return this.request<unknown>("/knowledge/sync", {

@@ -95,7 +95,7 @@ from scf_db.models.enums import (
     UserRole,
     WorkflowState,
 )
-from scf_db.models.external_runner import ExternalRun, ExternalRunner
+from scf_db.models.external_runner import ExternalRun, ExternalRunner, ExternalRunnerOptIn
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
 from scf_db.models.factory_pause import FactoryPause, FactoryStop
 from scf_db.models.feature_flag import FeatureFlag
@@ -301,6 +301,7 @@ __all__ = [
     "ExternalIdentityProvider",
     "ExternalRun",
     "ExternalRunner",
+    "ExternalRunnerOptIn",
     "FactoryPause",
     "FactoryStop",
     "FeatureFlag",

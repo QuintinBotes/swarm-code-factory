@@ -223,8 +223,10 @@ binds every activity except `scf.resume_agent`:
     `survived` lets the pull request open.
   - **Without a usable adversary**, the run moves to `needs_human_input` with
     the reason, and the record reads `not_run`: `red_team_not_configured`,
-    `red_team_same_family`, or `red_team_failed` (an unknown model family, an
-    adversary run that did not finish, or a sandbox fault).
+    `red_team_same_family`, `red_team_failed` (an unknown model family, an
+    adversary run that did not finish, or a sandbox fault), or `could_not_verify`
+    (its test could not start, for example because the test runner is not
+    installed in the sandbox).
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.
@@ -822,6 +824,24 @@ and signs over the DSSE **PAE** (Pre-Authentication Encoding) of
 `(payloadType, payload)`, so relabeling the payload type invalidates the
 signature. Signing and verifying are pure and total — malformed input is "not
 verified", never an exception.
+
+#### A change an external runner made
+
+SCF does not run, contain or gate what an [external runner](./architecture/runner-protocol.md) does
+(#262). The predicate type is the same, with one more field, `external_execution`:
+
+- `runner` is `runner:<id>`, read from SCF's own record of the lease.
+- `reported_by_runner` holds what the runner said about its run: `model`, `tool_calls` and `isolation`.
+  `provided` is `false`, and the values are empty, when it said nothing.
+
+`sandbox_tier` is then `null`, `model` and `model_version` are empty, and `tool_calls` and `assisted_by`
+are empty lists. A predicate that puts a runner's value there does not validate. A change SCF's worker
+made has no `external_execution` field at all, so its signed bytes are what they were before #262.
+
+Such an attestation proves what SCF did itself: the head commit, the policy in effect, the results of
+SCF's own checks and the approver. It proves nothing about the runner's machine, the model or tools it
+used, or the isolation it claims. `scf-verify` prints `execution: external, by runner:<id>`, and the
+reported values as not verified.
 
 **The signing key (#175).** `SCF_ATTEST_SIGNING_KEY` (a base64 32-byte Ed25519
 seed) wins when it is set, and a set but malformed key fails *closed*. When it is
