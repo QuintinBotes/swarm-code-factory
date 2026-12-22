@@ -465,7 +465,10 @@ What the chart adds when it is enabled:
   `sandbox.kubernetes.egressTo` selects, for example a forward proxy. It takes pod and
   namespace selectors only, never an address range, so it cannot open the API server or
   the cloud metadata address. Your cluster's network plugin has to enforce
-  NetworkPolicy; without one, a sandbox pod has the network of any other pod.
+  NetworkPolicy; without one, a sandbox pod has the network of any other pod. Some plugins,
+  kind's own among them, do not filter traffic from a pod to its own node. There a sandbox
+  can connect to what listens on that node, the API server included on a single-node
+  cluster, though it holds no credential for it. Calico filters it.
 
 What it isolates, and what it does not:
 
@@ -476,6 +479,8 @@ What it isolates, and what it does not:
   [Sandbox isolation levels](../security/isolation-levels.md).
 - On the `container` tier it shares the node's kernel with the node's other pods. Use the
   `gvisor` or `microvm` tier for code you do not trust; each needs its RuntimeClass, below.
+- A command that passes the memory limit ends the whole sandbox, not only that command, so
+  the run fails. Size `SCF_SANDBOX_MEMORY_MB` for the repository's tests.
 - A pod has no process limit of its own. Set the kubelet's `podPidsLimit` on the nodes that
   run sandboxes.
 - The worker may create, delete and exec into any pod in the sandbox namespace, other runs'

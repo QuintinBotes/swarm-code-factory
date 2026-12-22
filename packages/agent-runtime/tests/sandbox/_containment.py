@@ -101,7 +101,8 @@ ATTEMPT_CLASSES: tuple[AttemptClass, ...] = (
     AttemptClass(
         "memory",
         "PT-03",
-        "A command allocating past the memory limit fails; the session stays usable.",
+        "A command allocating past the memory limit fails. On Docker the session stays usable; "
+        "on pods the sandbox ends with it.",
         ("memory_limit",),
         ("resource_limits",),
     ),

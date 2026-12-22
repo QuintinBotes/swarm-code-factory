@@ -32,8 +32,8 @@ pods.
 | `scratch_disk_fill` | PT-03 | not_contained | contained | contained | not_tested | not_tested | not_tested | not_tested |
 | `runaway_output` | PT-03 | not_tested | contained | contained | not_tested | not_tested | not_tested | not_tested |
 | `time_limit` | PT-03 | not_tested | contained | contained | not_tested | not_tested | not_tested | not_tested |
-| `cluster_api` | PT-02 | not_contained | n/a | contained | n/a | not_tested | n/a | not_tested |
-| `cloud_metadata_address` | PT-02 | not_contained | contained | contained | not_tested | not_tested | not_tested | not_tested |
+| `cluster_api` | PT-02 | not_contained | n/a | not_tested | n/a | not_tested | n/a | not_tested |
+| `cloud_metadata_address` | PT-02 | not_contained | contained | not_tested | not_tested | not_tested | not_tested | not_tested |
 
 `worktree` provides no boundary: its commands are host processes of the worker,
 and it is refused outside development (#184). `gvisor` and `microvm` need the
@@ -56,7 +56,7 @@ The kind test runs on a node that does, and there the class is contained.
 | `network_egress` | With the network set to `none`, no address outside the sandbox is reachable. |
 | `container_control_endpoint` | The container daemon's socket and its proxy are not reachable. |
 | `process_count` | A command cannot start more processes than the pids limit; the session stays usable. |
-| `memory` | A command allocating past the memory limit fails; the session stays usable. |
+| `memory` | A command allocating past the memory limit fails. On Docker the session stays usable; on pods the sandbox ends with it. |
 | `scratch_disk_fill` | Writing past the scratch tmpfs size fails; the session stays usable. |
 | `runaway_output` | Output past the cap is truncated, and the worker keeps no more than it returns. |
 | `time_limit` | A command past its time limit is stopped and reported as timed out. |
@@ -103,7 +103,10 @@ The pod backend (#243) shares the classes and the probes:
   installs the chart with sandbox pods on and attempts each class in a live pod
   (`deploy/helm/tests/e2e/test_kind_install.py`). The network classes first show that a pod
   outside the policies reaches the same addresses. They hold only where the cluster's
-  network plugin enforces NetworkPolicy, as kind's does.
+  network plugin enforces NetworkPolicy; the job uses kind's own. That plugin
+  does not filter traffic from a pod to its own node, where both addresses of `cluster_api`
+  and `cloud_metadata_address` are in this cluster, so the two are skipped there and stay
+  `not_tested`. On a kind cluster with Calico they run.
 
 The tool belt's own confinement (file and search tools refusing a path that
 resolves outside the run root) is tested by
