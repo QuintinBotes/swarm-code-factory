@@ -1,0 +1,32 @@
+name: scans
+
+# Reads a page with the real Tesseract (#785). The other lanes stand in for it, so a new
+# Tesseract that answers differently shows here.
+
+on:
+  schedule:
+    # Weekly, Mondays at 04:41 UTC.
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Tesseract
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Sync workspace
+        run: uv sync --all-packages
+      - name: Read a page
+        run: |
+          tesseract --version
+          uv run pytest -q packages/file-reader/tests/test_file_reader_scans.py -k tesseract_reads

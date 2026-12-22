@@ -629,7 +629,8 @@ after 7 days.
 | Files waiting to be read in a workspace | 100 |
 
 A file over a limit is refused, never cut short. So are files locked with a
-password, files with macros, `.doc`, `.ppt` and `.xls` files, and scans: a PDF without any text.
+password, files with macros, `.doc`, `.ppt` and `.xls` files, and scans, unless [an admin has switched those
+on](#scans-and-pictures).
 
 These files can come from anyone, so they are opened only in the `file-reader`
 service. Every Compose file and the Helm chart start it. It runs from the worker's
@@ -642,6 +643,43 @@ On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin th
 enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
 value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Office file
 then answers `503`, and a sync counts them as `no_file_reader`.
+
+## Scans and pictures
+
+SCF can also read the words in a scanned PDF page and in a PNG, JPEG or TIFF picture,
+in English and Simplified Chinese. That happens on your own server, with Tesseract,
+and nothing is sent anywhere. It is off until you do both of these:
+
+1. **Give the file reader Tesseract.** It is not in the worker's image. With Compose:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scans.yml \
+     up -d --build file-reader
+   ```
+
+   For Kubernetes, build `deploy/docker/file-reader.Dockerfile` with
+   `--build-arg WORKER_IMAGE=<your worker image>`, push it, and name it in
+   `fileReader.image`. Build it again with every upgrade.
+2. **Switch it on for a source.** An admin turns on **Read scans and pictures** on the
+   Knowledge page, below the switch that has the source read for facts. The source
+   "Added by hand" is there once it has its first document.
+
+- **Each page counts as one page of the source's daily limit**, the same limit that
+  reading for facts uses. A file with more pages than are left waits: an added one is
+  tried again every hour, and one in a repository at the next sync. A file with more
+  pages than the whole limit is not read.
+- **Every picture counts**, also a logo. In a repository with many of them, set
+  `index_paths` to the folders you want read. One that is under 100 dots wide or
+  high is refused without counting.
+- **`[?]` follows a word that may be read wrong**, one that Tesseract gives less than 60
+  out of 100. What such a passage states is never recorded as a fact: it becomes
+  a suggestion, for a person to compare with the original.
+- **Switched off again**, the next sync removes the text of a repository's scans and
+  pictures from search. Documents added by hand keep theirs.
+- **Limits**: 200 scanned pages in a file and 40 million dots in a picture, besides those
+  of [PDF and Office files](#pdf-and-office-files). A page takes about a second or
+  more.
+- Pictures inside a Word, PowerPoint or Excel file, and handwriting, are not read.
 
 ## Versions of a document
 

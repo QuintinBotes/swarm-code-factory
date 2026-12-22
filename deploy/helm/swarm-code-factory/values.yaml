@@ -252,6 +252,9 @@ mcpGateway:
 # Opens PDF and Office files apart from everything else (#784), from the worker's image.
 fileReader:
   enabled: true
+  # The worker's image when empty. One that also reads scans and pictures is built from
+  # deploy/docker/file-reader.Dockerfile: {repository: file-reader, tag: "0.1.0"}.
+  image: {}
   replicaCount: 1
   resources:
     requests:
