@@ -24,7 +24,13 @@ from scf_contracts import (
 from scf_db.base import Base
 from scf_db.models import AuditLog, CostEvent, KnowledgeSource, Workspace
 from scf_db.models.cost import ModelPrice
-from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
+from scf_db.models.world import (
+    WorldDocument,
+    WorldEntity,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldFact,
+)
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
 from scf_worker.syncer import sync_files
 from scf_worker.world_reading import MAX_READINGS, Reader, read_document, sweep
@@ -35,6 +41,7 @@ from scf_world import (
     WorldModelService,
     WorldRepository,
 )
+from scf_world.documents import cancel_document, retry_document
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
 NOW = datetime(2026, 12, 10, 9, tzinfo=UTC)
@@ -497,6 +504,36 @@ def guide(factory: sessionmaker[Session], knowledge: KnowledgeService) -> uuid.U
     assert _read(factory, _reader(SAID)) == ["done"]
     assert _stated(factory) == {"uses": None, "costs": None}
     return source_id
+
+
+def test_a_cancelled_reading_leaves_nothing_and_can_be_started_again(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    """#771: an admin cancels it while the model reads its page."""
+    _sync(factory, knowledge, _source(factory), {"README.md": README})
+    [document_id] = map(uuid.UUID, _sweep(factory))
+
+    class Cancelled(ScriptedClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as s:
+                assert cancel_document(s, document_id)
+                s.commit()
+            return super().complete(request)
+
+    reader = (Cancelled(), "cheap-model", "anthropic")
+    assert read_document(factory, document_id, reader, clock=lambda: NOW) == "dropped"
+
+    for model in (WorldFact, WorldEvidence, WorldEntity, WorldExtractionDrop):
+        assert _count(factory, model) == 0
+    [document] = _documents(factory)
+    assert (document.status, document.error) == ("cancelled", "an admin cancelled it")
+    assert _sweep(factory, NOW + timedelta(days=1)) == []
+
+    with factory() as s:
+        assert retry_document(s, document_id)
+        s.commit()
+    assert _read(factory, _reader(), NOW + timedelta(days=1)) == ["done"]
+    assert _count(factory, WorldFact) > 0
 
 
 def test_a_new_version_sends_what_changed_and_withdraws_what_it_dropped(

@@ -8,7 +8,7 @@ the readings, the upkeep jobs and the syncs that feed them.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
@@ -209,13 +209,21 @@ def _failing(session: Session, workspace_id: uuid.UUID) -> dict[uuid.UUID, Knowl
 
 
 def list_jobs(
-    session: Session, workspace_id: uuid.UUID, *, limit: int, offset: int
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    syncable: Callable[[KnowledgeSource], bool],
+    limit: int,
+    offset: int,
 ) -> list[WorldJobOut]:
-    """The work that runs, failed, waits or was cancelled, in that order, the oldest first."""
+    """The work that runs, failed, waits or was cancelled, in that order, the oldest first.
+
+    ``syncable`` says whether a person can start a source's sync.
+    """
     # shortcut: reads every page before this one again; by cursor once thousands wait.
     rows = [
         *_upkeep(session, workspace_id),
-        *_syncs(session, workspace_id),
+        *_syncs(session, workspace_id, syncable),
         *_readings(session, workspace_id, limit=offset + limit),
     ]
     rows.sort(key=lambda row: (_STATES.index(row.state), row.since, str(row.id)))
@@ -293,7 +301,9 @@ def _upkeep(session: Session, workspace_id: uuid.UUID) -> list[WorldJobOut]:
     return out
 
 
-def _syncs(session: Session, workspace_id: uuid.UUID) -> list[WorldJobOut]:
+def _syncs(
+    session: Session, workspace_id: uuid.UUID, syncable: Callable[[KnowledgeSource], bool]
+) -> list[WorldJobOut]:
     """The last sync of each source, unless it went well."""
     run = KnowledgeSyncRun
     last = (
@@ -306,7 +316,7 @@ def _syncs(session: Session, workspace_id: uuid.UUID) -> list[WorldJobOut]:
         WorldJobOut(
             kind="sync",
             id=row.id,
-            name=name,
+            name=source.name,
             state=(
                 "failed"
                 if row.status is RunStatus.FAILED
@@ -318,12 +328,12 @@ def _syncs(session: Session, workspace_id: uuid.UUID) -> list[WorldJobOut]:
             cost_usd=None,
             since=_utc(row.started_at or row.created_at),
             next_attempt_at=None,
-            can_retry=row.status is RunStatus.FAILED,
+            can_retry=row.status is RunStatus.FAILED and syncable(source),
             # One that runs writes as it goes, so it isn't stopped halfway.
             can_cancel=row.status is RunStatus.PENDING,
         )
-        for row, name in session.execute(
-            select(run, KnowledgeSource.name)
+        for row, source in session.execute(
+            select(run, KnowledgeSource)
             .join(KnowledgeSource, KnowledgeSource.id == run.knowledge_source_id)
             .join(
                 last,

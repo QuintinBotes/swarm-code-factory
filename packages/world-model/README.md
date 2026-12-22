@@ -55,6 +55,10 @@ decided X*.
   code. What it gives is a derived fact with proof `rule:<key>`, for as long as
   its facts hold. A thing the facts can't tell it of is left out, and a rule that
   hits a limit says so (`scf_world.rules`).
+- **One place to work.** `GET /world/queue` counts what waits for a person,
+  `POST /world/proposals/decisions` decides up to 100 suggestions, each on its
+  own, and `GET /world/jobs` lists the background work, which an admin can
+  retry or cancel. A cancelled reading leaves nothing behind.
 
 Persistence is `scf_db` (Postgres; SQLite on the unit lane); the HTTP surface
 is the `/world` router in `forge-api`. This package never imports the agent

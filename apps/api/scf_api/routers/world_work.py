@@ -101,7 +101,13 @@ def get_jobs(
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> WorldJobsOut:
     """The readings, upkeep and syncs that run, failed or wait, with the reason and cost."""
-    rows = list_jobs(session, principal.workspace_id, limit=limit + 1, offset=offset)
+    rows = list_jobs(
+        session,
+        principal.workspace_id,
+        syncable=knowledge.syncable,
+        limit=limit + 1,
+        offset=offset,
+    )
     return WorldJobsOut(
         items=rows[:limit], next_cursor=offset + limit if len(rows) > limit else None
     )
