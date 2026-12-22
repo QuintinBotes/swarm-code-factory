@@ -245,6 +245,7 @@ EXPECTED_MODELS = [
     "WorldPhraseLink",
     "WorldFactLink",
     "WorldCheck",
+    "WorldEntityVector",
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",

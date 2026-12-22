@@ -720,6 +720,60 @@ describe("WorldView", () => {
     expect(screen.getByText("It says coffee.")).toBeInTheDocument();
   });
 
+  it("shows two things that may be one side by side, and asks which", async () => {
+    const thing = (id: string, label: string) => ({
+      id,
+      label,
+      type_key: "firm",
+      names: [`${label} Ltd`],
+      facts: [
+        { text: `${label} is in Oslo`, quotes: [`${label} sits in Oslo.`] },
+      ],
+    });
+    const client = makeClient({
+      listWorldProposals: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            {
+              ...proposal,
+              kind: "merge",
+              payload: { survivor_id: "e1", merged_id: "e2", embedded: false },
+              rationale: "Same initials and place.",
+              quotes: ["Northwind Health, also known as NH."],
+              things: [thing("e1", "Northwind Health"), thing("e2", "NH")],
+            },
+          ],
+        }),
+      ),
+    });
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+    expect(
+      await screen.findByText(
+        "Are “Northwind Health” and “NH” the same thing?",
+      ),
+    ).toBeInTheDocument();
+    const nh = within(screen.getByRole("region", { name: "NH" }));
+    expect(nh.getByText("NH is in Oslo")).toBeInTheDocument();
+    expect(nh.getByText("NH sits in Oslo.")).toBeInTheDocument();
+    expect(nh.getByText("Also NH Ltd")).toBeInTheDocument();
+    expect(screen.getByText("Same initials and place.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Northwind Health, also known as NH."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Compared by name only/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Different" }));
+    expect(client.decideWorldProposal).not.toHaveBeenCalled();
+    expect(screen.getByText("Say why they are different.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Same" }));
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenCalledWith("p1", {
+        accept: true,
+      }),
+    );
+  });
+
   it("Accept posts {accept: true}", async () => {
     const client = makeClient();
     renderView(client);

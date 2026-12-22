@@ -77,6 +77,8 @@ from scf_api.schemas.world import (
     ProposalIn,
     ProposalListOut,
     ProposalOut,
+    ProposalThingFactOut,
+    ProposalThingOut,
     RelationEditIn,
     RelationIn,
     RelationOut,
@@ -127,6 +129,7 @@ from scf_world import (
     WorldValidationError,
 )
 from scf_world.documents import documents_of
+from scf_world.duplicates import describe
 from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
 from scf_world.linking import most_used_first, undo_link, uses_of, words_behind
 from scf_world.removal import (
@@ -605,6 +608,8 @@ def _decision_out(decision: DecisionData) -> DecisionOut:
 # --------------------------------------------------------------------------- #
 
 # Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
+#: How many facts of each of two things a suggested merge shows.
+_FACTS_OF_A_THING = 5
 _MAX_OFFSET = 2**31 - 1
 
 
@@ -1167,6 +1172,7 @@ def list_proposals(
         if item.id in used:
             item.uses, item.quotes = used[item.id].uses, list(used[item.id].quotes)
     _add_facts_to_withdraw(service, workspace_id, items)
+    _add_things_to_merge(service, workspace_id, items)
     return ProposalListOut(items=items)
 
 
@@ -1182,6 +1188,44 @@ def _add_facts_to_withdraw(
         if item.kind == "withdraw" and item.fact_id in facts:
             item.about = _fact_text(facts[item.fact_id], things)
             item.quotes = [quote.quote for quote in evidence.get(item.fact_id, ())]
+
+
+def _add_things_to_merge(
+    service: WorldModelService, workspace_id: uuid.UUID, items: Sequence[ProposalOut]
+) -> None:
+    """Show the two things of each suggested merge, and the quote that says they are one."""
+    merges = [item for item in items if item.kind == "merge" and item.payload]
+    if not merges:
+        return
+    ends = {
+        item.id: [uuid.UUID(item.payload[end]) for end in ("survivor_id", "merged_id")]
+        for item in merges
+    }
+    things = describe(service, workspace_id, [end for pair in ends.values() for end in pair])
+    shown = {thing.id: thing.fact_ids[:_FACTS_OF_A_THING] for thing in things.values()}
+    said = [item.fact_id for item in merges if item.fact_id]
+    evidence = service.evidence_for(
+        workspace_id, [*said, *(fact_id for ids in shown.values() for fact_id in ids)]
+    )
+
+    def quotes(fact_id: uuid.UUID) -> list[str]:
+        return [row.quote for row in evidence.get(fact_id, ()) if row.quote]
+
+    for item in merges:
+        item.quotes = quotes(item.fact_id) if item.fact_id else []
+        item.things = [
+            ProposalThingOut(
+                id=thing.id,
+                label=thing.label,
+                type_key=thing.kind,
+                names=list(thing.names),
+                facts=[
+                    ProposalThingFactOut(text=text, quotes=quotes(fact_id))
+                    for fact_id, text in zip(shown[thing.id], thing.facts, strict=False)
+                ],
+            )
+            for thing in (things[end] for end in ends[item.id] if end in things)
+        ]
 
 
 @router.post("/proposals", response_model=ProposalOut, status_code=status.HTTP_201_CREATED)
@@ -1265,6 +1309,11 @@ def decide_proposal(
             **(
                 {"link_id": str(outcome.link.id), "target_key": outcome.link.target_key}
                 if outcome.link is not None
+                else {}
+            ),
+            **(
+                {end: outcome.proposal.payload[end] for end in ("survivor_id", "merged_id")}
+                if outcome.proposal.kind == "merge"
                 else {}
             ),
         },

@@ -52,6 +52,7 @@ from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
 from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
+from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
 
@@ -514,6 +515,39 @@ def test_a_suggestion_to_withdraw_says_which_fact_and_does_it(factory, clock, au
     assert resp.status_code == 200, resp.text
     phrases = {f["phrase"] for f in people.get("/world/facts", headers=me).json()["items"]}
     assert "likes" not in phrases
+
+
+def test_a_suggested_merge_shows_both_things_and_a_person_decides(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    for name, value in (("Northwind Health", "Oslo"), ("NH", "Oslo")):
+        said = {"subject": name, "phrase": "is in", "value": value}
+        assert client.post("/world/facts", json=said).status_code == 201
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        [pair] = pairs_to_ask(world, WS, changed_things(world, WS, embedded=False))
+        record_answers(world, WS, [Answer(pair, "same", "Same initials.")], embedded=False)
+        session.commit()
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    [proposal] = people.get("/world/proposals?kind=merge", headers=me).json()["items"]
+    assert proposal["rationale"] == "Same initials."
+    assert {t["label"]: [f["text"] for f in t["facts"]] for t in proposal["things"]} == {
+        "Northwind Health": ["Northwind Health is in Oslo"],
+        "NH": ["NH is in Oslo"],
+    }
+    assert people.get("/world/merges", headers=me).json()["items"] == []
+    path = f"/world/proposals/{proposal['id']}/decision"
+    agent = _bearer(_key(auth, "person-bound"))
+    assert people.post(path, json={"accept": True}, headers=agent).status_code == 403
+    resp = _decide(people, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    [merge] = people.get("/world/merges", headers=me).json()["items"]
+    with factory() as session:
+        [row] = session.scalars(select(AuditLog).where(AuditLog.action == "world.proposal_decided"))
+        assert {row.details["survivor_id"], row.details["merged_id"]} == {
+            merge["survivor_id"],
+            merge["merged_id"],
+        }
 
 
 # --- proposals ---------------------------------------------------------------- #

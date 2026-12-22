@@ -96,6 +96,8 @@ DEFERRED_TABLES = frozenset(
         "world_phrase_link",
         "world_fact_link",
         "world_check",
+        # #765 (FK -> world_entity) — created by 0100_world_entity_vector.
+        "world_entity_vector",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
         # #373 board routes (FK -> pm_connection, itself deferred) — created by

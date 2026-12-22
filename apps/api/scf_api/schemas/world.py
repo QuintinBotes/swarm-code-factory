@@ -388,6 +388,21 @@ class ProposalIn(StatementIn):
     gate_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
 
 
+class ProposalThingOut(BaseModel):
+    """One of two things that may be the same, with its first facts."""
+
+    id: uuid.UUID
+    label: str
+    type_key: str | None
+    names: list[str]
+    facts: list[ProposalThingFactOut]
+
+
+class ProposalThingFactOut(BaseModel):
+    text: str
+    quotes: list[str]
+
+
 class ProposalOut(BaseModel):
     id: uuid.UUID
     kind: str
@@ -411,6 +426,8 @@ class ProposalOut(BaseModel):
     quotes: list[str] = Field(default_factory=list)
     #: The fact it is about, in words, for a suggestion to withdraw one (lists only).
     about: FactTextOut | None = None
+    #: The two things a suggested merge is about, the one that stays first (lists only).
+    things: list[ProposalThingOut] = Field(default_factory=list)
 
 
 class ProposalListOut(BaseModel):
@@ -740,6 +757,8 @@ __all__ = [
     "ProposalIn",
     "ProposalListOut",
     "ProposalOut",
+    "ProposalThingFactOut",
+    "ProposalThingOut",
     "RelationEditIn",
     "RelationIn",
     "RelationOut",

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import Chunk
@@ -31,6 +31,7 @@ from scf_db.models.world import (
     WorldEntity,
     WorldEntityMerge,
     WorldEntityPast,
+    WorldEntityVector,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
@@ -651,6 +652,9 @@ def remove_fact(
         document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    # Its words are in the numbers of the things it names, and of those near them. The next
+    # comparison makes them again; what was judged stays judged.
+    session.execute(delete(WorldEntityVector).where(WorldEntityVector.workspace_id == workspace_id))
     session.flush()
     _rewrite_passages(world, plan)
     _forget_responses(session, plan)

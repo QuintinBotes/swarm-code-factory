@@ -40,6 +40,75 @@ export interface ProposalsPanelProps {
   onDecide?: (proposalId: string, accept: boolean, reason?: string) => void;
 }
 
+/** Two things that may be one, side by side; the first is the one that stays. */
+function SameThing({ proposal }: { proposal: ProposalOut }) {
+  const things = proposal.things ?? [];
+  const names = things.map((thing) => `“${thing.label}”`).join(" and ");
+  return (
+    <div className="flex flex-col gap-3 text-sm text-foreground">
+      <p>
+        {things.length === 2
+          ? `Are ${names} the same thing?`
+          : "These are one thing by now."}
+      </p>
+      {proposal.quotes?.map((quote) => (
+        <Quote key={quote}>{quote}</Quote>
+      ))}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {things.map((thing) => (
+          <section
+            key={thing.id}
+            aria-label={thing.label}
+            className="flex min-w-0 flex-col gap-2 rounded-md border border-border px-3 py-2"
+          >
+            <h3 className="font-medium">
+              {thing.label}
+              {thing.type_key ? (
+                <span className="font-normal text-muted-foreground">
+                  {" "}
+                  ({thing.type_key})
+                </span>
+              ) : null}
+            </h3>
+            {thing.names.length > 0 ? (
+              <p className="text-muted-foreground">
+                Also {thing.names.join(", ")}
+              </p>
+            ) : null}
+            {thing.facts.length > 0 ? (
+              <ul className="flex flex-col gap-2">
+                {thing.facts.map((fact) => (
+                  <li key={fact.text} className="flex flex-col gap-1">
+                    {fact.text}
+                    {fact.quotes.map((quote) => (
+                      <Quote key={quote}>{quote}</Quote>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted-foreground">No facts yet.</p>
+            )}
+          </section>
+        ))}
+      </div>
+      {proposal.payload.embedded === false ? (
+        <p className="text-muted-foreground">
+          Compared by name only: no embedder could be used.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function Quote({ children }: { children: string }) {
+  return (
+    <blockquote className="border-l-2 border-border pl-3 text-muted-foreground">
+      {children}
+    </blockquote>
+  );
+}
+
 export function ProposalsPanel({
   proposals,
   isLoading = false,
@@ -92,6 +161,7 @@ export function ProposalsPanel({
       {proposals.map((proposal) => {
         const entries = proposalPayloadEntries(proposal.payload);
         const gate = gateSummary(proposal.gate);
+        const isMerge = proposal.kind === "merge";
         const isDeciding = decidingId === proposal.id;
         const reason = reasonFor(proposal.id);
         const isUnexplained = unexplainedId === proposal.id && !reason;
@@ -111,14 +181,11 @@ export function ProposalsPanel({
                   Its quotes:
                 </p>
                 {proposal.quotes?.map((quote) => (
-                  <blockquote
-                    key={quote}
-                    className="border-l-2 border-border pl-3 text-muted-foreground"
-                  >
-                    {quote}
-                  </blockquote>
+                  <Quote key={quote}>{quote}</Quote>
                 ))}
               </div>
+            ) : proposal.kind === "merge" ? (
+              <SameThing proposal={proposal} />
             ) : entries.length > 0 ? (
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
                 {entries.map((entry) => (
@@ -152,7 +219,9 @@ export function ProposalsPanel({
                     htmlFor={`proposal-reason-${proposal.id}`}
                     className="text-sm font-medium text-foreground"
                   >
-                    Reason (required to reject)
+                    {isMerge
+                      ? "Reason (required if they differ)"
+                      : "Reason (required to reject)"}
                   </label>
                   <input
                     id={`proposal-reason-${proposal.id}`}
@@ -178,7 +247,9 @@ export function ProposalsPanel({
                       role="alert"
                       className="text-sm text-destructive"
                     >
-                      Say why you reject it.
+                      {isMerge
+                        ? "Say why they are different."
+                        : "Say why you reject it."}
                     </p>
                   ) : null}
                 </div>
@@ -196,7 +267,7 @@ export function ProposalsPanel({
                     disabled={isDeciding}
                     onClick={() => onDecide(proposal.id, true, reason)}
                   >
-                    Accept
+                    {isMerge ? "Same" : "Accept"}
                   </Button>
                   <Button
                     type="button"
@@ -214,7 +285,7 @@ export function ProposalsPanel({
                       }
                     }}
                   >
-                    Reject
+                    {isMerge ? "Different" : "Reject"}
                   </Button>
                 </div>
               </>

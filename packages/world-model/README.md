@@ -34,6 +34,10 @@ decided X*.
   until its facts change. Within the same daily limit as links, a model reads
   doubtful facts again and suggests withdrawing the wrong ones
   (`scf_world.checking`).
+- **Two names for one thing are offered to a person.** "Also known as",
+  "formerly" and "Name (ABC)" add a name with its quote. Things that changed are
+  compared by name, and by likeness when an embedder is set; a model says which
+  pairs may be one, and a person merges them (`scf_world.duplicates`).
 
 Persistence is `scf_db` (Postgres; SQLite on the unit lane); the HTTP surface
 is the `/world` router in `forge-api`. This package never imports the agent

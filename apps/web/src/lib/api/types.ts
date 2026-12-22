@@ -3177,6 +3177,17 @@ export interface ProposalOut {
   quotes?: string[];
   /** The fact it is about, for a suggestion to withdraw one. */
   about?: WorldFactText | null;
+  /** The two things a suggested merge is about, the one that stays first. */
+  things?: ProposalThingOut[];
+}
+
+/** One of two things that may be the same, with its first facts. */
+export interface ProposalThingOut {
+  id: string;
+  label: string;
+  type_key: string | null;
+  names: string[];
+  facts: { text: string; quotes: string[] }[];
 }
 
 /** One page of entity search results (GET /world/entities). */

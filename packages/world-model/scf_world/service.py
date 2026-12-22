@@ -17,7 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from itertools import batched, pairwise
+from itertools import batched, pairwise, product
 from typing import Any, Literal
 
 from sqlalchemy.orm import Session
@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink
-from scf_world import linking
+from scf_world import duplicates, linking
 from scf_world.conflicts import Conflict, functional_conflicts, structural_conflicts
 from scf_world.decisions import DriftReport, drift
 from scf_world.documents import (
@@ -42,6 +42,7 @@ from scf_world.identity import (
     classes_disjoint,
     names_match,
     normalise_name,
+    other_names,
     types_compatible,
 )
 from scf_world.ledger import (
@@ -1431,6 +1432,26 @@ class WorldModelService:
                 ids.add(merged_id)
         return sorted(ids, key=str)
 
+    def _disjoint_kinds(
+        self,
+        workspace_id: uuid.UUID,
+        one: uuid.UUID,
+        other: uuid.UUID,
+        merge_map: Mapping[uuid.UUID, uuid.UUID],
+    ) -> tuple[str, str] | None:
+        """The kinds, if any, that keep two things and what is merged into them apart."""
+        classes = self._classes_map(workspace_id)
+
+        def kinds(entity_id: uuid.UUID) -> list[str]:
+            ids = self._closure_ids(self._resolve_id(entity_id, merge_map), merge_map)
+            things = self._repo.entities_by_ids(workspace_id, ids).values()
+            return sorted({thing.type_key for thing in things if thing.type_key is not None})
+
+        for a, b in product(kinds(one), kinds(other)):
+            if classes_disjoint(a, b, classes):
+                return a, b
+        return None
+
     def merge_entities(
         self,
         workspace_id: uuid.UUID,
@@ -1455,24 +1476,9 @@ class WorldModelService:
             )
         if self._resolve_id(merged_id, merge_map) == self._resolve_id(survivor_id, merge_map):
             raise ConflictError("both ids already resolve to the same entity")
-        classes = self._classes_map(workspace_id)
-
-        def _closure_types(resolved: uuid.UUID) -> set[str]:
-            types: set[str] = set()
-            for entity_id in self._closure_ids(resolved, merge_map):
-                entity = self._repo.get_entity(workspace_id, entity_id)
-                if entity is not None and entity.type_key is not None:
-                    types.add(entity.type_key)
-            return types
-
-        survivor_types = _closure_types(self._resolve_id(survivor_id, merge_map))
-        merged_types = _closure_types(self._resolve_id(merged_id, merge_map))
-        for survivor_type in sorted(survivor_types):
-            for merged_type in sorted(merged_types):
-                if classes_disjoint(survivor_type, merged_type, classes):
-                    raise ConflictError(
-                        f"classes {survivor_type!r} and {merged_type!r} are disjoint"
-                    )
+        kinds = self._disjoint_kinds(workspace_id, survivor_id, merged_id, merge_map)
+        if kinds is not None:
+            raise ConflictError(f"classes {kinds[0]!r} and {kinds[1]!r} are disjoint")
         merge = self._repo.insert_merge(
             workspace_id,
             survivor_id=survivor_id,
@@ -2154,6 +2160,8 @@ class WorldModelService:
             link = linking.decide_vocabulary(
                 self, workspace_id, proposal, decider=decider, accept=accept
             )
+        elif proposal.kind == "merge":
+            duplicates.decide(self, workspace_id, proposal, decider=decider, accept=accept)
         elif accept:
             statement_payload = proposal.payload.get("statement")
             if not isinstance(statement_payload, Mapping):
@@ -2384,7 +2392,7 @@ class WorldModelService:
 
         fact_ids: list[uuid.UUID] = []
         facts_created = 0
-        duplicates = 0
+        repeats = 0
         entities_created = 0
         drops_by_reason: dict[str, int] = {}
         described_lookup: dict[str, EntityData] = {}
@@ -2491,18 +2499,18 @@ class WorldModelService:
             else:
                 subject = named_entity(verified.subject, evidence)
 
-            object_id: uuid.UUID | None = None
+            target_thing: EntityData | None = None
             if verified.object_name is not None and verified.object_kind == "described":
-                object_id = described_entity(verified.object_name).id
+                target_thing = described_entity(verified.object_name)
             elif verified.object_name is not None:
-                object_id = named_entity(verified.object_name, evidence).id
+                target_thing = named_entity(verified.object_name, evidence)
 
             # In the document's own words: its link says what they mean here (#762).
             statement = Statement(
                 subject_id=subject.id,
                 phrase=verified.phrase,
                 predicate_key=None,
-                object_id=object_id,
+                object_id=target_thing.id if target_thing is not None else None,
                 value=verified.value,
                 layer=Layer.OPEN,
                 mood=verified.mood,
@@ -2522,16 +2530,25 @@ class WorldModelService:
                 drop_removed(index)
                 continue
             self._repo.insert_evidence(workspace_id, fact_id=fact.id, now=now, **evidence)
+            for thing, name in ((subject, verified.subject), (target_thing, verified.object_name)):
+                if thing is None or thing.described or name is None:
+                    continue
+                for other in other_names(verified.quote, name):
+                    if removals.refuses(removals.statement([name], [KNOWN_AS_KEY], [other])):
+                        continue
+                    duplicates.learn_name(
+                        self, workspace_id, thing, other, fact=fact, evidence=evidence, now=now
+                    )
             fact_ids.append(fact.id)
             if created:
                 facts_created += 1
             else:
-                duplicates += 1
+                repeats += 1
 
         return IngestResult(
             chunks=reading.pages,
             facts_created=facts_created,
-            duplicates=duplicates,
+            duplicates=repeats,
             entities_created=entities_created,
             drops=sum(drops_by_reason.values()),
             drops_by_reason=drops_by_reason,

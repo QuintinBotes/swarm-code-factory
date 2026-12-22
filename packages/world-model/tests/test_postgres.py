@@ -24,7 +24,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from conftest import T0, FakeClock, FakeModelClient
-from sqlalchemy import JSON, Engine, String, Text, cast, func, inspect, select, text
+from sqlalchemy import JSON, Engine, String, Text, cast, event, func, inspect, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
@@ -41,6 +41,8 @@ from scf_db.models import (
     Workspace,
     WorldAllowance,
     WorldDocument,
+    WorldEntity,
+    WorldEntityVector,
     WorldFact,
     WorldRemoval,
 )
@@ -63,6 +65,7 @@ from scf_world import (
     holds_at,
 )
 from scf_world.documents import claim_document, document_ref, prune_versions, reserve
+from scf_world.duplicates import changed_things, nearest, save_vectors
 from scf_world.reading import Reading
 from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
 from scf_world.time import WorldBound
@@ -616,6 +619,7 @@ def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
         "world_fact_link",
         "world_phrase_link",
         "world_check",
+        "world_entity_vector",
     ]
     world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, *later]]
     Base.metadata.drop_all(bind=pg_engine, tables=world_tables)
@@ -836,6 +840,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 ) -> None:
     session, world, clock = removal
     fact_id = _spread(session, world, clock)
+    things = changed_things(world, WS, embedded=True)
+    save_vectors(world, WS, things, [[1.0] * 1536 for _ in things])
     before = clock.now
     places = {value.split(":")[0] for value in _marked(session)}
     assert places >= {
@@ -868,7 +874,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     session.commit()
 
     assert _marked(session) == []
-    # Nothing was deleted but the stored answer, and the index still counts its terms right.
+    assert session.scalars(select(WorldEntityVector.id)).all() == [], "made from its words"
+    # Nothing else was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
     assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
@@ -1281,3 +1288,52 @@ def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     session.commit()
     live = [f for f in world.query_facts(WS) if f.predicate_key != "known_as"]
     assert [(f.phrase, f.value) for f in live] == [("costs", "40")]
+
+
+def test_a_new_things_likest_are_found_by_the_index_and_only_in_its_workspace(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    """Of 10,000 things, with 1,000 in another workspace that are all more like it."""
+    mine, theirs = _workspace(pg_factory), _workspace(pg_factory)
+    table = Base.metadata.tables["world_entity_vector"]
+    [index] = [i for i in table.indexes if i.name == "ix_world_entity_vector_embedding"]
+    rows = text(
+        "WITH thing AS (INSERT INTO world_entity (id, workspace_id, label, described) "
+        "SELECT gen_random_uuid(), :ws, :label || n, false FROM generate_series(1, :count) n "
+        "RETURNING id) INSERT INTO world_entity_vector (id, workspace_id, entity_id, text_hash, "
+        "embedding) SELECT gen_random_uuid(), :ws, id, 'x', ("
+        # Of no thing in particular, but named, so that every row gets its own numbers.
+        "SELECT array_agg(:middle + (random() - 0.5) * :spread) FROM generate_series(1, 1536) "
+        "WHERE thing.id IS NOT NULL)::vector FROM thing"
+    )
+    with pg_factory() as session:
+        index.drop(session.connection())  # it is quicker to build at once
+        for ws, label, count, middle, spread in (
+            (mine, "Other ", 9_996, 0, 1),
+            (mine, "Like ", 3, 1, 1),
+            (mine, "New ", 1, 1, 0),
+            (theirs, "Theirs ", 1_000, 1, 0.1),
+        ):
+            values = {"ws": ws, "label": label, "count": count, "middle": middle}
+            session.execute(rows, values | {"spread": spread})
+        session.execute(text("SET LOCAL maintenance_work_mem = '512MB'"))
+        index.create(session.connection())
+        session.commit()
+        session.execute(text("ANALYZE world_entity_vector"))
+
+        labels = {entity.id: entity.label for entity in session.scalars(select(WorldEntity))}
+        new = next(entity_id for entity_id, label in labels.items() if label == "New 1")
+        asked: list[tuple[str, object]] = []
+
+        def keep(_c: object, _cur: object, statement: str, values: object, *_: object) -> None:
+            asked.append((statement, values))
+
+        event.listen(session.connection(), "before_cursor_execute", keep)
+        found = nearest(WorldModelService(WorldRepository(session)), mine, new)
+        assert {labels[entity_id] for entity_id in found} == {"Like 1", "Like 2", "Like 3"}
+
+        statement, bound = next(item for item in reversed(asked) if "<=>" in item[0])
+        explain = session.connection().exec_driver_sql(f"EXPLAIN {statement}", bound)
+        plan = "\n".join(explain.scalars())
+        assert "Index Scan using ix_world_entity_vector_embedding" in plan
+        assert "Seq Scan" not in plan

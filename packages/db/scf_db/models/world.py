@@ -28,8 +28,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     DDL,
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -57,6 +59,7 @@ from scf_db.base import (
     attach_truncate_trigger,
     json_type,
 )
+from scf_db.models.knowledge import EMBEDDING_DIM
 
 #: Name of the plpgsql function guarding ``world_fact``.
 _FACT_GUARD_FN = "forge_world_fact_guard"
@@ -466,7 +469,7 @@ class WorldJob(WorkspaceScopedModel):
     __tablename__ = "world_job"
     __table_args__ = (UniqueConstraint("workspace_id", "kind", name="uq_world_job_kind"),)
 
-    #: ``refresh`` | ``link``.
+    #: One of ``scf_world.jobs.JOB_KINDS``.
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     #: When the world model last changed; the job is due while this is after ``ran_at``.
     dirty_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -549,6 +552,33 @@ class WorldCheck(WorkspaceScopedModel):
     )
     #: The person who decided it; null while it is only the model's answer.
     decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class WorldEntityVector(WorkspaceScopedModel):
+    """What a thing is like, in numbers, to find the things that may be the same (#765)."""
+
+    __tablename__ = "world_entity_vector"
+    __table_args__ = (
+        Index(
+            "ix_world_entity_vector_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ).ddl_if(dialect="postgresql"),
+    )
+
+    entity_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_entity.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    #: A hash of the name, kind and facts it was last compared with; empty until it was.
+    text_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    #: Null when no embedder was configured: it was compared by its names only.
+    embedding: Mapped[list[float] | None] = mapped_column(
+        Vector(EMBEDDING_DIM).with_variant(JSON(none_as_null=True), "sqlite"), nullable=True
+    )
 
 
 class WorldProposal(WorkspaceScopedModel):

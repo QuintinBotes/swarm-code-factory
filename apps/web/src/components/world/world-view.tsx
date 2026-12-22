@@ -145,7 +145,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const changesQuery = useWorldEntityChanges(focusedId, undefined, client);
   const conflictsQuery = useWorldConflicts(at, client);
   const proposalsQuery = useWorldProposals(
-    { status: "proposed", kind: ["fact", "withdraw"] },
+    { status: "proposed", kind: ["fact", "withdraw", "merge"] },
     client,
   );
   const decideProposal = useDecideWorldProposal(client);
