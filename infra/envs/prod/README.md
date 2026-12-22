@@ -12,7 +12,6 @@ only covers what's specific to `prod`.
 | `server_count`               | `2`                     | Primary (stateful) node + one reserved-capacity node |
 | `server_type`                | `cpx51` (16 vCPU/32GB)  | Production headroom for the primary stateful node   |
 | `postgres_volume_size`       | `100` GB                | Production data                                     |
-| `minio_volume_size`          | `200` GB                | Production object data                              |
 | `enable_delete_protection`   | `true` (enforced)       | A stray destroy must never wipe prod data           |
 | `enable_floating_ip`         | `true`                  | Zero-downtime replacement of the primary node        |
 | `admin_ssh_cidrs`            | required, no default    | Must be set explicitly; `0.0.0.0/0` is rejected      |
@@ -21,8 +20,8 @@ only covers what's specific to `prod`.
 
 ## HONEST CEILING — what "HA-leaning" means here
 
-The Swarm Code Factory compose stack is **single-node today**: Postgres/pgvector and
-MinIO run on, and hold their data volumes on, the **primary** node
+The Swarm Code Factory compose stack is **single-node today**: Postgres/pgvector
+runs on, and holds its data volume on, the **primary** node
 (`server_count` index `0`) only. `server_count = 2` provisions a **second**
 node on the same private network so prod is topology-ready to grow into
 real multi-node HA (e.g. a warm standby, or worker-only capacity) without a

@@ -6,7 +6,7 @@
 # replacement, large volumes, and delete protection ON everywhere.
 #
 # HONEST CEILING: the SCF compose stack itself is single-node today —
-# Postgres/pgvector and MinIO run and hold their data volumes on the
+# Postgres/pgvector runs and holds its data volume on the
 # PRIMARY node only (index 0). `server_count = 2` here provisions a
 # second node on the same private network (see
 # infra/modules/hetzner-control-plane's server_count/README) so prod is
@@ -116,19 +116,8 @@ variable "postgres_volume_size" {
   }
 }
 
-variable "minio_volume_size" {
-  description = "Size in GB of the MinIO object-data volume."
-  type        = number
-  default     = 200
-
-  validation {
-    condition     = var.minio_volume_size >= 10 && var.minio_volume_size <= 10240
-    error_message = "minio_volume_size must be between 10 and 10240 GB."
-  }
-}
-
 variable "enable_delete_protection" {
-  description = "Enable Hetzner delete protection on servers and volumes. Always ON in prod — a stray destroy must not be able to wipe Postgres/MinIO data."
+  description = "Enable Hetzner delete protection on servers and volumes. Always ON in prod — a stray destroy must not be able to wipe Postgres data."
   type        = bool
   default     = true
 
