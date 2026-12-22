@@ -1,4 +1,4 @@
-"""Migration 0099: a relation can be never both ways, and never to itself (#768)."""
+"""Migration 0106: a relation can be never both ways, and never to itself (#768)."""
 
 from __future__ import annotations
 
@@ -11,13 +11,13 @@ from sqlalchemy import create_engine, inspect, text
 DB_ROOT = Path(__file__).resolve().parent.parent
 
 
-def test_migration_0099_leaves_every_relation_as_it_was(tmp_path: Path) -> None:
+def test_migration_0106_leaves_every_relation_as_it_was(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "0099_world_relation_limits")
-    command.downgrade(cfg, "0098_world_links")
+    command.upgrade(cfg, "0106_world_relation_limits")
+    command.downgrade(cfg, "0103_world_links")
     engine = create_engine(url)
     try:
         columns = {column["name"] for column in inspect(engine).get_columns("world_relation")}
@@ -32,7 +32,7 @@ def test_migration_0099_leaves_every_relation_as_it_was(tmp_path: Path) -> None:
                 ),
                 {"id": "a" * 32, "ws": "b" * 32},
             )
-        command.upgrade(cfg, "0099_world_relation_limits")
+        command.upgrade(cfg, "0106_world_relation_limits")
         with engine.connect() as conn:
             kept = conn.execute(text("SELECT key, asymmetric, irreflexive FROM world_relation"))
             assert [tuple(row) for row in kept] == [("owns", 0, 0)]

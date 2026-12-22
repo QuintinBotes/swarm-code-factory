@@ -93,11 +93,16 @@ def _statement(subject: str, phrase: str, target: str, **more: Any) -> dict[str,
     }
 
 
-def _read(world: WorldModelService, ref: str, *statements: dict[str, Any]) -> None:
+def _read(
+    world: WorldModelService,
+    ref: str,
+    *statements: dict[str, Any],
+    dated: datetime | None = None,
+) -> None:
     text = ". ".join(item["quote"] for item in statements)
     client = FakeModelClient([json.dumps({"statements": list(statements)})])
     WorldModelService(world.repository, model_client=client, clock=world._clock).ingest(
-        WS, source_ref=ref, title=ref, text=text, actor="reader"
+        WS, source_ref=ref, title=ref, text=text, doc_time=dated, actor="reader"
     )
 
 
@@ -249,6 +254,31 @@ def test_undoing_a_link_undoes_its_effects_and_loses_nothing(
     assert refreshed.things_typed == 1
     [acme] = world.search_entities(WS, q="Acme")
     assert (acme.type_key, acme.type_source) == (None, None)
+
+
+@pytest.mark.parametrize("earlier_phrase", ["is headquartered in", "has its office in"])
+def test_what_links_give_is_known_from_the_earliest_document(
+    world: WorldModelService, earlier_phrase: str
+) -> None:
+    january, june = datetime(2024, 1, 10, tzinfo=UTC), datetime(2024, 6, 10, tzinfo=UTC)
+
+    def known_on() -> datetime | None:
+        [fact] = _shown(world, predicate_key="based_in", at=june)
+        return fact.known_on
+
+    _link(world, "is headquartered in", "based_in")
+    other = _link(world, "has its office in", "based_in")
+    _read(world, "b.md", _statement("Acme", "is headquartered in", "Munich"), dated=june)
+    assert known_on() == june
+
+    _read(world, "a.md", _statement("Acme", earlier_phrase, "Munich"), dated=january)
+
+    assert known_on() == january
+    assert _said(world, _shown(world, at=january)) == {("Acme", "based_in", "Munich")}
+    assert refresh_links(world, WS) == LinksRefreshed(created=0, withdrawn=0, things_typed=0)
+
+    undo_link(world, WS, other, actor=PERSON)
+    assert known_on() == (january if earlier_phrase == "is headquartered in" else june)
 
 
 def test_a_link_a_person_undid_is_not_made_again(world: WorldModelService) -> None:

@@ -234,6 +234,7 @@ class SqlAlchemyApprovalRepository:
         status: GateStatus | None = None,
         gate_type: GateType | None = None,
         project_id: uuid.UUID | None = None,
+        agent_run_id: uuid.UUID | None = None,
     ) -> builtins.list[ApprovalRequest]:
         with self._sf() as session:
             stmt = select(ApprovalRequestRow).where(ApprovalRequestRow.workspace_id == workspace_id)
@@ -243,6 +244,8 @@ class SqlAlchemyApprovalRepository:
                 stmt = stmt.where(ApprovalRequestRow.gate == gate_type)
             if project_id is not None:
                 stmt = stmt.where(ApprovalRequestRow.project_id == project_id)
+            if agent_run_id is not None:
+                stmt = stmt.where(ApprovalRequestRow.agent_run_id == agent_run_id)
             # Deterministic insertion order (``created_at`` == ``requested_at``);
             # the service re-sorts the inbox by risk afterwards.
             stmt = stmt.order_by(ApprovalRequestRow.created_at.asc(), ApprovalRequestRow.id.asc())

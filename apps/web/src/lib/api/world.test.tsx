@@ -54,6 +54,7 @@ function profile(id: string, label: string): EntityProfileOut {
     facts: [],
     object_of: [],
     neighbours: {},
+    unknown: [],
   };
 }
 

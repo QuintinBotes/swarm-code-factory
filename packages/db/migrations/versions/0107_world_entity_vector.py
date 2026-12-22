@@ -4,8 +4,8 @@ Adds the table and its HNSW index (cosine). No existing row changes.
 
 Idempotent like 0098: ``upgrade`` creates the table only when it is missing.
 
-Revision ID: 0100_world_entity_vector
-Revises: 0099_world_relation_limits
+Revision ID: 0107_world_entity_vector
+Revises: 0106_world_relation_limits
 Create Date: 2026-12-22
 """
 
@@ -20,8 +20,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0100_world_entity_vector"
-down_revision: str | None = "0099_world_relation_limits"
+revision: str = "0107_world_entity_vector"
+down_revision: str | None = "0106_world_relation_limits"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

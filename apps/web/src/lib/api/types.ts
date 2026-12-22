@@ -209,6 +209,8 @@ export interface KnowledgeSourceSummary {
   syncable: boolean;
   sync_mode: string;
   last_synced_at: string | null;
+  /** The commit the index matches, null when that is not known. */
+  last_synced_commit: string | null;
   freshness_sla_minutes: number | null;
   stale: boolean;
   chunk_count: number;
@@ -235,6 +237,9 @@ export interface WorldDocumentOut {
   source_ref: string;
   path: string | null;
   version: number;
+  /** When the document says it was written. */
+  doc_date: string | null;
+  doc_date_precision: WorldPrecision | null;
   status: string;
   error: string | null;
   created_at: string;
@@ -3077,7 +3082,15 @@ export interface EvidenceOut {
 
 /** How precisely a valid-time bound is known (the precision ladder). */
 export type WorldPrecision =
-  "year" | "month" | "day" | "hour" | "minute" | "second" | "unknown";
+  | "year"
+  | "quarter"
+  | "month"
+  | "week"
+  | "day"
+  | "hour"
+  | "minute"
+  | "second"
+  | "unknown";
 
 /** What a fact says, in words. */
 export interface WorldFactText {
@@ -3105,6 +3118,9 @@ export interface FactOut {
   valid_from_precision: WorldPrecision;
   valid_to: string | null;
   valid_to_precision: WorldPrecision;
+  /** The day a document said it was so, when nobody knows its start. */
+  known_on: string | null;
+  known_on_precision: WorldPrecision;
   end_derived: boolean;
   end_after_period: boolean;
   source_kind: string;
@@ -3216,6 +3232,8 @@ export interface EntityProfileOut {
     string,
     { id: string; label: string; type_key: string | null }
   >;
+  /** Facts known true only after the asked moment: whether they held then is unknown. */
+  unknown: FactOut[];
 }
 
 /** One record-axis event for an entity (asserted / invalidated). */

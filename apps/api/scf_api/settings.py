@@ -140,6 +140,11 @@ class Settings(BaseSettings):
     # #256: the longest a run token lives. Unset, it lives as long as its run may: the
     # wall-clock limit plus the reconciler's grace; a value is used only when shorter.
     run_token_ttl_seconds: int | None = Field(default=None, gt=0)
+    # #208: the routes an external runner executes parked runs through. Off by default and
+    # refused in production: a runner's result has no delivery or attestation yet.
+    runner_protocol_enabled: bool = False
+    # How long a lease lasts without a renewal; its run then ends failed.
+    runner_lease_seconds: int = Field(default=300, ge=30, le=3_600)
     # HashiCorp Vault KV-v2 knobs (integration-only; secret_provider=vault).
     vault_addr: str | None = None
     vault_token: str | None = None
@@ -529,6 +534,15 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _redis_url_carries_the_password(self) -> Settings:
         self.redis_url = with_redis_password(self.redis_url, self.redis_password)
+        return self
+
+    @model_validator(mode="after")
+    def _production_refuses_external_runners(self) -> Settings:
+        if self.environment == "production" and self.runner_protocol_enabled:
+            raise ValueError(
+                "SCF_RUNNER_PROTOCOL_ENABLED is refused in production: an external runner's "
+                "change can be neither delivered nor attested yet"
+            )
         return self
 
     @model_validator(mode="after")

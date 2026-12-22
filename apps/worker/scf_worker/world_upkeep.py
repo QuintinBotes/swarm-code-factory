@@ -119,7 +119,7 @@ def run_job(
             if reader is None:
                 raise RuntimeError("no model is configured")
             ask = _metered(factory, claim, reader, meter, clock)
-            asking = {
+            asking: dict[str, Callable[..., None]] = {
                 "link": _link,
                 "fact_check": _fact_check,
                 "duplicates": partial(_duplicates, embedder=embedder),
