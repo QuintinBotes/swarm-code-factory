@@ -61,9 +61,13 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.api.service.port }}
+            {{- if .Values.metrics.serviceMonitor.enabled }}
+            - name: metrics
+              containerPort: 9100
+            {{- end }}
           envFrom:
             {{- include "swarm-code-factory.envFrom" . | nindent 12 }}
-          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" true) | nindent 10 }}
+          {{- include "swarm-code-factory.podEnv" (dict "ctx" . "engine" true "metrics" true) | nindent 10 }}
           startupProbe:
             httpGet:
               path: {{ .Values.api.probes.startup }}

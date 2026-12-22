@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/QuintinBotes/swarm-code-factory/blob/main/docs/software-factory-spec/v0.1/schemas/report.schema.json",
+  "title": "Software Factory Specification v0.1: conformance report",
+  "type": "object",
+  "required": ["spec_version", "claimed_level", "checked_level", "result", "highest_level", "requirements"],
+  "properties": {
+    "spec_version": { "type": "string", "pattern": "^\\d+\\.\\d+$" },
+    "claimed_level": { "$ref": "#/$defs/level_or_null" },
+    "checked_level": { "$ref": "#/$defs/level" },
+    "result": { "enum": ["pass", "fail", "cannot_verify"] },
+    "highest_level": { "$ref": "#/$defs/level_or_null" },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "level", "status", "reason"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Z]{3}-\\d\\d$" },
+          "level": { "$ref": "#/$defs/level" },
+          "status": { "enum": ["pass", "fail", "not_tested"] },
+          "reason": { "type": ["string", "null"] }
+        },
+        "additionalProperties": false,
+        "if": { "properties": { "status": { "const": "pass" } } },
+        "then": { "properties": { "reason": { "type": "null" } } },
+        "else": { "properties": { "reason": { "type": "string", "minLength": 1 } } }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "level": { "enum": ["traceable", "attested", "verified", "contained"] },
+    "level_or_null": { "enum": ["traceable", "attested", "verified", "contained", null] }
+  }
+}

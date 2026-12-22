@@ -9,10 +9,14 @@ generalised across languages via `tree-sitter <https://tree-sitter.github.io>`_
 grammars.
 
 Supported languages (extension → grammar): Python, JavaScript/JSX, TypeScript,
-TSX, and Go. Each language declares the node types that count as a top-level
+TSX, Go, C#, Java and Rust. Each language declares the node types that count as a top-level
 *definition* and the *wrapper* node types (``decorated_definition`` in Python,
 ``export_statement`` in JS/TS) that must be unwrapped to find the real
 definition and its name.
+
+In C#, Java and Rust nearly all code sits inside a namespace, class or ``impl``
+block. Namespaces are looked through, and a type too long for one chunk is cut
+into its methods, so a method is one whole chunk with its own name.
 
 Graceful degradation is a first-class concern: if ``tree_sitter`` or a grammar
 package is not installed, :func:`chunk_with_treesitter` returns ``None`` so the
@@ -37,6 +41,8 @@ from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from tree_sitter import Node
 
 __all__ = [
@@ -64,6 +70,12 @@ class _LanguageSpec:
     def_types: frozenset[str]
     #: Wrapper node types whose unwrapped child may be a definition.
     wrapper_types: frozenset[str] = field(default_factory=frozenset)
+    #: Nodes that only hold definitions (a namespace): theirs are chunked as top-level.
+    scope_types: frozenset[str] = field(default_factory=frozenset)
+    #: Definitions cut into the definitions they hold when too long for one chunk.
+    split_types: frozenset[str] = field(default_factory=frozenset)
+    #: Comments and attributes, which belong to the definition right below them.
+    lead_types: frozenset[str] = field(default_factory=frozenset)
 
 
 # Node-type vocabularies per grammar (tree-sitter grammar node names).
@@ -105,6 +117,50 @@ _TS_DEFS = frozenset(
     }
 )
 _GO_DEFS = frozenset({"function_declaration", "method_declaration", "type_declaration"})
+_CS_TYPES = frozenset(
+    {
+        "class_declaration",
+        "struct_declaration",
+        "interface_declaration",
+        "record_declaration",
+        "enum_declaration",
+    }
+)
+_CS_DEFS = _CS_TYPES | {
+    "delegate_declaration",
+    "method_declaration",
+    "constructor_declaration",
+    "destructor_declaration",
+    "operator_declaration",
+    "conversion_operator_declaration",
+    "indexer_declaration",
+}
+_JAVA_TYPES = frozenset(
+    {
+        "class_declaration",
+        "interface_declaration",
+        "enum_declaration",
+        "record_declaration",
+        "annotation_type_declaration",
+    }
+)
+_JAVA_DEFS = _JAVA_TYPES | {
+    "method_declaration",
+    "constructor_declaration",
+    "compact_constructor_declaration",
+}
+_RUST_BLOCKS = frozenset({"impl_item", "trait_item"})
+_RUST_DEFS = _RUST_BLOCKS | {
+    "struct_item",
+    "enum_item",
+    "union_item",
+    "type_item",
+    "function_item",
+    "macro_definition",
+}
+
+#: Lines that only close what holds the definitions, and say nothing alone.
+_CLOSERS = frozenset({"", "}", "#endregion", "#endif"})
 
 #: Registry of every language this backend understands.
 _LANGUAGES: dict[str, _LanguageSpec] = {
@@ -124,6 +180,30 @@ _LANGUAGES: dict[str, _LanguageSpec] = {
         "tree_sitter_typescript", "language_tsx", _TS_DEFS, frozenset({"export_statement"})
     ),
     "go": _LanguageSpec("tree_sitter_go", "language", _GO_DEFS),
+    "csharp": _LanguageSpec(
+        "tree_sitter_c_sharp",
+        "language",
+        _CS_DEFS,
+        scope_types=frozenset({"namespace_declaration", "file_scoped_namespace_declaration"}),
+        split_types=_CS_TYPES,
+        lead_types=frozenset({"comment", "documentation_comment"}),
+    ),
+    "java": _LanguageSpec(
+        "tree_sitter_java",
+        "language",
+        _JAVA_DEFS,
+        scope_types=frozenset({"enum_body_declarations"}),
+        split_types=_JAVA_TYPES,
+        lead_types=frozenset({"line_comment", "block_comment"}),
+    ),
+    "rust": _LanguageSpec(
+        "tree_sitter_rust",
+        "language",
+        _RUST_DEFS,
+        scope_types=frozenset({"mod_item", "foreign_mod_item"}),
+        split_types=_RUST_BLOCKS,
+        lead_types=frozenset({"line_comment", "block_comment", "attribute_item"}),
+    ),
 }
 
 #: Public, stable view of the language names this backend can chunk.
@@ -142,6 +222,9 @@ _EXT_TO_LANGUAGE: dict[str, str] = {
     ".cts": "typescript",
     ".tsx": "tsx",
     ".go": "go",
+    ".cs": "csharp",
+    ".java": "java",
+    ".rs": "rust",
 }
 
 # tree-sitter field name carrying the real definition inside a wrapper node.
@@ -262,6 +345,11 @@ def _symbol_of(node: Node, source: bytes) -> str | None:
         cur = _defined_value(cur)
         if cur is None:
             return None
+    if cur.type == "impl_item":  # named after its type: ``impl<T> fmt::Display for Row<T>``
+        cur = cur.child_by_field_name("type") or cur
+        cur = cur.child_by_field_name("type") or cur  # without its type arguments
+        if cur.type == "type_identifier":
+            return source[cur.start_byte : cur.end_byte].decode("utf-8", "replace")
     named = cur.child_by_field_name("name")
     if named is not None:
         return source[named.start_byte : named.end_byte].decode("utf-8", "replace")
@@ -271,6 +359,12 @@ def _symbol_of(node: Node, source: bytes) -> str | None:
         if spec_name is not None:
             return source[spec_name.start_byte : spec_name.end_byte].decode("utf-8", "replace")
     return None
+
+
+def _lines_of(node: Node) -> tuple[int, int]:
+    """The first and last line of ``node``; a newline it ends with is not a line of it."""
+    start, end = node.start_point[0] + 1, node.end_point[0] + 1
+    return start, max(start, end - (node.end_point[1] == 0))
 
 
 def _hash(text: str) -> str:
@@ -306,9 +400,12 @@ def _make_chunk(
 
 
 def chunk_with_treesitter(
-    path: str, src: str, language: str, *, weight: float = 1.0
+    path: str, src: str, language: str, *, weight: float = 1.0, max_chars: int = 0
 ) -> list[Chunk] | None:
     """Chunk ``src`` with tree-sitter, or return ``None`` to signal fallback.
+
+    A C#, Java or Rust type longer than ``max_chars`` (0: no limit) becomes one
+    chunk per definition in it, and chunks of what stands between them.
 
     Returns ``None`` (not an empty list) when:
 
@@ -336,51 +433,81 @@ def chunk_with_treesitter(
 
     lines = src.splitlines()
     chunks: list[Chunk] = []
-    run: list[Node] = []
+    #: First line, last line and node type of what stands between two definitions.
+    run: list[tuple[int, int, str]] = []
 
-    def flush_run() -> None:
+    def text_of(start: int, end: int) -> str:
+        return "\n".join(lines[start - 1 : end])
+
+    def emit(start: int, end: int, symbol: str | None) -> None:
+        chunks.append(
+            _make_chunk(
+                path=path,
+                content=text_of(start, end),
+                start_line=start,
+                end_line=end,
+                symbol=symbol,
+                language=language,
+                weight=weight,
+            )
+        )
+
+    def flush_run(symbol: str | None, before: int | None = None) -> None:
         if not run:
             return
-        start = min(node.start_point[0] + 1 for node in run)
-        end = max(node.end_point[0] + 1 for node in run)
-        content = "\n".join(lines[start - 1 : end])
+        start = min(first for first, _, _ in run)
+        end = max(last for _, last, _ in run)
         # A run holding a region tree-sitter could not parse falls back unnamed (#587),
         # whole with its neighbours, so text split by the error (a PEM block) stays together.
-        error = any(node.type == "ERROR" for node in run)
-        if content.strip():
-            chunks.append(
-                _make_chunk(
-                    path=path,
-                    content=content,
-                    start_line=start,
-                    end_line=end,
-                    symbol=None if error else "<module>",
-                    language=language,
-                    weight=weight,
-                )
-            )
+        error = any(node_type == "ERROR" for _, _, node_type in run)
         run.clear()
+        if spec.scope_types:
+            # A definition's chunk has its whole lines, brackets of what holds it included.
+            start = max(start, (chunks[-1].end_line or 0) + 1 if chunks else 1)
+            end = min(end, before - 1) if before is not None else end
+        content = text_of(start, end)
+        closes = spec.scope_types and {line.strip() for line in content.splitlines()} <= _CLOSERS
+        if content.strip() and not closes:
+            emit(start, end, None if error else symbol)
 
-    for child in root.children:
-        if _is_definition(child, spec):
-            flush_run()
-            start = child.start_point[0] + 1
-            end = child.end_point[0] + 1
-            content = "\n".join(lines[start - 1 : end])
-            chunks.append(
-                _make_chunk(
-                    path=path,
-                    content=content,
-                    start_line=start,
-                    end_line=end,
-                    symbol=_symbol_of(child, source_bytes),
-                    language=language,
-                    weight=weight,
-                )
-            )
-        else:
-            run.append(child)
-    flush_run()
+    def lead(start: int) -> int:
+        """Take the comments and attributes right above ``start`` off the run."""
+        while run and run[-1][2] in spec.lead_types and run[-1][1] == start - 1:
+            start = run.pop()[0]
+        return start
+
+    def walk(nodes: Sequence[Node], symbol: str | None) -> None:
+        """Chunk ``nodes``; ``symbol`` names the runs between definitions."""
+        for child in nodes:
+            first, last = _lines_of(child)
+            if child.type in spec.scope_types:
+                body = child.child_by_field_name("body")
+                if body is not None:
+                    run.append((first, _lines_of(body)[0], child.type))
+                walk((body or child).children, symbol)
+            elif _is_definition(child, spec):
+                start = lead(first)
+                flush_run(symbol, start)
+                name = _symbol_of(child, source_bytes)
+                body = child.child_by_field_name("body")
+                if (
+                    child.type in spec.split_types
+                    and body is not None
+                    and 0 < max_chars < len(text_of(start, last))
+                ):
+                    # Up to its first member the chunk declares the type, so it has the name.
+                    run.append((start, _lines_of(body)[0], child.type))
+                    declared = len(chunks)
+                    walk(body.children, None)
+                    if len(chunks) > declared and chunks[declared].start_line == start:
+                        chunks[declared].symbol = name
+                else:
+                    emit(start, last, name)
+            else:
+                run.append((first, last, child.type))
+        flush_run(symbol)
+
+    walk(root.children, "<module>")
 
     if all(chunk.symbol is None for chunk in chunks):
         return None
