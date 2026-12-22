@@ -471,9 +471,7 @@ def _read_file(
     with factory() as session:
         taken = take_upload(session, document_id, now=utc_now())
         source = _source_of(session, document_id)
-        pages = (
-            scan_pages(session, source, now=utc_now(), recording=recording) if source else None
-        )
+        pages = scan_pages(session, source, now=utc_now(), recording=recording) if source else None
         session.commit()
     if taken is None:
         return True

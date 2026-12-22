@@ -875,7 +875,6 @@ for _append_only in (
 __all__ = [
     "REMOVED_TEXT",
     "KnowledgeUpload",
-    "WorldSpeaker",
     "WorldAllowance",
     "WorldCheck",
     "WorldClass",
@@ -896,4 +895,5 @@ __all__ = [
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
+    "WorldSpeaker",
 ]

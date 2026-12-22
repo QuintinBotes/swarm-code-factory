@@ -251,6 +251,25 @@ def test_a_picture_is_added_only_where_scans_are_read(factory, indexed, monkeypa
     assert _file(client, "letter.jpg", png).status_code == 415  # not what its ending says
 
 
+def test_a_recording_is_added_only_where_recordings_are_written_out(
+    factory, indexed, monkeypatch
+) -> None:
+    monkeypatch.setenv("SCF_FILE_READER_URL", "http://file-reader:8090")
+    client = _client(factory, UserRole.ADMIN)
+    source = _add(client)["document"]["knowledge_source_id"]
+    url = f"/knowledge/sources/{source}/reading"
+    assert client.put(url, json={"pages_per_day": 5, "read_scans": True}).status_code == 200
+    refused = _file(client, "call.mp3", b"ID3")
+    assert (refused.status_code, "recordings are not read" in refused.text) == (415, True)
+    on = client.put(url, json={"pages_per_day": 5, "read_recordings": True}).json()
+    assert (on["read_scans"], on["read_recordings"]) == (True, True)
+    large = b"ID3" + bytes(26_000_000)
+    assert _file(client, "call.mp3", large).status_code == 202
+    assert _file(client, "plan.pdf", b"%PDF-" + large).status_code == 413
+    assert _file(client, "call.wav", b"ID3").status_code == 415  # not what its ending says
+    assert _file(client, "call.mp3", b"ID3" + bytes(100_000_000)).status_code == 413
+
+
 def test_text_too_large_or_not_storable_is_refused(factory, indexed) -> None:
     client = _client(factory)
     for text, status in (("x" * 1_000_001, 413), ("a\0b", 422), (" \n", 422)):

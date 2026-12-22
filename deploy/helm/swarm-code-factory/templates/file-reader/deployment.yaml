@@ -50,9 +50,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.fileReader.speechModels.existingClaim }}
+            - name: models
+              mountPath: /models
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             medium: Memory
-            sizeLimit: 256Mi
+            sizeLimit: {{ .Values.fileReader.tmpSize }}
+        {{- with .Values.fileReader.speechModels.existingClaim }}
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ . }}
+            readOnly: true
+        {{- end }}
 {{- end }}

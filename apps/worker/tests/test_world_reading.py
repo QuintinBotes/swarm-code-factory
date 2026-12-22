@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -48,7 +49,7 @@ from scf_world import (
 from scf_world.added import add_document
 from scf_world.documents import set_pages_per_day
 from scf_world.ledger import ConflictError
-from scf_world.uploads import KEPT_FOR, add_upload, retry_upload
+from scf_world.uploads import KEPT_FOR, MAX_RECORDINGS_WAITING, add_upload, retry_upload
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
 NOW = datetime(2026, 12, 10, 9, tzinfo=UTC)
@@ -833,13 +834,11 @@ def test_a_handed_in_document_a_dead_worker_left_is_taken_again(
 
 
 def _uploaded(
-    factory: sessionmaker[Session], data: bytes, ref: str | None = None
+    factory: sessionmaker[Session], data: bytes, ref: str | None = None, name: str = "Plan.PDF"
 ) -> tuple[uuid.UUID, bool]:
     with factory() as s:
         world = WorldModelService(WorldRepository(s))
-        row, created = add_upload(
-            world, WS, name="Plan.PDF", data=data, client_ref=ref, added_by="me"
-        )
+        row, created = add_upload(world, WS, name=name, data=data, client_ref=ref, added_by="me")
         s.commit()
         return row.id, created
 
@@ -968,6 +967,60 @@ def test_an_uploaded_scan_counts_its_pages_and_waits_when_there_are_none_left(
     later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
     monkeypatch.setattr(world_reading, "utc_now", lambda: later)
     assert index_documents(knowledge) == 1
+
+
+def test_recordings_are_read_apart_one_at_a_time_with_a_lease_that_is_renewed(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = [_uploaded(factory, f"ID3{n}".encode(), name=f"{n}.mp3")[0] for n in range(3)]
+    with factory() as s:
+        [source] = s.scalars(select(KnowledgeSource).where(KnowledgeSource.uri == "scf:added"))
+        source.config = {"world": {"pages_per_day": 3, "read_recordings": True}}
+        s.commit()
+    too_long = FileWaitsError("the daily limit is reached")
+    too_long.pages = 9
+    said = "<!-- time 0:01:05 0:01:09 Speaker 1 -->\n\nWe renew the contract."
+    answers: list[str | Exception] = [said, too_long, RuntimeError()]
+    allowed: list[int | None] = []
+    monkeypatch.setattr(world_reading, "RENEW_EVERY", 0.01)
+    renewed = threading.Event()
+
+    def renew(session: Session, document_id: uuid.UUID, **now: Any) -> None:
+        renewed.set()
+
+    monkeypatch.setattr(world_reading, "renew_lease", renew)
+
+    def ask(name: str, _: bytes, *, scans: int | None = None) -> dict[str, Any]:
+        assert name == "file.mp3"
+        assert index_documents(knowledge, recordings=True) == 0  # another worker's turn
+        assert renewed.wait(5)
+        allowed.append(scans)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"text": answer, "scanned": 2}
+
+    monkeypatch.setattr(world_reading, "ask_reader", ask)
+    assert index_documents(knowledge) == 0
+    assert allowed == []  # not by the task that reads the other files
+    assert index_documents(knowledge, recordings=True) == 1
+    assert allowed[:2] == [3, 1]
+    states = {d.id: (d.index_state, d.index_error) for d in _documents(factory)}
+    assert states[calls[0]] == ("done", None)
+    assert states[calls[1]] == (
+        "failed",
+        "it takes 9 pages of 10 minutes, more than the daily limit of 3",
+    )
+    [hit] = knowledge.search("renew the contract", KnowledgeScope(workspace_id=str(WS)))
+    assert (hit.metadata["start"], hit.metadata["speaker"]) == (65, "Speaker 1")
+
+
+def test_only_so_many_recordings_wait(factory: sessionmaker[Session]) -> None:
+    for n in range(MAX_RECORDINGS_WAITING):
+        _uploaded(factory, f"ID3{n}".encode(), name="a.mp3")
+    with pytest.raises(ConflictError, match="recordings are waiting"):
+        _uploaded(factory, b"ID3", name="a.mp3")
+    _uploaded(factory, b"%PDF-1")
 
 
 def test_the_text_of_a_file_is_masked(

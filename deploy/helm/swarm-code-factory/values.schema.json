@@ -201,6 +201,11 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"type": "object"},
+        "speechModels": {
+          "type": "object",
+          "properties": {"existingClaim": {"type": "string"}}
+        },
+        "tmpSize": {"type": "string"},
         "replicaCount": {"type": "integer", "minimum": 1},
         "resources": {"type": "object"}
       }

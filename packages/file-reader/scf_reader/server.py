@@ -135,10 +135,9 @@ class _Handler(BaseHTTPRequestHandler):
         elif int(length) > most:
             self._answer(422, {"reason": f"it is larger than {most // 1_000_000} MB"})
         else:
-            first, then = self.scan_turn if scans else None, self.turns
-            if kind and kind.recording:
-                first, then = self.recording_turn, None
-            with _turn(first) as mine, _turn(then) as ours:
+            sound = kind is not None and kind.recording
+            first = self.recording_turn if sound else self.scan_turn if scans else None
+            with _turn(first) as mine, _turn(None if sound else self.turns) as ours:
                 if not (mine and ours):  # before its body takes any memory
                     self._answer(503, {"reason": "busy"})
                     return

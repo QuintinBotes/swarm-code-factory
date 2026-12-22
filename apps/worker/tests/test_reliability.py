@@ -191,6 +191,9 @@ def test_the_visibility_timeout_fits_every_task_with_its_own_limit() -> None:
     @app.task
     def short() -> None: ...
 
+    @app.task(time_limit=16_000, acks_late=False)
+    def recording() -> None: ...  # never delivered again, so nothing waits for it (#785)
+
     assert reliability.fit_visibility_timeout(app) == 4200
     assert app.conf.broker_transport_options["visibility_timeout"] == 4200
 

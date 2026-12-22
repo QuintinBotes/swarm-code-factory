@@ -1295,7 +1295,8 @@ def test_the_reading_is_audited_and_says_what_it_used_and_cost(
         ).all()
         changes = [(e.before, e.after) for e in entries]
         off, on = (
-            {"pages_per_day": pages, "versions_kept": 5, "read_scans": False} for pages in (0, 25)
+            {"pages_per_day": pages, "versions_kept": 5, "read_scans": False, "read_recordings": False}
+            for pages in (0, 25)
         )
         assert (off, on) in changes
 
@@ -1341,6 +1342,9 @@ def test_scans_are_read_only_when_an_admin_says_so_too(
 ) -> None:
     url = f"/knowledge/sources/{source_id}/reading"
     assert client.put(url, json={"pages_per_day": 3}).json()["read_scans"] is False
+    # Only what is added by hand may be a recording (#785).
+    sound = client.put(url, json={"pages_per_day": 3, "read_recordings": True})
+    assert (sound.status_code, "Added by hand" in sound.text) == (422, True)
     saved = client.put(url, json={"pages_per_day": 3, "read_scans": True})
     assert saved.json()["read_scans"] is True
     assert client.put(url, json={"pages_per_day": 4}).json()["read_scans"] is True

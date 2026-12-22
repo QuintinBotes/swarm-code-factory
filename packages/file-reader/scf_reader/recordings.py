@@ -9,13 +9,14 @@ voice from another are gone when the process ends.
 from __future__ import annotations
 
 import difflib
+import io
 import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -114,8 +115,8 @@ def _sound(data: bytes) -> Sound:
         sound = np.empty((MAX_SECONDS + 1) * RATE, np.float32)
         room, filled = memoryview(sound).cast("B"), 0
         with subprocess.Popen(argv, stdout=subprocess.PIPE) as ffmpeg:  # nosec B603  # fixed argv
-            assert ffmpeg.stdout is not None  # nosec B101  # for the type checker
-            while filled < len(room) and (got := ffmpeg.stdout.readinto(room[filled:])):
+            out = cast(io.BufferedReader, ffmpeg.stdout)
+            while filled < len(room) and (got := out.readinto(room[filled:])):
                 filled += got
     if ffmpeg.returncode or not filled:
         raise Refused("it is broken: there is no sound to read in it")

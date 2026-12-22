@@ -1,7 +1,7 @@
 name: scans
 
-# Reads a page with the real Tesseract (#785). The other lanes stand in for it, so a new
-# Tesseract that answers differently shows here.
+# Reads a page with the real Tesseract, and a recording with the real speech models (#785).
+# The other lanes stand in for them, so one that answers differently shows here.
 
 on:
   schedule:
@@ -30,3 +30,31 @@ jobs:
         run: |
           tesseract --version
           uv run pytest -q packages/file-reader/tests/test_file_reader_scans.py -k tesseract_reads
+
+  recordings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      # The commands of the guide, so that they are tested too.
+      - name: Download the speech models
+        run: |
+          sudo install -d -o "$USER" /srv/speech-models
+          awk '/^   mkdir -p \/srv\/speech-models/,/^   ```$/' docs/self-hosting/knowledge-sync.md \
+            | sed -e 's/^   //' -e '/^```$/d' > "$RUNNER_TEMP/models.sh"
+          bash -euo pipefail "$RUNNER_TEMP/models.sh"
+          sudo ln -s /srv/speech-models /models
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Sync workspace
+        run: |
+          uv sync --all-packages
+          uv pip install --no-deps --require-hashes -r deploy/docker/file-reader-requirements.txt
+      - name: Write out a recording
+        run: |
+          uv run --no-sync pytest -q packages/file-reader/tests/test_file_reader_recordings.py \
+            -k models_write_out

@@ -255,6 +255,11 @@ fileReader:
   # The worker's image when empty. One that also reads scans and pictures is built from
   # deploy/docker/file-reader.Dockerfile: {repository: file-reader, tag: "0.1.0"}.
   image: {}
+  # With the recordings target of that file: a claim with the speech models in it, which the
+  # reader gets read-only, and room for one recording: tmpSize 512Mi, limits.memory 5Gi.
+  speechModels:
+    existingClaim: ""
+  tmpSize: 256Mi
   replicaCount: 1
   resources:
     requests:

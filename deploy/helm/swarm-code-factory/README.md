@@ -69,7 +69,8 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `redis.enabled` / `externalRedis.host` | bundled on | Bundled (one pod, evaluation only) XOR external Redis. |
 | `reranker.enabled` / `reranker.external.url` | disabled | Self-hosted or external Jina reranker (F05). |
 | `fileReader.enabled` | `true` | The service that opens PDF and Office files (#784); it runs from the worker's image. |
-| `fileReader.image` | `{}` | The worker's image when empty; name one built from `deploy/docker/file-reader.Dockerfile` to read scans and pictures (#785). |
+| `fileReader.image` | `{}` | The worker's image when empty; name one built from `deploy/docker/file-reader.Dockerfile` to read scans and recordings (#785). |
+| `fileReader.speechModels.existingClaim` | `""` | A claim with the speech models, for recordings (#785). |
 | `temporal.enabled` / `temporal.host` | disabled | Durable engine on an external Temporal frontend, plus a Temporal worker; needs `TEMPORAL_CODEC_KEY` in the Secret. Off, production refuses repository-changing runs (#277). No bundled Temporal server. |
 | `ingress.enabled` | `true` | Render the edge. |
 | `ingress.api` | `ingress` | `ingress` (classic `Ingress`) or `gateway` (Gateway API `HTTPRoute`). |

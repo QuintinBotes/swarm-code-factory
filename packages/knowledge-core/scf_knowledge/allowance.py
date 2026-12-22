@@ -18,7 +18,15 @@ from sqlalchemy.orm import Session
 from scf_db.models import KnowledgeSource
 from scf_db.models.world import WorldAllowance
 
-__all__ = ["pages_per_day", "reads_recordings", "reads_scans", "reserve", "scan_pages", "scans_used", "used_today"]
+__all__ = [
+    "pages_per_day",
+    "reads_recordings",
+    "reads_scans",
+    "reserve",
+    "scan_pages",
+    "scans_used",
+    "used_today",
+]
 
 
 def pages_per_day(config: Mapping[str, Any] | None) -> int:
