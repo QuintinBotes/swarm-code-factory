@@ -26,7 +26,10 @@ ledger is Postgres, not the metrics stack.
   `/metrics` on that port, without credentials: the Compose stack sets `9100`,
   which Prometheus scrapes over the `backend` network. Do not publish or proxy
   that port. The worker's metrics are not scraped: they live in its pool's child
-  processes.
+  processes. Every 30 seconds the API samples the rest of the platform instead: the
+  run queue, the workers, the database, Redis and Temporal, and the workflow runs
+  and approvals that ended since. A workflow of your own is counted as `custom`,
+  so its name is not in the metrics.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
   entry (samples `scf_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
@@ -151,15 +154,82 @@ supervised multi-agent run checks them before each role's model calls.
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
 | `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
 
-## Sending alerts to SCF
+## Where alerts go
 
-With the `observability` Compose profile up, Prometheus alerts open incidents in one
-project of one workspace. Until the two files below exist, Alertmanager logs that it
-cannot read them and sends nothing. It reads them on each delivery, so it needs no
-restart. On Linux, make the directory before the first start, or Docker makes it as root.
+With the `observability` Compose profile up, every alert goes to a receiver outside SCF
+that you configure, and can also open an incident in SCF. Set up the outside one first:
+SCF cannot tell you that SCF is down. Without it, Alertmanager starts with a warning in
+its log and no alert leaves SCF.
+
+Make the directory before the first start, or on Linux Docker makes it as root:
 
 ```bash
 mkdir -p deploy/secrets/alertmanager
+```
+
+Write `deploy/secrets/alertmanager/external.yml` with one or more of the receivers below;
+any other [Alertmanager receiver](https://prometheus.io/docs/alerting/latest/configuration/#receiver-integration-settings)
+works too. Keep each secret in its own file beside it, without a trailing newline
+(`printf '%s' "$value" > file`).
+
+Slack, with an incoming webhook's address in `slack-url`:
+
+```yaml
+slack_configs:
+  - api_url_file: /run/secrets/alertmanager/slack-url
+    send_resolved: true
+    title: "[{{ .Status }}] {{ .CommonLabels.alertname }}"
+    text: "{{ range .Alerts }}{{ .Annotations.summary }}: {{ .Annotations.description }}\n{{ end }}"
+```
+
+PagerDuty, with an Events API v2 integration key in `pagerduty-key`:
+
+```yaml
+pagerduty_configs:
+  - routing_key_file: /run/secrets/alertmanager/pagerduty-key
+    severity: "{{ .CommonLabels.severity }}"
+```
+
+Email, with the mail server's password in `smtp-password`:
+
+```yaml
+email_configs:
+  - to: ops@example.com
+    from: scf@example.com
+    smarthost: smtp.example.com:587
+    auth_username: scf@example.com
+    auth_password_file: /run/secrets/alertmanager/smtp-password
+    send_resolved: true
+```
+
+Any other service that takes a webhook, with its address in `external-url`:
+
+```yaml
+webhook_configs:
+  - url_file: /run/secrets/alertmanager/external-url
+```
+
+Then let Alertmanager, which runs as `nobody`, read the files, start it again and send
+yourself a test alert, which should arrive within half a minute:
+
+```bash
+chmod -R a+rX deploy/secrets/alertmanager
+docker compose -f deploy/docker-compose.yml --profile observability up -d --force-recreate alertmanager
+docker compose -f deploy/docker-compose.yml exec alertmanager amtool alert add \
+  --alertmanager.url=http://localhost:9093 alertname=ScfTest severity=critical \
+  --annotation='summary="Test alert"' --annotation='description="Sent by hand"'
+```
+
+If nothing arrives, read `docker compose -f deploy/docker-compose.yml logs alertmanager`:
+a setting it does not accept stops it from starting, and a failed delivery is logged.
+
+### Also in SCF
+
+Alerts can open incidents in one project of one workspace too. Make a secret, give it to
+SCF, and write SCF's address and the secret beside `external.yml`; then recreate
+Alertmanager as above.
+
+```bash
 secret=$(openssl rand -hex 32)
 curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
   -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
@@ -167,11 +237,32 @@ curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
 printf '%s' "$secret" > deploy/secrets/alertmanager/webhook-secret
 printf '%s' "http://api:8000/integrations/alerts/alertmanager/webhook?workspace_id=$WORKSPACE_ID&project_id=$PROJECT_ID" \
   > deploy/secrets/alertmanager/webhook-url
-chmod -R a+rX deploy/secrets/alertmanager   # Alertmanager runs as nobody
+chmod -R a+rX deploy/secrets/alertmanager
 ```
 
 An alert that repeats while its incident is open adds no second one. SCF is not told
 when an alert resolves: a person closes the incident.
+
+## Service levels
+
+Three objectives, each over 30 days. They are rules in
+`deploy/observability/prometheus/rules/scf.slo.yml`; change the numbers there to change
+them.
+
+| Objective | Target | What counts |
+|---|---|---|
+| API availability | 99.5% | The share of requests answered without a server error, times the share of the time Prometheus could scrape the API. Health probes are left out, and so are `501` answers, which mean a feature is not set up. |
+| Run start | 95% within 2 minutes | From when an agent run is queued to when a worker starts it. |
+| Run success | 90% | Agent runs that ended without failing. A run the model refused and one a person cancelled count neither way. An escalated run counts as a success: it stopped to ask, as it should. |
+
+The part an objective allows to go wrong is its error budget. An alert fires when the
+budget burns much faster than 30 days would allow, over both a long window, so that one
+bad minute does not wake anyone, and a short one, so that it stops soon after the trouble
+does. The alerts on runs also wait for at least five runs in the long window.
+
+The run counts start again when the API restarts, and runs that end while it is down are
+not counted. `scf:slo_errors:ratio1h` (also `5m`, `30m`, `6h` and `1d`, by `slo`) holds the share that
+missed each objective, for a dashboard.
 
 ## Alert runbooks
 
@@ -186,6 +277,63 @@ Prometheus cannot scrape the OpenTelemetry collector. Check
 
 Prometheus cannot scrape the API's metrics. Check that `api` is up and that
 `OBS_ENABLED=true` is set.
+
+### Health not sampled
+
+The API's metrics hold no fresh sample of the platform, so the alerts on the queue, the
+workers and the datastores cannot fire. If it never sampled, set `OBS_ENABLED=true`.
+If it stopped, a check hangs: read the `api` logs for `health sample failed`, and restart
+`api`.
+
+### Dependency down
+
+The API cannot reach the database, Redis or Temporal, named in the alert. Check that
+service's health and logs (`docker compose ps db redis temporal`), then its disk: a full
+one stops Postgres and Redis from writing. The `api` log names the kind of error.
+
+### Database connections
+
+More than 80% of the connections Postgres allows are open; at 100% SCF and Temporal are
+refused. Find who holds them with
+`select usename, application_name, state, count(*) from pg_stat_activity group by 1, 2, 3 order by 4 desc`,
+restart a service that leaks them, or raise `max_connections`.
+
+### Workers down
+
+No worker of the kind the alert names answers. `celery` is the `worker` service, which
+runs agent tasks and every scheduled job; `temporal` is `temporal-worker`, which runs the
+workflows. Check that it is up and read its logs. Temporal keeps listing a worker for five
+minutes after it is gone.
+
+### Task queue
+
+More than 100 background tasks wait in Redis. Either the workers are down or stuck on long
+tasks, or there are too few: raise `SCF_WORKER_CONCURRENCY`.
+
+### Run queue
+
+An agent run has waited over 15 minutes for a worker. See Workers down and Task queue above.
+
+### Stuck run
+
+A `running` run was started over three hours ago, or a `workflow` run is in a state in which SCF
+itself works (drafting, executing or verifying) and has not moved for that long. Open the
+oldest one in the app and read its last events; cancel it when nothing is going on. An
+agent run left open for four hours is failed by itself. A workflow that is held by a
+factory pause counts too: resume the factory, or silence the alert while it is paused.
+
+### API availability
+
+Requests to the API fail with server errors, or the API is not up. Look for errors in the
+`api` logs; an alert on a dependency at the same time is the likely cause.
+
+### Run start latency
+
+Agent runs wait too long for a worker. See Task queue above.
+
+### Run success rate
+
+Too many agent runs fail. See Agent failure rate below.
 
 ### Cost emit failures
 

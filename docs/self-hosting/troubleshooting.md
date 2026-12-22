@@ -171,8 +171,8 @@ On a large index, raise the timeout if ordinary queries hit it.
 - **OOM kills / container restarts under load:** the per-service memory limits in
   [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml) assume ~8 GB
   available to Docker. Raise the limits (and the host) if you exceed them.
-- **Disk full:** Postgres, MinIO, and rotated logs grow over time. Monitor
-  `docker system df` and the `db-data`/`minio-data` volumes; prune old backups.
+- **Disk full:** Postgres and rotated logs grow over time. Monitor
+  `docker system df` and the `db-data` volume; prune old backups.
 
 ## Still stuck?
 

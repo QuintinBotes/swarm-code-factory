@@ -21,6 +21,8 @@ import contextlib
 import os
 import shutil
 import time
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -158,8 +160,8 @@ class MicroVMSandboxProvider(ContainerSandboxProvider):
                 session.guest_kernel_version = out.stdout.strip().splitlines()[0]
         return session
 
-    async def reap_orphans(self, *, terminal_run_ids: set[str] | None = None) -> int:
-        removed = await super().reap_orphans(terminal_run_ids=terminal_run_ids)
+    async def reap_orphans(self, *, ended_runs: Mapping[str, datetime] | None = None) -> int:
+        removed = await super().reap_orphans(ended_runs=ended_runs)
         # Post-reap VM-artifact sweep: remove any jailer chroot whose run no
         # longer has a live sandbox container (crashed runs can leak them).
         with contextlib.suppress(Exception):

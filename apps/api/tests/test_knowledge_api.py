@@ -60,6 +60,7 @@ from scf_knowledge import (
     sync_source,
 )
 from scf_knowledge.sync import SYNC_BATCH_FILES, commit_limit
+from scf_obs.metrics import RecordingMetrics, render_prometheus, reset_metrics, set_metrics
 
 WORKSPACE_ID = "00000000-0000-0000-0000-0000000000a1"
 
@@ -216,6 +217,26 @@ def test_index_then_search_returns_attributed_chunks(
     assert results[0]["source_id"] == str(source_id)
     assert results[0]["source_uri"] == "github.com/org/api"
     assert results[0]["rerank_score"] is not None
+
+
+def test_each_search_is_recorded_with_its_stages(client: TestClient, source_id: uuid.UUID) -> None:
+    metrics = RecordingMetrics()
+    set_metrics(metrics)
+    try:
+        for index_first in (False, True):
+            if index_first:
+                client.post("/knowledge/index", json=_index_payload(source_id))
+            resp = client.post("/knowledge/search", json={"query": "validate an oauth jwt token"})
+            assert resp.status_code == 200, resp.text
+            assert bool(resp.json()["results"]) is index_first
+    finally:
+        reset_metrics()
+    assert metrics.counter_value("scf_retrieval_requests_total", hit="false") == 1
+    assert metrics.counter_value("scf_retrieval_requests_total", hit="true") == 1
+    for stage in ("keyword", "semantic", "fusion", "rerank", "total"):
+        assert metrics.histogram_totals("scf_retrieval_latency_seconds", stage=stage)[0] == 2
+    assert metrics.histogram_totals("scf_reranker_delta")[0] == 1  # nothing to rerank at first
+    assert WORKSPACE_ID not in render_prometheus(metrics)
 
 
 def test_search_recovers_exact_identifier(client: TestClient, source_id: uuid.UUID) -> None:
@@ -640,7 +661,9 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     from scf_api.routers import knowledge as knowledge_router
 
     enqueued: list[str] = []
-    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", enqueued.append)
+    monkeypatch.setattr(
+        knowledge_router, "enqueue_source_sync", lambda sid, sync_run_id: enqueued.append(sid)
+    )
     tracker = _add_source(
         session_factory,
         WORKSPACE_ID,
@@ -652,7 +675,13 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     resp = client.post("/knowledge/sync", json={"source_id": str(tracker), "mode": "full"})
 
     assert resp.status_code == 202, resp.text
-    assert resp.json() == {"status": "enqueued", "source_id": str(tracker), "sync_run_id": None}
+    run = client.get(f"/knowledge/sources/{tracker}/sync").json()
+    assert (run["status"], run["mode"]) == ("pending", "full")
+    assert resp.json() == {
+        "status": "enqueued",
+        "source_id": str(tracker),
+        "sync_run_id": run["id"],
+    }
     assert enqueued == [str(tracker)]
     assert knowledge_router.SYNC_SOURCE_TASK == "scf.knowledge.sync_source"
 
@@ -1018,8 +1047,11 @@ def test_sources_never_return_config_or_uri_credentials(
         "uri",
         "tracker",
         "syncable",
+        "sync_error",
         "sync_mode",
+        "sync_status",
         "last_synced_at",
+        "last_synced_commit",
         "freshness_sla_minutes",
         "stale",
         "chunk_count",
@@ -1117,7 +1149,7 @@ def test_a_successful_sync_records_freshness_and_a_failed_one_never_does(
     )
     assert bad_ref.status_code == 422, bad_ref.text
     # A tracker sync is only enqueued here; the worker records it when it runs.
-    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", lambda _id: None)
+    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", lambda _id, **_kw: None)
     tracker = _add_source(
         session_factory,
         WORKSPACE_ID,

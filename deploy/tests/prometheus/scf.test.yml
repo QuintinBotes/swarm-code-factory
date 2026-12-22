@@ -1,0 +1,491 @@
+# promtool cases for the SLO and platform rules, run by deploy/tests/test_slo_rules.py.
+rule_files:
+- /rules/scf.rules.yml
+- /rules/scf.alerts.yml
+- /rules/scf.slo.yml
+evaluation_interval: 1m
+tests:
+- name: a healthy factory is quiet
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x1500
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="200"}
+    values: 0+60x1500
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="501"}
+    values: 0+60x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="succeeded"}
+    values: 0+1x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="failed"}
+    values: '0x1500'
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="refused"}
+    values: 0+1x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="cancelled"}
+    values: 0+1x1500
+  - series: scf_run_start_delay_seconds_bucket{job="scf-api", instance="a", le="120"}
+    values: 0+1x1500
+  - series: scf_run_start_delay_seconds_count{job="scf-api", instance="a"}
+    values: 0+1x1500
+  - series: scf_health_sampled_at_seconds{job="scf-api", instance="a"}
+    values: 0+60x1500
+  - series: scf_dependency_up{dependency="database", instance="a"}
+    values: 1x1500
+  - series: scf_workers{kind="celery", instance="a"}
+    values: 1x1500
+  - series: scf_task_queue_depth{instance="a"}
+    values: 5x1500
+  - series: scf_run_oldest_seconds{state="pending", instance="a"}
+    values: 60x1500
+  - series: scf_run_oldest_seconds{state="running", instance="a"}
+    values: 3600x1500
+  - series: scf_database_connections_ratio{instance="a"}
+    values: 0.3x1500
+  alert_rule_test:
+  - eval_time: 24h
+    alertname: ScfHealthNotSampled
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfDependencyDown
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfDatabaseConnectionsHigh
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfWorkersDown
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfTaskQueueDeep
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfRunQueueStalled
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfRunStuck
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfRunStartBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfRunStartBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfRunSuccessBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfRunSuccessBudgetBurnSlow
+    exp_alerts: []
+- name: a tenth of the requests fail
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x400
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="200"}
+    values: 0+90x400
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="500"}
+    values: 0+10x400
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 65m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: api
+        slo: api_availability
+      exp_annotations:
+        summary: The API's error budget is burning fast
+        description: At this rate two days use up a month's error budget for API availability (99.5%).
+        runbook: docs/self-hosting/observability.md#api-availability
+  - eval_time: 6h
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: api
+        slo: api_availability
+      exp_annotations:
+        summary: The API's error budget is burning
+        description: At this rate five days use up a month's error budget for API availability (99.5%).
+        runbook: docs/self-hosting/observability.md#api-availability
+- name: the API is down and answers nothing
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x60 0x20
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="200"}
+    values: 0+90x60
+  alert_rule_test:
+  - eval_time: 75m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: api
+        slo: api_availability
+      exp_annotations:
+        summary: The API's error budget is burning fast
+        description: At this rate two days use up a month's error budget for API availability (99.5%).
+        runbook: docs/self-hosting/observability.md#api-availability
+- name: Prometheus starts before the API
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 0x3 1x60
+  alert_rule_test:
+  - eval_time: 4m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 4m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 6m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 8m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 12m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 25m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 25m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 33m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 33m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: ScfApiAvailabilityBudgetBurnSlow
+    exp_alerts: []
+- name: a burst of errors that is over
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x120
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="200"}
+    values: 0+90x120
+  - series: scf_http_requests_total{job="scf-api", instance="a", code="500"}
+    values: 0+50x30 1500x90
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: api
+        slo: api_availability
+      exp_annotations:
+        summary: The API's error budget is burning fast
+        description: At this rate two days use up a month's error budget for API availability (99.5%).
+        runbook: docs/self-hosting/observability.md#api-availability
+  - eval_time: 50m
+    alertname: ScfApiAvailabilityBudgetBurnFast
+    exp_alerts: []
+- name: half the runs start late
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="succeeded"}
+    values: 0+1x1500
+  - series: scf_run_start_delay_seconds_bucket{job="scf-api", instance="a", le="120"}
+    values: 0+0.5x1500
+  - series: scf_run_start_delay_seconds_count{job="scf-api", instance="a"}
+    values: 0+1x1500
+  alert_rule_test:
+  - eval_time: 6h
+    alertname: ScfRunStartBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+        slo: run_start
+      exp_annotations:
+        summary: Agent runs start late
+        description: At this rate five days use up a month's error budget for agent runs starting within
+          2 minutes (95%).
+        runbook: docs/self-hosting/observability.md#run-start-latency
+  - eval_time: 24h
+    alertname: ScfRunStartBudgetBurnSlow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+        slo: run_start
+      exp_annotations:
+        summary: Agent runs often start late
+        description: At this rate ten days use up a month's error budget for agent runs starting within
+          2 minutes (95%).
+        runbook: docs/self-hosting/observability.md#run-start-latency
+- name: three quarters of the runs fail, seen by two API replicas
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="succeeded"}
+    values: 0+1x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="failed"}
+    values: 0+3x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="refused"}
+    values: 0+9x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="b", outcome="succeeded"}
+    values: 0+1x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="b", outcome="failed"}
+    values: 0+3x1500
+  - series: scf_runs_ended_total{job="scf-api", instance="b", outcome="refused"}
+    values: 0+9x1500
+  alert_rule_test:
+  - eval_time: 6h
+    alertname: ScfRunSuccessBudgetBurnFast
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+        slo: run_success
+      exp_annotations:
+        summary: Agent runs are failing
+        description: At this rate five days use up a month's error budget for agent runs that do not fail
+          (90%).
+        runbook: docs/self-hosting/observability.md#run-success-rate
+  - eval_time: 24h
+    alertname: ScfRunSuccessBudgetBurnSlow
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+        slo: run_success
+      exp_annotations:
+        summary: Agent runs often fail
+        description: At this rate ten days use up a month's error budget for agent runs that do not fail
+          (90%).
+        runbook: docs/self-hosting/observability.md#run-success-rate
+- name: three failed runs, seen by two API replicas, are too few to judge
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x400
+  - series: scf_runs_ended_total{job="scf-api", instance="a", outcome="failed"}
+    values: 0x10 1x10 2x10 3x370
+  - series: scf_runs_ended_total{job="scf-api", instance="b", outcome="failed"}
+    values: 0x10 1x10 2x10 3x370
+  alert_rule_test:
+  - eval_time: 40m
+    alertname: ScfRunSuccessBudgetBurnFast
+    exp_alerts: []
+  - eval_time: 50m
+    alertname: ScfRunSuccessBudgetBurnSlow
+    exp_alerts: []
+- name: the sampler hangs
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x60
+  - series: scf_health_sampled_at_seconds{job="scf-api", instance="a"}
+    values: 0+60x10 600x50
+  alert_rule_test:
+  - eval_time: 15m
+    alertname: ScfHealthNotSampled
+    exp_alerts: []
+  - eval_time: 25m
+    alertname: ScfHealthNotSampled
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: observability
+      exp_annotations:
+        summary: Nothing watches the queue, the workers and the datastores
+        description: The API has not sampled the platform's health for 5m, so the alerts below cannot
+          fire.
+        runbook: docs/self-hosting/observability.md#health-not-sampled
+- name: the API records no metrics
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x60
+  alert_rule_test:
+  - eval_time: 10m
+    alertname: ScfHealthNotSampled
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: observability
+      exp_annotations:
+        summary: Nothing watches the queue, the workers and the datastores
+        description: The API has not sampled the platform's health for 5m, so the alerts below cannot
+          fire.
+        runbook: docs/self-hosting/observability.md#health-not-sampled
+- name: the platform is in trouble
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x60
+  - series: scf_health_sampled_at_seconds{job="scf-api", instance="a"}
+    values: 0+60x60
+  - series: scf_dependency_up{dependency="database", instance="a"}
+    values: 1x60
+  - series: scf_dependency_up{dependency="redis", instance="a"}
+    values: '0x60'
+  - series: scf_dependency_up{dependency="redis", instance="b"}
+    values: 1x60
+  - series: scf_database_connections_ratio{instance="a"}
+    values: 0.9x60
+  - series: scf_workers{kind="celery", instance="a"}
+    values: 2x60
+  - series: scf_workers{kind="temporal", instance="a"}
+    values: '0x60'
+  - series: scf_task_queue_depth{instance="a"}
+    values: 150x60
+  - series: scf_run_oldest_seconds{state="pending", instance="a"}
+    values: 1200x60
+  - series: scf_run_oldest_seconds{state="running", instance="a"}
+    values: 60x60
+  - series: scf_run_oldest_seconds{state="workflow", instance="a"}
+    values: 14400x60
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: ScfDependencyDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: platform
+        dependency: redis
+      exp_annotations:
+        summary: redis is down
+        description: The API has failed to reach redis for over 2m.
+        runbook: docs/self-hosting/observability.md#dependency-down
+  - eval_time: 30m
+    alertname: ScfDatabaseConnectionsHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: platform
+      exp_annotations:
+        summary: Postgres is running out of connections
+        description: 90% of the connections Postgres allows are open.
+        runbook: docs/self-hosting/observability.md#database-connections
+  - eval_time: 30m
+    alertname: ScfWorkersDown
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: platform
+        kind: temporal
+      exp_annotations:
+        summary: No temporal worker answers
+        description: Queued temporal work is not picked up.
+        runbook: docs/self-hosting/observability.md#workers-down
+  - eval_time: 30m
+    alertname: ScfTaskQueueDeep
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: platform
+      exp_annotations:
+        summary: Background tasks are piling up
+        description: 150 tasks wait in Redis for a worker.
+        runbook: docs/self-hosting/observability.md#task-queue
+  - eval_time: 30m
+    alertname: ScfRunQueueStalled
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+      exp_annotations:
+        summary: Agent runs are waiting to start
+        description: An agent run has been queued for 20m 0s.
+        runbook: docs/self-hosting/observability.md#run-queue
+  - eval_time: 30m
+    alertname: ScfRunStuck
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+        state: workflow
+      exp_annotations:
+        summary: A run is stuck
+        description: The oldest workflow run has gone 4h 0m 0s without ending or moving on.
+        runbook: docs/self-hosting/observability.md#stuck-run
+- name: half of a few runs an hour fail
+  interval: 1m
+  input_series:
+  - series: up{job="scf-api", instance="a"}
+    values: 1x60
+  - series: scf_health_sampled_at_seconds{job="scf-api", instance="a"}
+    values: 0+60x60
+  - series: scf_agent_runs_total{status="failed", instance="a"}
+    values: 0+0.1x60
+  - series: scf_agent_runs_total{status="succeeded", instance="a"}
+    values: 0+0.1x60
+  alert_rule_test:
+  - eval_time: 30m
+    alertname: ScfAgentFailureRateHigh
+    exp_alerts:
+    - exp_labels:
+        severity: warning
+        component: agent
+      exp_annotations:
+        summary: Agent run failure rate above 25%
+        description: More than a quarter of agent runs are failing over the last 5m.
+        runbook: docs/self-hosting/observability.md#agent-failure-rate
+- name: three of four searches a minute find something
+  interval: 1m
+  input_series:
+  - series: scf_retrieval_requests_total{hit="true", instance="a"}
+    values: 0+3x60
+  - series: scf_retrieval_requests_total{hit="false", instance="a"}
+    values: 0+1x60
+  promql_expr_test:
+  - expr: scf:retrieval_hit_ratio:rate5m
+    eval_time: 30m
+    exp_samples:
+    - labels: scf:retrieval_hit_ratio:rate5m
+      value: 0.75
+- name: no search, no hit ratio
+  interval: 1m
+  input_series:
+  - series: scf_retrieval_requests_total{hit="true", instance="a"}
+    values: 5x60
+  - series: scf_retrieval_requests_total{hit="false", instance="a"}
+    values: 5x60
+  promql_expr_test:
+  - expr: scf:retrieval_hit_ratio:rate5m
+    eval_time: 30m
+    exp_samples: []
+- name: two API replicas sample the same workflow runs
+  interval: 1m
+  input_series:
+  - series: scf_workflow_runs_total{workflow="custom", terminal_state="failed", instance="a"}
+    values: 0+6x60
+  - series: scf_workflow_runs_total{workflow="custom", terminal_state="failed", instance="b"}
+    values: 0+6x60
+  promql_expr_test:
+  - expr: scf:workflow_runs:rate5m
+    eval_time: 30m
+    exp_samples:
+    - labels: scf:workflow_runs:rate5m{workflow="custom", terminal_state="failed"}
+      value: 0.1

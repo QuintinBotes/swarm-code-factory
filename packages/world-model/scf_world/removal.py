@@ -169,11 +169,7 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
-        # A thing that nothing else is said of loses its names, so a chat may not keep them.
-        lost = {words(name) for thing in things for name in names[thing]}
-        edits["world_message"], edits["world_conversation"] = self._chats(
-            covered, match._replace(values=match.values | lost)
-        )
+        edits["world_message"], edits["world_conversation"] = self._chats(covered, names, match)
         edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
@@ -505,19 +501,37 @@ class _Planner:
         return {row_id: masked[row_id] for row_id, text in rows if masked[row_id] != text}
 
     def _chats(
-        self, covered: dict[uuid.UUID, FactData], match: _Match
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        match: _Match,
     ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
         """The chat messages and titles that go (#774), in every conversation of the workspace.
 
         Those that rest on such a fact, for they say it in their own words, and those that
-        repeat a quote, a value or a name that goes, in their sources too.
+        repeat a quote, or a fact's value beside a name of what it is about, in their sources
+        too. A value alone says nothing of that fact: the words can be a person's own notes.
         """
+        pairs = []
+        for fact in covered.values():
+            values = {words(text) for text in self._targets(fact, names)} - {""}
+            # That a thing has a name takes another of its names to say.
+            about = {words(name) for name in names[fact.subject_id]} - {""}
+            if fact.predicate_key == KNOWN_AS_KEY:
+                about -= values
+            pairs.append((about, values))
         of = WorldMessage
         cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
         ids = {str(fact_id) for fact_id in covered}
 
         def goes(item: object) -> bool:
-            return match.holds(item) or match.says_any(item)
+            texts = [f" {words(text)} " for text in strings(item)]
+            return match.holds(item) or any(
+                any(f" {name} " in text for name in about)
+                and any(f" {value} " in text for value in values)
+                for text in texts
+                for about, values in pairs
+            )
 
         messages = self.session.scalars(
             select(of).where(

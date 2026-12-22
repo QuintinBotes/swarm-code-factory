@@ -116,3 +116,23 @@ def test_a_test_file_never_outranks_its_source_unless_the_query_asks() -> None:
     assert len(cases) == 2
     for case in cases:
         assert next(iter(retrieve(case))) in case.expected_ids, case.id
+
+
+@pytest.mark.parametrize(
+    ("case_id", "symbol", "first", "last"),
+    [
+        ("ret-025", "ApplyEarlyPaymentDiscount", "/// <summary>Lowers", "0.98m;\n        }"),
+        ("ret-026", "shortenDetours", "/** Swaps", "return route;\n    }"),
+        ("ret-027", "evict_oldest_entry", "/// Drops", "remove(&key);\n        }\n    }"),
+    ],
+)
+def test_a_method_of_a_long_type_is_found_whole(
+    case_id: str, symbol: str, first: str, last: str
+) -> None:
+    """#947: C#, Java and Rust types are cut at their methods, not in the middle of one."""
+    service, scope = build_indexed_service()
+    [case] = [c for c in load_golden_retrieval() if c.id == case_id]
+    [hit] = service.search(case.query, scope, k=1)
+    assert (hit.path, hit.metadata.get("symbol")) == (case.expected_ids[0], symbol)
+    assert hit.content.strip().startswith(first)
+    assert hit.content.endswith(last)

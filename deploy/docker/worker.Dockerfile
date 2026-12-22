@@ -17,8 +17,9 @@ RUN apt-get update \
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY apps ./apps
-# `sast`: bandit, which the SAST gate runs on agent diffs (#311).
-RUN uv sync --frozen --no-dev --group sast --no-editable
+# `sast`: bandit, which the SAST gate runs on agent diffs (#311). `providers`: the
+# anthropic and openai SDKs, which every run calls a model with.
+RUN uv sync --frozen --no-dev --group sast --group providers --no-editable
 
 RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \
     && chown -R scf:scf /app

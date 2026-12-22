@@ -1,11 +1,13 @@
 # L — Tervin bridge
 
 **Date:** 2026-11-07
-**Status:** Seams 1–4 built; seams 5–6 implementation-ready (§6b, §6c), not built
+**Status:** Seams 1–4 built on SCF's side; seam 6 (ACP shim, #203) next, then seam 5 (runner
+protocol, #208), in the order ADR-0022 fixes
 **Depends on:** I (forge MCP server), G (real runs and their events)
 **Blocks:** nothing in forge
 **Decisions:** ADR-0002 (forge is the system of record, tervin its desktop face), ADR-0013 (one
-run-event vocabulary), ADR-0015 (desktop integration contract)
+run-event vocabulary), ADR-0015 (desktop integration contract), ADR-0022 (how SCF and tervin fit
+together; it wins where this spec disagrees)
 
 ---
 
@@ -13,8 +15,8 @@ run-event vocabulary), ADR-0015 (desktop integration contract)
 
 *How can the factory eventually be used by, and incorporated into, tervin?*
 
-Tervin (local v3 tree, 216 commits ahead of GitHub) now plans to own a board, specs, a coordinator
-and approvals — the same things forge owns. Its own plan (#118) says it will call forge "only if
+The target is tervin's v3 line, which is unreleased (ADR-0022). It plans to own a board, specs, a
+coordinator and approvals — the same things forge owns. Its own plan says it will call forge "only if
 Tervin gets a team server". **Forge is that team server.** The conflict resolves by layer, not by
 winner:
 
@@ -27,18 +29,20 @@ winner:
 No code moves in either direction. Forge is Apache-2.0 and tervin MIT; integration is by protocol
 only, so the licence direction question never arises.
 
-## 2. Seams, in the order to build them
+## 2. Seams
+
+The build order is 1 to 4, then 6, then 5 (ADR-0022). The numbers are names, not an order.
 
 Tervin admits a tool only as a process, a CLI whose JSON it draws, MCP, or `.tervin/` data.
 
 | # | Seam | Forge side | Tervin side |
 |---|---|---|---|
-| 1 | **MCP** | Spec I. Adds `spec_get`, `spec_list`, `board_items`, `approvals_pending`, `run_status` tools through I's registry | One `mcp.json` entry; token from a named env var; no code change |
+| 1 | **MCP** | Spec I. Adds `spec_get`, `spec_list`, `board_items`, `approvals_pending`, `run_status` tools through I's registry | HTTP MCP support, added on tervin's v3 line and tracked in tervin's repository (its MCP configuration is stdio-only and SCF's server speaks only HTTP; SCF ships no stdio proxy, ADR-0022); then a configuration entry with the token from a named env var |
 | 2 | **`forge --json`** | `forge-cli` subcommands `board`, `specs`, `approvals`, `runs` with `--json` (stable, versioned schema) | Draws them natively as a "CLI whose JSON tervin draws" |
 | 3 | **Run event stream** | `GET /agent/runs/{id}/events` (SSE) emitting the run-event vocabulary with an `enforcement: gated|observed` flag on each event (ADR-0013) | Renders a forge run as a Thread |
-| 4 | **Approval push** | Approval requested/resolved events on `/ws` for the principal's workspace | Inbox + Touch ID; posts the decision to `POST /approvals/{id}/decision` |
-| 5 | **Runner protocol** | Register a runner, lease a task, stream events, submit result + attestation inputs | Runs the agent locally behind Tervin Rules; forge records it as `gated` with tervin as the gate |
-| 6 | **ACP shim** | `forge acp` stdio wrapper around a forge run: forge tool calls map to `session/request_permission` | Treats forge as one more ACP agent it can gate |
+| 4 | **Approval push** (built) | Approval requested/resolved events on `/ws` for the principal's workspace | Inbox + Touch ID; posts the decision to `POST /approvals/{id}/decision` |
+| 5 | **Runner protocol** | Register a runner, lease a task, stream events, submit result + attestation inputs | Runs the agent locally behind its own rules; SCF records what it reports as observed by `runner:<id>` and never as enforced by SCF (ADR-0022) |
+| 6 | **ACP shim** | `scf-cli acp`, a stdio shim that starts and follows a run on the SCF server: an approval SCF holds for the user maps to `session/request_permission`; every other event is a session update | Treats SCF as one more ACP agent it can watch and approve |
 
 ### 2.1 Seam 1, MCP tools (implementation-ready)
 
@@ -83,12 +87,13 @@ honesty rule can render it as gated or observed rather than "unknown".
 A compose profile that runs api + worker + Postgres only (no MinIO, Caddy or Temporal), so a
 developer can run forge beside tervin on one machine. Programme E (paved road) owns its UX.
 
-## 6. Changes tervin needs (tracked in tervin's repo, local v3 tree)
+## 6. Changes tervin needs (tracked in tervin's repository, v3 line)
 
-- Spec 023 / #118: "consume forge when connected" instead of re-implementing forge designs in Rust.
-- Spec 015: point the first outbound connector at forge; list it in `nothing_leaves_this_machine.rs`.
-- Open decisions 6 (knowledge consent) and 7 (OIDC): resolved by forge-side consent and PAT auth.
-- Specs 012–014 (coordinator, merge queue, knowledge): deferred in connected mode.
+- Seam 1: HTTP MCP support.
+- "Consume forge when connected" instead of re-implementing forge designs in Rust.
+- Point the first outbound connector at forge.
+- Knowledge consent and OIDC: resolved by forge-side consent and PAT auth.
+- Coordinator, merge queue, knowledge: deferred in connected mode.
 
 ## 6a. Seam 4 decisions (2026-11-08)
 
@@ -139,6 +144,10 @@ carried no workspace, so the audit query never returned them.
   gates as recorded only. A WebSocket client is a new dependency and a new outbound entry for tervin.
 
 ## 6b. Seam 5 decisions (2026-11-09)
+
+ADR-0022 and #208 came later and win where they differ. SCF parks the run and a registered runner
+leases it, and the observer is `runner:<id>`, not the runner's surface. A run is delivered from a git
+bundle that SCF pushes itself (#261), so ADR-0008 stands for runner runs too.
 
 A runner is a process on a person's machine (tervin first) that executes an agent run behind its
 own permission rules and reports back. Forge cannot observe that machine. So everything a runner
@@ -195,7 +204,10 @@ Decided now, built in the next wave (5b):
   that run's `pr` gate. Forbidding it is the stricter reading of ADR-0005, and it makes a
   one-person workspace unable to merge runner work.
 
-## 6c. Seam 6 decisions (2026-11-09)
+## 6c. Seam 6 decisions (2026-11-09; superseded by ADR-0022 and #203)
+
+The shim starts and follows a run on the SCF server. It does not run the agent loop on the person's
+machine, and it asks the client only about an approval SCF holds. The list below is kept as history.
 
 - **Shape.** `forge-cli acp` runs forge's native agent loop in-process on the person's machine and
   speaks the Agent Client Protocol on stdio (newline-delimited JSON-RPC 2.0), so tervin can drive
@@ -215,7 +227,8 @@ Decided now, built in the next wave (5b):
 
 ## 7. Acceptance criteria (when promoted to implementation-ready)
 
-1. Tervin lists forge specs, approvals and world facts through MCP with no tervin code change.
+1. Tervin lists forge specs, approvals and world facts through MCP, once HTTP MCP support is added on
+   tervin's v3 line.
 2. A forge run renders live in tervin with each event marked gated or observed.
 3. An approval answered in tervin resolves in forge with an audit entry naming tervin as the surface.
 4. Disconnecting tervin leaves its local board usable; the next sync reports conflicts, never

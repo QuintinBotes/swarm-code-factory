@@ -57,12 +57,17 @@ dev = [
     # SemVer bump + CHANGELOG generation. `uv run cz …` works with no global
     # install. Drives `make bump` / `make changelog` / the CI commit-lint step.
     "commitizen>=3.29",
+    # Reads the world model's export back in the tests (#776).
+    "rdflib>=7.6.0",
 ]
 # The SAST analyser the worker's SAST gate runs (#187); the worker image syncs it.
 sast = [
     # The `sarif` extra backs the CI step `bandit -f sarif` (no longer bundled).
     "bandit[sarif]>=1.9.4",
 ]
+# The model providers' SDKs. The api and worker images sync them; `dev` does not, so the
+# default suite stays without them (docs/runbooks/live-model.md).
+providers = ["scf-agent[providers]"]
 
 # The workspace root is a virtual project: its dependencies (every member) are
 # installed, but the root itself is not built or published.

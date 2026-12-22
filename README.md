@@ -108,7 +108,7 @@ cp .env.example .env     # then set SCF_SECRET_KEY, POSTGRES_PASSWORD, DOMAIN, .
 make dev                 # build + start the dev stack, migrate, seed, wait healthy
 ```
 
-`make dev` brings up Postgres (pgvector), Redis, MinIO, the API, worker, MCP
+`make dev` brings up Postgres (pgvector), Redis, the API, worker, MCP
 gateway, web UI, and the Caddy edge proxy, then runs migrations and seeds a demo
 workspace. When it reports healthy:
 
@@ -144,7 +144,7 @@ For a production deployment use the production stack from the
 - **Agents / workflow:** LangGraph, Postgres FSM, Temporal, Redis + Celery
 - **Knowledge / RAG:** pgvector (cosine) + Postgres full-text, RRF fusion (k=60), reranker
 - **Frontend:** Next.js 16, React 19, TypeScript, Tailwind CSS v4, shadcn/ui, TanStack Query/Table
-- **Infra:** Docker Compose, Caddy, MinIO
+- **Infra:** Docker Compose, Caddy
 - **Tooling:** uv + Ruff + mypy (Python), pnpm (Node)
 
 ## Repository layout
@@ -246,7 +246,8 @@ Full docs index: **[`docs/`](./docs/README.md)**.
 - [Platform specification](./docs/SCF_SPEC.md) — the full SCF spec.
 - [Software Factory Specification v0.1](./docs/software-factory-spec/v0.1/spec.md) —
   the open "work item in, attested change out" contract, its levels and evidence format
-  (draft for comment).
+  (draft for comment). Its text is CC BY 4.0; [GOVERNANCE.md](./GOVERNANCE.md) (draft)
+  says who decides changes to it.
 - [Security policy](./SECURITY.md) and the
   [threat model](./docs/security/threat-model.md).
 - [Examples](./examples/README.md) — copy-paste, schema-validated configuration.
@@ -259,4 +260,5 @@ our [Code of Conduct](./CODE_OF_CONDUCT.md). To report a vulnerability, follow
 
 ## License
 
-Apache-2.0 — see [LICENSE](./LICENSE).
+Apache-2.0 — see [LICENSE](./LICENSE). The Software Factory Specification's text is
+CC BY 4.0 ([ADR-0023](./docs/architecture/adr/0023-specification-licence-and-governance.md)).

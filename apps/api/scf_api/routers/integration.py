@@ -70,6 +70,7 @@ from scf_api.services.context_service import (
     resolve_run_for_pull_request,
 )
 from scf_api.services.pull_request_status import workspace_github_client
+from scf_api.services.pushed_sync import sync_pushed_sources
 from scf_api.services.repositories import (
     NO_APP,
     RepositoryExists,
@@ -90,7 +91,6 @@ from scf_api.services.slack_digest import (
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
-    ApprovalRequest,
     CIStatus,
     HealthResult,
     PullRequest,
@@ -102,8 +102,9 @@ from scf_contracts import (
     WebhookEvent,
 )
 from scf_contracts.audit import AuditEvent
-from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
+from scf_contracts.enums import APIKeyKind, RepoProvider
 from scf_db.models import AgentRun, PagingSetting, SlackDigestSetting
+from scf_db.models.enums import RepoProvider as DbRepoProvider
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -113,7 +114,6 @@ from scf_integrations import (
     SlackNotifier,
     load_private_key,
     parse_github_webhook,
-    parse_slack_interaction,
     verify_github_signature,
     verify_slack_signature,
 )
@@ -238,139 +238,6 @@ def _slack_notifier_singleton() -> SlackNotifier:
     )
 
 
-class ApprovalStore:
-    """In-memory approval queue that backs **only** the Slack integration.
-
-    This is the Phase-2 in-memory approval store. Its HTTP surface (the legacy
-    ``/approval/*`` router) was retired in favour of the DB-backed F36
-    ``/approvals/*`` surface (``routers/approvals.py`` +
-    ``scf_approval.ApprovalService``). The store itself survives here because
-    the Slack integration is still wired to it and **cannot** be migrated to the
-    F36 service within a bounded diff:
-
-    * a Slack ``block_actions`` / ``chat.update`` callback is *unauthenticated*
-      untrusted intake — it carries no SCF principal, only an approval id — so
-      it needs :meth:`owner_of` to resolve the owning workspace from the id
-      alone; ``ApprovalService`` deliberately exposes no such id-only lookup
-      (every read demands a ``workspace_id``, and a cross-workspace id maps to
-      not-found);
-    * ``ApprovalService.resolve`` requires a domain ``Principal`` of
-      ``kind="user"`` with a real SCF user UUID and a ``member``/``admin``
-      role, and records that UUID as the decision's ``approver_user_id``; a Slack
-      actor is a ``slack:<handle>`` string with no SCF-user mapping anywhere in
-      the codebase, so it cannot satisfy the authorizer without forging identity;
-    * :meth:`slack_notify_approval` hands the resolved request to
-      :meth:`SlackNotifier.notify_approval`, which is typed to the frozen
-      :class:`~scf_contracts.ApprovalRequest` contract — a different type than
-      the F36 ``scf_approval.models.ApprovalRequest`` the service returns.
-
-    Consumers (both in this module): :func:`slack_notify_approval`
-    (``POST /integration/slack/approvals/{id}/notify``) reads via :meth:`get`;
-    :func:`slack_interaction` (``POST /integration/slack/interactions``) resolves
-    via :meth:`owner_of` then applies :meth:`decide`.
-
-    Each request is tagged with the ``workspace_id`` that created it; every read
-    and decision is scoped to a workspace so one tenant can never see, fetch, or
-    decide another tenant's gates. ``ApprovalRequest`` carries no ``workspace_id``
-    field (it is a frozen contract), so ownership is tracked alongside the items.
-
-    Note: since the legacy ``POST /approval/requests`` route was removed, nothing
-    populates this store in production — the Slack notify/decide flow below
-    operates on an empty store until a writer is reintroduced (tests seed it
-    directly). Kept pending migration of Slack interactivity to the DB-backed
-    ``/approvals`` surface.
-    """
-
-    def __init__(self) -> None:
-        self._items: dict[uuid.UUID, ApprovalRequest] = {}
-        self._owner: dict[uuid.UUID, uuid.UUID] = {}
-
-    def create(self, request: ApprovalRequest, *, workspace_id: uuid.UUID) -> ApprovalRequest:
-        if request.id is None:
-            request.id = uuid.uuid4()
-        if request.created_at is None:
-            request.created_at = datetime.now(UTC)
-        self._items[request.id] = request
-        self._owner[request.id] = workspace_id
-        return request
-
-    def get(self, approval_id: uuid.UUID, *, workspace_id: uuid.UUID) -> ApprovalRequest | None:
-        if self._owner.get(approval_id) != workspace_id:
-            return None
-        return self._items.get(approval_id)
-
-    def owner_of(self, approval_id: uuid.UUID) -> uuid.UUID | None:
-        """Return the workspace that owns ``approval_id``, or ``None`` if unknown.
-
-        Read-only, cross-tenant-safe resolution used by the Slack interactivity
-        handler: a Slack ``block_actions`` callback is unauthenticated (it carries
-        no SCF principal) and embeds only the approval id, so the handler must
-        resolve the owning workspace before applying the decision through the
-        normal workspace-scoped :meth:`decide` path. An unknown id yields
-        ``None`` -> the handler no-ops (never leaks another tenant's gate).
-        """
-        return self._owner.get(approval_id)
-
-    def decide(
-        self,
-        approval_id: uuid.UUID,
-        *,
-        workspace_id: uuid.UUID,
-        status: ApprovalStatus,
-        decided_by: str | None,
-        reason: str | None,
-    ) -> ApprovalRequest | None:
-        request = self.get(approval_id, workspace_id=workspace_id)
-        if request is None:
-            return None
-        request.status = status
-        request.decided_by = decided_by
-        request.decision_reason = reason
-        request.decided_at = datetime.now(UTC)
-        return request
-
-
-@lru_cache(maxsize=1)
-def _approval_store_singleton() -> ApprovalStore:
-    return ApprovalStore()
-
-
-def get_approval_store() -> ApprovalStore:
-    """Return the process-wide Slack-integration approval store (override in tests)."""
-    return _approval_store_singleton()
-
-
-class SlackApprovalRefStore:
-    """In-memory ``approval_id -> (channel, ts)`` back-reference for Slack posts.
-
-    ``ApprovalRequest`` is a frozen contract (no ``slack_ts`` field), so — exactly
-    as :class:`ApprovalStore` tracks workspace ownership *beside* the item rather
-    than mutating the DTO — the resolved channel + message timestamp of an
-    approval's Slack post are tracked here. The interactivity handler reads them
-    to edit the original message in place (``chat.update``). The DB-backed store
-    swaps in behind the same dependency.
-    """
-
-    def __init__(self) -> None:
-        self._refs: dict[uuid.UUID, tuple[str, str]] = {}
-
-    def record(self, approval_id: uuid.UUID, *, channel: str, ts: str) -> None:
-        self._refs[approval_id] = (channel, ts)
-
-    def get(self, approval_id: uuid.UUID) -> tuple[str, str] | None:
-        return self._refs.get(approval_id)
-
-
-@lru_cache(maxsize=1)
-def _slack_ref_store_singleton() -> SlackApprovalRefStore:
-    return SlackApprovalRefStore()
-
-
-def get_slack_ref_store() -> SlackApprovalRefStore:
-    """Return the process-wide Slack message-ref store (override in tests via DI)."""
-    return _slack_ref_store_singleton()
-
-
 def get_github_client_optional() -> GitHubClient | None:
     """Return the GitHub client, or ``None`` when GitHub is not configured."""
     return _github_client_singleton()
@@ -438,8 +305,6 @@ SlackDep = Annotated[SlackNotifier, Depends(get_slack_notifier)]
 WebhookSecretDep = Annotated[str | None, Depends(get_github_webhook_secret)]
 FeedbackFactoryDep = Annotated[sessionmaker[Session], Depends(get_feedback_session_factory)]
 SlackSigningSecretDep = Annotated[str | None, Depends(get_slack_signing_secret)]
-ApprovalStoreDep = Annotated[ApprovalStore, Depends(get_approval_store)]
-SlackRefStoreDep = Annotated[SlackApprovalRefStore, Depends(get_slack_ref_store)]
 AgentRunStoreDep = Annotated[AgentRunStore, Depends(get_agent_store)]
 
 
@@ -903,9 +768,19 @@ async def github_webhook(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="invalid webhook payload",
         ) from exc
-    # Signature-verified by here: a closed PR writes outcome feedback for
-    # the facts its run consumed (spec J §2.5). Every other event keeps
-    # the long-standing pure CI-parsing behaviour and response.
+    # Signature-verified by here, which covers every workspace's use of the App.
+    if (event.event_type or "").lower() == "push":
+        repository = event.payload.get("repository")
+        sync_pushed_sources(
+            feedback_factory,
+            DbRepoProvider.GITHUB,
+            repository_url=repository.get("html_url") if isinstance(repository, dict) else None,
+            ref=event.payload.get("ref"),
+            after=event.payload.get("after"),
+        )
+    # A closed PR writes outcome feedback for the facts its run consumed
+    # (spec J §2.5). Every other event keeps the long-standing pure
+    # CI-parsing behaviour and response.
     feedback = _record_pr_feedback(feedback_factory, event, client_for)
     if isinstance(feedback, Integration):
         await _complete_run(engine_for, feedback)
@@ -1053,59 +928,14 @@ def put_slack_paging(
     return _paging_out(row)
 
 
-@router.post(
-    "/slack/approvals/{approval_id}/notify",
-    response_model=SlackDeliveryResult,
-)
-def slack_notify_approval(
-    notifier: SlackDep,
-    store: ApprovalStoreDep,
-    refs: SlackRefStoreDep,
-    principal: WriterDep,
-    approval_id: uuid.UUID,
-) -> SlackDeliveryResult:
-    """Post the Block Kit approval message for an existing gate (WRITE-gated).
-
-    The gate is resolved **server-side** from ``approval_id`` scoped to the
-    caller's workspace (never a caller-supplied body), so a caller cannot notify
-    on another tenant's gate. On a successful post the resolved channel + message
-    ``ts`` are stashed so the interactivity handler can edit the message in place.
-    """
-    request = store.get(approval_id, workspace_id=principal.workspace_id)
-    if request is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"no approval request {approval_id}",
-        )
-    try:
-        result = notifier.notify_approval(request)
-    except SlackError as exc:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    if result.ok and result.channel and result.ts:
-        refs.record(approval_id, channel=result.channel, ts=result.ts)
-    return result
-
-
 # --------------------------------------------------------------------------- #
 # Inbound Slack (signature-verified untrusted intake — NO principal dep)       #
 #                                                                             #
 # Mirrors the GitHub-webhook + F17 alert-webhook pattern: the raw body is read #
 # before any parsing, the Slack v0 signature is the ONLY trust boundary, and   #
-# the routes fail closed — 501 when the signing secret is unconfigured, 401 on #
+# the route fails closed — 501 when the signing secret is unconfigured, 401 on #
 # a missing/forged/stale signature — with no state change on rejection.        #
 # --------------------------------------------------------------------------- #
-
-# action_id/value verb -> the decision it records.
-_SLACK_ACTION_STATUS: dict[str, ApprovalStatus] = {
-    "approve": ApprovalStatus.APPROVED,
-    "reject": ApprovalStatus.REJECTED,
-    "request_changes": ApprovalStatus.CHANGES_REQUESTED,
-}
-_SLACK_ACTION_LABEL: dict[str, str] = {
-    "approve": "Approved",
-    "reject": "Rejected",
-    "request_changes": "Changes requested",
-}
 
 
 def _verify_slack_request(
@@ -1134,21 +964,10 @@ def _verify_slack_request(
         )
 
 
-def _slack_actor(payload: dict[str, object]) -> str:
-    """Map a Slack ``user`` block onto a stable, human-readable decider identity."""
-    user = payload.get("user")
-    if isinstance(user, dict):
-        for key in ("username", "name", "id"):
-            value = user.get(key)
-            if value:
-                return f"slack:{value}"
-    return "slack:unknown"
-
-
 def _run_status_body(store: AgentRunStore, raw_run_id: str) -> str:
     """Resolve ``/forge status <run>`` against the live agent-run store.
 
-    Mirrors the interactivity handler's ``owner_of`` pattern: the slash command is
+    The slash command is
     unauthenticated untrusted intake (no SCF principal), so the owning workspace
     is resolved from the run id and the run is then read back through the normal
     workspace-scoped :meth:`AgentRunStore.get`. A malformed or unknown id yields
@@ -1213,119 +1032,13 @@ async def slack_slash_command(
     return JSONResponse(content=_command_blocks(text, store))
 
 
-@router.post("/slack/interactions")
-async def slack_interaction(
-    request: Request,
-    secret: SlackSigningSecretDep,
-    settings: SettingsDep,
-    store: ApprovalStoreDep,
-    refs: SlackRefStoreDep,
-    notifier: SlackDep,
-    audit: AuditLogDep,
-    x_slack_signature: Annotated[str | None, Header()] = None,
-    x_slack_request_timestamp: Annotated[str | None, Header()] = None,
-) -> JSONResponse:
-    """Handle a signed Block Kit ``block_actions`` payload → an approval decision.
-
-    Verifies the Slack v0 signature over the raw body, resolves the embedded
-    ``{verb}:{approval_id}`` action, maps the Slack actor to a decider identity,
-    and round-trips the decision through the workspace-scoped
-    :class:`ApprovalStore`. An unknown/foreign approval id is a **no-op** (still
-    200 so Slack does not retry) and is audited. Best-effort ``chat.update``
-    renders the outcome on the original message. Never leaks a secret/signature.
-    """
-    body = await request.body()
-    _verify_slack_request(secret, settings, body, x_slack_request_timestamp, x_slack_signature)
-
-    form = parse_qs(body.decode("utf-8", errors="replace"))
-    raw_payload = (form.get("payload") or [""])[0]
-    try:
-        payload = parse_slack_interaction(raw_payload)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="invalid Slack interaction payload",
-        ) from exc
-
-    actions = payload.get("actions")
-    action = actions[0] if isinstance(actions, list) and actions else {}
-    value = action.get("value") if isinstance(action, dict) else None
-    verb, _, ref = (value or "").partition(":")
-
-    try:
-        approval_id = uuid.UUID(ref)
-    except ValueError:
-        approval_id = None
-
-    if verb not in _SLACK_ACTION_STATUS or approval_id is None:
-        audit.record(
-            category=AuditCategory.INTEGRATION,
-            action="slack.interaction.ignored",
-            target=redact_text(ref) if ref else None,
-            status="ignored",
-            detail="unrecognised Slack action",
-        )
-        return JSONResponse(content={"ok": True})
-
-    actor = _slack_actor(payload)
-    owner = store.owner_of(approval_id)
-    if owner is None:
-        # Unknown or cross-tenant id: no state change, still 200 (AC6).
-        audit.record(
-            category=AuditCategory.INTEGRATION,
-            action="slack.interaction.noop",
-            target=str(approval_id),
-            actor=actor,
-            status="skipped",
-            detail="unknown or cross-tenant approval id",
-        )
-        return JSONResponse(content={"ok": True})
-
-    decided = store.decide(
-        approval_id,
-        workspace_id=owner,
-        status=_SLACK_ACTION_STATUS[verb],
-        decided_by=actor,
-        reason=None,
-    )
-    audit.record(
-        category=AuditCategory.INTEGRATION,
-        action="slack.interaction.decide",
-        target=str(approval_id),
-        actor=actor,
-        status="ok",
-        metadata={"decision": _SLACK_ACTION_STATUS[verb].value},
-    )
-
-    # Best-effort in-place update of the original approval message (AC9). The
-    # notifier never raises; guard anyway so an update failure never 500s Slack.
-    ref_target = refs.get(approval_id)
-    if decided is not None and ref_target is not None:
-        channel, ts = ref_target
-        label = _SLACK_ACTION_LABEL[verb]
-        text = f"{label} by {actor}"
-        with contextlib.suppress(SlackError):
-            notifier.update_message(
-                channel=channel,
-                ts=ts,
-                text=text,
-                blocks=[{"type": "section", "text": {"type": "mrkdwn", "text": text}}],
-            )
-
-    return JSONResponse(content={"ok": True})
-
-
 __all__ = [
-    "ApprovalStore",
-    "SlackApprovalRefStore",
-    "get_approval_store",
     "get_github_client",
     "get_github_client_optional",
     "get_github_webhook_secret",
     "get_integration_audit_log",
     "get_repository_host_transport",
     "get_slack_notifier",
-    "get_slack_ref_store",
     "get_slack_signing_secret",
     "router",
 ]
