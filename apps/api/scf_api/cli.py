@@ -19,7 +19,14 @@ import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from scf_api import cli_ctxbench, cli_factory, cli_github, cli_migrate_env, cli_remote
+from scf_api import (
+    cli_acp,
+    cli_ctxbench,
+    cli_factory,
+    cli_github,
+    cli_migrate_env,
+    cli_remote,
+)
 from scf_workflow.temporal.config import TemporalSettings
 
 if TYPE_CHECKING:
@@ -365,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     migrate.add_argument("file", help="the env file, for example deploy/.env")
 
     cli_remote.add_parsers(sub)
+    cli_acp.add_parser(sub)
     cli_ctxbench.add_parsers(sub)
     cli_github.add_parsers(sub)
     return parser
@@ -398,6 +406,8 @@ def main(argv: list[str] | None = None) -> int:
         return cli_migrate_env.run(args.file)
     if args.group == cli_remote.LOGIN:
         return cli_remote.login(args)
+    if args.group == cli_acp.GROUP:
+        return cli_acp.run(args)
     if args.group in cli_remote.REMOTE_GROUPS:
         return cli_remote.run(args)
     if args.group == cli_factory.GROUP:

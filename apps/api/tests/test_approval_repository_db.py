@@ -305,6 +305,17 @@ async def test_list_filters_and_orders_by_requested_at(
     assert await repo.list(workspace_id=uuid.uuid4()) == []
 
 
+async def test_list_filters_by_agent_run_within_the_workspace(
+    repo: SqlAlchemyApprovalRepository, seed: dict[str, uuid.UUID]
+) -> None:
+    run = uuid.uuid4()
+    of_run = _request(seed["ws"], agent_run_id=run)
+    await repo.add(of_run)
+    await repo.add(_request(seed["ws"]))
+    assert [r.id for r in await repo.list(workspace_id=seed["ws"], agent_run_id=run)] == [of_run.id]
+    assert await repo.list(workspace_id=seed["other_ws"], agent_run_id=run) == []
+
+
 # --------------------------------------------------------------------------- #
 # update                                                                      #
 # --------------------------------------------------------------------------- #
