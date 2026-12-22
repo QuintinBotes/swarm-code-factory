@@ -220,6 +220,8 @@ def workspace_tracker_client(
         )
         if credentials is None:
             raise
+    # A tracker source is always on github.com, whichever server the runs use.
+    credentials = credentials.at_server(DEFAULT_BASE_URL)
     token = finalizer.mint_token(
         credentials,
         repo,

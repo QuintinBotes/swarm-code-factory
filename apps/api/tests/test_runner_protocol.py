@@ -697,7 +697,9 @@ def test_the_lease_ends_with_its_owners_access(api: Api, db: Any, change: dict[s
 
 def test_the_token_is_stored_only_as_a_hash(api: Api, db: Any) -> None:
     run, _, token = api.leased()
-    secret = token.rsplit("_", 1)[-1]
+    # The random part may hold "_" itself, so split at the first one after the lease id.
+    secret = token.removeprefix("scf_runner_").partition("_")[2]
+    assert len(secret) == 43
     assert api.post(run, "events", token, {"events": [{**MESSAGE, "summary": token}]})
     with db.factory() as s:
         lease = s.scalars(select(ExternalRun)).one()

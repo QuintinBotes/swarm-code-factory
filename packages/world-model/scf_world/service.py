@@ -76,10 +76,12 @@ from scf_world.ledger import (
     WorldValidationError,
     dedup_key,
     effective_confidence,
+    known_by,
     normalise_phrase,
     normalise_value,
     validate_key,
 )
+from scf_world.links import IS_A
 from scf_world.reading import (
     INGEST_BATCH_CHARS,
     Reading,
@@ -412,6 +414,30 @@ def _check_relation(
         seen.add(general)
         above = relations.get(general)
         general = above.sub_property_of if above is not None else None
+
+
+def _leading_to(key: str, relations: Mapping[str, RelationDef]) -> set[str]:
+    """``key`` and the relations whose facts can have one of ``key`` as a consequence."""
+    found = {key}
+    while more := {
+        entry.key
+        for entry in relations.values()
+        if entry.key not in found and (entry.sub_property_of in found or entry.inverse_of in found)
+    }:
+        found |= more
+    return found
+
+
+def _can_conflict(relation: RelationDef) -> bool:
+    """Whether facts of ``relation`` can contradict each other or the vocabulary."""
+    return (
+        relation.functional
+        or relation.inverse_functional
+        or relation.irreflexive
+        or relation.asymmetric
+        or relation.domain_class is not None
+        or relation.range_class not in (None, "value")
+    )
 
 
 def _in_use(what: str, facts: str, named_by: Sequence[str]) -> str:
@@ -2835,7 +2861,9 @@ class WorldModelService:
         workspace_id: uuid.UUID,
         *,
         at: datetime | None = None,
+        as_of: datetime | None = None,
         entity_ids: Sequence[uuid.UUID] | None = None,
+        relation: str | None = None,
     ) -> list[Conflict]:
         """What can't all be true, but for what a person dismissed; a plan never counts.
 
@@ -2845,11 +2873,14 @@ class WorldModelService:
         With ``entity_ids``, only facts touching those entities (merge
         closures included, as subject or object) are considered, so a
         caller assembling context for a few entities does not pay for a
-        whole-workspace derivation. The default considers every fact.
+        whole-workspace derivation. With ``relation``, only facts of that
+        relation, and of those whose consequences are its facts. The default
+        considers every fact. ``as_of`` gives the conflicts known then.
         """
-        now = self._now()
+        now = ensure_utc(as_of) if as_of is not None else self._now()
         at_moment = ensure_utc(at) if at is not None else now
         relations = self._relations_map(workspace_id)
+        keys = None if relation is None else _leading_to(relation, relations)
 
         merge_map = self._merge_map(workspace_id, as_of=now)
 
@@ -2880,25 +2911,16 @@ class WorldModelService:
                 self._repo.group_facts(workspace_id, as_of=now, object_ids=closure_ids),
             )
         else:
-            holding = self._repo.query_facts(workspace_id, at=at_moment, as_of=now)
-            held_all = self._repo.group_facts(workspace_id, as_of=now)
-        merged = self._merged_view(workspace_id, holding, as_of=now)
-        found = functional_conflicts(merged, relations)
-        things = self._things(
-            workspace_id,
-            {end for fact in merged for end in (fact.subject_id, fact.object_id) if end},
-            merge_map,
-            as_of=now,
-        )
-        found.extend(
-            structural_conflicts(
-                merged,
-                relations,
-                self._classes_map(workspace_id),
-                kinds={thing_id: thing.type_key for thing_id, thing in things.items()},
-                said=linking.kinds_said(self, workspace_id, merged),
+            holding = self._repo.query_facts(
+                workspace_id, at=at_moment, as_of=now, predicate_keys=keys
             )
+            held_all = self._repo.group_facts(workspace_id, as_of=now, predicate_keys=keys)
+        held_all = [known_by(fact, now) for fact in held_all]
+        merged = self._merged_view(
+            workspace_id, [known_by(fact, now) for fact in holding], as_of=now
         )
+        found = functional_conflicts(merged, relations)
+        found.extend(self._ruled_out(workspace_id, merged, relations, as_of=now))
 
         held = self._merged_view(
             workspace_id,
@@ -2974,6 +2996,60 @@ class WorldModelService:
         """The part of :meth:`refresh` before the rules: links and ends."""
         linking.refresh_links(self, workspace_id)
         self._close_all(workspace_id, now=self._now())
+
+    def _ruled_out(
+        self,
+        workspace_id: uuid.UUID,
+        merged: Sequence[FactData],
+        relations: Mapping[str, RelationDef],
+        *,
+        as_of: datetime,
+    ) -> list[Conflict]:
+        """What the vocabulary rules out among ``merged``, by what each thing was then."""
+        return structural_conflicts(
+            merged,
+            relations,
+            self._classes_map(workspace_id),
+            kinds={
+                thing_id: thing.type_key
+                for thing_id, thing in self.things_in(workspace_id, merged, as_of=as_of).items()
+            },
+            said=linking.kinds_said(self, workspace_id, merged),
+        )
+
+    def disputed_facts(
+        self, workspace_id: uuid.UUID, *, at: datetime, as_of: datetime
+    ) -> set[uuid.UUID]:
+        """Every fact of the workspace that is in a conflict: the facts :meth:`conflicts` names.
+
+        A conflict is about one relation that allows one value, or that rules something out: a
+        kind of thing at either end, a thing with itself, or both ways at once. So those are
+        looked at one after the other. Only "is a" facts can also contradict in a document's
+        own words, without a relation. A rule that adds another kind of conflict has to be
+        added here.
+
+        shortcut: holds the facts of one such relation, or all "is a" facts, in memory at a
+        time; by subject once one of them has hundreds of thousands.
+        """
+        relations = self._relations_map(workspace_id)
+        found = [
+            conflict
+            for relation in relations.values()
+            if _can_conflict(relation)
+            for conflict in self.conflicts(workspace_id, at=at, as_of=as_of, relation=relation.key)
+        ]
+        phrases = [p for p in self._repo.phrases_used(workspace_id) if normalise_phrase(p) in IS_A]
+        kinds = self._repo.query_facts(workspace_id, at=at, as_of=as_of, phrases=phrases)
+        merged = self._merged_view(
+            workspace_id, [known_by(fact, as_of) for fact in kinds], as_of=as_of
+        )
+        dismissed = self._repo.dismissed_conflicts(workspace_id)
+        found += [
+            conflict
+            for conflict in self._ruled_out(workspace_id, merged, relations, as_of=as_of)
+            if conflict.key not in dismissed
+        ]
+        return {fact_id for conflict in found for fact_id in conflict.fact_ids}
 
     # --- decisions -------------------------------------------------------- #
 

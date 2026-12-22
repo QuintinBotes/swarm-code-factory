@@ -38,7 +38,7 @@ from scf_worker.celery_app import celery_app
 
 __all__ = ["SLACK_DIGEST_TASK", "post_daily_digests", "run_digest_tick"]
 
-logger = logging.getLogger("forge.slack_digest")
+logger = logging.getLogger("scf.slack_digest")
 
 SLACK_DIGEST_TASK = "slack.post_daily_digests"
 
