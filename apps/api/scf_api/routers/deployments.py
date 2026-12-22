@@ -5,11 +5,9 @@ RBAC: get/list/gate need READ (viewer+); request/decision/cancel/rollback need
 WRITE (member+); pipeline upsert + freeze-override need ADMIN. Cross-workspace
 access is 404 (no existence leak).
 
-Note (foundation deviation): SCF's approval substrate is the in-memory
-``ApprovalStore`` + the frozen ``ApprovalRequest`` contract, so deploy approvals
-are handled in the deployment domain via ``POST /deployments/{id}/decision``
-(distinct ``min_approvals`` + no-self-approval) and the append-only
-``deployment_approval`` table, rather than mutating the shared primitive.
+Deploy approvals are handled in the deployment domain via
+``POST /deployments/{id}/decision`` (distinct ``min_approvals`` +
+no-self-approval) and the append-only ``deployment_approval`` table.
 """
 
 from __future__ import annotations
