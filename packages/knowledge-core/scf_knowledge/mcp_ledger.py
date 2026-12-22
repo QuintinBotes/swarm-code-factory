@@ -16,7 +16,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, delete, func, or_, select
+from sqlalchemy import CursorResult, Select, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun, MCPIndexedResource
@@ -59,6 +59,17 @@ def _to_row(model: MCPIndexedResource) -> LedgerRow:
         byte_size=model.byte_size,
         last_indexed_at=model.last_indexed_at,
         deleted_at=model.deleted_at,
+    )
+
+
+def _unseen(source_id: uuid.UUID, sync_run_id: uuid.UUID) -> Select[MCPIndexedResource]:
+    return select(MCPIndexedResource).where(
+        MCPIndexedResource.knowledge_source_id == source_id,
+        MCPIndexedResource.deleted_at.is_(None),
+        or_(
+            MCPIndexedResource.last_seen_sync_run_id != sync_run_id,
+            MCPIndexedResource.last_seen_sync_run_id.is_(None),
+        ),
     )
 
 
@@ -132,20 +143,15 @@ class SqlResourceLedger:
                 model.last_seen_sync_run_id = sync_run_id
                 session.commit()
 
+    def unseen(self, source_id: uuid.UUID, *, sync_run_id: uuid.UUID) -> list[str]:
+        with self._session_factory() as session:
+            return [
+                model.resource_uri for model in session.scalars(_unseen(source_id, sync_run_id))
+            ]
+
     def tombstone_unseen(self, source_id: uuid.UUID, *, sync_run_id: uuid.UUID) -> list[str]:
         with self._session_factory() as session:
-            stale = list(
-                session.scalars(
-                    select(MCPIndexedResource).where(
-                        MCPIndexedResource.knowledge_source_id == source_id,
-                        MCPIndexedResource.deleted_at.is_(None),
-                        or_(
-                            MCPIndexedResource.last_seen_sync_run_id != sync_run_id,
-                            MCPIndexedResource.last_seen_sync_run_id.is_(None),
-                        ),
-                    )
-                )
-            )
+            stale = list(session.scalars(_unseen(source_id, sync_run_id)))
             uris: list[str] = []
             now = _now()
             for model in stale:

@@ -14,14 +14,15 @@ import pytest
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.auth.vault import SecretNotFoundError
 from scf_api.security.ssrf import SsrfPinnedTransport
 from scf_api.settings import get_settings
 from scf_contracts import KnowledgeScope
 from scf_db.models import KnowledgeSource, PMConnection, Project, Workspace
-from scf_integrations.pm.errors import RateLimitError
+from scf_integrations.pm.errors import ExternalNotFound, RateLimitError
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
 from scf_knowledge.fetch import WebClient
-from scf_worker.adapters.boards import BoardFetcher, WebTransport
+from scf_worker.adapters.boards import MAX_COMMENT_PAGES, BoardFetcher, WebTransport
 from scf_worker.tasks import knowledge_mcp
 from scf_worker.tasks.knowledge_mcp import mcp_incremental_sync
 
@@ -361,3 +362,169 @@ def test_a_title_with_a_secret_is_masked_before_it_is_kept(factory, service, boa
     _sync(service, _gitlab(factory))
     hit = _find(service, "Pelican")[0]
     assert token not in json.dumps([hit.content, hit.metadata])
+
+
+def _gitlab_pages(board: Board, *pages: list[dict[str, Any]]) -> None:
+    """The board lists ``pages``, and answers for each issue on them by itself."""
+    for path in [path for path in board.answers if path.startswith(f"{GL}/")]:
+        if path.removeprefix(f"{GL}/").isdigit():
+            del board.answers[path]
+    board.answers |= {f"{GL}/{issue['iid']}": issue for page in pages for issue in page}
+
+    def issues(query: dict[str, str]) -> httpx.Response:
+        page = int(query["page"])
+        following = {"x-next-page": str(page + 1) if page < len(pages) else ""}
+        return httpx.Response(200, json=pages[page - 1], headers=following)
+
+    board.answers[GL] = issues
+
+
+def test_an_issue_that_changes_during_a_sync_stays_and_a_deleted_one_goes(
+    factory, service, board
+) -> None:
+    old, new = "2026-01-02T00:00:00Z", "2026-01-05T00:00:00Z"
+    pelican, walrus = _issue(7, "Pelican import", old), _issue(8, "Walrus export", old)
+    _gitlab_pages(board, [pelican], [walrus, _issue(9, "Heron", old)])
+    source = _gitlab(factory)
+    assert _sync(service, source).resources_indexed == 3
+
+    pelican = _issue(7, "Pelican import", new, notes=1)
+    _gitlab_pages(board, [pelican], [walrus])  # 9 was deleted
+
+    def notes(_query: dict[str, str]) -> httpx.Response:
+        _gitlab_pages(board, [_issue(8, "Walrus export", new)], [pelican])  # 8 is edited now
+        return httpx.Response(200, json=[])
+
+    board.answers[f"{GL}/7/notes"] = notes
+    report = _sync(service, source)
+
+    assert (report.error, report.resources_deleted) == (None, 1)
+    kept = {hit.path for hit in _find(service, "Walrus export")}
+    assert "issues/8" in kept and "issues/9" not in kept
+
+
+@pytest.mark.parametrize("status", [401, 404, 429])
+def test_a_key_that_is_refused_during_the_sweep_deletes_nothing(
+    factory, service, board, monkeypatch, status
+) -> None:
+    day = "2026-01-02T00:00:00Z"
+    _gitlab_pages(board, [_issue(7, "Pelican import", day), _issue(8, "Walrus export", day)])
+    source = _gitlab(factory)
+    _sync(service, source)
+    monkeypatch.setattr("scf_worker.adapters.boards.MAX_WAIT_SECONDS", 0.0)
+
+    def issues(_query: dict[str, str]) -> httpx.Response:
+        board.status = status  # from the next request on
+        return httpx.Response(200, json=[_issue(7, "Pelican import", day)])
+
+    board.answers[GL] = issues
+    report = _sync(service, source)
+
+    assert report.error and report.resources_deleted == 0
+    assert "issues/8" in {hit.path for hit in _find(service, "Walrus export")}
+
+
+def test_a_jira_issue_that_moved_to_another_project_is_gone(factory, service, board) -> None:
+    api = "/rest/api/3"
+    issues = [{"key": f"ENG-{n}", "fields": {"summary": f"Title {n}"}} for n in (1, 2, 3)]
+    for issue in issues:
+        board.answers[f"{api}/issue/{issue['key']}"] = issue
+        board.answers[f"{api}/issue/{issue['key']}/comment"] = {"comments": [], "total": 0}
+    board.answers[f"{api}/search/jql"] = {"issues": issues}
+    source = _source(
+        factory,
+        "jira",
+        external_project_key="ENG",
+        external_project_id="ENG",
+        external_base_url="https://acme.example.com/",
+    )
+    assert _sync(service, source).resources_indexed == 3
+
+    board.answers[f"{api}/search/jql"] = {"issues": issues[:1]}  # 2 is only not listed
+    board.answers[f"{api}/issue/ENG-3"] = {"key": "OPS-1", "fields": {}}
+    assert _sync(service, source).resources_deleted == 1
+    paths = {hit.path for hit in _find(service, "Title")}
+    assert paths == {"issues/ENG-1", "issues/ENG-2"}
+
+
+def test_one_sync_asks_for_a_limited_number_of_missing_issues(monkeypatch) -> None:
+    monkeypatch.setattr("scf_worker.adapters.boards.MAX_GONE_CHECKS", 2)
+    asked: list[str] = []
+
+    class Emptied:
+        async def issues(self, cursor: str | None) -> tuple[list[Any], str | None]:
+            return [{"number": 1}], None
+
+        async def comments(self, issue: Any) -> list[Any]:
+            return []
+
+        async def exists(self, number: str) -> bool:
+            asked.append(number)
+            raise ExternalNotFound(number)
+
+    gone = BoardFetcher(Emptied(), str).gone([f"issues/{n}" for n in range(2, 7)])
+    assert len(asked) == 2 and sorted(gone) == sorted(f"issues/{n}" for n in asked)
+
+
+def test_a_key_that_is_not_in_the_vault_fails_the_sync(
+    factory, service, board, monkeypatch
+) -> None:
+    day = "2026-01-02T00:00:00Z"
+    secret = _issue(8, "Walrus export", day, confidential=True)
+    _gitlab_pages(board, [_issue(7, "Pelican import", day), secret])
+    source = _gitlab(factory)
+    _sync(service, source)
+    board.paths()
+
+    def get_secret(*_args: object) -> str:
+        raise SecretNotFoundError("gone")
+
+    vault = SimpleNamespace(get_secret=get_secret)
+    monkeypatch.setattr(knowledge_mcp, "get_auth_service", lambda: SimpleNamespace(vault=vault))
+    _gitlab_pages(board, [_issue(7, "Pelican import", day)])  # what anyone sees
+    report = _sync(service, source)
+
+    assert (report.error, board.asked) == ("the key of this board could not be read", [])
+    assert "issues/8" in {hit.path for hit in _find(service, "Walrus export")}
+
+
+@pytest.mark.parametrize("too_large", [False, True])
+def test_an_issue_whose_comments_cannot_be_read_does_not_stop_the_others(
+    factory, service, board, monkeypatch, too_large
+) -> None:
+    old, new = "2026-01-02T00:00:00Z", "2026-01-05T00:00:00Z"
+    note = {"body": "The flamingo path.", "system": False, "created_at": old}
+    board.answers[f"{GL}/7/notes"] = [note]
+    _gitlab_pages(board, [_issue(7, "Pelican import", old, notes=1)])
+    source = _gitlab(factory)
+    _sync(service, source)
+
+    del board.answers[f"{GL}/7/notes"]
+    if too_large:
+        monkeypatch.setattr("scf_worker.adapters.boards.MAX_ANSWER_BYTES", 5_000)
+        for number in (7, 8):
+            board.answers[f"{GL}/{number}/notes"] = [note | {"body": "x" * 5_000}]
+    changed = [_issue(7, "Pelican import", new, notes=2), _issue(8, "Walrus export", new, notes=1)]
+    _gitlab_pages(board, changed, [_issue(9, "Heron", new)])
+    reason = "too_large" if too_large else "comments_not_found"
+    for _ in range(2):  # and it is tried again
+        report = _sync(service, source)
+        assert (report.error, report.files_skipped) == (None, {reason: 2})
+        assert f"{GL}/7/notes" in board.paths()
+
+    assert _find(service, "flamingo path")[0].path == "issues/7"  # as it was read before
+    paths = {hit.path for hit in _find(service, "Walrus Heron")}
+    assert {"issues/8", "issues/9"} <= paths  # 8 without its comments
+
+
+def test_a_board_that_always_names_a_next_page_of_comments_is_left(factory, service, board) -> None:
+    day = "2026-01-02T00:00:00Z"
+    _gitlab_pages(board, [_issue(7, "Pelican import", day, notes=1)])
+    board.answers[f"{GL}/7/notes"] = lambda query: httpx.Response(
+        200 if int(query["page"]) < 200 else 500,
+        json=[{"body": "again", "created_at": day}],
+        headers={"x-next-page": str(int(query["page"]) + 1)},
+    )
+    report = _sync(service, _gitlab(factory))
+    assert (report.error, report.files_skipped) == (None, {"too_large": 1})
+    assert board.paths().count(f"{GL}/7/notes") == MAX_COMMENT_PAGES

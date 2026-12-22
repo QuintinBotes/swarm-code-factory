@@ -19,7 +19,7 @@ from urllib.robotparser import RobotFileParser
 import httpcore
 import httpx
 
-__all__ = ["USER_AGENT", "FetchError", "Fetched", "Robots", "WebClient"]
+__all__ = ["USER_AGENT", "FetchError", "Fetched", "Robots", "TooLargeError", "WebClient"]
 
 #: What ``robots.txt`` rules for SCF are written for.
 USER_AGENT = "scf-knowledge"
@@ -46,6 +46,10 @@ class FetchError(ValueError):
         self.retry_after = retry_after
         #: The server's own answer, when it gave one.
         self.status = status
+
+
+class TooLargeError(FetchError):
+    """An answer with more bytes than the caller takes."""
 
 
 @dataclass(frozen=True)
@@ -312,7 +316,7 @@ def _answer(url: str, response: httpx.Response, max_bytes: int) -> Fetched:
         except zlib.error as exc:
             raise FetchError(f"{_host(url)} gave an answer that can't be read") from exc
         if len(body) > max_bytes:
-            raise FetchError(f"it is larger than {max_bytes:,} bytes")
+            raise TooLargeError(f"it is larger than {max_bytes:,} bytes")
     return Fetched(url, bytes(body), headers)
 
 

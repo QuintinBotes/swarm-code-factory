@@ -146,6 +146,15 @@ class FakeLedger:
     def mark_seen(self, source_id: uuid.UUID, resource_uri: str, *, sync_run_id: uuid.UUID) -> None:
         self.seen[(source_id, resource_uri)] = sync_run_id
 
+    def unseen(self, source_id: uuid.UUID, *, sync_run_id: uuid.UUID) -> list[str]:
+        return [
+            uri
+            for (sid, uri), row in self.rows.items()
+            if sid == source_id
+            and row.deleted_at is None
+            and self.seen.get((sid, uri)) != sync_run_id
+        ]
+
     def tombstone_unseen(self, source_id: uuid.UUID, *, sync_run_id: uuid.UUID) -> list[str]:
         purged: list[str] = []
         for (sid, uri), row in self.rows.items():

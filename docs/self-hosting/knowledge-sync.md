@@ -364,9 +364,20 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
   if that is not what you want.
 - A sync lists every issue, up to the 5,000 that changed last
   (`MCP_INDEX_MAX_RESOURCES`), and reads the comments of those that changed. An
-  issue that was deleted on the board goes from the index too.
-- A key that is refused, or a connection that is switched off, is a failed sync:
-  what was read stays.
+  issue that a sync no longer finds is asked for by itself, and goes from the
+  index when the board says that it is gone, that it moved to another project, or
+  that the key can't see it any more. One sync asks for 500 at most, and the next
+  syncs for the rest.
+- **On a board with more issues than `MCP_INDEX_MAX_RESOURCES`, nothing is
+  removed**: a sync can't tell a deleted issue from one it did not get to, so a
+  deleted issue stays findable. Set it higher than the number of issues to have
+  deleted ones removed.
+- An issue whose comments can't be read does not stop the others. What was read
+  of it before stays; a new one is kept without its comments. The next sync tries
+  again. `files_skipped` counts these as `comments_not_found`, or as `too_large`
+  above 25 MB in one answer or 50 pages of comments.
+- A key that is refused or can't be read, or a connection that is switched off, is
+  a failed sync: what was read stays.
 - Only Jira Cloud is read. A GitLab of your own on a private network needs its
   host in `SCF_OUTBOUND_ALLOWLIST`.
 

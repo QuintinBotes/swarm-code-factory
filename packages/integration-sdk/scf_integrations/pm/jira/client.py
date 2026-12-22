@@ -10,7 +10,12 @@ from __future__ import annotations
 from typing import Any
 
 from scf_contracts.pm import HttpResponse, PMTransport
-from scf_integrations.pm.errors import ExternalNotFound, PMAuthError, ProviderError
+from scf_integrations.pm.errors import (
+    AnswerTooLarge,
+    ExternalNotFound,
+    PMAuthError,
+    ProviderError,
+)
 
 API = "/rest/api/3"
 
@@ -90,11 +95,11 @@ class JiraClient:
         return list(body.get("issues") or []), body.get("nextPageToken") or None
 
     async def list_comments(
-        self, issue_id_or_key: str, *, max_results: int = 100
+        self, issue_id_or_key: str, *, max_pages: int, max_results: int = 100
     ) -> list[dict[str, Any]]:
-        """Every comment of an issue, oldest first."""
+        """Every comment of an issue, oldest first, if ``max_pages`` hold them."""
         comments: list[dict[str, Any]] = []
-        while True:
+        for _ in range(max_pages):
             resp = await self._request(
                 "GET",
                 f"{API}/issue/{issue_id_or_key}/comment",
@@ -105,6 +110,7 @@ class JiraClient:
             comments += found
             if not found or len(comments) >= int(body.get("total") or 0):
                 return comments
+        raise AnswerTooLarge(f"{issue_id_or_key} has more than {max_pages} pages of comments")
 
     async def get_transitions(self, issue_id_or_key: str) -> list[dict[str, Any]]:
         resp = await self._request("GET", f"{API}/issue/{issue_id_or_key}/transitions")

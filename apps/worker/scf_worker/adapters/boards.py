@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import time
 import uuid
 from collections.abc import Callable, Coroutine
@@ -22,13 +23,19 @@ from scf_contracts.pm import HttpResponse
 from scf_db.models import KnowledgeSource
 from scf_db.models.enums import PMConnectionStatus
 from scf_db.models.pm import PMConnection
-from scf_integrations.pm.errors import PMAuthError, ProviderError, RateLimitError
+from scf_integrations.pm.errors import (
+    AnswerTooLarge,
+    ExternalNotFound,
+    PMAuthError,
+    ProviderError,
+    RateLimitError,
+)
 from scf_integrations.pm.gitlab.adapter import GitLabAdapter
 from scf_integrations.pm.gitlab.client import GitLabClient
 from scf_integrations.pm.jira.adapter import JiraAdapter
 from scf_integrations.pm.jira.client import JiraClient
 from scf_integrations.pm.jira.mapping import adf_to_markdown
-from scf_knowledge.fetch import FetchError, WebClient
+from scf_knowledge.fetch import FetchError, TooLargeError, WebClient
 from scf_knowledge.mcp_chunking import McpResourceSnapshot
 from scf_knowledge.mcp_indexer import ResourceRef
 from scf_knowledge.tracker import issue_chunks
@@ -39,6 +46,10 @@ MAX_ANSWER_BYTES = 25_000_000
 #: The longest a sync waits when a board asks it to slow down, and how often it asks.
 MAX_WAIT_SECONDS = 60.0
 MAX_TRIES = 4
+#: The most pages of comments one issue may have: 5,000 comments, with 100 on a page.
+MAX_COMMENT_PAGES = 50
+#: The most issues one sync asks for by themselves, to know whether they are gone.
+MAX_GONE_CHECKS = 500
 
 _JIRA_FIELDS = "summary,description,status,labels,created,updated,resolutiondate,reporter"
 
@@ -51,6 +62,10 @@ class Board(Protocol):
     def issues(self, cursor: str | None) -> Coroutine[Any, Any, tuple[list[Item], str | None]]: ...
 
     def comments(self, issue: Item) -> Coroutine[Any, Any, list[Item]]: ...
+
+    def exists(self, number: str) -> Coroutine[Any, Any, bool]:
+        """Whether the issue is on this board; may also raise :class:`ExternalNotFound`."""
+        ...
 
 
 class WebTransport:
@@ -73,6 +88,8 @@ class WebTransport:
         address = f"{url}?{urlencode(params)}" if params else url
         try:
             answer = self._client.get(address, max_bytes=MAX_ANSWER_BYTES, headers=headers)
+        except TooLargeError as exc:
+            raise AnswerTooLarge(str(exc)) from exc
         except FetchError as exc:
             if exc.status == 429:
                 raise RateLimitError(str(exc), retry_after=exc.retry_after) from exc
@@ -107,6 +124,7 @@ class BoardFetcher:
         self._board, self._redact, self._sleep = board, redact, sleep
         self._issues: dict[str, Item] = {}
         self._chunks: list[Chunk] = []
+        self.skipped: list[tuple[str, str]] = []
 
     def list_resources(
         self, *, namespaces: list[str] | None, cursor: str | None
@@ -125,14 +143,42 @@ class BoardFetcher:
 
     def read_resource(self, uri: str) -> McpResourceSnapshot:
         issue = self._issues[uri]
-        comments = self._ask(lambda: self._board.comments(issue))
+        comments: list[Item] = []
+        partial = False
+        try:
+            comments = self._ask(lambda: self._board.comments(issue))
+        except (ExternalNotFound, AnswerTooLarge) as exc:  # of this issue only
+            partial = True
+            reason = "too_large" if isinstance(exc, AnswerTooLarge) else "comments_not_found"
+            self.skipped.append((uri, reason))
         self._chunks = issue_chunks(issue, comments, redact=self._redact)
         return McpResourceSnapshot(
             uri=uri,
             content="\n".join(chunk.content for chunk in self._chunks),
             connection_slug="",
             mime_type="text/markdown",
+            partial=partial,
         )
+
+    def gone(self, uris: list[str]) -> list[str]:
+        """Which of ``uris`` the board says are gone, or are not for this key any more.
+
+        Not being listed doesn't say so: an issue that changes during a sync moves to a page
+        that was read already. The issues above the limit are left to the next syncs; which
+        ones is chance, so that none is always left.
+        """
+        asked = random.sample(uris, min(len(uris), MAX_GONE_CHECKS))  # nosec B311  # no secret
+        found = [uri for uri in asked if self._is_gone(uri)]
+        # A key that lost the whole board isn't told apart by asking for one issue.
+        if found and not self._ask(lambda: self._board.issues(None))[0]:
+            raise ValueError("the board shows no issues any more; what was read is kept")
+        return found
+
+    def _is_gone(self, uri: str) -> bool:
+        try:
+            return not self._ask(lambda: self._board.exists(uri.removeprefix("issues/")))
+        except ExternalNotFound:
+            return True
 
     def chunk(self, snapshot: McpResourceSnapshot) -> list[Chunk]:
         """The passages of the issue that was read last, which is what ``snapshot`` is of."""
@@ -185,7 +231,11 @@ class _GitLab:
     async def comments(self, issue: Item) -> list[Item]:
         notes: list[Item] = []
         page = "1" if issue["notes"] != 0 else None
+        pages = 0
         while page:
+            pages += 1
+            if pages > MAX_COMMENT_PAGES:
+                raise AnswerTooLarge(f"more than {MAX_COMMENT_PAGES} pages of comments")
             found, page = await self._client.list_notes(
                 self._project, str(issue["number"]), page=int(page)
             )
@@ -199,6 +249,10 @@ class _GitLab:
             for note in notes
             if not note.get("system")  # "changed the label", and the like
         ]
+
+    async def exists(self, number: str) -> bool:
+        await self._client.get_issue(self._project, number)
+        return True
 
 
 class _Jira:
@@ -236,14 +290,22 @@ class _Jira:
                 "created_at": comment.get("created"),
                 "user": {"login": (comment.get("author") or {}).get("displayName")},
             }
-            for comment in await self._client.list_comments(str(issue["number"]))
+            for comment in await self._client.list_comments(
+                str(issue["number"]), max_pages=MAX_COMMENT_PAGES
+            )
         ]
+
+    async def exists(self, number: str) -> bool:
+        # One that moved to another project is found by its old key too.
+        return (await self._client.get_issue(number)).get("key", number) == number
 
 
 class Connections(Protocol):
     """``PMConnectionService``, whose adapters send through a :class:`WebTransport`."""
 
     def get(self, workspace_id: uuid.UUID, connection_id: uuid.UUID) -> PMConnection: ...
+
+    def key_is_missing(self, connection: PMConnection) -> bool: ...
 
     def adapter_for(self, connection: PMConnection) -> Any: ...
 
@@ -260,6 +322,8 @@ def board_fetcher(
         raise ValueError("this board is not connected any more") from exc
     if connection.status == PMConnectionStatus.DISABLED:
         raise ValueError("the connection of this board is switched off")
+    if connections.key_is_missing(connection):  # a public board answers without one, with less
+        raise ValueError("the key of this board could not be read")
     adapter = connections.adapter_for(connection)
     if isinstance(adapter, GitLabAdapter):
         board: Board = _GitLab(adapter.client, connection.external_project_id)

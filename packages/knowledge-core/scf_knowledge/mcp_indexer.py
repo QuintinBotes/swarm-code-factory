@@ -136,7 +136,8 @@ class McpResourceFetcher(Protocol):
 
     Other places are read through the same two methods (#778). Such a fetcher can also have
     ``partial``, true when its list is not everything the source has, so that what it leaves
-    out is not taken as gone; and ``skipped``, the documents it left out, each with a reason.
+    out is not taken as gone; ``skipped``, the documents it left out, each with a reason; and
+    ``gone(uris)``, which of the documents its list left out are to be removed (all, without it).
     """
 
     def list_resources(
@@ -164,6 +165,8 @@ class ResourceLedger(Protocol):
     def upsert(self, row: LedgerRow, *, sync_run_id: UUID) -> None: ...
 
     def mark_seen(self, source_id: UUID, resource_uri: str, *, sync_run_id: UUID) -> None: ...
+
+    def unseen(self, source_id: UUID, *, sync_run_id: UUID) -> list[str]: ...
 
     def tombstone_unseen(self, source_id: UUID, *, sync_run_id: UUID) -> list[str]: ...
 
@@ -387,6 +390,11 @@ class McpSyncIndexer:
         run_id: UUID,
         report: SyncReport,
     ) -> None:
+        gone = getattr(self._fetcher, "gone", None)
+        if gone is not None:
+            unseen = self._ledger.unseen(source_id, sync_run_id=run_id)
+            for uri in set(unseen).difference(gone(unseen)):
+                self._ledger.mark_seen(source_id, uri, sync_run_id=run_id)
         purged_uris = self._ledger.tombstone_unseen(source_id, sync_run_id=run_id)
         for uri in purged_uris:
             full_path = provenance_uri(connection_slug, uri)

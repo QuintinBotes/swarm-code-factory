@@ -296,6 +296,10 @@ class PMConnectionService:
         """Build the adapter for a connection the caller already holds."""
         return self._build_adapter(connection)
 
+    def key_is_missing(self, connection: PMConnection) -> bool:
+        """Whether ``connection`` has a key that can't be read, so it would ask without one."""
+        return bool(connection.credential_ref) and self._auth_header(connection) is None
+
     def get(self, workspace_id: uuid.UUID, connection_id: uuid.UUID) -> PMConnection:
         with self._sf() as session:
             conn = self._load(session, workspace_id, connection_id)
