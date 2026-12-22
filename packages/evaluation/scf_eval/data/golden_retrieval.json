@@ -25,6 +25,9 @@
     {"id": "ret-021", "query": "langgraph state graph plan act observe agent loop", "expected_ids": ["agent/loop.py"], "tags": ["semantic", "code"]},
     {"id": "ret-022", "query": "what is forge engineering orchestration platform", "expected_ids": ["docs/README.md"], "tags": ["semantic", "doc"]},
     {"id": "ret-023", "query": "retry a failing call with exponential backoff", "expected_ids": ["infra/retry.py"], "tags": ["cross-file", "code", "test-demotion"]},
-    {"id": "ret-024", "query": "tests for retry with backoff", "expected_ids": ["tests/test_retry.py"], "tags": ["cross-file", "code", "test-query"]}
+    {"id": "ret-024", "query": "tests for retry with backoff", "expected_ids": ["tests/test_retry.py"], "tags": ["cross-file", "code", "test-query"]},
+    {"id": "ret-025", "query": "discount when a customer pays an invoice early", "expected_ids": ["src/Billing/InvoiceService.cs"], "tags": ["semantic", "code", "method"]},
+    {"id": "ret-026", "query": "swap neighbouring stops to shorten the route a van drives", "expected_ids": ["src/main/java/acme/RoutePlanner.java"], "tags": ["semantic", "code", "method"]},
+    {"id": "ret-027", "query": "evict the oldest entry, the one whose last read is furthest back", "expected_ids": ["src/cache.rs"], "tags": ["semantic", "code", "method"]}
   ]
 }
