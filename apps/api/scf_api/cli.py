@@ -145,17 +145,14 @@ def _knowledge_rebuild_bm25_stats(workspace_id: str) -> int:
 
     Local operator repair for drifted ``retrieval_term_stats`` /
     ``retrieval_workspace_stats``: re-derives them, every chunk's
-    ``token_count`` and (on Postgres) its ``tsv`` from chunk content, in one
-    transaction. Safe to re-run — it derives the same values.
+    ``token_count`` and (on Postgres) its ``tsv`` from chunk content. Safe to
+    re-run, and safe while the workspace is being searched and indexed (#930).
     """
     import uuid
 
     from scf_knowledge import rebuild_bm25_stats
 
-    factory = _db_session_factory()
-    with factory() as session:
-        rebuilt = rebuild_bm25_stats(session, uuid.UUID(workspace_id))
-        session.commit()
+    rebuilt = rebuild_bm25_stats(_db_session_factory(), uuid.UUID(workspace_id))
     print(f"rebuilt BM25 statistics for workspace {workspace_id!r}: {rebuilt} chunks")
     return 0
 

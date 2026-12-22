@@ -40,6 +40,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.services.attestation_keys import signing_key
+from scf_api.services.external_runs import RUNNER_REPORT_KEY, observer_of
 from scf_api.services.repairs import original_change_id
 from scf_approval.models import (
     ApprovalAction,
@@ -59,7 +60,9 @@ from scf_contracts.attestation import (
     CriteriaAuditSummary,
     CriteriaSummary,
     DigestSet,
+    ExternalExecution,
     HeldOutSummary,
+    RunnerReport,
     ScopeSummary,
     StageVerdict,
     Statement,
@@ -87,6 +90,7 @@ from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import (
     AgentRun,
     Attestation,
+    ExternalRun,
     RedTeamRecord,
     SpecVersion,
     Task,
@@ -304,14 +308,16 @@ class AttestationService:
         prompt_spec_revision = self._prompt_spec_revision(workspace_id, spec_key, spec_version)
         policy_source = policy if policy is not None else _run_policy(run)
 
+        external = self._external_execution(agent)
+
         provenance = ChangesetProvenance(
             agent_role=agent.role,
-            model=agent.model or "",
-            model_version=_model_version(agent.output),
+            model="" if external else agent.model or "",
+            model_version=None if external else _model_version(agent.output),
             prompt_spec_revision=prompt_spec_revision,
-            sandbox_tier=SandboxKind(agent.sandbox_kind.value),
+            sandbox_tier=None if external else SandboxKind(agent.sandbox_kind.value),
             policy_version_hash=compute_policy_version_hash(policy_source),
-            tool_calls=_tool_calls(agent.steps),
+            tool_calls=[] if external else _tool_calls(agent.steps),
             human_approver=human_approver,
             policy_approver=policy_approver,
             workflow_run_id=workflow_run_id,
@@ -324,7 +330,10 @@ class AttestationService:
             head_commit=head_commit,
             verification=self._verification(run, head_commit, phase),
             base_commit=base_commit,
-            assisted_by=[AssistanceIdentity(model=agent.model or None)] if head_commit else [],
+            assisted_by=[AssistanceIdentity(model=agent.model or None)]
+            if head_commit and not external
+            else [],
+            external_execution=external,
         )
 
         predicate = provenance.model_dump(mode="json")
@@ -435,6 +444,26 @@ class AttestationService:
         )
 
     # ---------------------------------------------------------------- reads #
+
+    def _external_execution(self, agent: AgentRun) -> ExternalExecution | None:
+        """The runner that leased ``agent`` and its report; ``None`` for a worker's run (#262).
+
+        Read off SCF's own lease row, never off what the runner sent.
+        """
+        lease = self._session.execute(
+            select(ExternalRun.runner_id).where(ExternalRun.agent_run_id == agent.id)
+        ).one_or_none()
+        if lease is None:
+            return None
+        if lease.runner_id is None:
+            raise ValueError(f"agent_run {agent.id} was parked for a runner that never leased it")
+        report = _artifacts(agent).get(RUNNER_REPORT_KEY)
+        return ExternalExecution(
+            runner=observer_of(lease.runner_id),
+            reported_by_runner=RunnerReport.model_validate({**report, "provided": True})
+            if report
+            else RunnerReport(),
+        )
 
     def _repository(self, run: WorkflowRun) -> str | None:
         """The task's primary repository, as the pull request is opened against it."""

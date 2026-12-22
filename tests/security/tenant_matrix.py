@@ -175,7 +175,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
-    ("ExternalRunner", "POST /runner/registrations", {"name": "a-runner"}),
+    ("ExternalRunner", "ExternalRunner", {"owner_user_id": "{User}", "name": "a-runner"}),
     ("AgentRunParked", "AgentRun", {"inputs": {"objective": "a"}}),
     ("ExternalRun", "ExternalRun", {"agent_run_id": "{AgentRunParked}", "started_by": "{User}"}),
     (
@@ -621,7 +621,6 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     **dict.fromkeys(
         [
-            "POST /integration/slack/approvals/{approval_id}/notify",
             "GET /approvals/{approval_id}",
             "GET /approvals/{approval_id}/context",
             "GET /approvals/{approval_id}/decisions",
@@ -1224,6 +1223,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
         "GET /observability/analytics/outcomes",
     ),
     "ExternalRun": ("POST /runner/leases",),
+    "ExternalRunnerOptIn": ("GET /runner/opt-in", "PUT /runner/opt-in"),
     "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
@@ -1621,7 +1621,6 @@ class Tenants:
         self.client = client
         self.factory = factory
         self.database = database
-        self.stores: dict[str, Any] = {}
         self.spec: dict[str, Any] = client.app.openapi()  # type: ignore[attr-defined]
         self.ids: dict[uuid.UUID, dict[str, Any]] = {WORKSPACE_A: {}, WORKSPACE_B: {}}
         self.workspace = WORKSPACE_A
@@ -1655,8 +1654,6 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.routers.agent import get_agent_enqueue
     from scf_api.routers.factory import get_wake_worker
     from scf_api.routers.integration import (
-        ApprovalStore,
-        get_approval_store,
         get_github_client,
         get_slack_notifier,
     )
@@ -1736,9 +1733,6 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_wake_worker] = lambda: lambda _resumed: None
                     app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
                     app.dependency_overrides[get_risk_rules_fetch] = lambda: lambda *_: None
-                    # The Slack approval routes resolve ids in this store.
-                    world.stores = {"approvals": ApprovalStore()}
-                    app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
                     notifier = mock.Mock()
                     notifier.notify_approval.return_value = SlackDeliveryResult(ok=False)
                     app.dependency_overrides[get_slack_notifier] = lambda: notifier
@@ -1869,15 +1863,6 @@ def seed(world: Tenants, workspace: uuid.UUID, names: set[str] | None = None) ->
             session.add(row)
             session.commit()
         ids[name] = row.id
-
-
-def seed_stores(world: Tenants, workspace: uuid.UUID) -> None:
-    """Put ``workspace``'s gate in the approval routes' in-memory store."""
-    from scf_contracts import ApprovalGate, ApprovalRequest
-
-    ids = world.ids[workspace]
-    gate = ApprovalRequest(id=ids["ApprovalRequest"], gate=ApprovalGate.SPEC)
-    world.stores["approvals"].create(gate, workspace_id=workspace)
 
 
 @contextmanager
@@ -2013,7 +1998,7 @@ def sweep(world: Tenants) -> list[str]:
         wrong += [f"{key}: A's list lacks its {n}" for n in names if str(theirs[n]) not in text]
     # Every write first answers A's own identifier unlike one that names nothing, so B's
     # refusal there proves something. Each probe starts from the seeds and puts them back
-    # (database and spec files; deletes last for the in-memory stores).
+    # (database and spec files).
     probes = [(key, None, None) for key in paths.keys() - set(reads) - UPSERTS.keys()]
     probes += [entry for entry in writes if f"{entry[0]} {entry[1]}" not in UPSERTS]
     for key, param, name in sorted(probes, key=lambda p: (p[0].startswith("DELETE"), p[0])):
@@ -2187,6 +2172,5 @@ def mcp_sweep(world: Tenants) -> list[str]:
 def run() -> list[str]:
     with tenants() as world:
         seed(world, WORKSPACE_A)
-        seed_stores(world, WORKSPACE_A)
         seed(world, WORKSPACE_B, B_SEEDS)
         return sweep(world)

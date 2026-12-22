@@ -46,10 +46,12 @@ from scf_auth.errors import KeyMaterialError
 from scf_contracts.attestation import (
     CHANGESET_PROVENANCE_PREDICATE_TYPES,
     DsseEnvelope,
+    ExternalExecution,
     decode_statement,
 )
 from scf_contracts.audit import (
     GENESIS_HASH,
+    canonical_json,
     compute_entry_hash,
     compute_payload_hash,
 )
@@ -161,7 +163,7 @@ def verify_stored_attestation(
 
 
 def _print_envelope_summary(envelope: DsseEnvelope) -> None:
-    """Print the envelope's predicate type + first subject digest, best-effort."""
+    """Print the predicate type, the subjects and an external execution, best-effort."""
     print(f"payloadType: {envelope.payloadType}")
     print(
         f"signatures:  {len(envelope.signatures)} (keyid(s): "
@@ -175,6 +177,19 @@ def _print_envelope_summary(envelope: DsseEnvelope) -> None:
     for subject in statement.subject:
         digests = " ".join(f"{k}:{v}" for k, v in subject.digest.model_dump().items())
         print(f"subject: {subject.name} {digests}")
+    external = statement.predicate.get("external_execution")
+    if statement.predicateType in CHANGESET_PROVENANCE_PREDICATE_TYPES and external:
+        try:
+            execution = ExternalExecution.model_validate(external)
+        except ValueError:
+            print("execution: external, but its record is malformed")
+            return
+        reported = execution.reported_by_runner
+        print(f"execution: external, by {execution.runner} (SCF did not contain it)")
+        if reported.provided:
+            print(f"reported by the runner, not verified: {canonical_json(reported.model_dump())}")
+        else:
+            print("reported by the runner: not provided")
 
 
 def _uuid_or_none(value: Any) -> uuid.UUID | None:
