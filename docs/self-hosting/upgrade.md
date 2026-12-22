@@ -172,6 +172,13 @@ store each server's token in its workspace's vault and add private host names to
 `SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
 `auth.token_ref` through the API. Registering one that authenticates needs the admin role.
 
+## Sandbox pods wait for their network policy
+
+With `SCF_SANDBOX_BACKEND=kubernetes`, a run now fails when its sandbox pod can still reach
+the network 30 seconds after it starts. Before you upgrade, check that the sandbox namespace
+has a NetworkPolicy that denies egress and that your network plugin applies it
+([security.md](security.md#kubernetes-pod-backend-233)).
+
 ## Verify after upgrading
 
 - `GET /health` returns 200 on `api` and `mcp-gateway` (`https://$DOMAIN/api/health`

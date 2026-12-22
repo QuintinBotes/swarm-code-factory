@@ -172,6 +172,8 @@ class SandboxSettings(BaseModel):
     k8s_gvisor_runtime_class: str = "scf-gvisor"
     k8s_microvm_runtime_class: str = "scf-kata-fc"
     k8s_pod_start_timeout_seconds: int = 120
+    # host:port the worker can reach and a sandbox may not; empty: the API server's.
+    k8s_policy_check_address: str = ""
 
     def resolved_allowed_images(self) -> tuple[str, ...]:
         """The allowlist, defaulting to the curated toolchain images."""
@@ -266,6 +268,9 @@ class SandboxSettings(BaseModel):
                     "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS",
                     defaults.k8s_pod_start_timeout_seconds,
                 )
+            ),
+            k8s_policy_check_address=e.get(
+                "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS", defaults.k8s_policy_check_address
             ),
         )
         check_tier_allowed(settings.kind, e)
