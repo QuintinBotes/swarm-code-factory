@@ -108,7 +108,12 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     (
         "ApprovalRequest",
         "ApprovalRequest",
-        {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
+        {
+            "gate": "spec",
+            "workflow_run_id": "{WorkflowRun}",
+            "project_id": "{Project}",
+            "agent_run_id": "{AgentRun}",
+        },
     ),
     ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
     (
@@ -848,6 +853,7 @@ NAMED: dict[str, str] = {
     "POST /approvals task_id": "Task",
     "POST /approvals agent_run_id": "AgentRun",
     "POST /approvals workflow_run_id": "WorkflowRun",
+    "GET /approvals agent_run_id": "AgentRun",
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
