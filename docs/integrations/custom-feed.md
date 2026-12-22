@@ -45,8 +45,8 @@ sync and the message names its number. Nothing that was indexed is lost.
 
 - **Leaving an entry out does not delete it.** A feed usually lists only its
   newest entries. Delete a document on the Knowledge page, or the whole source.
-- **Limits**: 10 MB for one page of the feed, 200 pages, 1 MB for a page that an
-  entry links to, and 50 such pages in one sync. The rest follow in the next.
+- **Limits**: 10 MB for one page of the feed, 200 pages and 50 MB in all, 1 MB
+  for an entry (a larger one is left out) and for a page that an entry links to, and 50 such pages in one sync. The rest follow in the next.
 - **No sign-in.** SCF sends no key and no cookie. An address with a user name or
   password in it is refused. A key in the query (`?key=...`) works for a feed; the
   Knowledge page shows the address without its query.

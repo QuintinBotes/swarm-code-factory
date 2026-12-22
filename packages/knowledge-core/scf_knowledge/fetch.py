@@ -234,6 +234,10 @@ class WebClient:
             try:
                 with self._client.stream(method, url, headers=sent, content=content) as response:
                     if not response.has_redirect_location:
+                        if response.status_code == httpx.codes.NOT_MODIFIED and not (
+                            sent.keys() & {"if-none-match", "if-modified-since"}
+                        ):
+                            raise FetchError("The server said 304, which was not asked for")
                         return _answer(url, response, max_bytes)
                     target = str(httpx.URL(url).join(response.headers["location"]))
                     if content is not None and _origin(target) != first:

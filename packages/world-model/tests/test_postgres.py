@@ -1259,6 +1259,23 @@ def test_a_deleted_document_comes_back_with_its_facts(
     assert session.get_one(WorldDocument, document.id).text is None
 
 
+@pytest.mark.parametrize("path", ["2026/entry-1", "mcp://entry", "https://example.com/1"])
+def test_a_feeds_entry_comes_back_as_what_it_was_whatever_its_id_looks_like(
+    library: Library, path: str
+) -> None:
+    session = library.session
+    source = session.get_one(KnowledgeSource, SOURCE)
+    source.kind, source.config = "url", {"format": "json_feed"}
+    document = library.read(document_ref(SOURCE, path), "Orion costs 40.")
+    document.knowledge_source_id, document.path = SOURCE, path
+    session.commit()
+    delete_document(library.world, document, actor="user:a")
+    restore_document(library.world, document)
+    session.commit()
+    [row] = session.scalars(select(RetrievalChunk).where(RetrievalChunk.path == path))
+    assert (row.chunk_type, row.language) == ("mcp_resource", "text/markdown")
+
+
 def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     library: Library,
 ) -> None:

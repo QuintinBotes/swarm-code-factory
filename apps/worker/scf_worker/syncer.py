@@ -558,17 +558,27 @@ def sweep_abandoned_sync_runs(
     """
     now = now or datetime.now(UTC)
     stale_before = now - timedelta(seconds=float(scf_env.getenv(SYNC_RUN_STALE_ENV, "3600")))
+    stale = (
+        KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
+        KnowledgeSyncRun.updated_at < stale_before,
+    )
+    failed = 0
     with (session_factory or create_session_factory())() as session:
-        result = session.execute(
-            update(KnowledgeSyncRun)
-            .where(
-                KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
-                KnowledgeSyncRun.updated_at < stale_before,
+        found = select(KnowledgeSyncRun.knowledge_source_id).where(*stale).distinct()
+        for source_id in session.scalars(found).all():
+            # The source first, then its runs: the order in which a run is opened.
+            source = session.get(KnowledgeSource, source_id, with_for_update=True)
+            result = session.execute(
+                update(KnowledgeSyncRun)
+                .where(KnowledgeSyncRun.knowledge_source_id == source_id, *stale)
+                .values(status=RunStatus.FAILED, error=ABANDONED, finished_at=now)
             )
-            .values(status=RunStatus.FAILED, error=ABANDONED, finished_at=now)
-        )
-        session.commit()
-    return int(cast("CursorResult[Any]", result).rowcount or 0)
+            count = int(cast("CursorResult[Any]", result).rowcount or 0)
+            if source is not None and count:  # its worker could not note that it failed
+                settle(source, ok=False, now=now)
+            session.commit()
+            failed += count
+    return failed
 
 
 @celery_app.task(name=SYNC_RUN_SWEEP_TASK)

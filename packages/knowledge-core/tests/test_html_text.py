@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from scf_knowledge.html_text import html_title, html_to_markdown
 
 PAGE = """
@@ -46,3 +48,22 @@ def test_what_is_not_a_page_gives_no_text() -> None:
     assert html_title("just words") is None
     assert "just words" in html_to_markdown("just words")
     html_to_markdown("<div>" * 50_000 + "deep")  # does not raise
+
+
+WIDE = "<table><tr>" + "<td>a" * 9_000 + "<tr><td>b" * 14_000 + "</table>"
+UNEVEN = ("<table><tr>" + "<td>a" * 90 + "<tr><td>b" * 500 + "</table>") * 20
+LISTS = "<ul><li>" * 80 + "x<br>" * 20_000
+QUOTES = "<blockquote>" * 80 + "x<br>" * 20_000
+
+
+@pytest.mark.parametrize("page", [WIDE, UNEVEN, LISTS, QUOTES], ids=["wide", "uneven", "li", "q"])
+def test_a_small_page_does_not_become_a_huge_text(page: str) -> None:
+    text = html_to_markdown(page)
+    assert len(text) < 6 * len(page)
+    if "<td>" in page:  # and none of its cells is lost
+        assert (text.count("a"), text.count("b")) == (page.count("<td>a"), page.count("<td>b"))
+
+
+def test_an_uneven_table_is_still_a_table() -> None:
+    page = "<table><tr><th>Name<th>Port<tr><td>api<td>80<tr><td>db</table>"
+    assert html_to_markdown(page) == "| Name | Port |\n| --- | --- |\n| api | 80 |\n| db |  |"

@@ -247,7 +247,7 @@ def test_a_repository_is_refreshed_from_the_checkout_it_was_synced_from(
     assert jobs[-1][1]["root"] == str(checkout.resolve())
 
 
-def test_only_a_writer_of_the_workspace_changes_a_source(
+def test_only_an_admin_of_the_workspace_changes_when_a_source_is_read(
     factory: sessionmaker[Session],
     client: TestClient,
     authenticate_app: Callable[..., FastAPI],
@@ -260,6 +260,9 @@ def test_only_a_writer_of_the_workspace_changes_a_source(
     with _client(factory, authenticate_app, tmp_path, viewer) as c:
         assert c.patch(url, json={"refresh_minutes": 60}).status_code == 403
         assert c.post("/knowledge/sources", json={"url": PAGE}).status_code == 403
+    member = Principal(user_id=uuid.uuid4(), workspace_id=WORKSPACE_ID, role=UserRole.MEMBER)
+    with _client(factory, authenticate_app, tmp_path, member) as c:
+        assert c.patch(url, json={"refresh_minutes": 60}).status_code == 403
     with _client(factory, authenticate_app, tmp_path, other) as c:
         assert c.patch(url, json={"refresh_minutes": 60}).status_code == 404
         # Another workspace may read the same address.

@@ -13,11 +13,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from mcp_fakes import FakeChunkStore, FakeLedger, FakeRunRecorder
 
+from scf_knowledge import web_sources
 from scf_knowledge.fetch import FetchError, Robots, WebClient
 from scf_knowledge.mcp_chunking import McpResourceChunker
 from scf_knowledge.mcp_indexer import McpSyncIndexer, SyncDirection, SyncReport, server_token
 from scf_knowledge.web_sources import (
     MAX_ENTRY_PAGES,
+    MAX_PAGE_BYTES,
     FeedFetcher,
     PageFetcher,
     parse_feed,
@@ -358,6 +360,69 @@ def test_an_entry_with_only_a_summary_has_its_page_read_within_the_rules(site, c
     asked = len(site.paths())
     index.sync()
     assert site.paths()[asked:] == ["/feed"]  # what it has is not read again
+
+
+def test_an_entry_whose_page_cannot_be_read_now_keeps_the_text_it_had(site, client) -> None:
+    site.page("/1", "<p>The whole story.</p>")
+    site.answers["/feed"] = (200, {}, _rss(_item(1, whole=False, base=site.url)))
+    index = Index(client, f"{site.url}/feed", "feed")
+    index.sync()
+    changed = _item(1, whole=False, base=site.url).replace("Text of 1", "Corrected")
+    site.answers["/feed"] = (200, {}, _rss(changed))
+    site.answers["/1"] = (503, {}, b"")
+    for _ in range(2):  # and it is asked for each time
+        asked = len(site.paths())
+        report = index.sync()
+        assert (report.resources_skipped, report.files_skipped) == (1, {"The server said 503": 1})
+        assert site.paths()[asked:] == ["/feed", "/1"]
+        assert "The whole story." in index.text()["id-1"]
+    site.page("/1", "<p>The corrected story.</p>")
+    assert index.sync().resources_indexed == 1
+    assert "The corrected story." in index.text()["id-1"]
+
+
+def test_a_summary_stands_in_only_until_the_page_can_be_read(site, client) -> None:
+    site.answers["/feed"] = (200, {}, _rss(_item(1, whole=False, base=site.url)))
+    site.answers["/1"] = (503, {}, b"")
+    index = Index(client, f"{site.url}/feed", "feed")
+    index.sync()
+    assert "Text of 1" in index.text()["id-1"]
+    changed = _item(1, whole=False, base=site.url).replace("Text of 1", "New summary")
+    site.answers["/feed"] = (200, {}, _rss(changed))
+    index.sync()
+    assert "New summary" in index.text()["id-1"]
+    site.page("/1", "<p>The whole story.</p>")
+    index.sync()
+    assert "The whole story." in index.text()["id-1"]
+
+
+def test_what_is_too_large_is_left_out_and_a_feed_ends_somewhere(site, client, monkeypatch) -> None:
+    items = [{"id": "big", "text": "x" * (MAX_PAGE_BYTES + 1)}, {"id": "small", "text": "Fits."}]
+    site.answers["/feed"] = (200, {}, json.dumps({"items": items, "next": "/2"}).encode())
+    site.answers["/2"] = (200, {}, json.dumps({"items": [{"id": "next", "text": "y"}]}).encode())
+    index = Index(client, f"{site.url}/feed", "json_feed")
+    report = index.sync()
+    assert (report.error, report.files_skipped) == (None, {"too_large": 1})
+    assert set(index.text()) == {"small", "next"}
+
+    monkeypatch.setattr(web_sources, "MAX_ALL_FEED_BYTES", MAX_PAGE_BYTES + 100)
+    report = Index(client, f"{site.url}/feed", "json_feed").sync()
+    assert report.error == f"the feed has more than {MAX_PAGE_BYTES + 100:,} bytes"
+
+
+def test_text_that_cannot_be_stored_is_made_storable(site, client) -> None:
+    body = b'{"items": [{"id": "a\\ud800", "title": "T\\udc00", "text": "half \\ud83d\\u0000."}]}'
+    site.answers["/feed"] = (200, {}, body)
+    index = Index(client, f"{site.url}/feed", "json_feed")
+    assert index.sync().error is None
+    assert "half ?." in index.text()["a?"]
+    assert index.store.by_path["a?"][0].metadata["title"] == "T?"
+
+
+def test_a_304_that_was_not_asked_for_is_an_error_and_no_empty_page(site, client) -> None:
+    site.answers["/a"] = (304, {}, b"")
+    report = Index(client, f"{site.url}/a", "page").sync()
+    assert report.error == "The server said 304, which was not asked for"
 
 
 def test_one_sync_reads_so_many_pages_and_the_next_goes_on(site, client) -> None:

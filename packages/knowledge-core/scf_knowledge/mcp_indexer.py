@@ -34,6 +34,7 @@ from scf_knowledge.mcp_chunking import (
 )
 from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.sync import documents_gone, embed_backlog, redactor, refresh_counts
+from scf_knowledge.text import storable
 
 _logger = logging.getLogger("scf_knowledge.mcp_indexer")
 
@@ -58,6 +59,8 @@ DEFAULT_MAX_RESOURCES = 5000
 PROGRESS_EVERY = 25
 #: The most left-out documents a report names.
 SKIPPED_SAMPLE = 20
+#: What a title is cut to; its column holds 1,024.
+MAX_TITLE = 1000
 
 
 def _now() -> datetime:
@@ -314,7 +317,15 @@ class McpSyncIndexer:
             return
 
         snapshot = self._fetcher.read_resource(ref.uri)
-        redacted = redactor(self._indexer, source_id_str)(snapshot.content)
+        if snapshot.partial:  # not noted as read, so that the next sync tries again
+            token = None
+            if live and live.change_token is not None:  # what is indexed was read in full
+                report.resources_skipped += 1
+                report.chunks_skipped += live.chunk_count
+                self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
+                return
+        mask = redactor(self._indexer, source_id_str)
+        redacted = mask(storable(snapshot.content))
         content_hash = _content_hash(connection_slug, ref.uri, redacted)
 
         # Fallback change detection: unchanged content -> no re-chunk / re-embed.
@@ -333,7 +344,7 @@ class McpSyncIndexer:
                 "content": redacted,
                 "connection_slug": connection_slug,
                 "namespace": snapshot.namespace or ref.namespace,
-                "title": snapshot.title or ref.title,
+                "title": mask(storable(snapshot.title or ref.title or ""))[:MAX_TITLE] or None,
                 "url": snapshot.url or ref.url,
                 "mime_type": snapshot.mime_type or ref.mime_type,
                 "change_token": ref.change_token,

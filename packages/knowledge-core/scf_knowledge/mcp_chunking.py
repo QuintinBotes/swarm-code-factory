@@ -62,6 +62,8 @@ class McpResourceSnapshot(BaseModel):
     title: str | None = None
     url: str | None = None
     change_token: str | None = None
+    #: Not all of it could be read now: text that was read in full is not replaced by it.
+    partial: bool = False
 
 
 def provenance_uri(connection_slug: str, resource_uri: str) -> str:
