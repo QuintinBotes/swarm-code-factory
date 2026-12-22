@@ -1794,6 +1794,40 @@ def test_an_older_document_moves_the_day_a_fact_was_known_back(library: Library)
     assert {quote.source_ref for quote in quotes} == {"may", "june", "april"}
 
 
+def test_a_persons_word_on_a_fact_goes_to_its_copy(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older document, or a rule that ends the fact, gives the same statement a new id."""
+    monkeypatch.setattr("scf_world.repository.DOUBTFUL", 1.1)  # so every stated fact is
+    world, session = library.world, library.session
+    world.create_relation(
+        WS, key="based_in", label="is based in", kind=RelationKind.STATE, functional=True
+    )
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    _say(library, "based_in", "Berlin", "Orion", valid_from_text="2026-01-01")
+
+    def held() -> dict[str | None, uuid.UUID]:
+        rows = select(WorldFact.value, WorldFact.id).where(WorldFact.invalidated_at.is_(None))
+        return dict(session.execute(rows).tuples().all())
+
+    def doubtful() -> set[str | None]:
+        at, now = datetime(2026, 5, 15, tzinfo=UTC), library.clock.now
+        return {f.value for f in world.repository.query_facts(WS, at=at, as_of=now, doubtful=True)}
+
+    before = held()
+    assert {"Postgres", "Berlin"} <= doubtful()
+    for fact_id in before.values():
+        world.confirm(WS, fact_id, actor="user:a")
+    assert doubtful() == set()
+
+    library.read("april", "# April, 1 April 2026", "Orion uses Postgres.")
+    _say(library, "based_in", "Oslo", "Orion", valid_from_text="2026-06-01")
+    after = held()
+    for value in ("Postgres", "Berlin"):
+        assert before[value] != after[value]
+    assert doubtful() == set()
+
+
 def test_what_follows_moves_back_with_the_day_its_premise_was_known(library: Library) -> None:
     world = library.world
     world.create_relation(WS, key="uses", label="uses", kind=RelationKind.EVENT)

@@ -1289,13 +1289,19 @@ class WorldRepository:
     def confirm_fact(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, decided_by: str) -> None:
         """A person's word on a fact takes the place of the model's check of it."""
         self.lock_names(workspace_id)  # as the check does, so neither writes over the other
-        row = self._session.scalar(
+        self._keep_word(workspace_id, fact_id, decided_by=decided_by)
+
+    def _word_on(self, workspace_id: uuid.UUID, fact_id: uuid.UUID) -> WorldCheck | None:
+        return self._session.scalar(
             select(WorldCheck).where(
                 WorldCheck.workspace_id == workspace_id,
                 WorldCheck.kind == "fact",
                 WorldCheck.key == str(fact_id),
             )
         )
+
+    def _keep_word(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, decided_by: str) -> None:
+        row = self._word_on(workspace_id, fact_id)
         if row is None:
             row = WorldCheck(workspace_id=workspace_id, kind="fact", key=str(fact_id))
             self._session.add(row)
@@ -1369,7 +1375,10 @@ class WorldRepository:
     def carry_fact_links(
         self, workspace_id: uuid.UUID, old_id: uuid.UUID, new_id: uuid.UUID, *, now: datetime
     ) -> None:
-        """Have a fact's corrected copy come from the same words."""
+        """Have a fact's corrected copy come from the same words, and keep a person's word on it."""
+        word = self._word_on(workspace_id, old_id)
+        if word is not None and word.decided_by is not None:
+            self._keep_word(workspace_id, new_id, decided_by=word.decided_by)
         for link in self.fact_links_of(workspace_id, [old_id]):
             self.insert_fact_link(
                 workspace_id,
