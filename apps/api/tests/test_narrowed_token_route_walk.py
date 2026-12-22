@@ -86,7 +86,9 @@ def client(monkeypatch: pytest.MonkeyPatch, workflow_db: Any) -> Iterator[TestCl
         s.commit()
     # Hundreds of calls with one token would trip the per-caller rate limit; every
     # settings-gated route is mounted so the walk sees it.
-    settings = Settings(ratelimit_enabled=False, public_leaderboard_enabled=True)
+    settings = Settings(
+        ratelimit_enabled=False, public_leaderboard_enabled=True, runner_protocol_enabled=True
+    )
     app = workflow_db.install(create_app(settings))
     with TestClient(app) as c:
         yield c

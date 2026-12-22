@@ -38,4 +38,3 @@ tags = {
 #     "mid" tier; uncomment only to deviate) ---
 # server_type          = "cpx41"
 # postgres_volume_size = 50
-# minio_volume_size    = 100

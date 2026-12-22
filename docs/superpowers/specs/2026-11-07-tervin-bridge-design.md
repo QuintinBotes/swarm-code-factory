@@ -1,8 +1,8 @@
 # L — Tervin bridge
 
 **Date:** 2026-11-07
-**Status:** Seams 1–4 built on SCF's side; seam 6 (ACP shim, #203) next, then seam 5 (runner
-protocol, #208), in the order ADR-0022 fixes
+**Status:** Seams 1–4 and 6 built on SCF's side; seam 5 (runner protocol) started: lease, events and
+result (#208), off by default
 **Depends on:** I (forge MCP server), G (real runs and their events)
 **Blocks:** nothing in forge
 **Decisions:** ADR-0002 (forge is the system of record, tervin its desktop face), ADR-0013 (one
