@@ -27,6 +27,7 @@ DEPLOY = Path(__file__).resolve().parent.parent
 RULES_DIR = DEPLOY / "observability" / "prometheus" / "rules"
 RULES_FILE = RULES_DIR / "scf.rules.yml"
 ALERTS_FILE = RULES_DIR / "scf.alerts.yml"
+SLO_FILE = RULES_DIR / "scf.slo.yml"
 LEGACY_FILE = RULES_DIR / "legacy-names.rules.yml"
 ALERTMANAGER_FILE = DEPLOY / "observability" / "alertmanager" / "alertmanager.yml"
 PROMETHEUS_FILE = DEPLOY / "observability" / "prometheus" / "prometheus.yml"
@@ -67,6 +68,22 @@ _PROMQL_KEYWORDS = frozenset(
 #: Prometheus builtin series that are always available.
 _BUILTIN_METRICS = frozenset({"up"})
 
+#: Instruments that never had a ``forge_`` name (#941).
+ADDED_SINCE_THE_RENAME = frozenset(
+    {
+        "scf_http_requests_total",
+        "scf_runs_ended_total",
+        "scf_run_start_delay_seconds",
+        "scf_runs_open",
+        "scf_run_oldest_seconds",
+        "scf_task_queue_depth",
+        "scf_workers",
+        "scf_dependency_up",
+        "scf_database_connections_ratio",
+        "scf_health_sampled_at_seconds",
+    }
+)
+
 #: Histogram/summary suffixes Prometheus derives from a base instrument.
 _SUFFIXES = ("_bucket", "_sum", "_count")
 
@@ -74,16 +91,16 @@ _IDENT_RE = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
 _STRING_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
 _GROUPING_RE = re.compile(r"\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)")
 _MATCHER_RE = re.compile(r"\{[^}]*\}")
-_DURATION_RE = re.compile(r"\[[^\]]*\]")
+_DURATION_RE = re.compile(r"\[[^\]]*\]|\boffset \d+[smhdw]")
 
 
 def _load(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
-def _defined_record_names() -> set[str]:
+def _defined_record_names(*paths: Path) -> set[str]:
     names: set[str] = set()
-    for path in (RULES_FILE, ALERTS_FILE):
+    for path in paths or (RULES_FILE, ALERTS_FILE, SLO_FILE):
         for group in _load(path).get("groups", []):
             for rule in group.get("rules", []):
                 if "record" in rule:
@@ -94,7 +111,7 @@ def _defined_record_names() -> set[str]:
 def _all_exprs() -> list[tuple[str, str]]:
     """(source, expr) pairs across both rule files."""
     out: list[tuple[str, str]] = []
-    for path in (RULES_FILE, ALERTS_FILE):
+    for path in (RULES_FILE, ALERTS_FILE, SLO_FILE):
         for group in _load(path).get("groups", []):
             for rule in group.get("rules", []):
                 label = rule.get("record") or rule.get("alert") or "?"
@@ -131,7 +148,7 @@ def _resolves(token: str, records: set[str]) -> bool:
 
 
 def test_rule_files_parse() -> None:
-    for path in (RULES_FILE, ALERTS_FILE):
+    for path in (RULES_FILE, ALERTS_FILE, SLO_FILE):
         doc = _load(path)
         assert doc.get("groups"), f"{path.name} has no rule groups"
 
@@ -159,9 +176,11 @@ def test_every_series_is_also_recorded_under_its_name_before_the_rename() -> Non
     expected: dict[str, str] = {}
     for name, instrument in INSTRUMENT_CATALOG.items():
         assert name.startswith("scf_"), name
+        if name in ADDED_SINCE_THE_RENAME:
+            continue
         series = [f"{name}{s}" for s in _SUFFIXES] if instrument.kind == "histogram" else [name]
         expected |= {f"forge_{s.removeprefix('scf_')}": s for s in series}
-    for record in _defined_record_names():
+    for record in _defined_record_names(RULES_FILE):
         expected[f"forge:{record.removeprefix('scf:')}"] = record
     assert _legacy_records() == expected
 
@@ -171,16 +190,17 @@ def test_prometheus_loads_every_rule_file() -> None:
     assert loaded == {p.name for p in RULES_DIR.glob("*.yml")}
 
 
+def _alerts() -> list[dict]:
+    groups = [*_load(ALERTS_FILE)["groups"], *_load(SLO_FILE)["groups"]]
+    return [rule for group in groups for rule in group["rules"] if "alert" in rule]
+
+
 def test_every_alert_has_runbook_and_severity() -> None:
-    doc = _load(ALERTS_FILE)
-    for group in doc["groups"]:
-        for rule in group.get("rules", []):
-            if "alert" not in rule:
-                continue
-            name = rule["alert"]
-            assert rule.get("labels", {}).get("severity"), f"{name} missing severity label"
-            assert rule.get("annotations", {}).get("runbook"), f"{name} missing runbook annotation"
-            assert rule.get("annotations", {}).get("summary"), f"{name} missing summary"
+    for rule in _alerts():
+        name = rule["alert"]
+        assert rule.get("labels", {}).get("severity"), f"{name} missing severity label"
+        assert rule.get("annotations", {}).get("runbook"), f"{name} missing runbook annotation"
+        assert rule.get("annotations", {}).get("summary"), f"{name} missing summary"
 
 
 def test_every_runbook_link_is_a_heading_of_the_guide() -> None:
@@ -190,11 +210,10 @@ def test_every_runbook_link_is_a_heading_of_the_guide() -> None:
         for line in GUIDE.read_text(encoding="utf-8").splitlines()
         if line.startswith("#")
     }
-    for group in _load(ALERTS_FILE)["groups"]:
-        for rule in group["rules"]:
-            page, _, anchor = rule["annotations"]["runbook"].partition("#")
-            assert page == "docs/self-hosting/observability.md"
-            assert anchor in headings, rule["alert"]
+    for rule in _alerts():
+        page, _, anchor = rule["annotations"]["runbook"].partition("#")
+        assert page == "docs/self-hosting/observability.md"
+        assert anchor in headings, rule["alert"]
 
 
 def test_expected_alerts_present() -> None:

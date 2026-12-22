@@ -26,7 +26,8 @@ ledger is Postgres, not the metrics stack.
   `/metrics` on that port, without credentials: the Compose stack sets `9100`,
   which Prometheus scrapes over the `backend` network. Do not publish or proxy
   that port. The worker's metrics are not scraped: they live in its pool's child
-  processes.
+  processes. Every 30 seconds the API samples the rest of the platform instead: the
+  run queue, the workers, the database, Redis and Temporal.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
   entry (samples `scf_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
@@ -173,6 +174,27 @@ chmod -R a+rX deploy/secrets/alertmanager   # Alertmanager runs as nobody
 An alert that repeats while its incident is open adds no second one. SCF is not told
 when an alert resolves: a person closes the incident.
 
+## Service levels
+
+Three objectives, each over 30 days. They are rules in
+`deploy/observability/prometheus/rules/scf.slo.yml`; change the numbers there to change
+them.
+
+| Objective | Target | What counts |
+|---|---|---|
+| API availability | 99.5% | The share of requests answered without a server error, times the share of the time Prometheus could scrape the API. Health probes are left out, and so are `501` answers, which mean a feature is not set up. |
+| Run start | 95% within 2 minutes | From when an agent run is queued to when a worker starts it. |
+| Run success | 90% | Agent runs that ended without failing. A run the model refused and one a person cancelled count neither way. An escalated run counts as a success: it stopped to ask, as it should. |
+
+The part an objective allows to go wrong is its error budget. An alert fires when the
+budget burns much faster than 30 days would allow, over both a long window, so that one
+bad minute does not wake anyone, and a short one, so that it stops soon after the trouble
+does. The alerts on runs also wait for at least five runs in the long window.
+
+The run counts start again when the API restarts, and runs that end while it is down are
+not counted. `scf:slo_errors:ratio1h` (also `5m`, `30m`, `6h` and `1d`, by `slo`) holds the share that
+missed each objective, for a dashboard.
+
 ## Alert runbooks
 
 Each alert in `deploy/observability/prometheus/rules/` links to its heading here.
@@ -186,6 +208,63 @@ Prometheus cannot scrape the OpenTelemetry collector. Check
 
 Prometheus cannot scrape the API's metrics. Check that `api` is up and that
 `OBS_ENABLED=true` is set.
+
+### Health not sampled
+
+The API's metrics hold no fresh sample of the platform, so the alerts on the queue, the
+workers and the datastores cannot fire. If it never sampled, set `OBS_ENABLED=true`.
+If it stopped, a check hangs: read the `api` logs for `health sample failed`, and restart
+`api`.
+
+### Dependency down
+
+The API cannot reach the database, Redis or Temporal, named in the alert. Check that
+service's health and logs (`docker compose ps db redis temporal`), then its disk: a full
+one stops Postgres and Redis from writing. The `api` log names the kind of error.
+
+### Database connections
+
+More than 80% of the connections Postgres allows are open; at 100% SCF and Temporal are
+refused. Find who holds them with
+`select usename, application_name, state, count(*) from pg_stat_activity group by 1, 2, 3 order by 4 desc`,
+restart a service that leaks them, or raise `max_connections`.
+
+### Workers down
+
+No worker of the kind the alert names answers. `celery` is the `worker` service, which
+runs agent tasks and every scheduled job; `temporal` is `temporal-worker`, which runs the
+workflows. Check that it is up and read its logs. Temporal keeps listing a worker for five
+minutes after it is gone.
+
+### Task queue
+
+More than 100 background tasks wait in Redis. Either the workers are down or stuck on long
+tasks, or there are too few: raise `SCF_WORKER_CONCURRENCY`.
+
+### Run queue
+
+An agent run has waited over 15 minutes for a worker. See Workers down and Task queue above.
+
+### Stuck run
+
+A `running` run was started over three hours ago, or a `workflow` run is in a state in which SCF
+itself works (drafting, executing or verifying) and has not moved for that long. Open the
+oldest one in the app and read its last events; cancel it when nothing is going on. An
+agent run left open for four hours is failed by itself. A workflow that is held by a
+factory pause counts too: resume the factory, or silence the alert while it is paused.
+
+### API availability
+
+Requests to the API fail with server errors, or the API is not up. Look for errors in the
+`api` logs; an alert on a dependency at the same time is the likely cause.
+
+### Run start latency
+
+Agent runs wait too long for a worker. See Task queue above.
+
+### Run success rate
+
+Too many agent runs fail. See Agent failure rate below.
 
 ### Cost emit failures
 
