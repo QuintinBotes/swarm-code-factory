@@ -1519,6 +1519,22 @@ def test_an_admin_exports_the_facts_and_the_vocabulary(factory, format, suffix) 
     assert (of_vocabulary[1]["what"], of_vocabulary[1]["format"]) == ("vocabulary", format)
 
 
+def test_an_export_takes_a_time_without_a_zone_as_utc(factory) -> None:
+    client = _client(factory, FakeClock(), _principal(UserRole.ADMIN))
+    client.app.dependency_overrides.pop(get_world_service)
+    later = {"subject": "Acme", "phrase": "sells", "value": "nails", "valid_from": "2030-01-01"}
+    assert client.post("/world/facts", json=later).status_code == 201
+
+    params = {"at": "2026-03-15T00:00", "as_of": "2099-01-01T00:00"}
+    export = client.get("/world/export", params=params)
+
+    assert '"upcoming"' in export.text
+    assert "# Complete" in export.text
+    [(result, details)] = _exports(factory)
+    assert (result, details["at"]) == ("success", "2026-03-15T00:00:00+00:00")
+    assert details["as_of"] == "2099-01-01T00:00:00+00:00"
+
+
 @pytest.mark.parametrize("role", [UserRole.MEMBER, UserRole.VIEWER])
 def test_only_an_admin_exports(factory, clock, role) -> None:
     client = _client(factory, clock, _principal(role))

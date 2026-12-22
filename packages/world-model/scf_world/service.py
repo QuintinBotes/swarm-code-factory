@@ -2697,7 +2697,11 @@ class WorldModelService:
     def disputed_facts(
         self, workspace_id: uuid.UUID, *, at: datetime, as_of: datetime
     ) -> set[uuid.UUID]:
-        """Every fact of the workspace that is in a conflict.
+        """Every fact of the workspace that is in a conflict: the facts :meth:`conflicts` names.
+
+        Each kind of conflict there is, a consequence that contradicts a stated fact too, is
+        about a relation that allows one value, so only those are looked at. A rule that adds
+        another kind of conflict has to be added here.
 
         shortcut: holds the facts of one one-value relation in memory at a time; by subject
         once a single such relation has hundreds of thousands.

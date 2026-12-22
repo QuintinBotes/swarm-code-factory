@@ -134,6 +134,7 @@ from scf_world.removal import (
     plan_removal,
     remove_fact,
 )
+from scf_world.time import ensure_utc
 from scf_world.versions import can_restore, delete_document, restore_document, versions_of
 
 router = APIRouter(
@@ -1693,7 +1694,8 @@ def export_world(
 ) -> StreamingResponse:
     """Every thing and fact, as Turtle or JSON-LD, as they stood at a moment (admin, audited)."""
     now = datetime.now(UTC)
-    at, as_of = at or now, as_of or now
+    # A time without a zone is UTC, in the file and in the log.
+    at, as_of = ensure_utc(at or now), ensure_utc(as_of or now)
     return _exported(
         factory,
         principal,
