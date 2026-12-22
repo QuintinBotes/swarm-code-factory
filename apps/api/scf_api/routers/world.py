@@ -1836,6 +1836,7 @@ def check_vocabulary(principal: ReaderDep, service: ServiceDep) -> VocabularyChe
 
 def _rule_out(row: WorldRule) -> RuleOut:
     return RuleOut(
+        id=row.id,
         key=row.key,
         name=row.name,
         definition=row.definition,

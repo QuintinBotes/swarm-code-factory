@@ -692,6 +692,7 @@ class LogicRuleOut(BaseModel):
 class RuleOut(BaseModel):
     """A rule a person wrote (#770)."""
 
+    id: uuid.UUID
     key: str
     name: str
     definition: dict[str, Any]
