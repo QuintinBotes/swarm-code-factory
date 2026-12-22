@@ -2,7 +2,7 @@
 
 Idempotent like 0044: adds only what is missing.
 
-Revision ID: 0100_world_decision_due
+Revision ID: 0117_world_decision_due
 Revises: 0096_repair_items
 Create Date: 2026-12-22
 """
@@ -18,7 +18,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0100_world_decision_due"
+revision: str = "0117_world_decision_due"
 down_revision: str | None = "0096_repair_items"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
