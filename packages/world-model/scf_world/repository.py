@@ -20,6 +20,7 @@ from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy import (
     Select,
+    Uuid,
     and_,
     case,
     delete,
@@ -31,6 +32,7 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
@@ -178,8 +180,20 @@ def _shown_sql(as_of: datetime | None = None) -> ColumnElement[bool]:
 
 
 def _doubtful_sql() -> ColumnElement[bool]:
-    """Stated facts recorded with little confidence; one that was worked out rests on others."""
-    return and_(WorldFact.confidence < DOUBTFUL, WorldFact.layer != Layer.DERIVED.value)
+    """Stated facts recorded with little confidence, that no person said are right; one that
+    was worked out rests on others."""
+    confirmed = select(
+        sql_cast(func.replace(WorldCheck.key, "-", ""), Uuid(as_uuid=True))  # as SQLite keeps ids
+    ).where(
+        WorldCheck.workspace_id == WorldFact.workspace_id,
+        WorldCheck.kind == "fact",
+        WorldCheck.decided_by.is_not(None),
+    )
+    return and_(
+        WorldFact.confidence < DOUBTFUL,
+        WorldFact.layer != Layer.DERIVED.value,
+        WorldFact.id.not_in(confirmed),
+    )
 
 
 def _known_after_sql(at: datetime) -> ColumnElement[bool]:
@@ -1261,6 +1275,22 @@ class WorldRepository:
                 .order_by(WorldPhraseLink.kind, WorldPhraseLink.phrase_norm)
             )
         )
+
+    def confirm_fact(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, decided_by: str) -> None:
+        """A person's word on a fact takes the place of the model's check of it."""
+        self.lock_names(workspace_id)  # as the check does, so neither writes over the other
+        row = self._session.scalar(
+            select(WorldCheck).where(
+                WorldCheck.workspace_id == workspace_id,
+                WorldCheck.kind == "fact",
+                WorldCheck.key == str(fact_id),
+            )
+        )
+        if row is None:
+            row = WorldCheck(workspace_id=workspace_id, kind="fact", key=str(fact_id))
+            self._session.add(row)
+        row.verdict, row.decided_by = "confirmed", decided_by
+        self._session.flush()
 
     def dismissed_conflicts(self, workspace_id: uuid.UUID) -> set[str]:
         return set(

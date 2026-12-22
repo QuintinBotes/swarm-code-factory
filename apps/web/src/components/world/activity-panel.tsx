@@ -31,6 +31,7 @@ const ACTIONS: Record<string, string> = {
   merge_reverted: "undid a merge",
   entity_changed: "changed a thing",
   fact_asserted: "added a fact",
+  fact_confirmed: "confirmed a fact",
   fact_superseded: "corrected a fact",
   fact_retracted: "withdrew a fact",
   fact_removed: "removed a fact for good",

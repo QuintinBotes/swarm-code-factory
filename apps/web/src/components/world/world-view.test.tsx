@@ -1100,6 +1100,35 @@ describe("What waits for a person (#771)", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
+  it("lets a person say that a low-confidence fact is right", async () => {
+    mockSearchParams = new URLSearchParams("tab=doubtful");
+    let items = [fact({ confidence: 0.4 })];
+    const confirmWorldFact = vi.fn(() => {
+      items = [];
+      return Promise.resolve();
+    });
+    renderView(
+      makeClient({
+        listWorldFacts: vi.fn(() =>
+          Promise.resolve({
+            items,
+            things: { ...neighbour(ada), ...neighbour(engine) },
+            next_cursor: null,
+          }),
+        ),
+        confirmWorldFact,
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "This is right: Ada Lovelace worked on Analytical Engine",
+      }),
+    );
+    expect(await screen.findByText("No low-confidence facts")).toBeVisible();
+    expect(confirmWorldFact).toHaveBeenCalledWith("f1");
+    expect(screen.getByRole("tab", { name: "Low confidence" })).toHaveFocus();
+  });
+
   it("shows low-confidence facts, and leads to the thing", async () => {
     mockSearchParams = new URLSearchParams("tab=doubtful");
     const listWorldFacts = vi.fn(() =>

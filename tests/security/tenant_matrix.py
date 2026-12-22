@@ -509,6 +509,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "POST /world/facts/{fact_id}/confirm": ("WorldFact",),
     "GET /world/facts/{fact_id}/removal": ("WorldFact",),
     "POST /world/facts/{fact_id}/removal": ("WorldFact",),
     "GET /world/documents/{document_id}": ("WorldDocument",),

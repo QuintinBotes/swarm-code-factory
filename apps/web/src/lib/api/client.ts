@@ -2037,6 +2037,13 @@ export class ScfApiClient {
     return this.request("/world/facts", { query });
   }
 
+  /** Say that a low-confidence fact is right, so that it leaves its queue. */
+  confirmWorldFact(factId: string): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/confirm`, {
+      method: "POST",
+    });
+  }
+
   /** The background work that runs, failed or waits. */
   listWorldJobs(query?: { offset?: number }): Promise<WorldJobsOut> {
     return this.request("/world/jobs", { query: { ...query } });

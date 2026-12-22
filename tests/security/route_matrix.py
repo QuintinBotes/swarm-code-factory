@@ -276,6 +276,7 @@ DECLARED: dict[str, Permission] = {
             "PATCH /world/entities/{entity_id}",
             "POST /world/facts/{fact_id}/supersede",
             "POST /world/facts/{fact_id}/retract",
+            "POST /world/facts/{fact_id}/confirm",
             "POST /world/ingest",
             "DELETE /world/documents/{document_id}",
             "POST /world/documents/{document_id}/restore",

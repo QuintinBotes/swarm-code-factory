@@ -50,7 +50,7 @@ from scf_db.models import (
     WorldExtractionDrop,
 )
 from scf_db.models.enums import RunStatus
-from scf_db.models.world import WorldDocument, WorldJob, WorldProposal
+from scf_db.models.world import WorldCheck, WorldDocument, WorldJob, WorldProposal
 from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
 from scf_world.checking import Verdict, record_verdicts
@@ -787,6 +787,56 @@ def test_each_queue_has_a_count_and_a_list_oldest_first_by_page(factory, clock, 
     assert ([d["path"] for d in first], rest) == (["b.md", "a.md"], [])
     first, rest = pages("/world/conflicts", sort="oldest")
     assert (len(first), rest) == (1, [])
+
+
+def test_a_person_confirms_a_low_confidence_fact_and_it_leaves_the_queue(
+    factory, clock, auth
+) -> None:
+    client = _client(factory, clock, _principal())
+    facts = []
+    for name in ("Globex", "Initech"):
+        said = {"subject": name, "phrase": "likes", "value": "tea", "confidence": 0.4}
+        facts.append(client.post("/world/facts", json=said).json()["id"])
+    with factory() as session:  # the model checked one before
+        world = make_world_service(session, clock=clock)
+        record_verdicts(world, WS, [Verdict(uuid.UUID(facts[0]), None)])
+        session.commit()
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+
+    def waits() -> list[str]:
+        items = people.get("/world/facts", params={"doubtful": True}, headers=me).json()["items"]
+        assert people.get("/world/queue", headers=me).json()["doubtful"] == len(items)
+        return [item["id"] for item in items]
+
+    def confirm(fact_id: str, headers: dict[str, str] = me) -> int:
+        return people.post(f"/world/facts/{fact_id}/confirm", headers=headers).status_code
+
+    assert confirm(facts[0], _bearer(_key(auth, "person-bound"))) == 403
+    assert confirm(facts[0], _bearer(_jwt(role=UserRole.VIEWER))) == 403
+    assert confirm(str(uuid.uuid4())) == 404
+    assert waits() == facts
+
+    assert confirm(facts[0]) == 204
+    assert waits() == facts[1:]
+    assert confirm(facts[1]) == 204
+    assert waits() == []
+    assert confirm(facts[1]) == 204  # again changes nothing
+    kept = people.get("/world/facts", headers=me).json()["items"]
+    assert {f["confidence"] for f in kept if f["id"] in facts} == {0.4}
+    with factory() as session:
+        rows = session.scalars(select(WorldCheck).where(WorldCheck.kind == "fact")).all()
+        assert {(row.key, row.verdict, row.decided_by) for row in rows} == {
+            (fact_id, "confirmed", str(MEMBER)) for fact_id in facts
+        }
+        said = session.scalars(select(AuditLog).where(AuditLog.action == "world.fact_confirmed"))
+        assert {(str(row.target_id), row.actor_id) for row in said} == {
+            (fact_id, MEMBER) for fact_id in facts
+        }
+
+    body = {"reason": "other"}
+    assert people.post(f"/world/facts/{facts[0]}/retract", json=body, headers=me).is_success
+    assert confirm(facts[0]) == 409
 
 
 def test_contradictions_come_oldest_first(factory, clock) -> None:

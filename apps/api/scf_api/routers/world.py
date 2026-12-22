@@ -776,7 +776,7 @@ def query_facts(
 ) -> FactListOut:
     """Facts holding at ``at`` as known at ``as_of``, with evidence, oldest first.
 
-    With ``doubtful``, those stated with a confidence under 0.6.
+    With ``doubtful``, those stated with a confidence under 0.6 that no person confirmed.
     """
     with _world_errors():
         facts = service.query_facts(
@@ -919,6 +919,15 @@ def retract_fact(
         effective_confidence=effective[fact.id],
         unit=_unit_of(service, principal.workspace_id, fact),
     )
+
+
+@router.post("/facts/{fact_id}/confirm", status_code=status.HTTP_204_NO_CONTENT)
+def confirm_fact(principal: PersonDep, service: ServiceDep, fact_id: uuid.UUID) -> None:
+    """Say that a fact is right, so that it no longer waits among the low-confidence ones."""
+    with _world_errors():
+        service.confirm(principal.workspace_id, fact_id, actor=_actor(principal))
+    _audit(service, principal, "fact_confirmed", target_type="world_fact", target_id=fact_id)
+    service.session.commit()
 
 
 def _shown(

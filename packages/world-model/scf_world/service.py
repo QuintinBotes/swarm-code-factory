@@ -1390,6 +1390,14 @@ class WorldModelService:
         self._close_after(workspace_id, relation, now=now)
         return result
 
+    def confirm(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, actor: str) -> FactData:
+        """A person says a fact is right: it is no longer one to look at, nor checked again."""
+        fact = self.get_fact(workspace_id, fact_id)
+        if not fact.is_live:
+            raise ConflictError("the fact is no longer held")
+        self._repo.confirm_fact(workspace_id, fact_id, decided_by=actor)
+        return fact
+
     # --- temporal closing application ----------------------------------- #
 
     def _close_after(

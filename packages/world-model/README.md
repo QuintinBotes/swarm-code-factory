@@ -57,7 +57,8 @@ decided X*.
   hits a limit says so (`scf_world.rules`).
 - **One place to work.** `GET /world/queue` counts what waits for a person,
   `POST /world/proposals/decisions` decides up to 100 suggestions, each on its
-  own, and `GET /world/jobs` lists the background work, which an admin can
+  own, `POST /world/facts/{id}/confirm` says a low-confidence fact is right,
+  and `GET /world/jobs` lists the background work, which an admin can
   retry or cancel. A cancelled reading leaves nothing behind.
 
 Persistence is `scf_db` (Postgres; SQLite on the unit lane); the HTTP surface

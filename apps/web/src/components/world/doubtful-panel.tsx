@@ -2,7 +2,8 @@
 
 /**
  * The Low confidence tab: stated facts that were recorded with little confidence,
- * oldest first. One leaves when a person corrects or withdraws it, on its thing.
+ * oldest first. One leaves when a person says it is right here, or corrects or
+ * withdraws it on its thing.
  */
 
 import { CircleHelp } from "lucide-react";
@@ -10,10 +11,15 @@ import { CircleHelp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { ScfApiClient } from "@/lib/api/client";
 import type { FactOut } from "@/lib/api/types";
-import { useWorldDoubtful } from "@/lib/api/world";
+import { useCanEditWorld, useWorldDoubtful, useWorldEdit } from "@/lib/api/world";
 
 import { Paged } from "./paged";
-import { factPhrase, formatConfidence, shortId } from "./world-format";
+import {
+  errorDetail,
+  factPhrase,
+  formatConfidence,
+  shortId,
+} from "./world-format";
 
 export function DoubtfulPanel({
   client,
@@ -23,13 +29,14 @@ export function DoubtfulPanel({
   onFocusEntity: (entityId: string) => void;
 }) {
   const facts = useWorldDoubtful(client);
+  const canEdit = useCanEditWorld(client);
   return (
     <Paged
       query={facts}
       name="Low-confidence facts"
       icon={<CircleHelp aria-hidden />}
       emptyTitle="No low-confidence facts"
-      emptyText="Facts recorded with a confidence under 60% show here, to correct or withdraw."
+      emptyText="Facts recorded with a confidence under 60% show here, to confirm, correct or withdraw."
     >
       {(items: FactOut[], pages) => {
         const label = (id: string) =>
@@ -39,21 +46,23 @@ export function DoubtfulPanel({
           <ul className="flex flex-col gap-3">
             {items.map((fact) => {
               const subject = label(fact.subject_id);
+              const said = `${subject} ${factPhrase(fact)} ${
+                fact.object_id ? label(fact.object_id) : fact.value
+              }`;
               return (
                 <li
                   key={fact.id}
                   className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm"
                 >
                   <p className="font-medium text-foreground">
-                    {subject} {factPhrase(fact)}{" "}
-                    {fact.object_id ? label(fact.object_id) : fact.value}
+                    {said}
                   </p>
-                  {fact.evidence.map((said) => (
+                  {fact.evidence.map((source) => (
                     <blockquote
-                      key={said.id}
+                      key={source.id}
                       className="border-l-2 border-border pl-3 text-muted-foreground"
                     >
-                      {said.quote}
+                      {source.quote}
                     </blockquote>
                   ))}
                   <div className="flex flex-wrap items-center gap-3">
@@ -68,6 +77,9 @@ export function DoubtfulPanel({
                     >
                       Open {subject}
                     </Button>
+                    {canEdit ? (
+                      <Confirm id={fact.id} said={said} client={client} />
+                    ) : null}
                   </div>
                 </li>
               );
@@ -76,5 +88,41 @@ export function DoubtfulPanel({
         );
       }}
     </Paged>
+  );
+}
+
+function Confirm({
+  id,
+  said,
+  client,
+}: {
+  id: string;
+  said: string;
+  client: ScfApiClient;
+}) {
+  const confirm = useWorldEdit(client);
+  return (
+    <>
+      <Button
+        type="button"
+        size="sm"
+        aria-label={`This is right: ${said}`}
+        disabled={confirm.isPending}
+        onClick={() =>
+          confirm.mutate((api) => api.confirmWorldFact(id), {
+            // The card goes with its button: the focus stays on the queue.
+            onSuccess: () =>
+              document.getElementById("world-tab-doubtful")?.focus(),
+          })
+        }
+      >
+        This is right
+      </Button>
+      {confirm.isError ? (
+        <p role="alert" className="text-destructive">
+          {errorDetail(confirm.error)}
+        </p>
+      ) : null}
+    </>
   );
 }
