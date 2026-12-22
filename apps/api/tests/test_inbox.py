@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from scf_api.deps import Principal
 from scf_api.main import create_app
@@ -36,11 +37,13 @@ from scf_db.models import (
     KnowledgeSyncRun,
     RunIntervention,
     WorkflowRun,
+    Workspace,
 )
 from scf_db.models.enums import RunStatus
-from scf_db.models.world import WorldDocument, WorldProposal
+from scf_db.models.world import WorldDocument, WorldJob, WorldProposal
 from scf_workflow.temporal.ids import agent_run_id
 from scf_world.documents import LIMIT_REACHED
+from scf_world.jobs import set_upkeep_limit
 
 # The tests dir is not an importable package: these mirror conftest.
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -481,6 +484,50 @@ def test_waiting_suggestions_are_one_item_for_people_who_may_decide(
         "open",
         "4 suggestions, 1 duplicate and 1 word to link",
     )
+
+
+def test_nobody_is_asked_about_their_own_suggestions(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    _suggested(workflow_db, TEST_WORKSPACE_ID, T0, "fact", "merge")
+    with workflow_db.factory() as s:
+        for row, kind in zip(s.scalars(select(WorldProposal)), ("agent", "person"), strict=True):
+            row.proposer, row.proposer_kind = str(TEST_USER_ID), kind
+        s.commit()
+    [mine] = make_client(auth_method="session_jwt").get("/inbox").json()["items"]
+    assert mine["reason"] in ("1 suggestion", "1 duplicate"), "what an agent of theirs suggested"
+    other = make_client(user_id=uuid.uuid4(), auth_method="session_jwt")
+    assert other.get("/inbox").json()["items"][0]["reason"] == "1 suggestion and 1 duplicate"
+
+
+def test_the_workspaces_stopped_limit_alerts_an_admin_once_a_day(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    with workflow_db.factory() as s:
+        for kind in ("link", "opinion"):
+            s.add(
+                WorldJob(
+                    workspace_id=TEST_WORKSPACE_ID,
+                    kind=kind,
+                    dirty_at=T0,
+                    error=LIMIT_REACHED,
+                    next_attempt_at=datetime(2026, 7, 2, tzinfo=UTC),
+                )
+            )
+        s.commit()
+    admin = make_client()
+    assert admin.get("/inbox").json()["items"] == [], "it is switched off"
+    with workflow_db.factory() as s:
+        set_upkeep_limit(s.get_one(Workspace, TEST_WORKSPACE_ID), 5)
+        s.commit()
+    [item] = admin.get("/inbox").json()["items"]
+    assert (item["id"], item["kind"], item["link"]) == (
+        "world_alert:upkeep:2026-07-01",
+        "world_alert",
+        "/knowledge/jobs",
+    )
+    assert item["reason"] == "Waiting: Link words to the vocabulary, Get opinions on suggestions"
+    assert make_client(role=UserRole.MEMBER).get("/inbox").json()["items"] == []
 
 
 def test_a_stopped_source_and_a_failing_one_each_alert_an_admin_once(

@@ -178,6 +178,7 @@ def _claim_handed(session: Session, document_id: uuid.UUID, *, now: datetime) ->
         row.text,
         pages,
         row.attempts,
+        row.lease_until,
         row.handed,
     )
 

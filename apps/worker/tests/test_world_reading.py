@@ -41,7 +41,7 @@ from scf_world import (
     WorldModelService,
     WorldRepository,
 )
-from scf_world.documents import cancel_document, retry_document
+from scf_world.documents import cancel_document, claim_document, retry_document
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
 NOW = datetime(2026, 12, 10, 9, tzinfo=UTC)
@@ -534,6 +534,30 @@ def test_a_cancelled_reading_leaves_nothing_and_can_be_started_again(
         s.commit()
     assert _read(factory, _reader(), NOW + timedelta(days=1)) == ["done"]
     assert _count(factory, WorldFact) > 0
+
+
+def test_a_reading_started_again_is_not_the_one_that_was_cancelled(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    """Both are a first attempt, and the old one's model answers late."""
+    _sync(factory, knowledge, _source(factory), {"README.md": README})
+    [document_id] = map(uuid.UUID, _sweep(factory))
+    later = NOW + timedelta(minutes=1)
+
+    class Late(ScriptedClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as s:
+                assert cancel_document(s, document_id) and retry_document(s, document_id)
+                s.commit()
+                assert claim_document(s, document_id, now=later)
+                s.commit()
+            return super().complete(request)
+
+    reader = (Late(), "cheap-model", "anthropic")
+    assert read_document(factory, document_id, reader, clock=lambda: NOW) == "dropped"
+    [document] = _documents(factory)
+    assert (document.status, document.attempts) == ("running", 1), "the new one still reads it"
+    assert _count(factory, WorldFact) == 0
 
 
 def test_a_new_version_sends_what_changed_and_withdraws_what_it_dropped(

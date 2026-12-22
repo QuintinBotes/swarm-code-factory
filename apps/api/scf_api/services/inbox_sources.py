@@ -243,7 +243,7 @@ def source_items(
         items += _incidents(session, workspace_id)
         items += _pages(session, workspace_id)
         if principal.web_session:  # no key decides about the world model
-            items += world_work.review_items(session, workspace_id)
+            items += world_work.review_items(session, workspace_id, principal.user_id)
     if can(principal.role, Permission.ADMIN):
         items += world_work.alert_items(session, workspace_id)
         items += _budgets(session, workspace_id, analytics)

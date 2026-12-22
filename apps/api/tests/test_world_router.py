@@ -30,6 +30,7 @@ from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers import knowledge as knowledge_router
+from scf_api.routers import world_work
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -52,7 +53,7 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_db.models.world import WorldCheck, WorldDocument, WorldJob, WorldProposal
 from scf_knowledge.stores import PgVectorStore
-from scf_world import SourceKind, StatementInput, WorldModelService
+from scf_world import SourceKind, StatementInput, WorldModelService, WorldRepository
 from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
 from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
@@ -859,8 +860,14 @@ def test_contradictions_come_oldest_first(factory, clock) -> None:
 
 
 def test_several_decisions_are_each_their_own_and_one_that_fails_leaves_the_rest(
-    factory, clock, auth
+    factory, clock, auth, monkeypatch
 ) -> None:
+    order: list[str] = []
+    lock, decide = WorldRepository.lock_names, world_work._decide
+    monkeypatch.setattr(
+        WorldRepository, "lock_names", lambda *a: (order.append("lock"), lock(*a))[1]
+    )
+    monkeypatch.setattr(world_work, "_decide", lambda *a: (order.append("decide"), decide(*a))[1])
     people = _client(factory, clock, None)
 
     def suggest(value: str, by: uuid.UUID) -> str:
@@ -883,8 +890,10 @@ def test_several_decisions_are_each_their_own_and_one_that_fails_leaves_the_rest
     assert people.post("/world/proposals/decisions", json=body, headers=agent).status_code == 403
 
     me = _bearer(_jwt())
+    order.clear()
     resp = people.post("/world/proposals/decisions", json=body, headers=me)
     assert resp.status_code == 200, resp.text
+    assert order[:2] == ["lock", "decide"], "before a rejection locks any fact"
     items = {item["proposal_id"]: item for item in resp.json()["items"]}
     assert {k: item["decided"] for k, item in items.items()} == {
         tea: True,

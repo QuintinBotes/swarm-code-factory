@@ -12,7 +12,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import ColumnElement, and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from scf_api.schemas.inbox import InboxItem
@@ -21,7 +21,7 @@ from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun, Workspace
 from scf_db.models.enums import RunStatus
 from scf_db.models.world import WorldDocument, WorldJob, WorldProposal
-from scf_world import ProposalStatus, WorldModelService
+from scf_world import ProposalStatus, SourceKind, WorldModelService
 from scf_world.documents import (
     CANCELLED,
     LIMIT_REACHED,
@@ -56,21 +56,23 @@ def _utc(value: datetime) -> datetime:
 # --- for a person ----------------------------------------------------------- #
 
 
-def _waiting(session: Session, workspace_id: uuid.UUID) -> dict[str, int]:
-    """How many suggestions of each kind nobody has decided."""
+def _undecided(workspace_id: uuid.UUID) -> ColumnElement[bool]:
+    return and_(
+        WorldProposal.workspace_id == workspace_id,
+        WorldProposal.status == ProposalStatus.PROPOSED.value,
+    )
+
+
+def _counted(session: Session, which: ColumnElement[bool]) -> dict[str, int]:
+    """How many suggestions of each kind."""
     rows = session.execute(
-        select(WorldProposal.kind, func.count())
-        .where(
-            WorldProposal.workspace_id == workspace_id,
-            WorldProposal.status == ProposalStatus.PROPOSED.value,
-        )
-        .group_by(WorldProposal.kind)
+        select(WorldProposal.kind, func.count()).where(which).group_by(WorldProposal.kind)
     ).tuples()
     return dict(rows.all())
 
 
 def queue_counts(world: WorldModelService, workspace_id: uuid.UUID, *, now: datetime) -> QueueOut:
-    waiting = _waiting(world.session, workspace_id)
+    waiting = _counted(world.session, _undecided(workspace_id))
 
     def of(kinds: Sequence[str]) -> int:
         return sum(waiting.get(kind, 0) for kind in kinds)
@@ -90,9 +92,18 @@ def queue_counts(world: WorldModelService, workspace_id: uuid.UUID, *, now: date
     )
 
 
-def review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
-    """One item for all the suggestions that wait, for a person who may decide them."""
-    waiting = _waiting(session, workspace_id)
+def review_items(
+    session: Session, workspace_id: uuid.UUID, person_id: uuid.UUID
+) -> list[InboxItem]:
+    """One item for all the suggestions that wait and that this person may decide."""
+    theirs = and_(  # nobody decides their own, but what their agent suggested they do
+        _undecided(workspace_id),
+        or_(
+            WorldProposal.proposer != str(person_id),
+            WorldProposal.proposer_kind == SourceKind.AGENT.value,
+        ),
+    )
+    waiting = _counted(session, theirs)
     if not waiting:
         return []
     counted = {
@@ -105,10 +116,7 @@ def review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
         if (count := sum(waiting.get(kind, 0) for kind in kinds))
     }
     oldest, newest = session.execute(
-        select(func.min(WorldProposal.created_at), func.max(WorldProposal.created_at)).where(
-            WorldProposal.workspace_id == workspace_id,
-            WorldProposal.status == ProposalStatus.PROPOSED.value,
-        )
+        select(func.min(WorldProposal.created_at), func.max(WorldProposal.created_at)).where(theirs)
     ).one()
     *others, last = counted.values()
     return [
@@ -127,7 +135,7 @@ def review_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
 
 
 def alert_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
-    """A source whose daily limit stopped it, and one that keeps failing to sync; each once."""
+    """What a daily limit stopped, and a source that keeps failing to sync; each once."""
     sources = {
         source.id: source
         for source in session.scalars(
@@ -165,6 +173,7 @@ def alert_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
                 link="/knowledge/jobs",
             )
         )
+    items += _stopped_upkeep(session, workspace_id)
     for source_id, first in _failing(session, workspace_id).items():
         items.append(
             InboxItem(
@@ -179,6 +188,36 @@ def alert_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
             )
         )
     return items
+
+
+def _stopped_upkeep(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
+    """The upkeep jobs that wait for tomorrow because the workspace's limit is reached."""
+    if not upkeep_limit(session.get_one(Workspace, workspace_id).settings):
+        return []
+    rows = session.scalars(
+        select(WorldJob)
+        .where(
+            WorldJob.workspace_id == workspace_id,
+            WorldJob.error == LIMIT_REACHED,
+            WorldJob.next_attempt_at.is_not(None),
+        )
+        .order_by(WorldJob.kind)
+    ).all()
+    if not rows:
+        return []
+    day = max(_utc(row.next_attempt_at) for row in rows if row.next_attempt_at) - timedelta(days=1)
+    return [
+        InboxItem(
+            id=f"world_alert:upkeep:{day:%Y-%m-%d}",
+            kind="world_alert",
+            exception=ExceptionReason.WORLD_ALERT,
+            title="The world model reached its daily limit of model calls",
+            reason=f"Waiting: {', '.join(_JOB_NAMES.get(row.kind, row.kind) for row in rows)}",
+            urgency="normal",
+            waiting_since=min(_utc(row.updated_at) for row in rows),
+            link="/knowledge/jobs",
+        )
+    ]
 
 
 def _failing(session: Session, workspace_id: uuid.UUID) -> dict[uuid.UUID, KnowledgeSyncRun]:

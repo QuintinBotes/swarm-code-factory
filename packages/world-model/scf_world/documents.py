@@ -279,7 +279,11 @@ def due_documents(
 
 @dataclass(frozen=True)
 class Claim:
-    """A document one reader holds: ``attempt`` tells it apart from any other's claim."""
+    """A document one reader holds.
+
+    ``lease_until`` tells it apart from any other's claim: attempts start again when a
+    person has a document read once more.
+    """
 
     document_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -288,12 +292,13 @@ class Claim:
     text: str
     pages: tuple[str, ...]
     attempt: int
+    lease_until: datetime
 
     def held(self) -> ColumnElement[bool]:
         return and_(
             WorldDocument.id == self.document_id,
             WorldDocument.status == "running",
-            WorldDocument.attempts == self.attempt,
+            WorldDocument.lease_until == self.lease_until,
         )
 
 
@@ -319,7 +324,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     source = session.get(KnowledgeSource, row.knowledge_source_id) if row else None
     if row is None or source is None or row.text is None:
         return None
-    limit = pages_per_day(source.config)
+    limit, lease = pages_per_day(source.config), now + LEASE
     if not limit or not _changed(
         session,
         update(WorldDocument)
@@ -327,7 +332,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
         .values(
             status="running",
             attempts=WorldDocument.attempts + 1,
-            lease_until=now + LEASE,
+            lease_until=lease,
             next_attempt_at=None,
             error=None,
         ),
@@ -370,6 +375,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
         row.text,
         pages,
         row.attempts,
+        lease,
     )
 
 

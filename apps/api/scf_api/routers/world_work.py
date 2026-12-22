@@ -64,6 +64,8 @@ def decide_many(principal: PersonDep, service: ServiceDep, body: DecideManyIn) -
     """Decide up to 100 proposals, each on its own: one that fails leaves the rest be."""
     session, workspace_id = service.session, principal.workspace_id
     decided, errors = {}, {}
+    # A rejection locks its fact's row and an acceptance takes this one: always this one first.
+    service.repository.lock_names(workspace_id)
     for one in body.decisions:
         try:
             with session.begin_nested():
