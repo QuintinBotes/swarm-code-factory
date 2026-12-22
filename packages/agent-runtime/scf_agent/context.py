@@ -31,8 +31,9 @@ CRITERION_PROOF_INSTRUCTIONS = (
     "'criterion_proof' to 'finish': an object mapping each criterion id to "
     '{"kind": ..., "tests": [...]}. Kinds: "change" (the default; each test must fail '
     'before your change and pass after it), "keep" (behaviour that must still hold; '
-    'each test must pass before and after), "check" (name a declared policy command '
-    'that proves it as "check") and "person" (only a person can satisfy it). A test is '
+    'each test must pass before and after), "check" (name a declared policy command, '
+    'or "e2e" for the policy\'s end-to-end check, that proves it as "check") and "person" '
+    "(only a person can satisfy it). A test is "
     "one repository-relative test file path or node id, at most 10 per criterion. Write "
     "the tests first and commit them with the change. A criterion without such proof is "
     "unproven and the change comes back to you."
