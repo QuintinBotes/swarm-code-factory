@@ -1577,6 +1577,130 @@ def test_a_rule_that_hits_a_limit_keeps_what_it_gave_and_says_so(
     assert problems == {"risk": "it looks at more than 1 things", "owes": None}
 
 
+def test_others_can_write_while_the_rules_are_worked_out(
+    firms: Library, pg_database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, run = firms.world, rules.run_rules
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    firms.session.commit()
+    [owed, _] = [f for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "owes"]
+
+    def meanwhile(*args: Any, **more: Any) -> rules.RuleRun:
+        found = run(*args, **more)
+        with Session(pg_database) as session:
+            session.execute(text("SET LOCAL lock_timeout = '2s'"))
+            other = WorldModelService(WorldRepository(session), clock=firms.clock)
+            other.repository.lock_names(WS)
+            other.retract(WS, owed.id, actor="user:b")
+            session.commit()
+        return found
+
+    world.settle(WS)
+    firms.session.commit()
+    monkeypatch.setattr(rules, "run_rules", meanwhile)
+    assert world.derive(WS, actor="rules").created == 0, "it rests on a fact that went"
+    assert _labels(firms) == []
+
+
+def test_a_rule_waits_for_the_one_it_needs_and_keeps_what_it_gave(
+    firms: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = firms.world
+    safe = RuleDefinition.model_validate(
+        {
+            "class": "supplier",
+            "when": {"conditions": [{"field": "label", "op": "ne", "value": "at risk"}]},
+            "then": {"label": "safe"},
+        }
+    )
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="safe", name="Safe", definition=safe, enabled=True)
+    world.derive(WS, actor="rules")
+    assert {fact.value for fact in _labels(firms)} == {"at risk"}
+    monkeypatch.setattr(rules, "MAX_THINGS", 1)  # two firms, of which one supplier
+    assert world.derive(WS, actor="rules").capped == ("rule:risk", "rule:safe")
+    assert {fact.value for fact in _labels(firms)} == {"at risk"}
+    asked = rules.rule_matches(world, WS, key="safe")
+    assert (asked.matches, "'risk'" in (asked.problem or "")) == ((), True)
+
+
+def test_a_workspace_has_only_so_many_rules(
+    firms: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rules, "MAX_RULES", 1)
+    rules.create_rule(firms.world, WS, key="risk", name="Risk", definition=RISK)
+    with pytest.raises(WorldValidationError, match="at most 1 rules"):
+        rules.create_rule(firms.world, WS, key="more", name="More", definition=RISK)
+
+
+def test_a_label_can_come_back_after_one_of_its_facts_was_removed_for_good(
+    firms: Library,
+) -> None:
+    session = firms.session
+    world = _world(session, firms.clock)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    said = _say(firms, "label", "at risk", thing="Globex")
+    _say(firms, "owes", "€20000")
+    world.derive(WS, actor="rules")
+    session.commit()
+    [gone] = [f for f in world.query_facts(WS, at=FUTURE) if f.value == "€9000"]
+    [label] = [f for f in _labels(firms) if f.id != said.id]
+
+    plan = plan_removal(world, WS, gone.id)
+    assert label.id in {fact.id for fact in plan.facts}
+    assert said.id not in {fact.id for fact in (*plan.facts, *plan.optional)}
+    assert plan.rows["world_rule"] == (), "that it gives a label says nothing of the fact"
+    remove_fact(world, WS, gone.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    assert [fact.id for fact in _labels(firms)] == [said.id]
+    world.derive(WS, actor="rules")
+    assert len(_labels(firms)) == 2, "20,000 and 3,000 still make it so"
+
+    # One a person chose stays away, whatever a rule says.
+    [again] = [f for f in _labels(firms) if f.id != said.id]
+    plan = plan_removal(world, WS, again.id)
+    remove_fact(world, WS, again.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    world.derive(WS, actor="rules")
+    assert [fact.id for fact in _labels(firms)] == [said.id]
+
+
+def test_a_rule_that_repeats_what_is_removed_is_blanked_and_switched_off(
+    firms: Library,
+) -> None:
+    session = firms.session
+    world = _world(session, firms.clock)
+    world.create_relation(WS, key="city", label="city", kind=RelationKind.STATE)
+    gone = _say(firms, "city", "Zanzibarite")
+    near = RuleDefinition.model_validate(
+        {
+            "class": "firm",
+            "when": {
+                "conditions": [{"field": "city", "op": "in", "value": ["Zanzibarite", "Oslo"]}],
+                "groups": [{"conditions": [{"field": "city", "op": "is_not_null"}]}],
+            },
+            "then": {"label": "near"},
+        }
+    )
+    rules.create_rule(world, WS, key="near", name="Near", definition=near, enabled=True)
+    rules.create_rule(world, WS, key="named", name="As Zanzibarite", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    world.derive(WS, actor="rules")
+    session.commit()
+    plan = plan_removal(world, WS, gone.id)
+    assert plan.counts["world_rule"] == 2
+    remove_fact(world, WS, gone.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    assert _marked(session) == []
+    left = {row.key: row for row in rules.list_rules(world, WS)}
+    assert {key: (row.name, row.enabled) for key, row in left.items()} == {
+        "near": ("Near", False),
+        "named": ("[removed]", True),
+        "risk": ("Risk", True),
+    }
+    kept = RuleDefinition.model_validate(left["near"].definition)
+    assert kept.when.conditions[0].value == ["[removed]", "Oslo"]
+
+
 def test_a_rule_follows_a_merge(firms: Library) -> None:
     world = firms.world
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)

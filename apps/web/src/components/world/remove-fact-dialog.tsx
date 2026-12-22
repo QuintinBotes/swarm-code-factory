@@ -45,6 +45,7 @@ const COUNTED: Record<string, [one: string, many: string]> = {
   world_decision: ["decision", "decisions"],
   world_entity_merge: ["merge reason", "merge reasons"],
   world_entity: ["name", "names"],
+  world_rule: ["rule", "rules"],
   world_document: ["stored document", "stored documents"],
   retrieval_chunk: ["search passage", "search passages"],
 };

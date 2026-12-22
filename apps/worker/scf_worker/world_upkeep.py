@@ -60,6 +60,7 @@ from scf_world.jobs import (
 )
 from scf_world.linking import suggest_links, suggest_vocabulary, words_to_ask
 from scf_world.links import WORDS_PER_CALL, build_link_request, parse_link_reply
+from scf_world.service import REFRESH_ACTOR
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -151,8 +152,11 @@ def _refresh(
     factory: sessionmaker[Session], claim: JobClaim, clock: Callable[[], datetime]
 ) -> None:
     with factory() as session:
+        make_world_service(session, clock=clock).settle(claim.workspace_id)
+        session.commit()  # working out the rules can take long, and nobody waits for that
+    with factory() as session:
         world = make_world_service(session, clock=clock)
-        world.refresh(claim.workspace_id)
+        world.derive(claim.workspace_id, actor=REFRESH_ACTOR)
         suggest_vocabulary(world, claim.workspace_id)
         session.commit()
 

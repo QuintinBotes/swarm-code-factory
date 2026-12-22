@@ -38,13 +38,16 @@ from scf_db.models.world import (
     WorldFactLink,
     WorldProposal,
     WorldRemoval,
+    WorldRule,
 )
 from scf_knowledge.removed import Removals, strings, widened, words
 from scf_knowledge.stores import PgVectorStore
 from scf_world.documents import content_hash, holds_any, needle
+from scf_world.jobs import note_change
 from scf_world.ledger import (
     ALSO_ENTERED,
     KNOWN_AS_KEY,
+    LABEL_KEY,
     ConflictError,
     FactData,
     InvalidatedReason,
@@ -54,6 +57,7 @@ from scf_world.ledger import (
     normalise_value,
 )
 from scf_world.repository import _fact_data
+from scf_world.rules import PREFIX
 from scf_world.service import WorldModelService
 
 #: Why words are removed; the only reason that is kept.
@@ -96,6 +100,8 @@ class RemovalPlan:
     edits: dict[uuid.UUID, str]
     fingerprints: dict[uuid.UUID, dict[str, Any]]
     match: _Match
+    #: The name and the definition that each rule which repeats it is left with.
+    rules: dict[uuid.UUID, tuple[str, dict[str, Any]]]
 
     @property
     def counts(self) -> dict[str, int]:
@@ -126,6 +132,8 @@ class _Planner:
             raise RuntimeError("removing a fact needs the removal key")
         self.key = key()
         now = world._now()
+        #: What people's rules gave, unless it was chosen itself.
+        self.by_rule: set[uuid.UUID] = set()
         self.merges = world._merge_map(workspace_id, as_of=now)
         #: Blanked before: they hold no words any more.
         self.recorded = set(
@@ -146,16 +154,18 @@ class _Planner:
         fingerprints: dict[uuid.UUID, dict[str, Any]] = {
             fact_id: {"statement": self._statement(covered[fact_id], names)} for fact_id in chosen
         }
+        stated = {i: fact for i, fact in covered.items() if i not in self.by_rule}
         own = self._live_evidence(WorldEvidence.fact_id.in_(list(covered)))
         fingerprints |= self._quotes(own)
         match = _Match(
             Removals(self.key, fingerprints.values()),
             exact=frozenset(words(row.quote) for row in own),
             values=frozenset(
-                words(text) for fact in covered.values() for text in self._targets(fact, names)
+                words(text) for fact in stated.values() for text in self._targets(fact, names)
             ),
             needles=[needle(row.quote) for row in own],
         )
+        rules = self._rules(stated, names, match)
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
             "world_evidence": self._evidence(own, match),
@@ -164,6 +174,7 @@ class _Planner:
             "world_decision": self._decisions(covered, match),
             "world_entity_merge": self._merge_rows(covered, match),
             "world_entity_past": self._past_names(covered, things),
+            "world_rule": rules,
         }
         edits = {
             "world_entity": self._labels(covered, things),
@@ -173,7 +184,7 @@ class _Planner:
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
         } | {table: tuple(sorted(texts, key=str)) for table, texts in edits.items()}
-        optional = self._optional(covered, found["world_evidence"])
+        optional = self._optional(covered, stated, found["world_evidence"])
         shown = {**found, "optional": [fact.id for fact in optional]}
         digest = hashlib.sha256(
             json.dumps({t: sorted(map(str, ids)) for t, ids in shown.items()}).encode()
@@ -186,6 +197,7 @@ class _Planner:
             edits={row: text for texts in edits.values() for row, text in texts.items()},
             fingerprints=fingerprints,
             match=match,
+            rules=rules,
         )
 
     # --- the facts ----------------------------------------------------- #
@@ -216,15 +228,18 @@ class _Planner:
         """The facts that go: versions, copies and what was worked out from them.
 
         Then which of them were chosen, and the things nothing else is said of. Those lose
-        their names, which may be used again: only what was chosen stays away.
+        their names, which may be used again: only what was chosen stays away. What a
+        person's rule gave goes too, but may come back while other facts make it so.
         """
         # shortcut: reads every proof of the workspace; by premise once there are too many.
         proofs: dict[uuid.UUID, set[uuid.UUID]] = {}
-        for derived, premises in self.session.execute(
-            select(WorldDerivation.fact_id, WorldDerivation.premise_ids).where(
-                WorldDerivation.workspace_id == self.workspace_id
-            )
+        for derived, rule, premises in self.session.execute(
+            select(
+                WorldDerivation.fact_id, WorldDerivation.rule, WorldDerivation.premise_ids
+            ).where(WorldDerivation.workspace_id == self.workspace_id)
         ):
+            if rule.startswith(PREFIX) and derived not in seeds:
+                self.by_rule.add(derived)
             for premise in premises:
                 proofs.setdefault(uuid.UUID(str(premise)), set()).add(derived)
 
@@ -247,10 +262,11 @@ class _Planner:
                 for fact in found:
                     covered[fact.id] = fact
                 for fact in found:
-                    todo |= self._versions(fact) | self._copies(fact)
+                    if fact.id not in self.by_rule:
+                        todo |= self._versions(fact) | self._copies(fact)
                     todo |= proofs.get(fact.id, set())
                 todo -= set(covered)
-            chosen = chosen or set(covered)
+            chosen = chosen or set(covered) - self.by_rule
             things, todo = self._left_unsaid(covered)
             if not todo:
                 return covered, chosen, things
@@ -305,9 +321,12 @@ class _Planner:
         return things, names
 
     def _optional(
-        self, covered: dict[uuid.UUID, FactData], evidence: Sequence[uuid.UUID]
+        self,
+        covered: dict[uuid.UUID, FactData],
+        stated: dict[uuid.UUID, FactData],
+        evidence: Sequence[uuid.UUID],
     ) -> list[FactData]:
-        values = {f.value.strip().lower() for f in covered.values() if f.value is not None}
+        values = {f.value.strip().lower() for f in stated.values() if f.value is not None}
         things = {
             same
             for f in covered.values()
@@ -460,6 +479,49 @@ class _Planner:
             if match.holds(free := (row.reason, row.revert_reason or ""))
             or (not things.isdisjoint((row.survivor_id, row.merged_id)) and match.says_any(free))
         ]
+
+    def _rules(
+        self,
+        stated: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        match: _Match,
+    ) -> dict[uuid.UUID, tuple[str, dict[str, Any]]]:
+        """The rules that repeat a quote or a value, and what they are left with.
+
+        Not for a label, or a value that was read as a number, a date or a choice: a rule
+        that has the same one says nothing of whose it is.
+        """
+        said = match._replace(
+            values=frozenset(
+                words(text)
+                for fact in stated.values()
+                if fact.predicate_key != LABEL_KEY
+                and (fact.value_norm is None or fact.value_norm["type"] == "unread")
+                for text in self._targets(fact, names)
+            )
+        )
+
+        def left(text: str) -> str:
+            return REMOVED_TEXT if said.holds(text) or said.says_any(text) else text
+
+        def values(item: Any) -> Any:
+            """Its values and labels; the rest of a definition is words of the vocabulary."""
+            if isinstance(item, dict):
+                return {
+                    key: _mapped(part, left) if key in ("value", "label") else values(part)
+                    for key, part in item.items()
+                }
+            return [values(part) for part in item] if isinstance(item, list) else item
+
+        rows = self.session.scalars(
+            select(WorldRule).where(WorldRule.workspace_id == self.workspace_id)
+        )
+        found = {}
+        for row in rows:
+            kept = (left(row.name), values(row.definition))
+            if kept != (row.name, row.definition) or left(row.problem or "") != (row.problem or ""):
+                found[row.id] = kept
+        return found
 
     def _labels(
         self, covered: dict[uuid.UUID, FactData], things: set[uuid.UUID]
@@ -649,6 +711,13 @@ def remove_fact(
     ):
         merge.reason = REMOVED_TEXT
         merge.revert_reason = merge.revert_reason and REMOVED_TEXT
+    for rule in session.scalars(select(WorldRule).where(WorldRule.id.in_(plan.rows["world_rule"]))):
+        name, definition = plan.rules[rule.id]
+        if definition != rule.definition:
+            rule.enabled = False  # it no longer says what its writer meant
+        rule.name, rule.definition, rule.problem = name, definition, None
+        rule.version += 1
+        note_change(session, workspace_id)
     for entity in session.scalars(
         select(WorldEntity).where(WorldEntity.id.in_(plan.rows["world_entity"]))
     ):

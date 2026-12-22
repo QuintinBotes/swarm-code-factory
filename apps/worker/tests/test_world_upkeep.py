@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from sqlalchemy import Engine, select, update
@@ -19,8 +20,8 @@ from scf_db.models.cost import ModelPrice
 from scf_db.models.world import WorldFact, WorldJob, WorldPhraseLink, WorldProposal
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
 from scf_worker.world_upkeep import run_job, sweep_jobs
-from scf_world import RelationKind, SourceKind, StatementInput
-from scf_world.jobs import set_upkeep_limit
+from scf_world import RelationKind, SourceKind, StatementInput, WorldModelService
+from scf_world.jobs import note_change, set_upkeep_limit
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007621")
 #: After every change below, which the ledger stamps with the real time.
@@ -389,3 +390,21 @@ def test_without_an_embedder_or_an_answer_names_alone_count_and_it_says_so(
     # Tried again, it has nothing more to ask.
     assert _run(factory, client, LATER + timedelta(minutes=2), embedder) == {"duplicates": "done"}
     assert (len(client.requests), len(_merges(factory))) == (1, 1)
+
+
+def test_a_refresh_lets_others_write_before_it_works_out_the_rules(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waited: list[bool] = []
+    derive = WorldModelService.derive
+
+    def noted(self: WorldModelService, *args: Any, **more: Any) -> Any:
+        waited.append(self.session.in_transaction())
+        return derive(self, *args, **more)
+
+    monkeypatch.setattr(WorldModelService, "derive", noted)
+    with factory() as s:
+        note_change(s, WS)
+        s.commit()
+    _run(factory, None)
+    assert waited == [False], "what the links and ends changed is committed"
