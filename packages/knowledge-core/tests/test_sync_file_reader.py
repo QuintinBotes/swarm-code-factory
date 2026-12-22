@@ -45,9 +45,9 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     names: list[str] = []
     read_apart = server.read_apart
 
-    def noted(name: str, data: bytes) -> dict[str, object]:
+    def noted(name: str, data: bytes, scans: int | None = None) -> dict[str, object]:
         names.append(name)
-        return read_apart(name, data)
+        return read_apart(name, data, scans)
 
     monkeypatch.setattr(server, "read_apart", noted)
     running = server.serve("127.0.0.1", 0)
