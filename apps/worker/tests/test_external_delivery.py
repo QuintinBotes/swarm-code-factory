@@ -401,7 +401,7 @@ def test_a_weakened_test_asks_for_a_person(factory: Any, host: list[Any], handed
     assert close_out_external_run(run_id)
     run = _run(factory, run_id)
     assert run.status is DbRunStatus.ESCALATED and host == []
-    assert run.output["error"].startswith("not delivered: tests_weakened: ")
+    assert run.output["error"].startswith("tests_weakened: ")
 
 
 def test_a_change_with_an_unrelated_root_is_refused(
