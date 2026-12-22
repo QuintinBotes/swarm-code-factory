@@ -16,7 +16,7 @@ from scf_mcp_gateway.manager import MCPConnectionManager
 
 
 def _manager() -> MCPConnectionManager:
-    return MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    return MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
 
 
 def test_register_and_list_connections() -> None:
@@ -67,7 +67,7 @@ def test_audit_log_is_shared_across_connections() -> None:
         "a": sample_transport(),
         "b": sample_transport(),
     }
-    mgr = MCPConnectionManager(transport_factory=lambda conn: transports[conn.id])
+    mgr = MCPConnectionManager(transport_factory=lambda conn, _workspace: transports[conn.id])
     mgr.register(sample_connection(id="a"))
     mgr.register(sample_connection(id="b"))
     mgr.call_tool("a", "search_pages", {"q": "x"})
@@ -89,7 +89,7 @@ def test_default_transport_factory_blocks_live_calls() -> None:
 def test_register_uses_fresh_transport_per_connection() -> None:
     made: list[FakeTransport] = []
 
-    def factory(conn: MCPConnection) -> FakeTransport:
+    def factory(conn: MCPConnection, _workspace: object) -> FakeTransport:
         tr = sample_transport()
         made.append(tr)
         return tr

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import subprocess
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -568,3 +568,63 @@ def test_the_gate_stays_closed_when_a_repository_was_not_approved_by_the_reviewe
 
     ask = GuardInputsRequest(workflow_run_id=run_id, workspace_id=WS, phase="merge")
     assert guard_inputs_service(factory)(ask).ci_status_green is False
+
+
+def test_the_gate_wants_the_tasks_criteria_proven_on_every_repositorys_head(
+    factory: Factory,
+    monkeypatch: pytest.MonkeyPatch,
+    approved_spec: Callable[[uuid.UUID, list[str]], uuid.UUID],
+) -> None:
+    """#828 over several repositories: each criterion on the head of the one it is proven in."""
+    spec_id = approved_spec(WS, ["AC-1", "AC-2", "AC-3", "AC-4"])
+    carried = [{"id": c, "text": c} for c in ("AC-1", "AC-2", "AC-3")]
+    run_id = _seed(factory, spec_id=spec_id, acceptance_criteria=carried)
+    unchanged = {"repo": DOCS, "role": "secondary", "head_commit": "docs-0", "changed": False}
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        output = {"artifacts": {"repositories": [unchanged]}}
+        s.add(AgentRun(workspace_id=WS, workflow_run_id=run_id, task_id=run.task_id, output=output))
+        s.commit()
+    monkeypatch.setattr(temporal_services, "commit_ci", lambda *_a, **_k: (True, "ci_passed", []))
+
+    def merge(web_head: str, *checks: tuple[int, str, dict[str, str]]) -> tuple[bool, str]:
+        heads = {APP: "app-1", WEB: web_head}
+        with factory() as s:
+            run = s.get(WorkflowRun, run_id)
+            assert run is not None
+            run.context = {
+                "pull_requests": [
+                    {"repository": r, "branch": BRANCH, "head": h, "number": 1}
+                    for r, h in heads.items()
+                ],
+                "checks": [
+                    {
+                        "attempt": attempt,
+                        "head_commit": head,
+                        "spec_version": 0,
+                        "criteria": [{"id": c, "verdict": v} for c, v in proof.items()],
+                    }
+                    for attempt, head, proof in checks
+                ],
+            }
+            s.commit()
+        ask = GuardInputsRequest(workflow_run_id=run_id, workspace_id=WS, phase="merge")
+        validated = guard_inputs_service(factory)(ask).spec_validated
+        return validated, _context(factory, run_id)["merge_guard"]["spec_source"]
+
+    app, web = (0, "app-1", {"AC-1": "proven"}), (0, "web-1", {"AC-2": "proven"})
+    docs = (0, "docs-0", {"AC-3": "proven"})  # left unchanged, so it has no pull request
+    rest = "carried by no task: AC-4"
+    assert merge("web-1", app, web, docs) == (True, f"spec_rollup; {rest}")
+    assert merge("web-1", app, docs) == (False, f"spec_rollup: not validated: AC-2; {rest}")
+    stale = f"spec_rollup: proven on another commit: AC-2; {rest}"
+    assert merge("web-2", app, web, docs) == (False, stale)
+
+    # The builder's next attempt puts AC-2 in ``app``: that later check is the one that counts.
+    failed = (0, "web-1", {"AC-2": "unproven"})
+    assert merge("web-1", app, failed, docs)[0] is False
+    moved = (1, "app-1", {"AC-1": "proven", "AC-2": "proven"})
+    assert merge("web-1", app, failed, docs, moved)[0] is True
+    lost = (1, "app-1", {"AC-1": "proven", "AC-2": "unproven"})
+    assert merge("web-1", app, web, docs, lost)[0] is False

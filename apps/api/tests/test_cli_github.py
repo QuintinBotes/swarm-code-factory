@@ -197,6 +197,7 @@ def test_the_manifest_asks_for_what_scf_needs_and_no_webhook(fake: Fake) -> None
         "contents": "write",
         "pull_requests": "write",
         "checks": "read",
+        "issues": "read",
         "metadata": "read",
     }
     assert fake.manifest["redirect_url"].startswith("http://127.0.0.1:")

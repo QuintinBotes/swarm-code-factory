@@ -83,6 +83,8 @@ SERVER_OWNED_CONTEXT = frozenset(
         # A revision's pull request branch and the review it answers (#387).
         "revision_branch",
         "requested_changes",
+        # A line's agent station: its tools and token cap (#327).
+        "station",
         # The plan a person approved for the run (#821).
         "approved_plan",
         # Each repository of a run over several, and the branch a revision continues (#381).

@@ -7,6 +7,7 @@ connection with no ``resource`` binding is rejected at factory time.
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from scf_contracts import (
@@ -22,7 +23,9 @@ from scf_mcp.transports.stdio import StdioMcpTransport
 
 
 def _factory(**kw):
-    return live_transport_factory(token_resolver=lambda conn: "resolved-token", **kw)
+    return live_transport_factory(
+        token_resolver=lambda *_: "resolved-token", http_transport=httpx.HTTPTransport, **kw
+    )
 
 
 def test_factory_builds_http_transport_for_http_connection() -> None:
@@ -86,11 +89,11 @@ def test_factory_requires_endpoint_for_http() -> None:
 def test_factory_token_resolved_only_for_authed_connections() -> None:
     calls: list[str] = []
 
-    def resolver(conn: MCPConnection) -> str | None:
+    def resolver(conn: MCPConnection, _workspace: object) -> str | None:
         calls.append(conn.id)
         return "tok"
 
-    factory = live_transport_factory(token_resolver=resolver)
+    factory = live_transport_factory(token_resolver=resolver, http_transport=httpx.HTTPTransport)
     # auth.none -> resolver is not consulted.
     factory(MCPConnection(id="unauth", name="c", endpoint="https://mcp.test/x"))
     assert calls == []
