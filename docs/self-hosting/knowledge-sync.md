@@ -293,6 +293,35 @@ Other errors that may name a server path are reported by their type only. A
 run that ends `succeeded` with `resources_seen: 0` read nothing: check the
 worker's mount (see above).
 
+### Syncing on a push
+
+A source on a repository connection is synced by itself when the connection's
+default branch is pushed. This needs no checkout: the worker fetches the
+repository with the connection's own credentials, as it does for a run, so
+`SCF_KNOWLEDGE_SYNC_ROOT` need not be set.
+
+- **GitHub App**: pushes arrive at the App's webhook
+  (`https://<domain>/api/integration/github/webhooks`), signed with `SCF_GITHUB_WEBHOOK_SECRET`.
+  An App made with `scf-cli github create-app` subscribes to **Push** events, with
+  its webhook off until you give it that URL and the secret; on another App,
+  tick **Push** under **Permissions & events**.
+- **GitLab, or GitHub without an App webhook**: pushes to the webhook of a
+  GitLab or GitHub Issues connection count too, for that connection's
+  workspace. SCF asks for push events when it registers a GitLab hook; on a
+  hook made before, tick **Push events**.
+
+The run starts a minute after the push, and the pushes that follow meanwhile
+join it. If another sync of the source is running, it waits for that one. It
+reads the files that changed since the source's `last_synced_commit`, so a
+delivery that went missing is made up for by the next. It reads the whole
+repository when that commit is not known, when it is gone from the repository,
+or when `.scf/policy.yaml` changed. So the first push to a source that was
+filled from a `root` that is only part of the repository indexes all of it.
+
+`GET /knowledge/sources` and the knowledge page show `last_synced_commit`. It
+is empty before the first sync, while a sync writes, after a sync that failed,
+and after one of a checkout with uncommitted changes.
+
 ### 4. `DELETE /knowledge/sources/{id}`: remove the source
 
 ```bash
