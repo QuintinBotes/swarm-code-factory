@@ -198,7 +198,7 @@
     },
     "DiffGateRules": {
       "additionalProperties": false,
-      "description": "The ``diff_gates`` block: what the gates on an agent's diff allow (#187).\n\n``min_dependency_age_days`` is the youngest a dependency the change adds may be;\n``allowed_packages`` names packages exempt from that age (they must still exist).\n\n``secret_allowed_files`` names files whose secret-scan matches are allowed, and\nrecorded as allowed. Each is one file path relative to the repository root,\nmatched exactly: a wildcard, or a path ending in ``/``, is refused when the policy\nloads, and a directory's name matches no file under it.\n\n``test_integrity`` is what a change that deletes, skips or loosens tests does (#390):\n``hold`` pauses the run for a person; ``report`` records the findings and goes on.",
+      "description": "The ``diff_gates`` block: what the gates on an agent's diff allow (#187).\n\n``min_dependency_age_days`` is the youngest a dependency the change adds may be;\n``allowed_packages`` names packages exempt from that age (they must still exist).\n``vulnerability_severity`` is the mildest known vulnerability that fails a version\nthe change adds (#945); one its advisory does not rate fails it at any setting.\n\n``secret_allowed_files`` names files whose secret-scan matches are allowed, and\nrecorded as allowed. Each is one file path relative to the repository root,\nmatched exactly: a wildcard, or a path ending in ``/``, is refused when the policy\nloads, and a directory's name matches no file under it.\n\n``test_integrity`` is what a change that deletes, skips or loosens tests does (#390):\n``hold`` pauses the run for a person; ``report`` records the findings and goes on.",
       "properties": {
         "allowed_packages": {
           "items": {
@@ -243,6 +243,17 @@
             "report"
           ],
           "title": "Test Integrity",
+          "type": "string"
+        },
+        "vulnerability_severity": {
+          "default": "high",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "title": "Vulnerability Severity",
           "type": "string"
         }
       },
