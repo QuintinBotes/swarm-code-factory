@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from fastapi import FastAPI
     from starlette.types import ASGIApp, Receive, Scope, Send
 
+    from scf_api.observability.health import HealthSampler
+
 __all__ = [
     "InFlightMiddleware",
     "ShutdownState",
@@ -33,6 +35,7 @@ __all__ = [
     "lifespan",
     "set_current_state",
     "shutdown_close_redis",
+    "start_health_sampler",
 ]
 
 logger = logging.getLogger(__name__)
@@ -150,6 +153,26 @@ def flush_exporters() -> None:
         flush_telemetry()
 
 
+def start_health_sampler(database_url: str) -> HealthSampler | None:
+    """Sample the platform for Prometheus, when this process serves it metrics (#941)."""
+    from sqlalchemy import NullPool
+
+    from scf_api.observability.health import HealthSampler
+    from scf_db import create_db_engine
+    from scf_obs.metrics import RecordingMetrics, get_metrics
+    from scf_obs.settings import ObsSettings
+
+    metrics = get_metrics()
+    if ObsSettings.from_env().metrics_port is None or not isinstance(metrics, RecordingMetrics):
+        return None
+    # Its own connection: a full pool in the API must not read as a database that is down.
+    timeout = {"connect_timeout": 5} if database_url.startswith("postgresql") else {}
+    engine = create_db_engine(database_url, poolclass=NullPool, connect_args=timeout)
+    sampler = HealthSampler(metrics, engine)
+    sampler.start()
+    return sampler
+
+
 async def _drain(state: ShutdownState, *, timeout_s: float) -> None:
     """Wait up to ``timeout_s`` for in-flight requests to complete."""
     deadline = asyncio.get_event_loop().time() + max(0.0, timeout_s)
@@ -206,9 +229,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # RT-2: wire the Redis pub/sub broadcaster when selected (no-op for the
     # in-process default), connecting app.state.redis for the shared teardown.
     await startup_realtime(app, settings)
+    sampler = start_health_sampler(settings.database_url)
     try:
         yield
     finally:
+        if sampler is not None:
+            sampler.stop()
         # RT-2: stop the subscriber loop + close the Redis client before the
         # generic teardown (which then sees app.state.redis already cleared).
         await shutdown_realtime(app)
