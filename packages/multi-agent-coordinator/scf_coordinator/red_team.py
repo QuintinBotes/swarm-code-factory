@@ -13,7 +13,8 @@ seam the container/worktree providers implement, wired here for the first time
 A change is BLOCKED only when:
 
 * the adversary's authored test **actually fails** when executed in the sandbox
-  (exit code != 0) — an *executed* failing test, never a self-reported pass; or
+  (exit code != 0) — an *executed* failing test, never a self-reported pass, nor a
+  test that could not start (:class:`TestCouldNotStartError`); or
 * the adversary reports a structured spec-violation that references a real
   :class:`~scf_contracts.AcceptanceCriterion` of the spec.
 
@@ -28,6 +29,7 @@ sandbox execution driven here.
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -55,6 +57,7 @@ __all__ = [
     "RedTeamError",
     "RedTeamResult",
     "SpecViolation",
+    "TestCouldNotStartError",
     "run_red_team",
 ]
 
@@ -62,6 +65,17 @@ __all__ = [
 DEFAULT_TEST_TIMEOUT_S = 300
 #: Bytes of combined stdout/stderr retained as blocking evidence.
 _EVIDENCE_CAP = 4096
+#: The shell's exit statuses for a command it could not run: not executable, not found.
+_CANNOT_START = frozenset({126, 127})
+#: pytest's exit statuses for a file it cannot use as a test: usage error, none collected.
+_PYTEST_NO_TEST = frozenset({4, 5})
+#: A runner that is not installed, as the shell or ``python -m`` reports it. A test's own
+#: ``ModuleNotFoundError`` quotes the module's name, so it never matches.
+_NO_RUNNER = re.compile(
+    r"(?:\S*sh: (?:line )?(?:\d+: )?\S+: (?:command )?not found"
+    r"|zsh:(?:\d+:)? command not found: \S+"
+    r"|\S*python[\d.]*(?:\.exe)?: No module named [\w.]+)"
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -75,6 +89,12 @@ class RedTeamError(RuntimeError):
 
 class HomogeneousAdversaryError(RedTeamError):
     """The adversary shares the coder's provider — not a heterogeneous adversary."""
+
+
+class TestCouldNotStartError(RedTeamError):
+    """The adversary's test never ran (its runner is missing), so it proves nothing."""
+
+    __test__ = False  # not a pytest class, whatever its name
 
 
 # --------------------------------------------------------------------------- #
@@ -230,6 +250,14 @@ def _spec_lines(spec: Any, criteria: list[AcceptanceCriterion]) -> list[str]:
     return [f"{c.id}: {c.text}" for c in criteria]
 
 
+def _could_not_start(test_cmd: str, exit_code: int, output: str) -> bool:
+    """Whether a non-zero exit means the test never ran, rather than failed."""
+    last = output.strip().rpartition("\n")[2].strip()  # a test that ran says more after it
+    if exit_code in _CANNOT_START or _NO_RUNNER.fullmatch(last):
+        return True
+    return exit_code in _PYTEST_NO_TEST and "pytest" in test_cmd
+
+
 # --------------------------------------------------------------------------- #
 # The harness                                                                   #
 # --------------------------------------------------------------------------- #
@@ -259,7 +287,9 @@ async def run_red_team(
     test which is executed through the sandbox ``create``/``run`` seam; a
     non-zero exit BLOCKS. Alternatively a structured spec-violation referencing
     a real acceptance criterion BLOCKS. Otherwise the diff SURVIVES, but only when
-    the adversary's run finished: one that did not raises :class:`RedTeamError`.
+    the adversary's run finished: one that did not raises :class:`RedTeamError`. A
+    test that could not start raises :class:`TestCouldNotStartError`, unless the
+    adversary also reported such a violation.
 
     The diff and the spec reach the adversary only as fenced data (ADR-0014);
     ``diff_truncated`` says the diff was cut. ``agents_md``, when given, replaces
@@ -320,6 +350,7 @@ async def run_red_team(
         max_iterations=max_iterations,
     )
     run = runner.run(objective)
+    could_not_start: str | None = None
 
     # (3) Execute the authored test IN-SANDBOX through the create/run seam.
     if capture.test_path and capture.test_cmd:
@@ -344,8 +375,14 @@ async def run_red_team(
             await session.teardown(reason="red_team_complete")
 
         # (4) BLOCK only on a REAL non-zero exit — never a self-reported pass.
-        if out.exit_code != 0:
-            evidence = (out.stdout + out.stderr)[-_EVIDENCE_CAP:]
+        output = out.stdout + out.stderr
+        if out.exit_code != 0 and _could_not_start(capture.test_cmd, out.exit_code, output):
+            could_not_start = (
+                f"`{capture.test_cmd}` could not run {capture.test_path} "
+                f"(exit {out.exit_code}):\n{output[-_EVIDENCE_CAP:]}"
+            )
+        elif out.exit_code != 0:
+            evidence = output[-_EVIDENCE_CAP:]
             return RedTeamResult(
                 blocked=True,
                 kind="failing_test",
@@ -372,6 +409,9 @@ async def run_red_team(
             adversary_model=adv_model,
             coder_model=coder_model,
         )
+
+    if could_not_start is not None:
+        raise TestCouldNotStartError(could_not_start)
 
     # An adversary that stopped early did not attack: that is never a survive (#174).
     if run.status != RunStatus.SUCCEEDED:

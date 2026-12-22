@@ -152,15 +152,82 @@ supervised multi-agent run checks them before each role's model calls.
 | `OBS_METRIC_WORKSPACE_LABEL` | `false` | Cardinality guard: never label series with workspace ids unless opted in |
 | `SCF_OBS_FRESHNESS_INTERVAL_SECONDS` | `60` | Beat cadence of the MCP freshness gauge |
 
-## Sending alerts to SCF
+## Where alerts go
 
-With the `observability` Compose profile up, Prometheus alerts open incidents in one
-project of one workspace. Until the two files below exist, Alertmanager logs that it
-cannot read them and sends nothing. It reads them on each delivery, so it needs no
-restart. On Linux, make the directory before the first start, or Docker makes it as root.
+With the `observability` Compose profile up, every alert goes to a receiver outside SCF
+that you configure, and can also open an incident in SCF. Set up the outside one first:
+SCF cannot tell you that SCF is down. Without it, Alertmanager starts with a warning in
+its log and no alert leaves SCF.
+
+Make the directory before the first start, or on Linux Docker makes it as root:
 
 ```bash
 mkdir -p deploy/secrets/alertmanager
+```
+
+Write `deploy/secrets/alertmanager/external.yml` with one or more of the receivers below;
+any other [Alertmanager receiver](https://prometheus.io/docs/alerting/latest/configuration/#receiver-integration-settings)
+works too. Keep each secret in its own file beside it, without a trailing newline
+(`printf '%s' "$value" > file`).
+
+Slack, with an incoming webhook's address in `slack-url`:
+
+```yaml
+slack_configs:
+  - api_url_file: /run/secrets/alertmanager/slack-url
+    send_resolved: true
+    title: "[{{ .Status }}] {{ .CommonLabels.alertname }}"
+    text: "{{ range .Alerts }}{{ .Annotations.summary }}: {{ .Annotations.description }}\n{{ end }}"
+```
+
+PagerDuty, with an Events API v2 integration key in `pagerduty-key`:
+
+```yaml
+pagerduty_configs:
+  - routing_key_file: /run/secrets/alertmanager/pagerduty-key
+    severity: "{{ .CommonLabels.severity }}"
+```
+
+Email, with the mail server's password in `smtp-password`:
+
+```yaml
+email_configs:
+  - to: ops@example.com
+    from: scf@example.com
+    smarthost: smtp.example.com:587
+    auth_username: scf@example.com
+    auth_password_file: /run/secrets/alertmanager/smtp-password
+    send_resolved: true
+```
+
+Any other service that takes a webhook, with its address in `external-url`:
+
+```yaml
+webhook_configs:
+  - url_file: /run/secrets/alertmanager/external-url
+```
+
+Then let Alertmanager, which runs as `nobody`, read the files, start it again and send
+yourself a test alert, which should arrive within half a minute:
+
+```bash
+chmod -R a+rX deploy/secrets/alertmanager
+docker compose -f deploy/docker-compose.yml --profile observability up -d --force-recreate alertmanager
+docker compose -f deploy/docker-compose.yml exec alertmanager amtool alert add \
+  --alertmanager.url=http://localhost:9093 alertname=ScfTest severity=critical \
+  --annotation='summary="Test alert"' --annotation='description="Sent by hand"'
+```
+
+If nothing arrives, read `docker compose -f deploy/docker-compose.yml logs alertmanager`:
+a setting it does not accept stops it from starting, and a failed delivery is logged.
+
+### Also in SCF
+
+Alerts can open incidents in one project of one workspace too. Make a secret, give it to
+SCF, and write SCF's address and the secret beside `external.yml`; then recreate
+Alertmanager as above.
+
+```bash
 secret=$(openssl rand -hex 32)
 curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
   -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
@@ -168,7 +235,7 @@ curl -X PUT "$SCF_API/integrations/alerts/alertmanager/webhook-secret" \
 printf '%s' "$secret" > deploy/secrets/alertmanager/webhook-secret
 printf '%s' "http://api:8000/integrations/alerts/alertmanager/webhook?workspace_id=$WORKSPACE_ID&project_id=$PROJECT_ID" \
   > deploy/secrets/alertmanager/webhook-url
-chmod -R a+rX deploy/secrets/alertmanager   # Alertmanager runs as nobody
+chmod -R a+rX deploy/secrets/alertmanager
 ```
 
 An alert that repeats while its incident is open adds no second one. SCF is not told

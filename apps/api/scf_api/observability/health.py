@@ -140,7 +140,7 @@ class HealthSampler:
     def _database(self) -> None:
         with Session(self._engine) as session:
             if session.get_bind().dialect.name == "postgresql":
-                session.execute(text(f"SET LOCAL statement_timeout = '{_TIMEOUT_SECONDS}s'"))
+                session.execute(text("SET LOCAL statement_timeout = '5s'"))
                 used = session.execute(
                     text(
                         "SELECT sum(numbackends)::float / current_setting('max_connections')::int"

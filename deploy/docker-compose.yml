@@ -1148,11 +1148,9 @@ services:
     profiles: [observability]
     restart: unless-stopped
     user: "65534:65534"
-    command:
-      - "--config.file=/etc/alertmanager/alertmanager.yml"
-      - "--storage.path=/alertmanager"
+    entrypoint: ["/bin/sh", "/etc/alertmanager/start.sh"]
     volumes:
-      - ./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./observability/alertmanager:/etc/alertmanager:ro
       # Where its alerts go and with which secret (docs/self-hosting/observability.md).
       - ./secrets/alertmanager:/run/secrets/alertmanager:ro
       - alertmanager-data:/alertmanager
