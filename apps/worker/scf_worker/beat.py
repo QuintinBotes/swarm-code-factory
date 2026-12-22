@@ -57,6 +57,8 @@ PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
 PM_POLL_TASK = "scf.pm.poll_connections"
 # #514: fail inline runs left open past a staleness timeout (every 5m).
 STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
+# #208: fail runs whose external runner did not renew its lease (every minute).
+EXTERNAL_RUN_SWEEP_TASK = "agent.expire_external_run_leases"
 # #195: resume every automatic integration queue with an active entry (default 5m).
 INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
@@ -248,6 +250,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": STALE_INLINE_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "agent-expire-external-run-leases": {
+            "task": EXTERNAL_RUN_SWEEP_TASK,
+            "schedule": 60.0,
+        },
         "integration-sweep-queues": {
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
@@ -310,6 +316,7 @@ __all__ = [
     "BEAT_SCHEDULE",
     "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
+    "EXTERNAL_RUN_SWEEP_TASK",
     "FORGET_PAST_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
