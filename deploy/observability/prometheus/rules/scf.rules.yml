@@ -30,7 +30,7 @@ groups:
         expr: |
           sum(rate(scf_retrieval_requests_total{hit="true"}[5m]))
           /
-          clamp_min(sum(rate(scf_retrieval_requests_total[5m])), 1)
+          (sum(rate(scf_retrieval_requests_total[5m])) > 0)
 
   - name: scf_agent
     interval: 30s
@@ -41,16 +41,15 @@ groups:
         expr: |
           sum(rate(scf_agent_runs_total{status="failed"}[5m]))
           /
-          clamp_min(sum(rate(scf_agent_runs_total[5m])), 1)
+          (sum(rate(scf_agent_runs_total[5m])) > 0)
       - record: scf:agent_confidence_seconds:p50
         expr: histogram_quantile(0.50, sum by (le, skill_profile) (rate(scf_agent_confidence_bucket[5m])))
 
   - name: scf_workflow
     interval: 30s
     rules:
+      # A maximum, not a sum: every API replica samples the same runs.
       - record: scf:workflow_runs:rate5m
-        expr: sum by (workflow, terminal_state) (rate(scf_workflow_runs_total[5m]))
-      - record: scf:task_completions:rate5m
-        expr: sum by (status) (rate(scf_task_completions_total[5m]))
+        expr: max by (workflow, terminal_state) (rate(scf_workflow_runs_total[5m]))
       - record: scf:mcp_call_latency_seconds:p99
         expr: histogram_quantile(0.99, sum by (le, connection) (rate(scf_mcp_call_latency_seconds_bucket[5m])))

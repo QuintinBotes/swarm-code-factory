@@ -11,15 +11,21 @@
 # the stack down (trap).
 #
 # Env knobs: SMOKE_PROJECT (forge-prod-smoke), SMOKE_TIMEOUT_SECONDS (300),
-# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.0).
+# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.0),
+# CADDY_HTTP_PORT and CADDY_HTTPS_PORT (0: any free port).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
 PROJECT="${SMOKE_PROJECT:-forge-prod-smoke}"
 TIMEOUT="${SMOKE_TIMEOUT_SECONDS:-300}"
+# Any free host ports: the probes below run inside the containers, and the machine may
+# serve 80 or 443 itself, as some GitHub runners do.
+export CADDY_HTTP_PORT="${CADDY_HTTP_PORT:-0}" CADDY_HTTPS_PORT="${CADDY_HTTPS_PORT:-0}"
 
 DC=(docker compose -p "$PROJECT" -f "$REPO_ROOT/$COMPOSE_FILE")
+# These two have one name for every stack on the machine: `down -v` must not remove another's.
+export SCF_WORKTREE_VOLUME="${PROJECT}_repos" SCF_SANDBOX_EGRESS_NETWORK="${PROJECT}_sandbox_egress"
 # Every service with a healthcheck (autoheal has none — it is the watcher).
 # The durable engine (#377): the Temporal server and the Temporal worker.
 WAIT_SERVICES=(db redis minio api mcp-gateway web worker caddy docker-proxy sandbox-proxy temporal temporal-worker)
@@ -91,5 +97,10 @@ fetch("http://localhost:3000/")
   .then((r) => { console.log("web /", r.status); process.exit(r.ok ? 0 : 1); })
   .catch((e) => { console.error(e); process.exit(1); });
 '
+
+for service in api worker; do
+  "${DC[@]}" exec -T "$service" python -c 'import anthropic, openai'
+  echo "$service: model SDKs import"
+done
 
 RESULT="PASS"

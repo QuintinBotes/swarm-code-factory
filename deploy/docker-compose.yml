@@ -535,8 +535,8 @@ services:
     networks:
       # `edge` is load-bearing: the Caddy edge proxy (and the drop-in nginx
       # alternative, deploy/nginx/swarm-code-factory.conf) sits ONLY on `edge` and routes
-      # /mcp/* -> mcp-gateway:8001. Without membership here the proxy and the
-      # gateway share no network, so /mcp/* resolves nowhere and 502s. `mcp`
+      # /mcp/health -> mcp-gateway:8001. Without membership here the proxy and the
+      # gateway share no network, so /mcp/health resolves nowhere and 502s. `mcp`
       # keeps the api/worker <-> gateway path; `backend` its other peers.
       - edge
       - backend
@@ -926,6 +926,8 @@ services:
       SCF_SANDBOX_WORKTREE_VOLUME: ${SCF_WORKTREE_VOLUME:-${FORGE_WORKTREE_VOLUME:-scf_repos}}
       SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
       SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
+      # It clones, pushes and opens pull requests on the same GitHub server as the API.
+      SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
       SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.

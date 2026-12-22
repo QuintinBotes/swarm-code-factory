@@ -116,7 +116,7 @@ def _blob(repo: Path, ref: str, path: str, mode: str) -> str | None:
 
 
 #: --text: a .gitattributes in the change cannot hide a file's lines as binary.
-_PATCH = ("--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0")
+PATCH_FLAGS = ("--no-color", "--no-ext-diff", "--no-textconv", "--text", "-U0")
 
 
 def _secret_scan(
@@ -139,7 +139,7 @@ def _secret_scan(
         masked.update(paths[f.line - 1] for f in in_paths.findings)
         for result in (
             scan_secrets(
-                added_lines(_git(mirror, "diff", *_PATCH, f"{commit}^", commit)),
+                added_lines(_git(mirror, "diff", *PATCH_FLAGS, f"{commit}^", commit)),
                 allowed_files=rules.secret_allowed_files,
             ),
             scan_secrets({"commit message": list(enumerate(message, start=1))}),  # no allowance
@@ -193,7 +193,7 @@ def _test_integrity(
                 for name, lines in _test_names(_at(mirror, fork, path) or "").items()
                 if len(lines) > len(after.get(name, []))
             ]
-    for path, lines in added_lines(_git(mirror, "diff", *_PATCH, fork, head)).items():
+    for path, lines in added_lines(_git(mirror, "diff", *PATCH_FLAGS, fork, head)).items():
         if path in tests:
             findings += [
                 GateFinding(file=path, line=n, rule="skip_marker", message=m.group())

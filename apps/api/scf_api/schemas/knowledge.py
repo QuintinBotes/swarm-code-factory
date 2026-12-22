@@ -157,6 +157,8 @@ class KnowledgeSourceSummary(BaseModel):
     sync_status: str | None = None
     sync_error: str | None = None
     last_synced_at: datetime | None = None
+    #: The commit the index matches, ``None`` when that is not known.
+    last_synced_commit: str | None = None
     freshness_sla_minutes: int | None = None
     stale: bool = False
     chunk_count: int = 0

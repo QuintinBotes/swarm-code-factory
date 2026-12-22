@@ -75,7 +75,7 @@ def _run(factory: sessionmaker[Session], status: RunStatus = RunStatus.RUNNING) 
         return run.id
 
 
-def _event(factory, run_id, seq, type_, enforcement, summary="s") -> None:
+def _event(factory, run_id, seq, type_, enforcement, summary="s", **over) -> None:
     with factory() as session:
         session.add(
             AgentRunEvent(
@@ -85,8 +85,8 @@ def _event(factory, run_id, seq, type_, enforcement, summary="s") -> None:
                 type=type_,
                 enforcement=enforcement,
                 summary=summary,
-                payload={"n": seq},
                 ts=datetime.now(UTC),
+                **{"payload": {"n": seq}, **over},
             )
         )
         session.commit()
@@ -129,6 +129,22 @@ def test_replays_every_event_in_order_with_its_flag_and_closes(factory) -> None:
     ]
     assert all(e["observed_by"] == "forge" for e in events)
     assert [e["enforceable"] for e in events] == [True, False, True, False]
+
+
+def test_the_stored_observer_is_streamed_and_an_unknown_one_is_skipped(factory) -> None:
+    run_id = _run(factory)
+    runner = f"runner:{uuid.uuid4()}"
+    gated = {"payload": {"gated_by": runner}}
+    _event(factory, run_id, 1, "tool.completed", "observed", observed_by=runner, **gated)
+    _event(factory, run_id, 2, "tool.completed", "gated", observed_by=runner, **gated)
+    _event(factory, run_id, 3, "agent.message", "observed", observed_by="someone")
+    _event(factory, run_id, 4, "thread.completed", "observed")
+    with _client(factory).stream("GET", f"/agent/runs/{run_id}/events") as resp:
+        events = _messages(resp.read().decode())
+    assert [(e["id"], e["observed_by"], e["enforceable"]) for e in events] == [
+        (1, runner, False),
+        (4, "forge", False),
+    ]
 
 
 def test_a_replay_sends_the_events_stored_after_the_terminal_one(factory) -> None:
