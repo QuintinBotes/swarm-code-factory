@@ -3,7 +3,7 @@
 One inbox + one decision path for every gate type (``spec | plan | pr | deploy
 | incident_remediation | policy_override``):
 
-* ``GET  /approvals``                        — inbox (status/gate_type/project/mine filters)
+* ``GET  /approvals``                        — inbox (status/gate/project/run/mine filters)
 * ``GET  /approvals/count``                  — pending-count nav badge
 * ``GET  /approvals/{id}``                   — one gate
 * ``GET  /approvals/{id}/context``           — the nine "must-show" items
@@ -219,6 +219,7 @@ async def list_approvals(
     status_filter: Annotated[GateStatus | None, Query(alias="status")] = None,
     gate_type: Annotated[GateType | None, Query()] = None,
     project_id: Annotated[uuid.UUID | None, Query()] = None,
+    agent_run_id: Annotated[uuid.UUID | None, Query()] = None,
     mine: Annotated[bool, Query()] = False,
 ) -> list[ApprovalSummary]:
     """The approval inbox: workspace-scoped, critical risk first. ``mine`` uses the
@@ -229,6 +230,7 @@ async def list_approvals(
         status=status_filter,
         gate_type=gate_type,
         project_id=project_id,
+        agent_run_id=agent_run_id,
         mine=mine,
     )
 

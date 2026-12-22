@@ -7,8 +7,9 @@ commit. A ``keep`` criterion's tests must pass on both. Each test runs alone, as
 repository's ``tests_command`` with the test appended, in the sandbox the declared
 checks get, with no network. Only the exit status is read, never the output.
 
-A ``check`` criterion is proven by a declared command that passed on the head in the
-same run. A ``person`` criterion is not run and not proven: it waits for a person.
+A ``check`` criterion is proven by a declared command, or the policy's end-to-end check
+(``e2e``), that passed on the head in the same run. A ``person`` criterion is not run and
+not proven: it waits for a person.
 Anything else, including an error, leaves the criterion unproven with its reason.
 """
 
@@ -28,7 +29,13 @@ from scf_agent.sandbox import SandboxError
 from scf_contracts import Policy, SandboxNetwork
 from scf_contracts.env import getenv
 from scf_worker.held_out_check import _overlay
-from scf_worker.run_workspace import _git_out, _sandbox_commands, detached_worktree, file_at
+from scf_worker.run_workspace import (
+    E2E_CHECK,
+    _git_out,
+    _sandbox_commands,
+    detached_worktree,
+    file_at,
+)
 
 __all__ = [
     "MAX_TESTS_PER_CRITERION",
@@ -260,7 +267,9 @@ def prove_criteria(
     entries = _entries({} if proof_map is None else proof_map, criteria)
     if entries is None:
         return [CriterionResult(cid, "change", reason=INVALID_MAP) for cid in criteria]
-    passed = set(passed_checks) & set(policy.commands)
+    # The journeys (#404) prove a criterion only when they ran: a skipped run is no pass.
+    declared = {*policy.commands, *([E2E_CHECK] if policy.e2e else [])}
+    passed = set(passed_checks) & declared
     results: dict[str, CriterionResult] = {}
     to_run: list[str] = []
     for cid in criteria:

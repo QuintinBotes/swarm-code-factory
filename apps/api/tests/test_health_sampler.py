@@ -9,8 +9,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+import sqlalchemy.event
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, StaticPool, create_engine, event
+from sqlalchemy import Engine, StaticPool, create_engine
 from sqlalchemy.orm import Session
 
 from scf_api.main import create_app
@@ -216,7 +217,7 @@ def test_the_last_backup_is_read_from_the_settings_of_the_database(
 ) -> None:
     left = {"scf.backup_ok": None, "scf.backup_due": None}
 
-    @event.listens_for(engine, "connect")
+    @sqlalchemy.event.listens_for(engine, "connect")
     def _connect(connection: Any, _record: object) -> None:
         connection.create_function("current_setting", 2, lambda name, _missing_ok: left[name])
 
