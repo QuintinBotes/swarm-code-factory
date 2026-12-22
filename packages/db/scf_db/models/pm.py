@@ -123,6 +123,7 @@ class PMTaskLink(WorkspaceScopedModel):
         UniqueConstraint("connection_id", "scf_task_id", name="uq_pm_task_link_conn_task"),
         Index("ix_pm_task_link_workspace_state", "workspace_id", "sync_state"),
         Index("ix_pm_task_link_conn_state", "connection_id", "sync_state"),
+        Index("ix_pm_task_link_scf_task_id", "scf_task_id"),
     )
 
     connection_id: Mapped[uuid.UUID] = mapped_column(

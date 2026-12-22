@@ -322,6 +322,19 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
             "model_label": "a",
         },
     ),
+    (
+        "FailedTask",
+        "FailedTask",
+        {
+            "task_name": "scf.pm.resume_dispatch",
+            "task_id": "a-task-id",
+            "fingerprint": "a",
+            "arguments": {"args": ["a"], "kwargs": {}},
+            "error": "a",
+            "first_failed_at": NOW,
+            "last_failed_at": NOW,
+        },
+    ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
     ("BoardRoute", "POST /integration/routes", {"pm_connection_id": "{PMConnection}", **_ROUTE}),
     ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
@@ -734,6 +747,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
     "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "POST /failed-tasks/{failed_task_id}/retry": ("FailedTask",),
+    "POST /failed-tasks/{failed_task_id}/discard": ("FailedTask",),
     "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
@@ -1027,6 +1042,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
+    "GET /failed-tasks": ("FailedTask",),
     "GET /marketplace/listings": ("MarketplaceListing",),
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
@@ -1053,6 +1069,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /autonomy/agreement": ("JudgedRepository",),
     "GET /scim/v2/Users": ("Users",),
     "GET /scim/v2/Groups": ("Groups",),
+    "GET /workspace/export": ("Task", "AgentRun", "KnowledgeSource", "AuditLog", "BoardRoute"),
 }
 
 #: Bodies for writes, so a call reaches its handler (others are built from the schema).
@@ -1237,6 +1254,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
     "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "PagingSetting": ("GET /integration/slack/paging", "PUT /integration/slack/paging"),
+    "WorkspaceRetention": ("GET /workspace/retention", "PUT /workspace/retention"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),

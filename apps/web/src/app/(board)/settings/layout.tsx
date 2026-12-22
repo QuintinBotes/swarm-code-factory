@@ -1,6 +1,15 @@
 "use client";
 
-import { Cable, Cpu, Database, GitBranch, KeyRound, Users, type LucideIcon } from "lucide-react";
+import {
+  Cable,
+  Cpu,
+  Database,
+  GitBranch,
+  KeyRound,
+  RotateCcw,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
@@ -21,6 +30,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { label: "Integrations", href: "/settings/integrations", icon: Cable },
   { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
   { label: "Databases", href: "/settings/databases", icon: Database },
+  { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
 ];
 
 function isActive(pathname: string | null, href: string): boolean {
@@ -30,8 +40,8 @@ function isActive(pathname: string | null, href: string): boolean {
 
 /**
  * Shared settings shell — a consistent section nav (Models & effort, Access,
- * SSO, Integrations, Repositories, Databases) above every settings screen, so moving
- * between them doesn't require a trip back out to the primary sidebar. Each screen still
+ * SSO, Integrations, Repositories, Databases, Failed tasks) above every settings screen, so
+ * moving between them doesn't require a trip back out to the primary sidebar. Each screen still
  * owns its own header, form cards and single primary "Save" action below.
  */
 export default function SettingsLayout({ children }: { children: ReactNode }) {

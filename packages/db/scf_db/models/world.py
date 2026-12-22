@@ -55,6 +55,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 
 from scf_db.base import (
+    ERASING_SQL,
     WorkspaceScopedModel,
     attach_immutability_trigger,
     attach_truncate_trigger,
@@ -99,13 +100,14 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     "world_opinion": {"reason": REMOVED_TEXT},
 }
 
-#: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
-#: that a ``world_removal`` row names, once. Every other change raises.
+#: ``world_fact``: DELETE raises, unless its workspace is being deleted. An UPDATE may
+#: invalidate a live fact, once, or blank a fact that a ``world_removal`` row names, once.
+#: Every other change raises.
 FACT_GUARD_SQL = f"""
     CREATE OR REPLACE FUNCTION {_FACT_GUARD_FN}() RETURNS trigger AS $$
     DECLARE
         expected jsonb;
-    BEGIN
+    BEGIN{ERASING_SQL}
         IF TG_OP = 'DELETE' THEN
             RAISE EXCEPTION 'world_fact is append-only';
         END IF;
@@ -147,10 +149,10 @@ FACT_GUARD_SQL = f"""
     $$ LANGUAGE plpgsql;
 """
 
-#: The others: DELETE raises, and an UPDATE may only blank a row that is on record, once.
+#: The others: DELETE raises likewise, and an UPDATE may only blank a row that is on record, once.
 WORLD_GUARD_SQL = f"""
     CREATE OR REPLACE FUNCTION {_WORLD_GUARD_FN}() RETURNS trigger AS $$
-    BEGIN
+    BEGIN{ERASING_SQL}
         IF TG_OP = 'DELETE' THEN
             RAISE EXCEPTION 'table %% is append-only and cannot be modified', TG_TABLE_NAME;
         END IF;
@@ -356,6 +358,7 @@ class WorldFact(WorkspaceScopedModel):
         Index("ix_world_fact_object", "workspace_id", "object_id"),
         Index("ix_world_fact_predicate", "workspace_id", "predicate_key"),
         Index("ix_world_fact_supersedes", "workspace_id", "supersedes_id"),
+        Index("ix_world_fact_proposal_id", "proposal_id"),
     )
 
     subject_id: Mapped[uuid.UUID] = mapped_column(
@@ -641,7 +644,10 @@ class WorldMessage(WorkspaceScopedModel):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: The first answer to the same question.
     retry_of: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("world_message.id", ondelete="CASCADE"), nullable=True
+        Uuid(as_uuid=True),
+        ForeignKey("world_message.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 8), default=Decimal(0), nullable=False)
 
@@ -702,6 +708,7 @@ class WorldFactLink(WorkspaceScopedModel):
     __table_args__ = (
         UniqueConstraint("open_fact_id", "typed_fact_id", name="uq_world_fact_link_pair"),
         Index("ix_world_fact_link_typed", "workspace_id", "typed_fact_id"),
+        Index("ix_world_fact_link_typed_fact_id", "typed_fact_id"),
     )
 
     open_fact_id: Mapped[uuid.UUID] = mapped_column(
@@ -723,6 +730,7 @@ class WorldCheck(WorkspaceScopedModel):
             "kind IN ('phrase','vocabulary','pair','fact','conflict')", name="world_check_kind"
         ),
         UniqueConstraint("workspace_id", "kind", "key", name="uq_world_check_key"),
+        Index("ix_world_check_proposal_id", "proposal_id"),
     )
 
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -791,6 +799,7 @@ class WorldProposal(WorkspaceScopedModel):
             "kind IN ('fact','link','merge','vocabulary','withdraw')", name="world_proposal_kind"
         ),
         Index("ix_world_proposal_status", "workspace_id", "status"),
+        Index("ix_world_proposal_fact_id", "fact_id"),
     )
 
     #: ``fact`` | ``link`` | ``merge`` | ``vocabulary`` | ``withdraw``.
@@ -875,7 +884,10 @@ class WorldDerivation(WorkspaceScopedModel):
     """The proof of a derived fact: the rule and its premises (append-only)."""
 
     __tablename__ = "world_derivation"
-    __table_args__ = (Index("ix_world_derivation_fact", "workspace_id", "fact_id"),)
+    __table_args__ = (
+        Index("ix_world_derivation_fact", "workspace_id", "fact_id"),
+        Index("ix_world_derivation_fact_id", "fact_id"),
+    )
 
     fact_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("world_fact.id", ondelete="CASCADE"), nullable=False

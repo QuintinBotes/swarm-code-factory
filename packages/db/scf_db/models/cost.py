@@ -106,6 +106,7 @@ class CostEvent(WorkspaceScopedModel):
         Index("ix_cost_event_workspace_time", "workspace_id", "occurred_at"),
         Index("ix_cost_event_task", "task_id"),
         Index("ix_cost_event_workflow_run", "workflow_run_id"),
+        Index("ix_cost_event_agent_run_id", "agent_run_id"),
         Index(
             "ix_cost_event_provider_time",
             "workspace_id",

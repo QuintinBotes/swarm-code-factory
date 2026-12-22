@@ -25,6 +25,7 @@ from sqlalchemy import (
     Uuid,
     event,
     func,
+    select,
 )
 from sqlalchemy import (
     Enum as SAEnum,
@@ -77,18 +78,37 @@ def enum_type[E: enum.Enum](enum_cls: type[E], *, length: int | None = None) -> 
 #: Name of the shared plpgsql function that raises on UPDATE/DELETE (and TRUNCATE).
 _IMMUTABILITY_FN = "forge_block_mutation"
 
+#: What stays when its workspace is deleted.
+AUDIT_TABLES = ("audit_log", "audit_chain_head", "marketplace_audit_log")
 
-def _immutability_fn_ddl() -> DDL:
-    return DDL(
-        f"""
+#: What every guard of an append-only table starts with (#949): :func:`allow_erasing` names
+#: a workspace for the current transaction, whose rows may then be deleted.
+ERASING_SQL = """
+        IF TG_OP = 'DELETE'
+            AND to_jsonb(OLD)->>'workspace_id' = current_setting('scf.erase_workspace', true)
+            AND TG_TABLE_NAME NOT IN ('audit_log', 'audit_chain_head', 'marketplace_audit_log')
+        THEN
+            RETURN OLD;
+        END IF;"""
+
+IMMUTABILITY_FN_SQL = f"""
         CREATE OR REPLACE FUNCTION {_IMMUTABILITY_FN}() RETURNS trigger AS $$
-        BEGIN
+        BEGIN{ERASING_SQL}
             RAISE EXCEPTION 'table %% is append-only and cannot be modified',
                 TG_TABLE_NAME;
         END;
         $$ LANGUAGE plpgsql;
         """
-    )
+
+
+def _immutability_fn_ddl() -> DDL:
+    return DDL(IMMUTABILITY_FN_SQL)
+
+
+def allow_erasing(session: Session, workspace_id: uuid.UUID) -> None:
+    """Let this transaction delete the workspace's append-only rows, but no audit record."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.set_config("scf.erase_workspace", str(workspace_id), True)))
 
 
 def attach_immutability_trigger(table: FromClause) -> None:

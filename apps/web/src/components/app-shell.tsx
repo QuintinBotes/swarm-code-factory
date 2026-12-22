@@ -11,6 +11,7 @@ import {
   Database,
   Gauge,
   GitBranch,
+  RotateCcw,
   Inbox,
   KanbanSquare,
   KeyRound,
@@ -109,6 +110,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Integrations", href: "/settings/integrations", icon: Cable },
       { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
       { label: "Databases", href: "/settings/databases", icon: Database },
+      { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
     ],
   },
 ];

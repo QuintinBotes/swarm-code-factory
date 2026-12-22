@@ -998,9 +998,7 @@ def delete_source(
 
 def syncable(source: KnowledgeSource) -> bool:
     """Whether a person can start its sync: the others follow a push or their own schedule."""
-    return (
-        is_tracker_source(source) or read_by_fetcher(source) or _own_root(source) is not None
-    )
+    return is_tracker_source(source) or read_by_fetcher(source) or _own_root(source) is not None
 
 
 def _own_root(source: KnowledgeSource) -> str | None:

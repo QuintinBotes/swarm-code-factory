@@ -230,6 +230,7 @@ def test_only_the_urgent_reasons_page(reason: ExceptionReason) -> None:
         "canary_restore_failed",
         "security_finding",
         "benchmark_regression",
+        "task_failed",
     }
     assert reason.pages is (reason.value in urgent)
 

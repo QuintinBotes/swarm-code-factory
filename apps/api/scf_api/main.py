@@ -13,6 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import OperationalError
 
 from scf_api.auth.vault import SecretExpiredError
 from scf_api.middleware import install_middleware, lifespan
@@ -140,6 +141,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(
             status_code=409,
             content={"detail": "secret has expired; rotate this credential"},
+        )
+
+    # The request waited too long for a lock (``db.limit_lock_waits``): nothing was changed.
+    @app.exception_handler(OperationalError)
+    async def _locked_handler(_request: Request, exc: OperationalError) -> JSONResponse:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":  # lock_not_available
+            raise exc
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "The data is locked by other work; try again."},
+            headers={"Retry-After": "5"},
         )
 
     # A refused value may be a credential, so a 422 says where it was and not what it was.

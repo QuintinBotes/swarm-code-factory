@@ -71,6 +71,7 @@ import type {
   FactoryMetricsReport,
   FactoryPauseScope,
   FactoryStatus,
+  FailedTask,
   GoalAlignment,
   HealthResponse,
   HeldOutScenario,
@@ -813,6 +814,26 @@ export class ScfApiClient {
       `/integration/repositories/${encodeURIComponent(connectionId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** Background tasks that failed for good and wait for an admin (#950). */
+  listFailedTasks(): Promise<FailedTask[]> {
+    return this.request<FailedTask[]>("/failed-tasks");
+  }
+
+  /** Send a failed task again; it may repeat work it already did. */
+  retryFailedTask(id: string): Promise<FailedTask> {
+    return this.request<FailedTask>(`/failed-tasks/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+      body: { acknowledge_repeat: true },
+    });
+  }
+
+  /** Close a failed task without running it again. */
+  discardFailedTask(id: string): Promise<FailedTask> {
+    return this.request<FailedTask>(`/failed-tasks/${encodeURIComponent(id)}/discard`, {
+      method: "POST",
+    });
   }
 
   /** Every board with its routes in the order they are tried. */
