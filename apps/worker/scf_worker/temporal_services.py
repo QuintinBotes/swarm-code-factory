@@ -60,6 +60,7 @@ from scf_contracts.run_context import (
     CHECKS_KEY,
     CRITERIA_KEY,
     CRITERION_PROOF_CHECK,
+    DELIVERY_KEY,
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
@@ -122,7 +123,7 @@ from scf_worker.dispatch import (
     workspace_mirrors,
 )
 from scf_worker.dispatch import run_mirror as _mirror
-from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
+from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
 from scf_worker.readiness import Gap, readiness_gaps
@@ -1920,6 +1921,10 @@ def open_pr_service(
     repository's code host does the work (#375); without the workspace's credentials
     for it (#186), or with no code host for the connection's provider, the activity
     refuses: nothing can be delivered.
+
+    A target with ``delivery: branch`` opens no pull request (#931): the branch is
+    pushed when the workspace has a code host for it and stays in the mirror when it
+    has none, and the run records which under ``delivery``, as the direct path does.
     """
 
     def open_pr(inp: OpenPrInput) -> OpenPrResult:
@@ -1953,7 +1958,8 @@ def open_pr_service(
             "session_factory": factory,
             "transport": transport,
         }
-        host: CodeHost | None
+        host: CodeHost | None = None
+        branch_only = target.delivery == "branch"
         try:
             if credentials is None:
                 host = run_code_host(repo=target.repo, **scope)
@@ -1961,10 +1967,11 @@ def open_pr_service(
                 creds = credentials(inp.workspace_id, target.repo)
                 host = None if creds is None else github_code_host(creds, **scope)
         except CodeHostUnsupported as exc:
-            raise ApplicationError(
-                str(exc), type="CodeHostUnsupported", non_retryable=True
-            ) from exc
-        if host is None:
+            if not branch_only:
+                raise ApplicationError(
+                    str(exc), type="CodeHostUnsupported", non_retryable=True
+                ) from exc
+        if host is None and not branch_only:
             raise ApplicationError(
                 "this workspace has no GitHub App credentials: the pull request cannot be opened",
                 type="GitHubAppNotConfigured",
@@ -1979,6 +1986,30 @@ def open_pr_service(
                 type="NoChangesToDeliver",
                 non_retryable=True,
             )
+        if branch_only:
+            with factory() as session:  # signed as for a pull request, once per head
+                AttestationService(session).attest_pull_request(
+                    inp.workflow_run_id, repository=target.repo, head_commit=str(head)
+                )
+                session.commit()
+            if host is not None:
+                push_branch(
+                    repo_path=mirror,
+                    branch=str(branch),
+                    repo_full_name=target.repo,
+                    workspace_id=inp.workspace_id,
+                    host=host,
+                    push=push,
+                )
+            delivery = {
+                "mode": "branch",
+                "branch": str(branch),
+                "commit": str(head),
+                "status": "not_configured" if host is None else "pushed",
+            }
+            _record_on_run(factory, inp.workflow_run_id, inp.workspace_id, {DELIVERY_KEY: delivery})
+            return OpenPrResult(delivery="branch")
+        assert host is not None  # refused above
         # A run from a tracker issue leads with the issue's key, so the tracker links it (#379).
         tracker = (workflow_run.context.get("trigger") or {}).get("tracker") or {}
         key = tracker.get("external_key") or task.key

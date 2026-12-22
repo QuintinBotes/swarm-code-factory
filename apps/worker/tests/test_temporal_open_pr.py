@@ -319,6 +319,55 @@ async def test_without_github_app_credentials_the_activity_refuses(
     assert caught.value.non_retryable is True
 
 
+def _context(factory: sessionmaker[Session], run_id: uuid.UUID) -> dict[str, Any]:
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        return dict(run.context)
+
+
+BRANCH_ONLY = {"repo": REPO, "base_branch": "main", "delivery": "branch"}
+
+
+async def test_branch_delivery_without_a_github_app_keeps_the_branch_and_succeeds(
+    factory: sessionmaker[Session], remotes: Path, tmp_path: Path
+) -> None:
+    """#931: only a pull request needs the App; the signed branch stays in the mirror."""
+    run_id = _seed(factory, target=BRANCH_ONLY)
+
+    delivered = await ActivityEnvironment().run(
+        build_activities(factory).open_pr_with_spec_traceability, _input(run_id)
+    )
+
+    assert delivered == OpenPrResult(delivery="branch")
+    context = _context(factory, run_id)
+    assert context["delivery"] == {
+        "mode": "branch",
+        "branch": BRANCH,
+        "commit": HEAD,
+        "status": "not_configured",
+    }
+    assert "pull_request" not in context
+    assert len(_attestations(factory, run_id)) == 1
+    assert _git(tmp_path / "mirrors" / str(WS) / "acme" / "app", "rev-parse", BRANCH)
+
+
+async def test_branch_delivery_pushes_the_branch_and_opens_no_pull_request(
+    factory: sessionmaker[Session], remotes: Path, pem: str
+) -> None:
+    run_id = _seed(factory, target=BRANCH_ONLY)
+    github = FakeGitHub()
+    activities = _activities(factory, remotes, pem, github)
+
+    for _ in range(2):  # a retry delivers the same thing again
+        await ActivityEnvironment().run(activities.open_pr_with_spec_traceability, _input(run_id))
+
+    assert _context(factory, run_id)["delivery"]["status"] == "pushed"
+    assert _git(remotes / "acme" / "app.git", "rev-parse", f"refs/heads/{BRANCH}")
+    assert github.created == [] and github.lookups == []
+    assert len(_attestations(factory, run_id)) == 1
+
+
 @pytest.fixture
 def production(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from scf_api.settings import DURABLE_STORE_BACKENDS, get_settings
