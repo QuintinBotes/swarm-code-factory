@@ -68,6 +68,7 @@ from scf_contracts.run_context import (
     INSTRUCTION_FILES_KEY,
     KNOWLEDGE_FAILED_KEY,
     MERGE_GUARD_KEY,
+    MUTATION_KEY,
     POLICY_HELD_KEY,
     PRECONDITIONS_UNMET_KEY,
     PULL_REQUEST_KEY,
@@ -143,6 +144,7 @@ from scf_worker.multi_repo_run import (
     revision_branches,
     several_code_hosts,
 )
+from scf_worker.mutation_check import mutation_facts
 from scf_worker.readiness import REPOSITORY_GAPS, Gap, readiness_gaps
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
@@ -1486,6 +1488,15 @@ def run_checks_service(
         if not artifacts.get("changed", True):
             record(runs=runs)  # left unchanged (#381): there is no diff to review or attack
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=None)
+        if policy is not None:  # advice for the reviewer (#401): never one of the checks
+            facts[MUTATION_KEY] = mutation_facts(
+                mirror,
+                base=target.base_branch,
+                head=str(head),
+                policy=policy,
+                run_id=agent_run.id,
+                workspace_id=inp.workspace_id,
+            )
         read_first = [
             (_INSTRUCTIONS_WHY, facts.get(INSTRUCTION_FILES_KEY) or []),
             (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
@@ -1501,6 +1512,7 @@ def run_checks_service(
                 project_id=task.project_id,
                 reviewer=reviewer_,
                 read_first=read_first,
+                survivors=(facts.get(MUTATION_KEY) or {}).get("survivors") or [],
             )
         except ReviewerRefused as refused:
             record(runs=runs)
@@ -1772,6 +1784,7 @@ def _independent_review(
     project_id: uuid.UUID,
     reviewer: Callable[[str], ModelClient],
     read_first: list[tuple[str, list[str]]],
+    survivors: list[dict[str, Any]],
 ) -> CheckRun:
     """Judge the change with a reviewer of another model family, as one check (#173).
 
@@ -1802,6 +1815,7 @@ def _independent_review(
             reviewer=model,
             builder_model=str(builder.model),
             read_first=read_first,
+            survivors=survivors,
         )
         refuse_silent_cli(model, result.status, result.error)
         with factory() as session:

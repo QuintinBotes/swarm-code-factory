@@ -312,6 +312,34 @@
       "title": "KnowledgeRules",
       "type": "object"
     },
+    "PolicyMutation": {
+      "additionalProperties": false,
+      "description": "The ``mutation`` block: a declared mutation-testing command (#401).\n\n``command`` writes a mutation-testing-report-schema JSON report at ``report_path``,\na path from the repository root. Mutants that survive on lines the change adds are\nshown to the reviewer and attested; they block nothing.",
+      "properties": {
+        "command": {
+          "minLength": 1,
+          "title": "Command",
+          "type": "string"
+        },
+        "report_path": {
+          "minLength": 1,
+          "title": "Report Path",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 900,
+          "exclusiveMinimum": 0,
+          "title": "Timeout Seconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "command",
+        "report_path"
+      ],
+      "title": "PolicyMutation",
+      "type": "object"
+    },
     "PolicySandboxBlock": {
       "description": "The ``sandbox:`` block of ``.scf/policy.yaml`` (F19).\n\nA repo may *strengthen* isolation above the workspace minimum but never\nweaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).\n``isolation``/``network`` are stored as plain strings (``worktree``/\n``container``/``gvisor``/``microvm``, ``none``/``egress``) to keep the\ncontract dependency-free; they are validated when resolved into a\n``SandboxSpec``.",
       "properties": {
@@ -813,6 +841,17 @@
       ],
       "default": null,
       "title": "Max Iterations"
+    },
+    "mutation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyMutation"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "name": {
       "anyOf": [
