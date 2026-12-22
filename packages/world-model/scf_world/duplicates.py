@@ -367,9 +367,10 @@ def nearest(
         WorldEntityVector.embedding.is_not(None),
     )
     if session.get_bind().dialect.name == "postgresql":
-        # The index holds every workspace: look on until ten of this one are found.
+        # The index holds every workspace: look on until ten of this one are found. A strict
+        # order would drop those found late, so they are put in order here.
         session.execute(
-            select(func.set_config("hnsw.iterative_scan", "strict_order", True))
+            select(func.set_config("hnsw.iterative_scan", "relaxed_order", True))
             .select_from(text("pg_extension"))
             .where(text("extname = 'vector' AND extversion >= '0.8'"))
         )
@@ -380,7 +381,8 @@ def nearest(
             .order_by(distance)
             .limit(NEAREST)
         )
-        return [entity_id for entity_id, far in found if 1 - float(far) >= _ALIKE]
+        near = sorted(found, key=lambda row: float(row[1]))
+        return [entity_id for entity_id, far in near if 1 - float(far) >= _ALIKE]
     scored = [
         (_cosine(vector, other), entity_id)
         for entity_id, other in session.execute(
