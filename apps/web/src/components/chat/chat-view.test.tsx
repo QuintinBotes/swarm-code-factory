@@ -228,6 +228,41 @@ describe("ChatView", () => {
     expect(document.querySelector('a[href*="example.com"]')).toBeNull();
   });
 
+  it("shows the query and the rows of a database, as text", async () => {
+    address.params = new URLSearchParams("c=c1");
+    const rows: ChatSource = {
+      ...passage,
+      number: 1,
+      kind: "rows",
+      source: "Shop",
+      path: null,
+      text: "The first 2 rows; there are more",
+      sql: 'SELECT "t0"."name" FROM "public"."orders" AS "t0" WHERE "t0"."state" = $1',
+      parameters: ["open"],
+      columns: ["public.orders.id", "public.orders.name"],
+      rows: [
+        ["1", '<img src="x">'],
+        ["2", null],
+      ],
+    };
+    show(server([saved[0]!, { ...saved[1]!, text: "Two are open [1].", sources: [rows] }]).client);
+    await userEvent.click(await screen.findByRole("button", { name: "Source 1" }));
+    const panel = within(screen.getByRole("complementary", { name: "Source" }));
+    expect(panel.getByText("Shop")).toBeVisible();
+    const table = panel.getByRole("table", { name: "The first 2 rows; there are more" });
+    expect(
+      within(table)
+        .getAllByRole("row")
+        .map((row) => row.textContent),
+    ).toEqual(["public.orders.idpublic.orders.name", '1<img src="x">', "2empty"]);
+    expect(document.querySelector("img")).toBeNull();
+    expect(panel.getByText(/^SELECT/)).not.toBeVisible(); // Folded.
+    await userEvent.click(panel.getByText("The query"));
+    expect(panel.getByText(/^SELECT/)).toBeVisible();
+    expect(panel.getByText("$1 = open")).toBeVisible();
+    expect(await seriousAxeViolations()).toEqual([]);
+  });
+
   it("stops the answer and keeps what was written", async () => {
     const api = server();
     show(api.client);

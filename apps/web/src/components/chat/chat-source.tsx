@@ -63,11 +63,64 @@ export function ChatSourcePanel({ source, onClose }: { source: ChatSource; onClo
             </Link>
           ) : null}
         </>
+      ) : source.kind === "rows" ? (
+        <DatabaseRows source={source} />
       ) : (
         <blockquote className="whitespace-pre-wrap break-words border-l-2 border-border pl-3">
           <mark>{source.text}</mark>
         </blockquote>
       )}
     </aside>
+  );
+}
+
+function DatabaseRows({ source }: { source: ChatSource }) {
+  const parameters = source.parameters ?? [];
+  return (
+    <>
+      <details>
+        <summary className="cursor-pointer text-foreground">The query</summary>
+        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs">{source.sql}</pre>
+        {parameters.length > 0 ? (
+          <ol className="mt-2 text-xs text-muted-foreground">
+            {parameters.map((value, index) => (
+              <li key={index} className="break-words">
+                ${index + 1} = {value}
+              </li>
+            ))}
+          </ol>
+        ) : null}
+      </details>
+      <div
+        className="max-h-96 overflow-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        role="region"
+        aria-label="Rows"
+        tabIndex={0}
+      >
+        <table className="w-full border-collapse text-left text-xs">
+          <caption className="pb-1 text-left text-muted-foreground">{source.text}</caption>
+          <thead>
+            <tr>
+              {source.columns?.map((column) => (
+                <th key={column} scope="col" className="border-b border-border px-2 py-1">
+                  {column}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {source.rows?.map((row, index) => (
+              <tr key={index}>
+                {row.map((value, column) => (
+                  <td key={column} className="border-b border-border px-2 py-1 align-top">
+                    {value ?? <span className="text-muted-foreground">empty</span>}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
 }

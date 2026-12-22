@@ -84,6 +84,19 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("MCPConnection", "POST /mcp/connections", {"id": "a-conn", "name": "a-conn"}),
     ("MarketplaceRegistry", "POST /marketplace/registries", {"name": "a-reg", "url": "x"}),
     ("WorldConversation", "POST /world/conversations", {"title": "a-conversation"}),
+    (
+        "WorldDatabase",
+        "WorldDatabase",
+        {
+            "name": "a-database",
+            "host": "db.example.test",
+            "port": 5432,
+            "database": "x",
+            "username": "x",
+            "secret_ref": str(uuid.UUID(int=0)),
+            "tls": "verify-full",
+        },
+    ),
     ("WorldClass", "POST /world/ontology/classes", {"key": "a_class", "label": "A"}),
     ("ClassKey", "=a_class", {}),
     ("WorldProposal", "POST /world/proposals", {"phrase": "a proposal"}),
@@ -480,6 +493,11 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/conversations/{conversation_id}": ("WorldConversation",),
     "PATCH /world/conversations/{conversation_id}": ("WorldConversation",),
     "DELETE /world/conversations/{conversation_id}": ("WorldConversation",),
+    "GET /world/databases/{database_id}": ("WorldDatabase",),
+    "PATCH /world/databases/{database_id}": ("WorldDatabase",),
+    "DELETE /world/databases/{database_id}": ("WorldDatabase",),
+    "GET /world/databases/{database_id}/catalogue": ("WorldDatabase",),
+    "POST /world/databases/{database_id}/ask": ("WorldDatabase",),
     "GET /world/documents/{document_id}": ("WorldDocument",),
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
@@ -919,6 +937,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
     "GET /world/conversations": ("WorldConversation",),
+    "GET /world/databases": ("WorldDatabase",),
     "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/merges": ("WorldEntityMerge",),
@@ -991,6 +1010,7 @@ BODIES: dict[str, Any] = {
     "POST /world/facts subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /world/facts/{fact_id}/retract": {"reason": "other"},
+    "POST /world/databases/{database_id}/ask": {"question": "x", "query": {"table": "x"}},
     "POST /world/facts/{fact_id}/supersede subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts/{fact_id}/supersede object_id": {
         "phrase": "x",
@@ -1056,6 +1076,8 @@ OPEN_DEFECTS: dict[str, str] = {}
 #: Reads whose answer for A's own resource the matrix cannot make differ from one for
 #: nothing, each with why. B's answer must still match the one for nothing.
 NOT_SEEDED: dict[str, str] = {
+    "GET /world/databases/{database_id}/catalogue": "The seeded database has no server to "
+    "answer; test_database_questions.py asks one of another workspace",
     "GET /incidents/{incident_id}/postmortem": "A postmortem exists only once an incident "
     "is resolved through its lifecycle; the read answers 'no postmortem' otherwise",
     "GET /tasks/{task_id}/held-out-scenarios/results workflow_run_id": "Results exist only "

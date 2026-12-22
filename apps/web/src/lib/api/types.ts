@@ -261,7 +261,7 @@ export interface WorldDocumentPageOut extends WorldDocumentOut {
 /** What a number in an answer stands for, as it was shown. */
 export interface ChatSource {
   number: number;
-  kind: "fact" | "passage";
+  kind: "fact" | "passage" | "rows";
   id: string;
   source: string;
   text: string;
@@ -275,8 +275,62 @@ export interface ChatSource {
   path: string | null;
   start_line: number | null;
   end_line: number | null;
+  /** What a database was asked, and answered. */
+  sql?: string | null;
+  parameters?: string[];
+  columns?: string[];
+  rows?: (string | null)[][];
   at: string | null;
   as_of: string | null;
+}
+
+/** A table of a connected database, by the name a question uses: `schema.table`. */
+export interface DatabaseTable {
+  table: string;
+  schema_name: string;
+  name: string;
+  /** A view runs whatever its owner put in it. */
+  view: boolean;
+  columns: { name: string; type: string }[];
+  links: { columns: string[]; table: string; to_columns: string[] }[];
+}
+
+/** One connected database. Only an admin gets where it is. */
+export interface WorldDatabaseOut {
+  id: string;
+  name: string;
+  /** What may be read. */
+  tables: DatabaseTable[];
+  row_limit: number;
+  created_at: string;
+  host: string | null;
+  port: number | null;
+  database: string | null;
+  username: string | null;
+  tls: "verify-full" | "disable" | null;
+}
+
+/** Body for POST /world/databases. The password is never sent back. */
+export interface WorldDatabaseIn {
+  name: string;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+  tls: "verify-full" | "disable";
+}
+
+/** Body for PATCH /world/databases/{id}: a new place needs the password again. */
+export interface WorldDatabaseEditIn extends Partial<WorldDatabaseIn> {
+  row_limit?: number;
+  tables?: { table: string; columns: string[] }[];
+}
+
+export interface DatabaseCatalogue {
+  tables: DatabaseTable[];
+  /** There are more columns than are listed. */
+  cut: boolean;
 }
 
 export interface ChatMessage {

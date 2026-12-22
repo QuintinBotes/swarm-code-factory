@@ -153,6 +153,7 @@ import type {
   SprintReport,
   ChangesOut,
   ConflictsOut,
+  DatabaseCatalogue,
   EntityListOut,
   EntityOut,
   EntityProfileOut,
@@ -167,6 +168,9 @@ import type {
   WorldClassEditIn,
   WorldClassIn,
   WorldClassOut,
+  WorldDatabaseEditIn,
+  WorldDatabaseIn,
+  WorldDatabaseOut,
   WorldDocumentOut,
   WorldDocumentPageOut,
   WorldDropsOut,
@@ -1964,6 +1968,39 @@ export class ScfApiClient {
     return this.request<WorldDropsOut>("/world/drops", {
       query: { ...query },
     });
+  }
+
+  // --- Connected databases (/world/databases, #786) -------------------------- //
+
+  listWorldDatabases(): Promise<{ items: WorldDatabaseOut[] }> {
+    return this.request("/world/databases");
+  }
+
+  connectWorldDatabase(body: WorldDatabaseIn): Promise<WorldDatabaseOut> {
+    return this.request("/world/databases", { method: "POST", body });
+  }
+
+  updateWorldDatabase(
+    id: string,
+    body: WorldDatabaseEditIn,
+  ): Promise<WorldDatabaseOut> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  removeWorldDatabase(id: string): Promise<void> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** Every table and column that the login can read (admin). */
+  getWorldDatabaseCatalogue(id: string): Promise<DatabaseCatalogue> {
+    return this.request(
+      `/world/databases/${encodeURIComponent(id)}/catalogue`,
+    );
   }
 
   // --- Chat with the world model (/world/chat, #773 and #774) --------------- //

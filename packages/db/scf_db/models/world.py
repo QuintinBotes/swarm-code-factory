@@ -468,6 +468,29 @@ class WorldConversation(WorkspaceScopedModel):
     last_asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
+class WorldDatabase(WorkspaceScopedModel):
+    """A person's own Postgres that may be asked about (#786). Its rows are never kept here."""
+
+    __tablename__ = "world_database"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_world_database_name"),)
+
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    database: Mapped[str] = mapped_column(String(255), nullable=False)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The password's id in the vault.
+    secret_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: ``verify-full`` | ``disable``.
+    tls: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: The tables and columns an admin ticked, with their types and foreign keys.
+    tables: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
+    row_limit: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class WorldMessage(WorkspaceScopedModel):
     """A question, or an answer with the sources it was shown with (#774)."""
 

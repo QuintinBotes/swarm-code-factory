@@ -6,6 +6,7 @@ import {
   Cable,
   Compass,
   Cpu,
+  Database,
   Gauge,
   GitBranch,
   KanbanSquare,
@@ -231,6 +232,13 @@ export const DEFAULT_COMMANDS: CommandAction[] = [
     group: "Admin",
     icon: <GitBranch />,
     run: (router) => router.push("/settings/repositories"),
+  },
+  {
+    id: "go-databases",
+    label: "Go to Databases",
+    group: "Admin",
+    icon: <Database />,
+    run: (router) => router.push("/settings/databases"),
   },
   // Help
   {

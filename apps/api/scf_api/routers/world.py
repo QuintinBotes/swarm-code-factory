@@ -194,7 +194,8 @@ PersonDep = Annotated[Principal, Depends(_require_signed_in_person)]
 def _require_signed_in_admin(principal: AdminDep) -> Principal:
     if not principal.web_session:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN, detail="only a signed-in admin removes a fact"
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="only an admin signed in on the web may do this",
         )
     return principal
 

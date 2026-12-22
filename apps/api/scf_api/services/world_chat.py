@@ -1,7 +1,7 @@
 """Answer a question in words, each claim with a numbered source (#773).
 
 First the model reads: it calls the read tools agents have over MCP, as the person who
-asked. Then SCF numbers the facts and passages those calls returned, and a last call,
+asked. Then SCF numbers the facts, passages and rows those calls returned, and a last call,
 without tools, writes the answer from them. SCF passes it on sentence by sentence, so a
 number that stands for nothing never leaves, and a sentence without a source says so.
 
@@ -24,6 +24,7 @@ from threading import Event
 from typing import Any
 
 from pydantic import TypeAdapter
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.providers.base import ModelClientError
@@ -33,6 +34,7 @@ from scf_api.mcp_server.protocol import JsonRpcError
 from scf_api.mcp_server.registry import ToolContext, ToolRegistry, _clean
 from scf_api.schemas.world_chat import ChatIn, ChatSource
 from scf_api.services.observability_analytics_service import build_analytics_service
+from scf_api.services.world_databases import database_tool, described
 from scf_api.services.world_service import make_world_service
 from scf_contracts import (
     PROVIDER_FAILURE_STOP_REASONS,
@@ -44,6 +46,7 @@ from scf_contracts import (
 )
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
+from scf_db.models import WorldDatabase
 from scf_knowledge.redaction import redact_secrets
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
@@ -166,6 +169,19 @@ class Chat:
         self._principal = principal
         self._model = model
         self._tools = reading_tools(registry, principal)
+        #: What the connected databases hold, for a person: an agent doesn't ask them.
+        self._databases = ""
+        if principal.web_session:
+            with factory() as session:
+                rows = session.scalars(
+                    select(WorldDatabase)
+                    .where(WorldDatabase.workspace_id == principal.workspace_id)
+                    .order_by(WorldDatabase.name)
+                )
+                self._databases = described(row for row in rows if row.tables)
+            if self._databases:
+                visible = self._tools.visible(principal)
+                self._tools = ToolRegistry([*visible, database_tool(self._question)])
         self._factory = factory
         self._overrides = overrides or {}
         self._stop = stop or Event()
@@ -216,7 +232,10 @@ class Chat:
             }
             for tool in self._tools.visible(self._principal)
         ]
-        messages = [*self._history, ModelMessage(role="user", content=self._question)]
+        asked = self._question
+        if self._databases:
+            asked = f"{_as_data('Databases', self._databases)}\n\nThe question: {asked}"
+        messages = [*self._history, ModelMessage(role="user", content=asked)]
         calls = 0
         for _ in range(MAX_ROUNDS):
             response = self._complete(
@@ -299,6 +318,9 @@ class Chat:
                     end_line=passage["end_line"],
                 )
             )
+        if "sql" in found:
+            self._add(_rows_source(found))
+            return
         ids = list(dict.fromkeys(_fact_ids(found)))
         if ids:
             for source in _fact_sources(session, self._principal, ids, at=at, as_of=as_of):
@@ -316,9 +338,9 @@ class Chat:
             yield self._say(NO_SOURCE, [])
             return
         if any(self._moment):
-            # Until #781 keeps what a document used to say.
+            # Until #781 keeps what a document used to say. A database never does.
             for key, source in self._found.items():
-                if source.kind == "passage":
+                if source.kind != "fact":
                     self._found[key] = source.model_copy(update={"labels": ["as it is today"]})
         listed = "\n\n".join(_listed(source) for source in self._found.values())
         request = ModelRequest(
@@ -468,6 +490,21 @@ def _fact_ids(found: Any) -> Iterator[uuid.UUID]:
             yield from _fact_ids(item)
 
 
+def _rows_source(found: dict[str, Any]) -> ChatSource:
+    """The rows a database gave, as one source."""
+    query = json.dumps([found["sql"], found["parameters"]])
+    rows = len(found["rows"])
+    return ChatSource(
+        number=0,
+        kind="rows",
+        id=f"{found['database_id']}:{hashlib.sha256(query.encode()).hexdigest()[:12]}",
+        source=found["database"],
+        text=f"The first {rows} rows; there are more" if found["cut"] else f"{rows} rows",
+        labels=[f"no longer there: {', '.join(found['missing'])}"] if found["missing"] else [],
+        **{key: found[key] for key in ("sql", "parameters", "columns", "rows")},
+    )
+
+
 def _fact_sources(
     session: Session,
     principal: Principal,
@@ -561,7 +598,8 @@ def _listed(source: ChatSource) -> str:
     known = f"known on {source.as_of:%Y-%m-%d}" if source.as_of else None
     marks = "; ".join(filter(None, [source.kind, *source.labels, " ".join(dates), known]))
     quote = f'\nQuote: "{source.quote}"' if source.quote else ""
-    return f"[{source.number}] ({marks}) {source.source}\n{source.text}{quote}"
+    rows = "".join(f"\n{json.dumps(row)}" for row in [source.columns, *source.rows] if row)
+    return f"[{source.number}] ({marks}) {source.source}\n{source.text}{quote}{rows}"
 
 
 def _as_data(heading: str, body: str) -> str:

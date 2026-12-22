@@ -233,6 +233,7 @@ EXPECTED_MODELS = [
     "WorldEntityMerge",
     "WorldEntityPast",
     "WorldConversation",
+    "WorldDatabase",
     "WorldMessage",
     "WorldDerivation",
     "WorldDecision",

@@ -22,6 +22,7 @@ Start here and follow the path that fits you.
 |-----|----------------|
 | **[BYOK & bring-your-own board](./integrations/byok-and-boards.md)** | Model-provider keys, reranker, and syncing to Jira / Linear / Asana / Monday / GitHub Projects / ClickUp / Trello / GitLab |
 | **[Deploy providers and health checks](./integrations/deploy-providers.md)** | What a project deploys with, and what decides that the deploy worked |
+| **[Ask your own database](./integrations/databases.md)** | Connect a PostgreSQL database read-only, choose what may be read, and ask about it in chat |
 | **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack |
 | **[Examples](../examples/README.md)** | Copy-paste, schema-validated policies, skills, workflows, MCP connectors, and specs |
 

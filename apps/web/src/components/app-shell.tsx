@@ -8,6 +8,7 @@ import {
   Cable,
   Compass,
   Cpu,
+  Database,
   Gauge,
   GitBranch,
   Inbox,
@@ -106,6 +107,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "SSO", href: "/settings/sso", icon: KeyRound },
       { label: "Integrations", href: "/settings/integrations", icon: Cable },
       { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
+      { label: "Databases", href: "/settings/databases", icon: Database },
     ],
   },
 ];

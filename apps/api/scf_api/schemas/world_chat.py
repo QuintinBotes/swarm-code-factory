@@ -55,12 +55,12 @@ class ChatSource(BaseModel):
     """What a number in an answer stands for, as it was shown."""
 
     number: int
-    kind: Literal["fact", "passage"]
-    #: The fact's id, or the passage's.
+    kind: Literal["fact", "passage", "rows"]
+    #: The fact's id, or the passage's; for rows, the database's and a hash of the query.
     id: str
     #: Where it is from: a document, or who said it.
     source: str
-    #: The passage, or the fact in words.
+    #: The passage, the fact in words, or how many rows there are.
     text: str
     #: The words a fact was read from.
     quote: str | None = None
@@ -77,6 +77,11 @@ class ChatSource(BaseModel):
     path: str | None = None
     start_line: int | None = None
     end_line: int | None = None
+    #: What a database was asked, and answered (#786).
+    sql: str | None = None
+    parameters: list[str] = Field(default_factory=list)
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[str | None]] = Field(default_factory=list)
     #: The moment it was read at; null is now.
     at: datetime | None = None
     as_of: datetime | None = None
