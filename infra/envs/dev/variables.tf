@@ -105,17 +105,6 @@ variable "postgres_volume_size" {
   }
 }
 
-variable "minio_volume_size" {
-  description = "Size in GB of the MinIO object-data volume. Small default — dev data is disposable."
-  type        = number
-  default     = 20
-
-  validation {
-    condition     = var.minio_volume_size >= 10 && var.minio_volume_size <= 10240
-    error_message = "minio_volume_size must be between 10 and 10240 GB."
-  }
-}
-
 variable "enable_delete_protection" {
   description = "Enable Hetzner delete protection on servers and volumes. Default OFF in dev so `tofu destroy` can cleanly tear the environment down."
   type        = bool

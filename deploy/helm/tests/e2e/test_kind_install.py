@@ -30,6 +30,7 @@ import sys
 import time
 import urllib.request
 import uuid
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -281,6 +282,176 @@ def test_upgrade_runs_migration_and_rollback(cluster: str) -> None:
 
     rollback = _helm(ctx, "rollback", RELEASE, "1", "--wait", "--timeout", "5m")
     assert rollback.returncode == 0, rollback.stdout + rollback.stderr
+
+
+# --------------------------------------------------------------------------- #
+# #234: agent commands run in a sandbox pod.                                  #
+# --------------------------------------------------------------------------- #
+SANDBOX_NAMESPACE = "scf-sandbox"
+SANDBOX_IMAGE = f"swarm-code-factory/sandbox-python:{APP_VERSION}"
+WORKTREES = "scf-worktrees"
+NODE_DIR = "/var/scf-worktrees"
+
+
+def _worktree_claim(namespace: str) -> list[dict]:
+    """A claim over one directory of the single node: ReadWriteMany across namespaces."""
+    name = f"{WORKTREES}-{namespace}"
+    claim: dict = {"accessModes": ["ReadWriteMany"], "storageClassName": ""}
+    size = {"storage": "1Gi"}
+    return [
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolume",
+            "metadata": {"name": name},
+            "spec": {
+                **claim,
+                "capacity": size,
+                "hostPath": {"path": NODE_DIR},
+                "claimRef": {"namespace": namespace, "name": WORKTREES},
+            },
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {"name": WORKTREES, "namespace": namespace},
+            "spec": {**claim, "volumeName": name, "resources": {"requests": size}},
+        },
+    ]
+
+
+def _apply(ctx: str, docs: list[dict]) -> None:
+    applied = _run([KUBECTL, "--context", ctx, "apply", "-f", "-"], input=yaml.safe_dump_all(docs))
+    assert applied.returncode == 0, applied.stderr
+
+
+def _sandbox_pods(ctx: str) -> str:
+    return _run(
+        [KUBECTL, "--context", ctx, "-n", SANDBOX_NAMESPACE, "get", "pods", "-o", "name"]
+    ).stdout
+
+
+@pytest.fixture(scope="module")
+def pod_backend(cluster: str, tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The release with sandbox pods on, over a claim both namespaces share."""
+    if not _image_present(SANDBOX_IMAGE):
+        pytest.skip(f"kubernetes sandbox backend: {SANDBOX_IMAGE} is not built")
+    ctx = cluster
+    node = f"{ctx.removeprefix('kind-')}-control-plane"
+    made = _run([DOCKER, "exec", node, "mkdir", "-p", "-m", "0777", NODE_DIR])
+    assert made.returncode == 0, made.stderr
+    _load_image(ctx.removeprefix("kind-"), SANDBOX_IMAGE, tmp_path_factory.mktemp("sandbox"))
+    _apply(ctx, _worktree_claim(NAMESPACE))
+    installed = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "--set", f"sandbox.kubernetes.enabled=true,sandbox.kubernetes.worktreeClaim={WORKTREES}",
+        "--set", f"sandbox.kubernetes.namespace={SANDBOX_NAMESPACE}",
+        # The API server is on the pods' own node, where kind's plugin applies no policy.
+        "--set", "sandbox.kubernetes.policyCheckAddress=1.1.1.1:443",
+        "--set", f"secrets.data.SCF_SANDBOX_IMAGE_PYTHON={SANDBOX_IMAGE}",
+        "--set-string", "secrets.data.SCF_SANDBOX_CPUS=0.25",  # fits a 2-CPU node
+        "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    _apply(ctx, _worktree_claim(SANDBOX_NAMESPACE))
+    return ctx
+
+
+@requires_kind
+def test_a_run_executes_its_commands_in_a_sandbox_pod(pod_backend: str) -> None:
+    ctx = pod_backend
+    run = subprocess.Popen(
+        [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i", f"deploy/{RELEASE}-worker",
+         "--", "python", "-"],
+        stdin=(E2E_DIR / "sandbox_run.py").open(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )  # fmt: skip
+    seen = ""
+    while run.poll() is None and not seen:
+        seen = _sandbox_pods(ctx)
+        time.sleep(1)
+    out, err = run.communicate(timeout=300)
+    assert run.returncode == 0, out + err
+    result = json.loads(out.splitlines()[-1])
+    pod = f"scf-sbx-{result['run_id']}"
+    assert result["status"] == "succeeded" and result["sandbox_kind"] == "container", result
+    # The command's own output names the pod, and it read what the worker wrote.
+    assert pod in result["conversation"] and "from the worker" in result["conversation"], result
+    assert seen.strip() == f"pod/{pod}"
+    for _ in range(30):
+        if not (left := _sandbox_pods(ctx)):
+            break
+        time.sleep(1)
+    assert left == ""
+
+
+def _fresh_sandboxes(ctx: str, count: int) -> dict[str, list[int | str]]:
+    ran = _run(
+        [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i", f"deploy/{RELEASE}-worker",
+         "--", "python", "-", SANDBOX_IMAGE, str(count)],
+        input=(E2E_DIR / "fresh_sandboxes.py").read_text(),
+    )  # fmt: skip
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+@requires_kind
+def test_no_fresh_sandbox_reaches_the_network(pod_backend: str) -> None:
+    """The first command of every sandbox runs with its network policy in effect."""
+    count = 40
+    fresh = _fresh_sandboxes(pod_backend, count)
+    # Not a failure: it shows what the wait is for, and that this test can tell.
+    for since in ("first command", "container start"):
+        reached = [ms for ms in fresh[since] if ms != -1]
+        warnings.warn(
+            f"without the wait, {len(reached)} of {count} pods reached the network, up to "
+            f"{reached} ms after the {since}",
+            stacklevel=1,
+        )
+    assert fresh["results"] == [-1] * count
+
+
+@requires_kind
+def test_a_sandbox_with_no_network_policy_is_refused(pod_backend: str) -> None:
+    policy = [KUBECTL, "--context", pod_backend, "-n", SANDBOX_NAMESPACE]
+    name = f"networkpolicy/{RELEASE}-sandbox"
+    kept = _run([*policy, "get", name, "-o", "json"])
+    assert kept.returncode == 0, kept.stderr
+    assert _run([*policy, "delete", name]).returncode == 0
+    try:
+        [refusal] = _fresh_sandboxes(pod_backend, 1)["results"]
+    finally:
+        manifest = json.loads(kept.stdout)
+        manifest["metadata"] = {
+            key: manifest["metadata"][key] for key in ("name", "namespace", "labels", "annotations")
+        }
+        _apply(pod_backend, [manifest])
+    assert "network policy is not in effect after 30 seconds" in str(refusal)
+    assert _sandbox_pods(pod_backend) == ""
+
+
+@requires_kind
+@pytest.mark.parametrize(
+    ("verb", "resource", "namespace", "allowed"),
+    [
+        ("create", "pods", SANDBOX_NAMESPACE, True),
+        ("get", "pods/exec", SANDBOX_NAMESPACE, True),
+        ("get", "secrets", SANDBOX_NAMESPACE, False),
+        ("create", "pods", NAMESPACE, False),
+        ("get", "secrets", NAMESPACE, False),
+        ("list", "pods", "kube-system", False),
+    ],
+)
+def test_the_worker_may_only_manage_sandbox_pods(
+    pod_backend: str, verb: str, resource: str, namespace: str, allowed: bool
+) -> None:
+    account = f"system:serviceaccount:{NAMESPACE}:{RELEASE}-worker"
+    answer = _run(
+        [KUBECTL, "--context", pod_backend, "-n", namespace, "auth", "can-i", verb, resource,
+         "--as", account]
+    )  # fmt: skip
+    assert answer.stdout.strip() == ("yes" if allowed else "no"), answer.stdout + answer.stderr
 
 
 # --------------------------------------------------------------------------- #

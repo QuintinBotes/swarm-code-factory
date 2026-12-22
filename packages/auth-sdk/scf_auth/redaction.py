@@ -13,7 +13,7 @@ import math
 import re
 from typing import Any
 
-from scf_contracts.redaction import PLATFORM_KEY_PATTERN
+from scf_contracts.redaction import PEM_RE, PLATFORM_KEY_PATTERN
 
 __all__ = ["REDACTED", "SecretRedactor"]
 
@@ -22,11 +22,7 @@ REDACTED = "[REDACTED]"
 
 #: Secret-shaped substrings (applied to free text).
 _PATTERNS: tuple[re.Pattern[str], ...] = (
-    # PEM private-key blocks (multi-line).
-    re.compile(
-        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-        re.DOTALL,
-    ),
+    PEM_RE,
     # KEY= / TOKEN= / SECRET= / PASSWORD= style assignments — keep the name,
     # scrub the value.
     re.compile(

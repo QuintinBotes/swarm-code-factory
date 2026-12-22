@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from scf_auth.redaction import REDACTED, SecretRedactor
@@ -83,3 +85,11 @@ def test_redact_value_recursive(redactor: SecretRedactor) -> None:
     assert out["name"] == "ci key"
     assert "abcdef" not in out["nested"]["token"]
     assert out["list"] == [REDACTED, 42, None]
+
+
+def test_a_cut_off_private_key_is_masked_in_linear_time() -> None:
+    begin = "-----BEGIN PRIVATE KEY-----"
+    assert "MIIEabc" not in SecretRedactor().redact(f"{begin}\nMIIEabc123")
+    started = time.process_time()
+    SecretRedactor().redact(begin * 7_000)
+    assert time.process_time() - started < 2.0

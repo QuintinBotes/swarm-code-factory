@@ -388,6 +388,30 @@
         "microvmRuntime": {"type": "string", "minLength": 1},
         "requireKvm": {"type": "boolean"},
         "jailerRoot": {"type": "string", "minLength": 1},
+        "kubernetes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "namespace": {"type": "string", "minLength": 1},
+            "createNamespace": {"type": "boolean"},
+            "worktreeClaim": {"type": "string"},
+            "policyCheckAddress": {"type": "string", "pattern": "^(.+:[0-9]+)?$"},
+            "egressTo": {
+              "type": "array",
+              "description": "Pod and namespace selectors only: an ipBlock could open the API server or the metadata address.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "podSelector": {"type": "object"},
+                  "namespaceSelector": {"type": "object"}
+                }
+              }
+            }
+          }
+        },
         "runtimeClasses": {
           "type": "object",
           "properties": {
