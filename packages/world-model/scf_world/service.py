@@ -444,14 +444,21 @@ class WorldModelService:
         return self._repo.insert_class(workspace_id, definition, now=self._now())
 
     def update_class(
-        self, workspace_id: uuid.UUID, definition: ClassDef
+        self,
+        workspace_id: uuid.UUID,
+        definition: ClassDef,
+        *,
+        among: Mapping[str, ClassDef] | None = None,
     ) -> VocabularyChange[ClassDef]:
-        """Replace the class with ``definition``'s key; the key itself never changes."""
+        """Replace the class with ``definition``'s key; the key itself never changes.
+
+        ``among`` is how the classes will be, when this is one of several changes.
+        """
         classes = self._classes_map(workspace_id)
         old = classes.get(definition.key)
         if old is None:
             raise NotFoundError(f"no class {definition.key!r}")
-        _check_class(definition, classes)
+        _check_class(definition, classes if among is None else among)
         return VocabularyChange(
             old, self._repo.update_class(workspace_id, definition, now=self._now())
         )
@@ -460,6 +467,7 @@ class WorldModelService:
         self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
     ) -> VocabularyRemoval:
         """Remove a class. One in use goes only when another takes its place everywhere."""
+        self._repo.lock_names(workspace_id)  # or a thing could get the class meanwhile
         now = self._now()
         classes = self._classes_map(workspace_id)
         if key not in classes:
@@ -569,16 +577,24 @@ class WorldModelService:
         return self._repo.insert_relation(workspace_id, definition, now=self._now())
 
     def update_relation(
-        self, workspace_id: uuid.UUID, definition: RelationDef
+        self,
+        workspace_id: uuid.UUID,
+        definition: RelationDef,
+        *,
+        among: tuple[Mapping[str, RelationDef], Mapping[str, ClassDef]] | None = None,
     ) -> VocabularyChange[RelationDef]:
         """Replace the relation with ``definition``'s key, and end its facts by its new rules.
 
         The key itself never changes. What the rules worked out follows at the next derive.
+        ``among`` is how the relations and classes will be, when this is one of several changes.
         """
         now = self._now()
-        relations = self._relations_map(workspace_id)
         old = self._declared_relation(workspace_id, definition.key)
-        _check_relation(definition, relations, self._classes_map(workspace_id))
+        relations, classes = among or (
+            self._relations_map(workspace_id),
+            self._classes_map(workspace_id),
+        )
+        _check_relation(definition, relations, classes)
         new = self._repo.update_relation(workspace_id, definition, now=now)
         if new.kind is RelationKind.STATE and (new.functional or new.inverse_functional):
             self._close_after(workspace_id, new, now=now)
@@ -595,6 +611,7 @@ class WorldModelService:
 
         Its live facts are then corrected to the other relation, quotes included.
         """
+        self._repo.lock_names(workspace_id)  # or a fact could get the relation meanwhile
         now = self._now()
         old = self._declared_relation(workspace_id, key)
         relations = self._repo.list_relations(workspace_id)
@@ -993,7 +1010,8 @@ class WorldModelService:
             raise WorldValidationError(f"unknown entity type {type_key!r}")
 
     def _lock_names_of(self, workspace_id: uuid.UUID, inp: StatementInput) -> None:
-        if inp.subject_name is not None or inp.object_name is not None:
+        names = (inp.subject_name, inp.object_name, inp.predicate_key)
+        if any(name is not None for name in names):
             self._repo.lock_names(workspace_id)
 
     def _resolve_input(
@@ -1147,6 +1165,8 @@ class WorldModelService:
         proposal_id: uuid.UUID | None = None,
     ) -> AssertResult:
         """Assert one resolved statement (dedup returns the live fact)."""
+        if statement.predicate_key is not None:
+            self._repo.lock_names(workspace_id)
         now = self._now()
         adjusted, relation = self._validate_statement(workspace_id, statement)
         adjusted = self._closed_form(workspace_id, adjusted, relation, now)

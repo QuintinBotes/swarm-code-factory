@@ -228,7 +228,15 @@ def take_out_vocabulary_import(
     """Remove what an import added. ``409``, with what is in the way, when any of it is used."""
     with _world_errors():
         row, removed = take_out(service, principal.workspace_id, import_id)
-    _audit_import(service, principal, "vocabulary_import_removed", row, removed=removed)
+    _audit_import(
+        service,
+        principal,
+        "vocabulary_import_removed",
+        row,
+        removed=len(removed),
+        # What a person can put back by hand.
+        entries=[_entry_json(entry) for entry in removed],
+    )
     service.session.commit()
 
 

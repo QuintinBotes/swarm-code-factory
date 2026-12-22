@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 
 import pytest
-from conftest import WS, WS2
+from conftest import WS, WS2, FakeClock
 from rdflib import Graph
 from rdflib.compare import isomorphic
 from sqlalchemy import Engine
@@ -224,15 +224,18 @@ def test_a_file_that_names_an_address_fetches_nothing(no_fetch: list[str], tmp_p
     assert turtle("[] owl:imports <http://a.test/b> . :A a owl:Class .").imports == [
         "http://a.test/b"
     ]
+    secret = tmp_path / "secret"
+    secret.write_text("the content of a file")
     for document in (
         {"@context": "http://a.test/context.jsonld", "@id": "x"},
         {"@graph": [{"@context": [{"a": "http://a"}, "http://a.test/c"]}]},
         {"@context": {"@version": 1.1, "@import": "http://a.test/c"}},
+        {"@context": [["http://a.test/c"]]},
+        {"@context": [{"a": "http://a"}, [[], [secret.as_uri()]]]},
+        {"@context": {"a": {"@id": "http://a", "@context": [[secret.as_uri()]]}}},
     ):
         with pytest.raises(WorldValidationError, match="fetches nothing"):
             read_vocabulary(json.dumps(document).encode(), "json-ld")
-    secret = tmp_path / "secret"
-    secret.write_text("the content of a file")
     for address in ("http://a.test/x", secret.as_uri()):
         said = ENTITY.format(doctype=f'<!ENTITY x SYSTEM "{address}">', text="a&x;b")
         assert "content" not in read_vocabulary(said.encode(), "xml").model_dump_json()
@@ -240,6 +243,34 @@ def test_a_file_that_names_an_address_fetches_nothing(no_fetch: list[str], tmp_p
         with pytest.raises(WorldValidationError, match="parameter entities"):
             read_vocabulary(said.encode(), "xml")
     assert no_fetch == []
+
+
+def test_nothing_is_fetched_when_the_check_misses_it(
+    no_fetch: list[str], tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(files, "_refuse_outside_context", lambda value: None)
+    context = tmp_path / "context.jsonld"
+    context.write_text('{"@context": {"a": "http://a.test/a"}}')
+    for address in ("http://a.test/c", context.as_uri(), str(context)):
+        for given in (address, [[address]], {"@version": 1.1, "@import": address}):
+            document = json.dumps({"@context": given, "@id": "http://a.test/x", "a": "b"})
+            with pytest.raises(WorldValidationError, match="fetches nothing"):
+                read_vocabulary(document.encode(), "json-ld")
+    assert no_fetch == []
+
+
+@pytest.mark.parametrize("bad", ["\\u0000", "\\ud800"])
+def test_a_character_that_cannot_be_kept_is_refused(bad: str) -> None:
+    with pytest.raises(WorldValidationError, match="isn't text"):
+        turtle(f':A a owl:Class ; rdfs:label "a{bad}b" .')
+
+
+def test_a_kind_called_value_gets_another_key(service: WorldModelService) -> None:
+    file = turtle(":Value a owl:Class . :costs a owl:ObjectProperty ; rdfs:range :Value .")
+    assert [kind.key for kind in file.kinds] == ["value_2"]
+    assert any("'value'" in item.what for item in file.unused)
+    put(service, file)
+    assert {r.key: r.range_class for r in service.list_relations(WS)}["costs"] == "value_2"
 
 
 def test_a_file_that_expands_is_refused() -> None:
@@ -439,13 +470,38 @@ def test_an_import_goes_only_when_nothing_uses_it(service: WorldModelService) ->
     service.update_class(WS, ClassDef(key="mine", label="Mine"))
     _, removed = take_out(service, WS, row.id)
 
-    assert removed == 11
+    assert len(removed) == 11
     assert [kind.key for kind in service.list_classes(WS)] == ["mine"]
     assert [relation.key for relation in service.list_relations(WS)] == ["known_as"]
     assert list_imports(service, WS) == []
     with pytest.raises(NotFoundError):
         take_out(service, WS, row.id)
     assert put(service, read_vocabulary(SMALL.encode(), "turtle")).added == 11
+
+
+def test_an_entry_a_person_changed_keeps_its_import_in(
+    service: WorldModelService, clock: FakeClock
+) -> None:
+    row = put(service, turtle(":A a owl:Class . :B a owl:Class .")).row
+    clock.tick(minutes=1)
+    service.update_class(WS, ClassDef(key="a", label="Mine now"))
+    with pytest.raises(ConflictError, match="the kind 'a', which was changed since") as refused:
+        take_out(service, WS, row.id)
+    assert "'b'" not in str(refused.value)
+    # Whoever wants it gone removes that entry first, which is recorded on its own.
+    service.delete_class(WS, "a")
+    assert [entry.key for entry in take_out(service, WS, row.id)[1]] == ["b"]
+
+
+def test_choices_are_checked_as_they_will_be_together(service: WorldModelService) -> None:
+    put(service, turtle(":A a owl:Class . :B a owl:Class ; rdfs:subClassOf :A ."))
+    turned = turtle(":A a owl:Class ; rdfs:subClassOf :B . :B a owl:Class .")
+    both = (Entry("class", "a"), Entry("class", "b"))
+    put(service, turned, hash="h2", theirs=both)
+    assert {k.key: k.parent_keys for k in service.list_classes(WS)} == {"a": ("b",), "b": ()}
+    loop = turtle(":B a owl:Class ; rdfs:subClassOf :A .")
+    with pytest.raises(WorldValidationError, match="above itself"):
+        put(service, loop, hash="h3", theirs=both[1:])
 
 
 def test_another_workspace_sees_and_removes_nothing(
@@ -548,6 +604,39 @@ def test_two_people_import_the_same_file_at_once(pg_database: Engine) -> None:
         assert [entries for _, entries in list_imports(service, WS)] == [11]
 
 
+def test_a_fact_waits_for_an_import_that_is_taken_out(pg_database: Engine) -> None:
+    """On Postgres: a fact by ids too, which names nothing new."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    factory = sessionmaker(bind=pg_database, expire_on_commit=False, class_=Session)
+    with factory() as s:
+        s.add(Workspace(id=WS, name="A", slug="a"))
+        s.commit()
+        service = WorldModelService(WorldRepository(s))
+        row = put(service, turtle(":r a owl:ObjectProperty .")).row
+        thing = service.repository.insert_entity(WS, label="Ada", now=service._now())
+        s.commit()
+
+    def say() -> None:
+        with factory() as s:
+            WorldModelService(WorldRepository(s)).assert_input(
+                WS,
+                StatementInput(phrase="r", predicate_key="r", subject_id=thing.id, value="x"),
+                source_kind=SourceKind.PERSON,
+                actor="u1",
+            )
+            s.commit()
+
+    with ThreadPoolExecutor(1) as pool, factory() as s:
+        take_out(WorldModelService(WorldRepository(s)), WS, row.id)
+        saying = pool.submit(say)
+        with pytest.raises(TimeoutError):
+            saying.result(timeout=0.5)
+        s.commit()
+        with pytest.raises(WorldValidationError, match="unknown"):
+            saying.result(timeout=10)
+
+
 def test_the_largest_vocabulary_is_imported_in_reasonable_time(pg_database: Engine) -> None:
     import time
 
@@ -565,7 +654,7 @@ def test_the_largest_vocabulary_is_imported_in_reasonable_time(pg_database: Engi
         file = turtle(f":K0 a owl:Class .\n{kinds}{relations}")
         assert put(service, file).added == 4999
         s.commit()
-        assert take_out(service, WS, list_imports(service, WS)[0][0].id)[1] == 4999
+        assert len(take_out(service, WS, list_imports(service, WS)[0][0].id)[1]) == 4999
         assert time.monotonic() - started < 120
 
 

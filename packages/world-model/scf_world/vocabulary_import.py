@@ -135,7 +135,7 @@ class _Names:
             if address in self._given:
                 continue
             key, number = wanted, 2
-            while key in taken or key == KNOWN_AS_KEY:
+            while key in taken or key in (KNOWN_AS_KEY, VALUE):
                 end = f"_{number}"
                 key, number = wanted[: 40 - len(end)] + end, number + 1
             self._given[address] = key
@@ -369,14 +369,10 @@ def apply_import(
     if unknown := set(use_theirs) - plan.different.keys():
         raise WorldValidationError(f"nothing differs for {min(unknown).key!r}")
     chosen = {entry: plan.different[entry][1] for entry in plan.different if entry in use_theirs}
-    _refuse_loops(
-        *_with(
-            service._classes_map(workspace_id),
-            service._relations_map(workspace_id),
-            plan.new | chosen,
-        ),
-        changed={*plan.new, *chosen},
+    classes, relations = _with(
+        service._classes_map(workspace_id), service._relations_map(workspace_id), plan.new | chosen
     )
+    _refuse_loops(classes, relations, changed={*plan.new, *chosen})
     row = WorldVocabularyImport(
         workspace_id=workspace_id,
         name=name,
@@ -406,9 +402,11 @@ def apply_import(
     # in bulk once someone replaces thousands of entries at once.
     for theirs in chosen.values():
         if isinstance(theirs, ClassDef):
-            changes.append(service.update_class(workspace_id, theirs))
+            changes.append(service.update_class(workspace_id, theirs, among=classes))
         else:
-            changes.append(service.update_relation(workspace_id, theirs))
+            changes.append(
+                service.update_relation(workspace_id, theirs, among=(relations, classes))
+            )
     return ImportResult(row, created=True, added=len(plan.new), changes=tuple(changes))
 
 
@@ -436,9 +434,11 @@ def list_imports(
 
 def take_out(
     service: WorldModelService, workspace_id: uuid.UUID, import_id: uuid.UUID
-) -> tuple[WorldVocabularyImport, int]:
+) -> tuple[WorldVocabularyImport, list[Definition]]:
     """Remove an import with the entries it added; refuse, with what is in the way, when a
-    fact, a thing or another entry uses one. What it replaced doesn't come back."""
+    fact, a thing or another entry uses one, or a person changed one since. What it replaced
+    doesn't come back."""
+    service.repository.lock_names(workspace_id)  # or a fact could use one meanwhile
     _hold_vocabulary(service, workspace_id)
     row = service.session.scalars(
         select(WorldVocabularyImport).where(
@@ -458,8 +458,22 @@ def take_out(
         )
         for model in (WorldClass, WorldRelation)
     )
+    changed = [
+        f"the {word} {key!r}, which was changed since the import"
+        for word, model in (("kind", WorldClass), ("relation", WorldRelation))
+        for key in service.session.scalars(
+            select(model.key)
+            .where(
+                model.workspace_id == workspace_id,
+                model.import_id == import_id,
+                model.updated_at != model.created_at,
+            )
+            .order_by(model.key)
+        )
+    ]
     used_classes, used_relations = service.repository.keys_in_use(workspace_id)
     in_the_way = [
+        *changed,
         *(f"things of the kind {key!r}" for key in sorted(class_keys & used_classes)),
         *(f"facts that say {key!r}" for key in sorted(relation_keys & used_relations)),
         *(
@@ -480,11 +494,15 @@ def take_out(
     ]
     if in_the_way:
         more = f" and {len(in_the_way) - _NAMED} more" if len(in_the_way) > _NAMED else ""
-        raise ConflictError(f"still used by {', '.join(in_the_way[:_NAMED])}{more}")
+        raise ConflictError(f"in the way: {', '.join(in_the_way[:_NAMED])}{more}")
+    removed: list[Definition] = [
+        *(entry for entry in service.list_classes(workspace_id) if entry.key in class_keys),
+        *(entry for entry in service.list_relations(workspace_id) if entry.key in relation_keys),
+    ]
     for model in (WorldRelation, WorldClass):
         service.session.execute(
             delete(model).where(model.workspace_id == workspace_id, model.import_id == import_id)
         )
     service.session.delete(row)
     service.session.flush()
-    return row, len(class_keys) + len(relation_keys)
+    return row, removed

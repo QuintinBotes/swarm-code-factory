@@ -1,7 +1,7 @@
 """Reads a vocabulary file: Turtle, RDF/XML or JSON-LD, into plain data (#787).
 
-A person's file is read in the file reader, which has no internet, keys or database, and
-never in the API; the packs in ``packs/`` are SCF's own. Nothing a file names is fetched.
+A person's file is read in the file reader's own process, and never in the API; the packs in
+``packs/`` are SCF's own. Nothing a file names is fetched.
 What SCF has no place for is counted, not dropped in silence.
 """
 
@@ -14,9 +14,11 @@ from collections import Counter
 from collections.abc import Iterable
 from io import BytesIO
 from itertools import combinations
-from typing import Any, Literal
+from typing import Any, Literal, NoReturn
 from xml.sax import SAXParseException
 
+import rdflib.parser
+import rdflib.plugins.shared.jsonld.context
 from pydantic import BaseModel, Field
 from rdflib import BNode, Graph, URIRef
 from rdflib import Literal as Text
@@ -26,6 +28,7 @@ from rdflib.plugins.stores.memory import Memory
 from rdflib.term import Node
 
 from scf_world.ledger import KEY_RE, KNOWN_AS_KEY, RelationKind, WorldValidationError
+from scf_world.vocabulary import VALUE
 
 __all__ = [
     "MAX_BYTES",
@@ -63,6 +66,8 @@ _RULES = {
     OWL.TransitiveProperty: "transitive",
 }
 _LISTS = {OWL.unionOf, OWL.intersectionOf, OWL.complementOf, OWL.oneOf}
+#: A notice, for the key ends up another.
+_VALUE_KEY = "the key 'value' for a kind: SCF keeps it for plain values"
 _LICENCES = (DCTERMS.license, DC.rights, DCTERMS.rights)
 
 
@@ -119,16 +124,33 @@ class _TooLargeError(Exception):
     pass
 
 
+def _refuse_address(*args: Any, **kwargs: Any) -> NoReturn:
+    raise WorldValidationError("the file needs something at an address, and SCF fetches nothing")
+
+
+# rdflib opens an address in these three places, a path on this machine included. The checks
+# below name what is wrong; this holds for what they miss, for every use in this process.
+setattr(rdflib.parser, "_urlopen", _refuse_address)  # noqa: B010
+setattr(rdflib.parser, "_create_input_source_from_location", _refuse_address)  # noqa: B010
+setattr(rdflib.plugins.shared.jsonld.context, "source_to_json", _refuse_address)  # noqa: B010
+
+#: What the database can't keep as text.
+_UNKEEPABLE = re.compile("[\0\ud800-\udfff]")
+
+
 class _Limited(Memory):
-    """rdflib's memory store, which stops a file that expands while it is read."""
+    """rdflib's memory store, which stops a file that expands while it is read, or that
+    says something the database can't keep."""
 
     count = 0
 
-    def add(self, *args: Any, **kwargs: Any) -> None:
+    def add(self, triple: Any, *args: Any, **kwargs: Any) -> None:
         self.count += 1
+        if any(_UNKEEPABLE.search(term) for term in triple):
+            raise WorldValidationError("the file has a character that isn't text")
         if self.count > MAX_TRIPLES:
             raise _TooLargeError
-        super().add(*args, **kwargs)
+        super().add(triple, *args, **kwargs)
 
 
 def read_vocabulary(data: bytes, format: FileFormat) -> VocabularyFile:
@@ -190,9 +212,12 @@ def _refuse_outside_context(value: Any) -> None:
     while left:
         current = left.pop()
         if isinstance(current, dict):
-            contexts = current.get("@context", [])
-            for context in contexts if isinstance(contexts, list) else [contexts]:
-                if isinstance(context, str):
+            contexts = [current.get("@context")]
+            while contexts:
+                context = contexts.pop()
+                if isinstance(context, list):
+                    contexts.extend(context)
+                elif isinstance(context, str):
                     raise WorldValidationError(
                         f"the file needs {context[:200]!r} to be understood, and SCF fetches "
                         "nothing. Save it with its context inside, or as Turtle"
@@ -248,7 +273,10 @@ class _Reader:
             raise WorldValidationError(
                 f"the file has more than {MAX_ENTRIES:,} kinds and relations"
             )
-        keys = self._keys(self._kinds), self._keys(self._relations, taken={KNOWN_AS_KEY})
+        keys = (
+            self._keys(self._kinds, taken={VALUE}),
+            self._keys(self._relations, taken={KNOWN_AS_KEY}),
+        )
         exclusive = self._exclusive()
         kinds = [self._kind(node, keys[0][node], exclusive) for node in self._kinds]
         relations = [
@@ -280,6 +308,7 @@ class _Reader:
     def _keys(self, nodes: list[URIRef], taken: Iterable[str] = ()) -> dict[URIRef, str]:
         """A key for each: the one SCF wrote, or else one made from the address."""
         keys: dict[URIRef, str] = {}
+        reserved = frozenset(taken)
         used = set(taken)
         for node in nodes:
             written = str(self._graph.value(node, URIRef(f"{_SCF}key"), any=True) or "")
@@ -291,6 +320,8 @@ class _Reader:
             if node in keys:
                 continue
             base = _key_from(re.split(r"[#/:]", node.rstrip("#/:"))[-1], self._label(node) or "")
+            if base == VALUE and VALUE in reserved:
+                self._unused[_VALUE_KEY] += 1
             key, number = base, 2
             while key in used:
                 end = f"_{number}"
