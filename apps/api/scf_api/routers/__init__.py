@@ -57,6 +57,7 @@ from scf_api.routers import (
     teams,
     workflow,
     workflow_editor,
+    workspace_retention,
     world,
 )
 
@@ -108,6 +109,7 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
     teams.router,
     access.router,
     project_access.router,
+    workspace_retention.router,
     sso_admin.router,
     saml.router,
     oidc.router,

@@ -206,6 +206,7 @@ from scf_db.models.workflow_editor import (
     WorkflowDefinitionSource,
 )
 from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
+from scf_db.models.workspace_retention import WorkspaceRetention
 from scf_db.models.world import (
     WorldAllowance,
     WorldClass,
@@ -421,6 +422,7 @@ __all__ = [
     "WorkflowState",
     "WorkflowStationVisit",
     "Workspace",
+    "WorkspaceRetention",
     "WorldAllowance",
     "WorldClass",
     "WorldDecision",

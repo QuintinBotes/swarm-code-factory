@@ -243,6 +243,8 @@ EXPECTED_MODELS = [
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
+    # #949: how long a workspace keeps run logs and search content.
+    "WorkspaceRetention",
     # #625: the outbox of pages to a person, and where a workspace's go.
     "Page",
     "PagingSetting",

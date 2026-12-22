@@ -1,0 +1,31 @@
+# Retention
+
+SCF keeps everything until a workspace admin sets how long to keep it. Two kinds of
+data can be deleted by age:
+
+| Setting | Deletes | Counted from |
+|---|---|---|
+| `run_log_days` | a finished run's events, recordings and steps | when the run finished |
+| `index_days` | the search content of a knowledge source | its last sync |
+
+```bash
+curl -fsS -X PUT https://<host>/api/workspace/retention \
+  -H "Authorization: Bearer <admin key>" -H "Content-Type: application/json" \
+  -d '{"run_log_days": 90, "index_days": null}'
+```
+
+`null` keeps that kind of data. The worker deletes once a day, at 03:30 UTC, and records
+what it deleted in the audit log. **What is deleted cannot be brought back**, except
+from a [backup](backup.md).
+
+What to expect:
+
+- **A run stays, only its logs go.** Its status, result, approvals, attestations, risk
+  and costs stay, and so do the reports made from them. Its steps are no longer shown,
+  and it can no longer be replayed.
+- A run whose workflow is not finished, or that waits for an approval, keeps its logs.
+- **A source emptied by `index_days` gives runs no context until it syncs again.** A
+  repository that rarely changes may sync rarely too, so set this higher than the
+  longest quiet period of a repository you still work on. The next sync must be a full
+  one: an incremental sync adds only what changed.
+- The audit log has no retention.
