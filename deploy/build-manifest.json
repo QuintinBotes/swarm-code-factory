@@ -6,10 +6,6 @@
       "digest": "sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17",
       "kind": "pulled"
     },
-    "cgr.dev/chainguard/minio:latest-dev": {
-      "digest": "sha256:a528be9d4779833156f611086b00ce3e6c3663983e6ee4b53038cd50b0346fbb",
-      "kind": "pulled"
-    },
     "swarm-code-factory/api:0.1.0": {
       "digest": "sha256:ebfd594e3e34e44153591cf73e81235f1329fe588e42ef0a63ca85fdac96f9ac",
       "kind": "built",

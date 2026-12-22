@@ -70,6 +70,7 @@ from scf_api.services.agent_dispatch import (
     build_tracker_objective,
     claim_task_repository,
     create_and_enqueue_run,
+    refuse_other_github_server,
     refuse_spent_caps,
     repo_connected,
     session_analytics,
@@ -96,6 +97,7 @@ from scf_db.models.pm import (
     PMWebhookDelivery,
 )
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.errors import GitHubError
 from scf_integrations.github import REPOSITORY_PERMISSIONS, GitHubClient
 from scf_integrations.pm import PMError
@@ -541,6 +543,10 @@ def maybe_dispatch(
             return skipped(str(exc))
         if not repo_connected(session, connection.workspace_id, repo_target.repo):
             return skipped("repository_not_connected")
+        try:
+            refuse_other_github_server(session, connection.workspace_id, repo_target.repo)
+        except RepositoryOnOtherServer as exc:
+            return skipped(str(exc))
     if github and item is None:
         assert sender_login  # sender_allowed refuses an empty sender
         permission = _sender_permission(
@@ -688,7 +694,7 @@ def maybe_dispatch(
             )
         except SpendCapRefused as exc:
             return skipped(exc.reason)
-        except FactoryPaused as exc:  # paused since the guard above
+        except (FactoryPaused, RepositoryOnOtherServer) as exc:  # since the guards above
             return skipped(str(exc))
         except RepoNotConnected:
             return skipped("repository_not_connected")

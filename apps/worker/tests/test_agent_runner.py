@@ -73,10 +73,10 @@ def test_build_agent_runner_warns_on_scripted_fallback(
     silent. The warning fires once per resolve (once per run), not per-call spam.
     """
     monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
-    with caplog.at_level(logging.WARNING, logger="forge.agent_runner"):
+    with caplog.at_level(logging.WARNING, logger="scf.agent_runner"):
         build_agent_runner()
     fallback_warnings = [
-        r for r in caplog.records if r.name == "forge.agent_runner" and r.levelno == logging.WARNING
+        r for r in caplog.records if r.name == "scf.agent_runner" and r.levelno == logging.WARNING
     ]
     assert len(fallback_warnings) == 1, "expected exactly one scripted-fallback WARNING"
     message = fallback_warnings[0].getMessage()
@@ -252,7 +252,7 @@ def test_supervised_mode_dispatches_coordinator_and_persists_rows(
     ws_id = _seed_workspace(sqlite_engine)
     parent_id = uuid.uuid4()
 
-    with caplog.at_level(logging.WARNING, logger="forge.agent_runner"):
+    with caplog.at_level(logging.WARNING, logger="scf.agent_runner"):
         result = run_agent_task(_supervised_payload(ws_id, parent_id))
 
     # Same observable contract as the single path: a JSON-safe result dict.
@@ -284,7 +284,7 @@ def test_supervised_mode_dispatches_coordinator_and_persists_rows(
     fallback = [
         r
         for r in caplog.records
-        if r.name == "forge.agent_runner"
+        if r.name == "scf.agent_runner"
         and r.levelno == logging.WARNING
         and "ScriptedModelClient" in r.getMessage()
     ]
@@ -404,7 +404,7 @@ def test_supervised_mode_recording_is_honest_noop(
     _use_sqlite(monkeypatch, sqlite_engine)
 
     ws_id = _seed_workspace(sqlite_engine)
-    with caplog.at_level(logging.WARNING, logger="forge.multi_agent"):
+    with caplog.at_level(logging.WARNING, logger="scf.multi_agent"):
         result = run_agent_task(_supervised_payload(ws_id, uuid.uuid4()))
 
     assert result["status"] == RunStatus.SUCCEEDED.value
@@ -413,7 +413,7 @@ def test_supervised_mode_recording_is_honest_noop(
     assert any(
         "SCF_RECORD_RUNS" in r.getMessage() and r.levelno == logging.WARNING
         for r in caplog.records
-        if r.name == "forge.multi_agent"
+        if r.name == "scf.multi_agent"
     )
 
 

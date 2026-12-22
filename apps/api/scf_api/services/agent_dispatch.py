@@ -31,6 +31,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -55,9 +56,12 @@ from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.factory_pause import target_repos
 from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
+from scf_db.models.enums import RepoProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import TaskStatus as DbTaskStatus
 from scf_db.models.pm import PMConnection, PMTaskLink
+from scf_integrations.code_hosts import RepositoryOnOtherServer
+from scf_integrations.code_hosts.github import git_base_url
 from scf_integrations.github import GitHubClient
 
 logger = logging.getLogger("scf_api.services.agent_dispatch")
@@ -197,6 +201,29 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
         )
     )
     return row is not None
+
+
+def refuse_other_github_server(session: Session, workspace_id: uuid.UUID, repo: str) -> None:
+    """Raise ``RepositoryOnOtherServer`` when ``repo`` is not on the GitHub server runs use.
+
+    Runs reach one server, ``SCF_GITHUB_API_URL``'s. A repository on another one stays
+    registered, since its files can be indexed from a checkout. Registered on both, it is
+    refused too: a run could take the other server's installation.
+    """
+    server = urlsplit(git_base_url(get_settings().github_api_url.rstrip("/"))).netloc.lower()
+    host = session.scalar(
+        select(RepositoryConnection.host)
+        .where(
+            RepositoryConnection.workspace_id == workspace_id,
+            RepositoryConnection.is_active.is_(True),
+            RepositoryConnection.provider == RepoProvider.GITHUB,
+            RepositoryConnection.host != server,
+            (RepositoryConnection.repo_id == repo) | (RepositoryConnection.name == repo),
+        )
+        .limit(1)
+    )
+    if host is not None:
+        raise RepositoryOnOtherServer(repo, host, server)
 
 
 def with_default_branches(
@@ -359,6 +386,7 @@ def create_and_enqueue_run(
     for target in objective.repo_targets:
         if not repo_connected(session, workspace_id, target.repo):
             raise RepoNotConnected(target.repo)
+        refuse_other_github_server(session, workspace_id, target.repo)
     objective = with_default_branches(session, workspace_id, objective)
     if objective.primary_repo_target is not None:
         context["repo_full_name"] = objective.primary_repo_target.repo
@@ -492,6 +520,11 @@ def start_governed_run(
     if unconnected and not problems:
         raise RepoNotConnected(unconnected[0])
     problems += [f"repository {repo!r} is not connected to this workspace" for repo in unconnected]
+    for repo in [t.repo for t in objective.repo_targets]:
+        try:
+            refuse_other_github_server(session, workspace_id, repo)
+        except RepositoryOnOtherServer as exc:
+            problems.append(str(exc))
     objective = with_default_branches(session, workspace_id, objective)
     # A refusal commits nothing, so the claim is not kept.
     if task is not None and not claim_task_repository(task, objective):
@@ -708,6 +741,7 @@ __all__ = [
     "create_and_enqueue_run",
     "parse_acceptance_criteria",
     "refuse_blocked_task",
+    "refuse_other_github_server",
     "refuse_spent_caps",
     "refuse_ungoverned",
     "repo_connected",

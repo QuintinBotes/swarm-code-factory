@@ -87,7 +87,7 @@ from scf_worker.run_workspace import _repo_policy
 
 __all__ = ["run_supervised_objective"]
 
-logger = logging.getLogger("forge.multi_agent")
+logger = logging.getLogger("scf.multi_agent")
 
 #: A zero-arg callable yielding a (context-manager) SQLAlchemy session.
 SessionFactory = Callable[[], Any]
