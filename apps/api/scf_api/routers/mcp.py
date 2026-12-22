@@ -13,7 +13,7 @@ MCP security rules map to HTTP status codes:
 * write tool on a read-only connection / out-of-scope read / policy denial
   / approval required -> 403,
 * unknown connection -> 404,
-* invalid tool inputs -> 422,
+* invalid tool inputs, or a connection without a usable token or endpoint -> 422,
 * no live transport configured -> 503.
 """
 
@@ -36,9 +36,11 @@ from scf_api.deps import Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.mcp import McpIndexStatus, UpdateConnectionRequest
 from scf_api.services import mcp_index_service
+from scf_api.services.mcp_transport import connection_transport_factory
 from scf_contracts import (
     ApprovalRequiredError,
     MCPAuditEntry,
+    MCPAuthType,
     MCPConnection,
     MCPResource,
     MCPResourceContent,
@@ -56,7 +58,6 @@ from scf_mcp import (
     TeeAuditLog,
     default_mcp_policy,
     is_write_tool,
-    live_transport_factory,
     redis_rate_limiter,
 )
 from scf_mcp.exceptions import (
@@ -65,6 +66,7 @@ from scf_mcp.exceptions import (
     MCPInputError,
     MCPNamespaceError,
     MCPRateLimitedError,
+    MCPSecurityError,
     MCPTransportUnavailableError,
 )
 from scf_mcp.transport import PromptMessage, PromptSpec
@@ -82,7 +84,8 @@ router = APIRouter(
 # owns the connection (cross-tenant enumeration/read/call/audit is impossible):
 #
 # * READ      — list/read resources + audit (all roles hold READ),
-# * WRITE     — register a connection (config mutation; viewer/agent-runner 403),
+# * WRITE     — register a connection (config mutation; viewer/agent-runner 403;
+#               one with authentication is admin-only),
 # * RUN_AGENT — call a tool (an action; member/agent-runner/admin, viewer 403).
 ReaderDep = Annotated[Principal, Depends(require_permission(Permission.READ))]
 WriterDep = Annotated[Principal, Depends(require_permission(Permission.WRITE))]
@@ -106,21 +109,6 @@ SessionFactoryDep = Annotated[sessionmaker[Session], Depends(get_mcp_session_fac
 
 def _env_true(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _mcp_token_resolver(conn: MCPConnection) -> str | None:
-    """Resolve a connection's bearer token for the live transport.
-
-    Production resolves ``conn.auth.token_ref`` (``secret://mcp/<slug>``) from the
-    per-workspace vault (``APIKeyKind.mcp_token``); the integration lane falls
-    back to ``MCP_TOKEN``. The value is read on demand and never held in a module
-    global or logged. ``None`` for an unauthenticated connection.
-    """
-    from scf_contracts import MCPAuthType
-
-    if conn.auth.type is MCPAuthType.NONE:
-        return None
-    return os.environ.get("MCP_TOKEN")
 
 
 def _mcp_audit_sink() -> AuditSink | None:
@@ -175,17 +163,12 @@ def _mcp_manager_singleton() -> MCPConnectionManager:
     if not _env_true("MCP_LIVE_TRANSPORT"):
         return MCPConnectionManager(policy=policy, evaluator=evaluator, rate_limiter=rate_limiter)
 
-    factory = live_transport_factory(
-        token_resolver=_mcp_token_resolver,
-        timeout_s=float(os.environ.get("MCP_HTTP_TIMEOUT_S", "30")),
-        protocol_version=os.environ.get("MCP_PROTOCOL_VERSION", "2025-06-18"),
-    )
     sink = _mcp_audit_sink()
     # TeeAuditLog keeps the in-memory trail (so GET …/audit reads back) while
     # forwarding to the durable platform sink when configured.
     audit_log = TeeAuditLog(sink) if sink is not None else None
     return MCPConnectionManager(
-        transport_factory=factory,
+        transport_factory=connection_transport_factory(),
         audit_log=audit_log,
         policy=policy,
         evaluator=evaluator,
@@ -220,7 +203,7 @@ def _mcp_errors() -> Iterator[None]:
         ApprovalRequiredError,
     ) as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
-    except MCPInputError as exc:
+    except (MCPInputError, MCPSecurityError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
@@ -275,7 +258,23 @@ def list_connections(manager: ManagerDep, principal: ReaderDep) -> list[MCPConne
 def create_connection(
     manager: ManagerDep, principal: WriterDep, connection: MCPConnection
 ) -> MCPConnection:
-    """Register an MCP connection (read-only by default; RFC 8707 bound on connect)."""
+    """Register an MCP connection (read-only by default; RFC 8707 bound on connect).
+
+    An admin's action when it, or the one it replaces, authenticates: that decides where
+    a stored token goes.
+    """
+    replaced = [
+        c
+        for c in manager.list_connections(workspace_id=principal.workspace_id)
+        if c.id == connection.id
+    ]
+    if any(c.auth.type is not MCPAuthType.NONE for c in [connection, *replaced]) and not can(
+        principal.role, Permission.ADMIN
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="registering an authenticated MCP connection requires the admin role",
+        )
     with _mcp_errors():
         return manager.register(connection, workspace_id=principal.workspace_id)
 
