@@ -491,14 +491,17 @@ class _Planner:
 
     def _documents(self, match: _Match) -> dict[uuid.UUID, str]:
         rows = self.session.execute(
-            select(WorldDocument.id, WorldDocument.text).where(
+            select(WorldDocument.id, WorldDocument.text, WorldDocument.title).where(
                 WorldDocument.workspace_id == self.workspace_id,
-                WorldDocument.text.is_not(None),
-                holds_any(match.needles, WorldDocument.text),
+                holds_any(match.needles, WorldDocument.text, WorldDocument.title),
             )
         ).all()
-        masked = {row_id: match.quotes.mask(text or "") for row_id, text in rows}
-        return {row_id: masked[row_id] for row_id, text in rows if masked[row_id] != text}
+        mask = match.quotes.mask
+        return {
+            row_id: mask(text or "")
+            for row_id, text, title in rows
+            if mask(text or "") != (text or "") or mask(title or "") != (title or "")
+        }
 
     def _places(
         self,
@@ -715,8 +718,11 @@ def remove_fact(
     for document in session.scalars(
         select(WorldDocument).where(WorldDocument.id.in_(plan.rows["world_document"]))
     ):
-        document.text = plan.edits[document.id]
-        document.content_hash = content_hash(document.text)
+        if document.title is not None:
+            document.title = plan.match.quotes.mask(document.title)
+        if document.text is not None:
+            document.text = plan.edits[document.id]
+            document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
     session.flush()

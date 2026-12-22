@@ -19,6 +19,7 @@ from scf_api.middleware import install_middleware, lifespan
 from scf_api.observability.redaction import install_log_redaction
 from scf_api.routers import FEATURE_ROUTERS, HEALTH_ROUTER
 from scf_api.routers.a2a import card_router as a2a_card_router
+from scf_api.routers.knowledge import DOCUMENTS_PATH, MAX_DOCUMENT_BODY_BYTES
 from scf_api.routers.run_record import HANDOFF_PATH
 from scf_api.security import (
     BodySizeLimitMiddleware,
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         max_bytes=cfg.max_body_bytes,
         path_limits={
             HANDOFF_PATH: cfg.run_handoff_max_body_bytes,
+            DOCUMENTS_PATH: MAX_DOCUMENT_BODY_BYTES,
             # The bundle in base64, and what the result carries besides.
             RUNNER_RESULT_PATH: cfg.runner_bundle_max_bytes * 4 // 3 + cfg.max_body_bytes,
         },

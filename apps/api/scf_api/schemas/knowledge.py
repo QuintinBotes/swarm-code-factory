@@ -13,14 +13,19 @@ implies semantic ranking that did not happen.
 from __future__ import annotations
 
 import re
+import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, computed_field
 
+from scf_api.schemas.world import DocumentOut
 from scf_contracts import RetrievedChunk
+from scf_world.added import MAX_STATEMENTS
 
 __all__ = [
+    "DocumentAdded",
+    "DocumentIn",
     "KnowledgeDocumentResponse",
     "KnowledgeHistoryStart",
     "KnowledgePassage",
@@ -30,6 +35,9 @@ __all__ = [
     "KnowledgeSourceSummary",
     "KnowledgeSyncEnqueued",
     "KnowledgeSyncRunStatus",
+    "StatementResult",
+    "StatementsIn",
+    "StatementsOut",
 ]
 
 
@@ -197,3 +205,41 @@ class KnowledgeReading(KnowledgeReadingIn):
     documents: dict[str, int]
     #: Whether there is a model to read with; without one nothing is read.
     model_configured: bool
+
+
+class DocumentIn(BaseModel):
+    """``POST /knowledge/documents``: a document given as text."""
+
+    text: str = Field(min_length=1)
+    #: Of the text; HTML is turned into its readable text.
+    format: Literal["text", "markdown", "html"] = "markdown"
+    #: Left out, the first line.
+    title: str | None = Field(default=None, max_length=255)
+    #: What the caller calls it: other text under the same name is a new version.
+    client_ref: str | None = Field(default=None, min_length=1, max_length=512)
+
+
+class DocumentAdded(BaseModel):
+    """A document that was added, or was here already (``created`` is false)."""
+
+    created: bool
+    document: DocumentOut
+
+
+class StatementsIn(BaseModel):
+    """``POST /knowledge/documents/{id}/statements``; any item's form is checked by itself."""
+
+    statements: list[Any] = Field(min_length=1, max_length=MAX_STATEMENTS)
+
+
+class StatementResult(BaseModel):
+    status: Literal["recorded", "known", "refused"]
+    fact_id: uuid.UUID | None = None
+    #: Why it was refused.
+    reason: str | None = None
+
+
+class StatementsOut(BaseModel):
+    """One result for each statement, in the order they were sent."""
+
+    items: list[StatementResult]

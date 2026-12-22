@@ -298,6 +298,11 @@ export interface WorldDocumentOut {
   id: string;
   source_ref: string;
   path: string | null;
+  /** What it was called by who added it; null for a synced one. */
+  title?: string | null;
+  /** `pending` until an added document is in search. */
+  index_state?: string | null;
+  index_error?: string | null;
   version: number;
   status: string;
   error: string | null;
@@ -305,6 +310,16 @@ export interface WorldDocumentOut {
   deleted_at: string | null;
   /** Whether a person can undo its deletion. */
   can_restore: boolean;
+}
+
+/** A document that was added, or was here already (`created` is false). */
+export interface DocumentAdded {
+  created: boolean;
+  document: WorldDocumentOut;
+}
+
+export interface UpkeepSettings {
+  calls_per_day: number;
 }
 
 /** `GET /world/documents/{id}`: one version, with the facts read from any version. */

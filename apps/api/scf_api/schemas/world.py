@@ -328,6 +328,11 @@ class DocumentOut(BaseModel):
     knowledge_source_id: uuid.UUID | None
     source_ref: str
     path: str | None
+    #: What it was called by who added it (#777); null for a synced one, known by its path.
+    title: str | None
+    #: ``pending`` until an added document is in search, then ``done``; null for a synced one.
+    index_state: str | None
+    index_error: str | None
     version: int
     status: str
     error: str | None
@@ -349,6 +354,8 @@ class DocumentOut(BaseModel):
 
 class DocumentListOut(BaseModel):
     items: list[DocumentOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None = None
 
 
 class DocumentFactOut(RemovalFactOut):
@@ -662,8 +669,21 @@ class RunLessonsSettings(BaseModel):
     enabled: bool = False
 
 
+#: Where :class:`UpkeepSettings` lives in ``workspace.settings``.
+UPKEEP_SETTING = "world_upkeep"
+
+
+class UpkeepSettings(BaseModel):
+    """How many model calls a day the world model's own upkeep may make; 0 is off (#777)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    calls_per_day: int = Field(default=0, ge=0, le=10_000)
+
+
 __all__ = [
     "RUN_LESSONS_SETTING",
+    "UPKEEP_SETTING",
     "ChangeOut",
     "ChangesOut",
     "ClassEditIn",

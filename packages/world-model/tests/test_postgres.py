@@ -68,6 +68,7 @@ from scf_world import (
     holds_at,
 )
 from scf_world import removal as removal_module
+from scf_world.added import add_document
 from scf_world.documents import claim_document, document_ref, needle, prune_versions, reserve
 from scf_world.reading import Reading
 from scf_world.removal import (
@@ -790,6 +791,7 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
     ref = document_ref(SOURCE, "a.md")
     for text_ in (DOCUMENT, f"{DOCUMENT}\n\nAcme was founded in 1990."):
         world.ingest(WS, source_ref=ref, title="Partners", text=text_, actor="reader")
+    session.execute(update(WorldDocument).values(title=f"About {QUOTE}"))
     world.derive(WS, actor="rules")
     stated = world.query_facts(WS, predicate="partner_of", layer=Layer.TYPED)[0]
     same = StatementInput(
@@ -858,6 +860,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_evidence.quote",
         "world_extraction_drop.item",
         "world_document.text",
+        "world_document.title",
         "world_proposal.payload",
         "world_proposal.rationale",
         "world_entity_merge.reason",
@@ -1520,3 +1523,24 @@ def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     session.commit()
     live = [f for f in world.query_facts(WS) if f.predicate_key != "known_as"]
     assert [(f.phrase, f.value) for f in live] == [("costs", "40")]
+
+
+def test_two_who_add_the_same_document_at_once_get_one(pg_factory: sessionmaker[Session]) -> None:
+    workspace_id = _workspace(pg_factory)
+
+    def add(_number: int) -> tuple[uuid.UUID, bool]:
+        with pg_factory() as session:
+            world = WorldModelService(WorldRepository(session))
+            row, created = add_document(
+                world, workspace_id, text="Acme runs billing.", added_by="someone"
+            )
+            session.commit()
+            return row.id, created
+
+    answers = _at_once(add, 4)
+
+    assert len({document_id for document_id, _ in answers}) == 1
+    assert sorted(created for _, created in answers) == [False, False, False, True]
+    with pg_factory() as session:
+        of = KnowledgeSource.workspace_id == workspace_id
+        assert session.scalar(select(func.count()).select_from(KnowledgeSource).where(of)) == 1

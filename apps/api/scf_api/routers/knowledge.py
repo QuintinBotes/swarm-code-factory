@@ -19,6 +19,8 @@ Serves the hybrid-retrieval spine over HTTP:
   the worker (#673).
 * ``GET`` and ``PUT /knowledge/sources/{source_id}/reading`` — reading a source's
   documents for facts, off until an admin sets a daily limit (#760).
+* ``POST /knowledge/documents`` and ``/documents/file`` — add a document from text or a
+  file, and ``/documents/{id}/statements`` what it states (#777).
 * ``GET /knowledge/sources`` — the workspace's sources with chunk counts,
   embedding coverage and freshness (the web knowledge page).
 
@@ -38,13 +40,15 @@ import hashlib
 import logging
 import os
 import uuid
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import lru_cache, partial
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -59,8 +63,11 @@ from scf_api.deps import (
     SettingsDep,
     get_current_principal,
 )
+from scf_api.routers import world as world_router
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.knowledge import (
+    DocumentAdded,
+    DocumentIn,
     KnowledgeDocumentResponse,
     KnowledgeHistoryStart,
     KnowledgePassage,
@@ -70,6 +77,9 @@ from scf_api.schemas.knowledge import (
     KnowledgeSourceSummary,
     KnowledgeSyncEnqueued,
     KnowledgeSyncRunStatus,
+    StatementResult,
+    StatementsIn,
+    StatementsOut,
 )
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url, is_public_host
 from scf_api.services.audit import SqlAuditWriter
@@ -82,7 +92,7 @@ from scf_api.services.source_sync import (
     start_run,
 )
 from scf_api.services.source_sync import local_root as _local_root
-from scf_api.services.world_service import removal_key
+from scf_api.services.world_service import make_world_service, removal_key
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
     Chunk,
@@ -114,13 +124,16 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
-from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
 from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
+from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
+from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
 from scf_knowledge.stores import passage_tables, there_at
 from scf_knowledge.sync import (
+    DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
     check_ref,
     commit_limit,
+    decode_text,
     embed_backlog,
     freshness_sla_minutes,
     is_stale,
@@ -131,6 +144,7 @@ from scf_knowledge.sync import (
 )
 from scf_knowledge.text import strip_uri_credentials
 from scf_knowledge.web_sources import BOARD_TRACKERS, read_by_fetcher, web_format
+from scf_world.added import add_document, add_statements
 from scf_world.documents import (
     document_counts,
     pages_per_day,
@@ -166,6 +180,16 @@ MAX_SEARCH_K = 50
 #: the worker.
 DELETE_SOURCE_TASK = "knowledge.delete_source"
 
+#: The worker's ``scf_worker.world_reading`` task that indexes added documents, by name too.
+INDEX_DOCUMENTS_TASK = "scf.knowledge.index_documents"
+
+#: The routes whose bodies are documents, and the most such a body may hold: JSON can take
+#: several times the bytes of the text in it.
+DOCUMENTS_PATH = r"/knowledge/documents(/file|/[^/]+/statements)?"
+MAX_DOCUMENT_BODY_BYTES = 8 * 1024 * 1024
+#: The files that can be added, by the end of their names.
+TEXT_FILES = (".md", ".markdown", ".txt", ".html", ".htm")
+
 logger = logging.getLogger(__name__)
 
 
@@ -194,6 +218,13 @@ def enqueue_source_delete(source_id: str, sync_run_id: str) -> None:  # pragma: 
     _celery_app().send_task(
         DELETE_SOURCE_TASK, args=[source_id], kwargs={"sync_run_id": sync_run_id}
     )
+
+
+def enqueue_document_index() -> None:  # pragma: no cover - prod seam
+    """Have the worker put added documents in search (monkeypatched in tests)."""
+    from scf_api.services.mcp_index_service import _celery_app
+
+    _celery_app().send_task(INDEX_DOCUMENTS_TASK)
 
 
 # --------------------------------------------------------------------------- #
@@ -769,6 +800,164 @@ def _reading(session: Session, source: KnowledgeSource) -> KnowledgeReading:
         cost_usd=float(cost),
         documents=documents,
         model_configured=ModelClientConfig.from_env() is not None,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Documents that a person or a program adds (#777)                            #
+# --------------------------------------------------------------------------- #
+
+
+def _document_writer(principal: WriterDep) -> Principal:
+    """WRITE, and no agent: what is added can become facts that nobody decided on."""
+    if principal.agent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="an agent adds no documents or facts: it suggests, with world_remember",
+        )
+    return principal
+
+
+DocumentWriterDep = Annotated[Principal, Depends(_document_writer)]
+
+
+async def _file_body(request: Request) -> bytes:
+    return await request.body()
+
+
+@router.post("/documents", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
+def add_text(
+    principal: DocumentWriterDep, session: DbSession, request: DocumentIn
+) -> DocumentAdded:
+    """Add a document from text (WRITE); ask about it at ``GET /world/documents/{id}``.
+
+    The worker puts it in search. The same text, or the same text under one ``client_ref``,
+    is added once; other text under that ``client_ref`` is a new version. Its facts are
+    read when the source they all belong to is switched on for that.
+    """
+    if len(request.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    title, text = (
+        _read_html(request.text) if request.format == "html" else HtmlPage(None, request.text)
+    )
+    return _add_document(principal, session, text, request.title or title, request.client_ref)
+
+
+@router.post("/documents/file", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
+def add_file(
+    principal: DocumentWriterDep,
+    session: DbSession,
+    name: Annotated[str, Query(min_length=1, max_length=255)],
+    body: Annotated[bytes, Depends(_file_body)],
+    client_ref: Annotated[str | None, Query(max_length=512)] = None,
+) -> DocumentAdded:
+    """Add a text, Markdown or HTML file, sent as the request's body (WRITE).
+
+    As ``POST /knowledge/documents``. 413 when it is too large, 415 when it is of another
+    kind, or its content is not what its name says.
+    """
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix not in TEXT_FILES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"{suffix or 'a file without an ending'} can't be added; "
+            f"these can: {', '.join(TEXT_FILES)}",
+        )
+    if len(body) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    if suffix in (".html", ".htm") and b"\0" not in body:
+        title, text = _read_html(body)
+    else:
+        decoded, _ = decode_text(body)
+        if decoded is None or body.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail="this is not a text file in UTF-8 or UTF-16",
+            )
+        text, title = decoded, None
+    return _add_document(principal, session, text, title or name, client_ref)
+
+
+def _read_html(source: str | bytes) -> HtmlPage:
+    try:
+        page = read_html(source)
+    except HtmlRefused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"it can't be read: {exc}"
+        ) from exc
+    if len(page.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    return page
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        detail=f"it is larger than {DEFAULT_MAX_FILE_BYTES:,} bytes",
+    )
+
+
+def _add_document(
+    principal: Principal,
+    session: Session,
+    text: str,
+    title: str | None,
+    client_ref: str | None,
+) -> DocumentAdded:
+    world = make_world_service(session)
+    with world_router._world_errors():
+        document, created = add_document(
+            world,
+            principal.workspace_id,
+            text=text,
+            title=title,
+            client_ref=client_ref,
+            added_by=str(principal.user_id),
+        )
+    if created:
+        world_router._audit(
+            world,
+            principal,
+            "document_added",
+            target_type="world_document",
+            target_id=document.id,
+            details={"version": document.version},
+        )
+    session.commit()
+    if created:
+        try:
+            enqueue_document_index()
+        except Exception:  # the worker's sweep finds it within a minute
+            logger.warning("could not enqueue indexing an added document", exc_info=True)
+    return DocumentAdded(created=created, document=world_router._document_out(document))
+
+
+@router.post("/documents/{document_id}/statements", response_model=StatementsOut)
+def add_document_statements(
+    principal: DocumentWriterDep, session: DbSession, document_id: uuid.UUID, request: StatementsIn
+) -> StatementsOut:
+    """Record what a document states (WRITE): up to 500 statements, each with its quote.
+
+    Each has the form that a reading gives (``quote``, ``subject``, ``phrase``, and
+    ``object`` or ``value``; ``time`` when stated) and is checked against the document as
+    one read from it. One that fails says why, and the rest are kept.
+    """
+    world = make_world_service(session)
+    document = world_router._document(world, principal, document_id)
+    with world_router._world_errors():
+        outcomes = add_statements(world, document, request.statements, actor=str(principal.user_id))
+    counts = Counter(outcome.status for outcome in outcomes)
+    world_router._audit(
+        world,
+        principal,
+        "statements_added",
+        target_type="world_document",
+        target_id=document_id,
+        details=dict(counts),
+    )
+    session.commit()
+    return StatementsOut(
+        items=[StatementResult.model_validate(asdict(outcome)) for outcome in outcomes]
     )
 
 

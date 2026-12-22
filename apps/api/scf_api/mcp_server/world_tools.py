@@ -2,9 +2,9 @@
 
 A read tool with a REST route calls the same handler the router serves, so the MCP and
 REST answers cannot drift; a domain error the handler raises as HTTP comes back as an
-in-band tool error. ``world_propose`` is the only write tool, and it only ever
-creates a proposal a person must accept (ADR-0005). Its provenance is ``agent`` for an
-agent's credential and ``mcp`` for a person's own key, whose proposal stays that person's.
+in-band tool error. ``world_propose`` and ``world_remember`` are the only write tools, and
+they only ever create proposals a person must accept (ADR-0005). Their provenance is ``agent``
+for an agent's credential and ``mcp`` for a person's own key, whose proposal stays that person's.
 """
 
 from __future__ import annotations
@@ -33,6 +33,11 @@ from scf_api.schemas.world import (
     RulesOut,
     TimelineFactOut,
     TimelineOut,
+)
+from scf_api.services.remember_service import (
+    UpkeepLimitError,
+    remember,
+    resolve_upkeep_reader,
 )
 from scf_api.services.world_service import make_world_service
 from scf_world import Layer, SourceKind
@@ -340,6 +345,61 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
     return world_router._proposals_out(service, ctx.principal.workspace_id, [proposal])[0]
 
 
+class WorldRememberIn(BaseModel):
+    sentence: str = Field(
+        min_length=1, max_length=2_000, description="What you learned, in plain words"
+    )
+
+
+class WorldRememberOut(BaseModel):
+    #: The document that keeps the sentence.
+    document_id: uuid.UUID
+    #: Empty when nothing in it could be stated as a fact, or when it was said before.
+    proposals: list[ProposalOut]
+
+
+def _remember(ctx: ToolContext, args: WorldRememberIn) -> WorldRememberOut:
+    from scf_agent.providers import ModelClientError
+
+    kind = _call(lambda: world_router._proposer_kind(ctx.principal, person=SourceKind.MCP))
+    reader: Callable[..., Any] = ctx.overrides.get(resolve_upkeep_reader, resolve_upkeep_reader)
+    workspace_id = ctx.principal.workspace_id
+
+    def make() -> tuple[uuid.UUID, Any]:
+        with world_router._world_errors():
+            return remember(
+                ctx.session,
+                reader(workspace_id),
+                workspace_id=workspace_id,
+                sentence=args.sentence,
+                proposer=world_router._actor(ctx.principal),
+                proposer_kind=kind,
+            )
+
+    try:
+        document_id, proposals = _call(make)
+    except (UpkeepLimitError, ModelClientError) as exc:
+        raise ToolError(str(exc)) from exc
+    service = make_world_service(ctx.session)
+    world_router._audit(
+        service,
+        ctx.principal,
+        "remembered",
+        target_type="world_document",
+        target_id=document_id,
+        details={
+            "proposal_ids": [str(proposal.id) for proposal in proposals],
+            "proposer_kind": kind.value,
+            "via": "mcp",
+        },
+    )
+    ctx.session.commit()
+    return WorldRememberOut(
+        document_id=document_id,
+        proposals=world_router._proposals_out(service, workspace_id, proposals),
+    )
+
+
 WORLD_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "world_search",
@@ -411,6 +471,14 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
         "Propose a fact. Never writes one: a person must accept the proposal in SCF.",
         ProposalIn,
         _propose,
+        write=True,
+    ),
+    McpTool(
+        "world_remember",
+        "Say something worth remembering in one or two plain sentences. SCF makes suggestions "
+        "from it, each quoting it. No fact is recorded: a person must accept them in SCF.",
+        WorldRememberIn,
+        _remember,
         write=True,
     ),
 )

@@ -138,6 +138,8 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     getSourceReading: vi.fn(() => Promise.resolve(reading())),
     listPmConnections: vi.fn(() => Promise.resolve([])),
     getKnowledgeHistory: vi.fn(() => Promise.resolve({ days: 365 })),
+    listWorldDocuments: vi.fn(() => Promise.resolve({ items: [], next_cursor: null })),
+    getUpkeepSettings: vi.fn(() => Promise.resolve({ calls_per_day: 0 })),
     ...over,
   } as unknown as ScfApiClient;
 }
@@ -664,9 +666,10 @@ describe("KnowledgeView", () => {
   it("deletes a document after asking, and brings it back with Undo", async () => {
     const user = userEvent.setup();
     let deletedAt: string | null = null;
-    const listWorldDocuments = vi.fn(() =>
+    // The library below asks for every source's documents; this is about the row's own list.
+    const listWorldDocuments = vi.fn((query: { source?: string }) =>
       Promise.resolve({
-        items: [
+        items: !query.source ? [] : [
           {
             id: "d1",
             path: "docs/a.md",
@@ -720,9 +723,9 @@ describe("KnowledgeView", () => {
         me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
         listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
         getSourceReading: vi.fn(() => Promise.resolve(reading({ documents: { done: 1 } }))),
-        listWorldDocuments: vi.fn(() =>
+        listWorldDocuments: vi.fn((query: { source?: string }) =>
           Promise.resolve({
-            items: ["gone.md", "here.md"].map((path) => ({
+            items: (query.source ? ["gone.md", "here.md"] : []).map((path) => ({
               id: path,
               path,
               source_ref: path,
@@ -796,8 +799,10 @@ describe("KnowledgeView", () => {
     );
     renderView(makeClient({ searchKnowledge }));
     const user = userEvent.setup();
-    await screen.findByRole("option", { name: "forge tracker" });
-    await user.selectOptions(screen.getByLabelText("Source"), "forge tracker");
+    // The list of documents has a filter by source of its own.
+    const form = within(screen.getByRole("region", { name: "Search" }));
+    await form.findByRole("option", { name: "forge tracker" });
+    await user.selectOptions(form.getByLabelText("Source"), "forge tracker");
     await user.type(screen.getByLabelText("File path"), "docs/");
     fireEvent.change(screen.getByLabelText("Indexed from"), { target: { value: "2026-11-01" } });
     fireEvent.change(screen.getByLabelText("Indexed until"), { target: { value: "2026-11-02" } });
@@ -1078,5 +1083,98 @@ describe("KnowledgeView", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Document didn't load")).toBeInTheDocument();
     expect(within(dialog).getByText("document not found")).toBeInTheDocument();
+  });
+});
+
+describe("the library", () => {
+  const note = {
+    id: "d1",
+    source_ref: "knowledge:s9/added/ab12.md",
+    path: "added/ab12.md",
+    title: "Billing",
+    index_state: "pending",
+    index_error: null,
+    version: 1,
+    status: "unread",
+    error: null,
+    created_at: "2026-12-01T00:00:00Z",
+    deleted_at: null,
+    can_restore: false,
+  };
+
+  it("adds pasted text and says when it is here already", async () => {
+    const addDocumentText = vi
+      .fn()
+      .mockResolvedValueOnce({ created: true, document: note })
+      .mockResolvedValueOnce({ created: false, document: note });
+    renderView(makeClient({ addDocumentText }));
+    const user = userEvent.setup();
+    const button = await screen.findByRole("button", { name: "Add document" });
+    expect(button).toBeDisabled();
+
+    await user.type(screen.getByLabelText("Or text"), "Acme runs billing.");
+    await user.click(button);
+    expect(await screen.findByText(/Billing is added/)).toBeInTheDocument();
+    expect(addDocumentText).toHaveBeenCalledWith("Acme runs billing.", undefined);
+
+    await user.type(screen.getByLabelText("Or text"), "Acme runs billing.");
+    await user.click(button);
+    expect(await screen.findByText(/Billing is here already/)).toBeInTheDocument();
+  });
+
+  it("adds a file, and shows why one is refused", async () => {
+    const addDocumentFile = vi
+      .fn()
+      .mockRejectedValue(new ApiError(415, "failed", { detail: "this is not a text file" }));
+    renderView(makeClient({ addDocumentFile }));
+    const user = userEvent.setup();
+    const file = new File(["hello"], "note.txt", { type: "text/plain" });
+    await user.upload(await screen.findByLabelText("File"), file);
+    await user.click(screen.getByRole("button", { name: "Add document" }));
+    expect(await screen.findByText("this is not a text file")).toBeInTheDocument();
+    expect(addDocumentFile).toHaveBeenCalledWith(file);
+  });
+
+  it("filters, pages and links each document", async () => {
+    const listWorldDocuments = vi.fn(() => Promise.resolve({ items: [note], next_cursor: 50 }));
+    renderView(makeClient({ listWorldDocuments }));
+    const user = userEvent.setup();
+    const link = await screen.findByRole("link", { name: "Billing" });
+    expect(link).toHaveAttribute("href", "/world/documents/d1");
+    expect(screen.getByText(/Not in search yet · Reading is off/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Older" }));
+    await waitFor(() =>
+      expect(listWorldDocuments).toHaveBeenLastCalledWith({ latest: true, limit: 50, offset: 50 }),
+    );
+    await user.selectOptions(await screen.findByLabelText("Kind"), "url");
+    await waitFor(() =>
+      expect(listWorldDocuments).toHaveBeenLastCalledWith({
+        kind: "url",
+        latest: true,
+        limit: 50,
+        offset: 0,
+      }),
+    );
+  });
+
+  it("offers a viewer no form, and only an admin the upkeep limit", async () => {
+    const viewer = makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role: "viewer" })),
+    });
+    const { unmount } = renderView(viewer, <RoleProbe client={viewer} />);
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("viewer"));
+    expect(screen.queryByRole("button", { name: "Add document" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save limit" })).toBeNull();
+    unmount();
+
+    const setUpkeepSettings = vi.fn((body) => Promise.resolve(body));
+    renderView(makeClient({ me: asAdmin(), setUpkeepSettings }));
+    const user = userEvent.setup();
+    const limit = await screen.findByLabelText(/Model calls a day/);
+    await user.clear(limit);
+    await user.type(limit, "20");
+    await user.click(screen.getByRole("button", { name: "Save limit" }));
+    expect(setUpkeepSettings).toHaveBeenCalledWith({ calls_per_day: 20 });
   });
 });

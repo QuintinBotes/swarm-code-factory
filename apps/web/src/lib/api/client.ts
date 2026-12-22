@@ -52,6 +52,7 @@ import type {
   Constitution,
   CycleLeadTimeReport,
   DeploymentDecisionRequest,
+  DocumentAdded,
   DeploymentDetail,
   DeploymentListQuery,
   DeploymentRead,
@@ -130,6 +131,7 @@ import type {
   RunEvidence,
   StationVisit,
   StartRunResult,
+  UpkeepSettings,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
   ServiceInfo,
@@ -313,8 +315,10 @@ export class ScfApiClient {
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
-    let body: string | undefined;
-    if (options.body !== undefined) {
+    let body: BodyInit | undefined;
+    if (options.body instanceof Blob) {
+      body = options.body; // a file goes as it is
+    } else if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(options.body);
     }
@@ -594,10 +598,37 @@ export class ScfApiClient {
   listWorldDocuments(query: {
     source?: string;
     status?: string;
+    kind?: string;
+    /** Part of the document's name. */
+    q?: string;
     latest?: boolean;
     limit?: number;
-  }): Promise<{ items: WorldDocumentOut[] }> {
+    offset?: number;
+  }): Promise<{ items: WorldDocumentOut[]; next_cursor?: number | null }> {
     return this.request("/world/documents", { query });
+  }
+
+  /** Add a document from text; the same text is added once. */
+  addDocumentText(text: string, title?: string): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents", { method: "POST", body: { text, title } });
+  }
+
+  /** Add a text, Markdown or HTML file. */
+  addDocumentFile(file: File): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents/file", {
+      method: "POST",
+      query: { name: file.name },
+      body: file,
+    });
+  }
+
+  /** How many model calls a day the world model's own upkeep may make; 0 is off. */
+  getUpkeepSettings(): Promise<UpkeepSettings> {
+    return this.request("/world/settings/upkeep");
+  }
+
+  setUpkeepSettings(body: UpkeepSettings): Promise<UpkeepSettings> {
+    return this.request("/world/settings/upkeep", { method: "PUT", body });
   }
 
   /** One version of a document, with its text. */

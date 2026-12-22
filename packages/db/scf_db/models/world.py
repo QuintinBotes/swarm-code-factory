@@ -413,6 +413,14 @@ class WorldDocument(WorkspaceScopedModel):
     )
     source_ref: Mapped[str] = mapped_column(String(512), nullable=False)
     path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    #: What a person or program that added it called it (#777); null for a synced one.
+    title: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    #: Who added it; null for a synced one.
+    added_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    #: ``pending`` until an added document's text is in search, then ``done``; null for a
+    #: synced one, which its sync puts there.
+    index_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: ``title``, ``doc_time`` and ``actor`` of a document handed to ``POST /world/ingest`` that
     #: waits to be read in the background (#932); null once that has ended.
     handed: Mapped[dict[str, Any] | None] = mapped_column(
@@ -423,7 +431,7 @@ class WorldDocument(WorkspaceScopedModel):
     #: The text as read, credentials masked; null for one too long to read, or no longer kept.
     text: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: ``pending`` | ``running`` | ``done`` | ``failed`` | ``cancelled`` | ``waiting``
-    #: (for the daily limit).
+    #: (for the daily limit) | ``unread`` (added while its source is not read for facts).
     status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

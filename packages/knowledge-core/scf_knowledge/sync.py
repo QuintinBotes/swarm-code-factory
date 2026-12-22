@@ -330,7 +330,7 @@ class ChangeSet:
 # --------------------------------------------------------------------------- #
 
 
-def _decode(data: bytes) -> tuple[str | None, str | None]:
+def decode_text(data: bytes) -> tuple[str | None, str | None]:
     """``(text, None)`` for an indexable file's bytes, else ``(None, skip reason)``.
 
     UTF-8, or UTF-16 with a byte-order mark. Line endings are normalised as
@@ -404,7 +404,7 @@ def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str | None, str | 
             return None, "special"
         if info.st_size > max_bytes:
             return None, "too_large"
-        return _decode(fh.read())
+        return decode_text(fh.read())
 
 
 def iter_source_files(
