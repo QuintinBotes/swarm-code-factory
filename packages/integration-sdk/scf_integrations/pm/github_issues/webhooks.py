@@ -87,5 +87,17 @@ def parse_github_issues(body: bytes, headers: dict[str, str], *, repo: str) -> W
             "forge_run_marker": extract_run_marker(comment.get("body"))
             if kind == "issue_comment"
             else None,
-        },
+        }
+        # #948: the pushed repository, ref and commit.
+        | (
+            {
+                "push": {
+                    "repository_url": repository.get("html_url"),
+                    "ref": data.get("ref"),
+                    "after": data.get("after"),
+                }
+            }
+            if kind == "push"
+            else {}
+        ),
     )

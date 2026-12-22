@@ -13,7 +13,7 @@ import hashlib
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -260,6 +260,13 @@ class FactData:
         )
 
 
+def known_by(fact: FactData, as_of: datetime) -> FactData:
+    """``fact`` as it was known at ``as_of``: not withdrawn yet if it was so only later."""
+    if fact.invalidated_at is None or ensure_utc(fact.invalidated_at) <= ensure_utc(as_of):
+        return fact
+    return replace(fact, invalidated_at=None, invalidated_reason=None)
+
+
 @dataclass(frozen=True)
 class FeedbackData:
     """A ``world_fact_feedback`` row as pure data (spec J §2.5)."""
@@ -448,6 +455,7 @@ __all__ = [
     "WorldValidationError",
     "dedup_key",
     "effective_confidence",
+    "known_by",
     "normalise_phrase",
     "normalise_value",
     "validate_key",

@@ -425,8 +425,12 @@ class _Planner:
         return [
             row.id
             for row in rows
-            if match.holds(free := (row.title, row.outcome, row.links))
-            or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            # An approval of a spec holds ids and moments, and nothing that a fact says (#775).
+            if not (row.key or "").startswith("spec:")
+            and (
+                match.holds(free := (row.title, row.outcome, row.links))
+                or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            )
         ]
 
     def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:

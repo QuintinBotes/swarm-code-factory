@@ -381,6 +381,8 @@ def _record(
             session.commit()
             return True
         votes = [vote for vote in payload["votes"] if vote.get("cast")] or payload["votes"]
+        # The last one decided. Those given at another run's gate are no part of this approval.
+        votes = [v for v in votes if v["workflow_run_id"] == votes[-1]["workflow_run_id"]]
         approvals = []
         for vote in votes:
             fact_ids = vote["fact_ids"]
@@ -524,14 +526,13 @@ def _was_approved(
     session: Session,
     workspace_id: uuid.UUID,
     spec_id: uuid.UUID,
-    payload: Mapping[str, Any],
+    payload: dict[str, Any],
     spec_root: Path,
 ) -> bool:
     """Whether the approval that a process did not live to confirm took place.
 
-    Marks the votes that did.
+    Leaves the votes that are part of it, and marks those that were cast.
     """
-    approved = False
     for gate in _gates(session, workspace_id, payload):
         if gate.status != ApprovalStatus.APPROVED:
             continue
@@ -545,17 +546,17 @@ def _was_approved(
                 )
             )
         }
-        for vote in payload["votes"]:
-            if vote["workflow_run_id"] != str(gate.workflow_run_id):
-                continue
+        run = str(gate.workflow_run_id)
+        votes = [vote for vote in payload["votes"] if vote["workflow_run_id"] == run]
+        for vote in votes:
             if not vote["actor"] and gate.resolver_user_id is None:
                 # A policy's vote is written before it is known which policy decides.
                 vote["actor"], vote["cast"] = gate.decision_reason or "policy", True
             elif vote["actor"] in voters:
                 vote["cast"] = True
-            approved = approved or bool(vote.get("cast"))
-    if approved:
-        return True
+        if any(vote.get("cast") for vote in votes):
+            payload["votes"] = votes
+            return True
     direct = [vote for vote in payload["votes"] if not vote["workflow_run_id"]]
     version = latest_version(session, workspace_id=workspace_id, spec_id=spec_id)
     if not direct or (version is not None and version.version_number != payload["version"]):
@@ -568,6 +569,7 @@ def _was_approved(
         return False
     for vote in direct:
         vote["cast"] = True
+    payload["votes"] = direct
     return True
 
 
@@ -709,7 +711,10 @@ def changed_since_approval(
     if not changes:
         return None
     many = f"{len(changes)} facts" if len(changes) > 1 else "A fact"
-    link = f"{get_settings().public_url.rstrip('/')}{_page(str(decision.links['spec']))}"
+    # A removal could blank the links of an approval once (#1040); its version has the key too.
+    version = latest_version(session, workspace_id=workspace_id, spec_id=_spec_of(decision))
+    spec = decision.links.get("spec") or (version.spec_key if version else _spec_of(decision))
+    link = f"{get_settings().public_url.rstrip('/')}{_page(str(spec))}"
     note = f"{many} behind this change's spec changed since the spec was approved: {link}"
     return note, _digest(changes)
 
@@ -776,7 +781,7 @@ def inbox_items(session: Session, workspace_id: uuid.UUID, user_id: uuid.UUID) -
         version = versions.get((spec_id, _version_of(decision)))
         if version is not None and str(user_id) in (
             str(version.created_by),
-            *_approvers(decision.links["approvals"]),
+            *_approvers(decision.links.get("approvals") or [{"actor": decision.actor}]),
         ):
             mine[decision.id] = (decision, version)
     for decision_id, changes in world.changes_behind(

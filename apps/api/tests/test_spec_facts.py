@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, event, select
+from sqlalchemy import Engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
@@ -37,6 +37,7 @@ from scf_approval import ApprovalAuthorizer, ApprovalService, InMemoryApprovalRe
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import UserRole
 from scf_db.models import (
+    ApprovalDecision,
     ApprovalRequest,
     ApprovalStatus,
     AuditLog,
@@ -49,8 +50,10 @@ from scf_db.models import (
     WorldDecisionDue,
 )
 from scf_db.models.enums import ApprovalGate
+from scf_db.models.world import REMOVAL_BLANKS, WorldRemoval
 from scf_spec import FileSpecEngine, spec_id_for_key
 from scf_world import RelationKind, SourceKind, StatementInput
+from scf_world.removal import plan_removal, remove_fact
 
 WS, RIVAL = uuid.UUID(int=0x7751), uuid.UUID(int=0x7752)
 AUTHOR, APPROVER, BYSTANDER = (uuid.UUID(int=0x77500 + n) for n in range(3))
@@ -469,6 +472,55 @@ def test_a_gate_that_asks_for_two_keeps_what_each_approved_on(world: App) -> Non
     assert len(world.inbox(APPROVER)) == len(world.inbox(BYSTANDER)) == 1
 
 
+def _vote(
+    world: App, key: str, run: uuid.UUID, user: uuid.UUID, fact: uuid.UUID, *, last: bool
+) -> None:
+    with world.factory() as s, spec_facts.SpecApproval(s, WS) as approval:
+        approval.begin(spec_id_for_key(key), actor=str(user), fact_ids=[fact], workflow_run_id=run)
+        approval.voted, approval.approved = True, last
+
+
+def _approvals(world: App) -> list[tuple[str, list[str]]]:
+    [decision] = world.decisions()
+    return [(each["actor"], each["fact_ids"]) for each in decision.links["approvals"]]
+
+
+def test_only_the_votes_at_the_gate_that_approved_count(world: App) -> None:
+    first, second = world.fact(), world.fact("Redis 8")
+    key = world.spec()
+    _vote(world, key, uuid.uuid4(), APPROVER, first, last=False)
+    _vote(world, key, uuid.uuid4(), BYSTANDER, second, last=True)
+    assert _approvals(world) == [(str(BYSTANDER), [str(second)])]
+
+
+def test_the_sweep_counts_only_the_votes_at_the_gate_that_approved(world: App) -> None:
+    first, second = world.fact(), world.fact("Redis 8")
+    key = world.spec()
+    run, _ = _run_at_its_spec_gate(world, key)
+    _vote(world, key, run, BYSTANDER, second, last=False)
+    _vote(world, key, uuid.uuid4(), APPROVER, first, last=False)
+    with world.factory() as s:
+        gate = ApprovalRequest(
+            workspace_id=WS,
+            workflow_run_id=run,
+            gate=ApprovalGate.SPEC,
+            status=ApprovalStatus.APPROVED,
+        )
+        s.add(gate)
+        s.flush()
+        s.add(
+            ApprovalDecision(
+                workspace_id=WS,
+                approval_request_id=gate.id,
+                approver_user_id=BYSTANDER,
+                decision="approve",
+            )
+        )
+        s.commit()
+    assert settle(world.factory, world.root, now=datetime.now(UTC) + timedelta(hours=2)) == 1
+    assert _approvals(world) == [(str(BYSTANDER), [str(second)])]
+
+
 @pytest.mark.parametrize(("status", "kept"), [("pending", 1), ("rejected", 0)])
 def test_a_first_vote_waits_as_long_as_its_gate(world: App, status: str, kept: int) -> None:
     fact = world.fact()
@@ -673,6 +725,52 @@ def test_a_pull_request_gets_a_number_and_a_link_and_no_fact(
     assert said() == f"A fact {rest}"
     world.replace(facts[1], "Redis 9")
     assert said() == f"2 facts {rest}"
+
+
+def test_removing_a_fact_keeps_the_approval_it_was_behind(world: App) -> None:
+    """Its value is a word of the approval's title too: "version 2 approved"."""
+    fact = world.fact("2")
+    key = world.spec()
+    world.client().post(f"/spec/specs/{key}/approve")
+    [before] = world.decisions()
+    assert "version 2 " in before.title
+    with world.factory() as s:
+        service = make_world_service(s)
+        plan = plan_removal(service, WS, fact)
+        remove_fact(service, WS, fact, digest=plan.digest, reason_kind="other", actor="u1")
+        s.commit()
+
+    [after] = world.decisions()
+    assert (after.title, after.links) == (before.title, before.links)
+    assert len(world.inbox(APPROVER)) == 1
+
+
+def test_an_approval_that_a_removal_blanked_can_still_be_read(world: App) -> None:
+    fact = world.fact()
+    key = world.spec()
+    world.client().post(f"/spec/specs/{key}/approve")
+    world.replace(fact, "Postgres 17")
+    with world.factory() as s:
+        [decision] = world.decisions()
+        s.add(
+            WorldRemoval(
+                workspace_id=WS,
+                request_id=uuid.uuid4(),
+                target_table="world_decision",
+                target_id=decision.id,
+                actor="u1",
+                reason_kind="other",
+                fingerprints={},
+            )
+        )
+        s.flush()
+        s.execute(update(WorldDecision).values(**REMOVAL_BLANKS["world_decision"]))
+        s.commit()
+        changed = changed_since_approval(s, workspace_id=WS, spec_id=spec_id_for_key(key))
+    assert changed is not None
+    assert changed[0].endswith(f"/specs/{key}")
+    assert len(world.inbox(APPROVER)) == len(world.inbox(AUTHOR)) == 1
+    assert world.inbox(BYSTANDER) == []
 
 
 def test_the_inbox_reads_the_same_whatever_the_number_of_specs(world: App) -> None:

@@ -1,8 +1,9 @@
-"""Automation models (F21): ``automation_rule`` + ``automation_execution``.
+"""Automation models (F21): rules, the triggers that fire them, and their executions.
 
 * ``automation_rule`` — a saved ``WHEN trigger IF condition THEN actions`` rule,
   project- or workspace-scoped, with an optimistic ``version`` and a fast
   partial dispatch index ``(workspace_id, project_id, trigger_type) WHERE enabled``.
+* ``automation_trigger`` — one trigger, written in the transaction of what caused it.
 * ``automation_execution`` — the append-only audit row written per firing. It is
   hardened DB-side via :func:`attach_immutability_trigger` (Postgres BEFORE
   UPDATE/DELETE block) and deduped by the ``(rule_id, trigger_event_id)``
@@ -149,4 +150,31 @@ class HeldAutomationAction(WorkspaceScopedModel):
     released_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
 
 
-__all__ = ["AutomationExecution", "AutomationRule", "HeldAutomationAction"]
+class AutomationTrigger(WorkspaceScopedModel):
+    """One trigger, written in the transaction of what caused it (#415).
+
+    The queue message that evaluates it can be lost; this row cannot. The sweep
+    dispatches a row nobody processed once more, and deletes processed rows.
+    """
+
+    __tablename__ = "automation_trigger"
+    __table_args__ = (
+        Index(
+            "ix_automation_trigger_unprocessed",
+            "created_at",
+            postgresql_where=text("processed_at IS NULL"),
+        ),
+    )
+
+    trigger_event_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), nullable=False, unique=True
+    )
+    envelope: Mapped[dict[str, Any]] = mapped_column(json_type(), nullable=False)
+    #: When the sweep dispatched it again; set once, so it does so once.
+    swept_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    processed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, index=True
+    )
+
+
+__all__ = ["AutomationExecution", "AutomationRule", "AutomationTrigger", "HeldAutomationAction"]
