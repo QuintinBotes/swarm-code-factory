@@ -13,7 +13,7 @@ from scf_obs.metrics import RecordingMetrics, reset_metrics, set_metrics
 
 @pytest.fixture
 def registered() -> TestClient:
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     client = TestClient(create_gateway_app(manager=manager))
     resp = client.post("/connections", json=sample_connection().model_dump(mode="json"))
     assert resp.status_code == 201, resp.text

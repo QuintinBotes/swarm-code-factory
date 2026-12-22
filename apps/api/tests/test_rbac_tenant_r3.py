@@ -138,7 +138,7 @@ def mcp_app() -> Iterator[FastAPI]:
     from scf_mcp.testing import sample_transport
 
     app = create_app()
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     app.dependency_overrides[get_mcp_manager] = lambda: manager
     yield app
 
@@ -160,6 +160,29 @@ def test_viewer_cannot_register_mcp_connection(mcp_app: FastAPI) -> None:
     with TestClient(mcp_app) as client:
         resp = client.post("/mcp/connections", json=conn.model_dump(mode="json"))
     assert resp.status_code == 403, resp.text
+
+
+def test_only_an_admin_registers_an_authenticated_mcp_connection(mcp_app: FastAPI) -> None:
+    from scf_contracts import MCPAuth, MCPAuthType
+    from scf_mcp.testing import sample_connection
+
+    auth = MCPAuth(type=MCPAuthType.OAUTH, token_ref="secret://mcp/docs")
+
+    def register(role: UserRole, connection_id: str, **overrides: object) -> int:
+        _as(mcp_app, make_test_principal(role=role))
+        body = sample_connection(id=connection_id, **overrides).model_dump(mode="json")
+        return client.post("/mcp/connections", json=body).status_code
+
+    with TestClient(mcp_app) as client:
+        assert register(UserRole.MEMBER, "docs", auth=auth) == 403
+        assert client.get("/mcp/connections").json() == []
+        assert register(UserRole.MEMBER, "open") == 201
+        assert register(UserRole.MEMBER, "open", auth=auth) == 403  # nor over their own
+        assert register(UserRole.ADMIN, "docs", auth=auth) == 201
+        assert register(UserRole.MEMBER, "docs") == 403  # nor replace an admin's
+        _as(mcp_app, make_test_principal(role=UserRole.ADMIN))
+        kept = {c["id"]: c["auth"]["type"] for c in client.get("/mcp/connections").json()}
+    assert kept == {"open": "none", "docs": "oauth"}
 
 
 def test_viewer_cannot_call_mcp_tool(mcp_app: FastAPI) -> None:
