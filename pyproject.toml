@@ -32,6 +32,7 @@ dependencies = [
     "scf-mcp-gateway",
     "scf-orchestration-policy",
     "scf-risk",
+    "scf-reader",
     "scf-cli-bridge",
 ]
 
@@ -99,6 +100,7 @@ scf-worker = { workspace = true }
 scf-mcp-gateway = { workspace = true }
 scf-orchestration-policy = { workspace = true }
 scf-risk = { workspace = true }
+scf-reader = { workspace = true }
 scf-cli-bridge = { workspace = true }
 
 [tool.pytest.ini_options]
@@ -176,6 +178,7 @@ version_files = [
     "packages/db/pyproject.toml:^version",
     "packages/deploy-core/pyproject.toml:^version",
     "packages/evaluation/pyproject.toml:^version",
+    "packages/file-reader/pyproject.toml:^version",
     "packages/integration-sdk/pyproject.toml:^version",
     "packages/knowledge-core/pyproject.toml:^version",
     "packages/marketplace-sdk/pyproject.toml:^version",
@@ -202,6 +205,7 @@ version_files = [
     "packages/db/scf_db/__init__.py:__version__",
     "packages/deploy-core/scf_deploy/__init__.py:__version__",
     "packages/evaluation/scf_eval/__init__.py:__version__",
+    "packages/file-reader/scf_reader/__init__.py:__version__",
     "packages/integration-sdk/scf_integrations/__init__.py:__version__",
     "packages/knowledge-core/scf_knowledge/__init__.py:__version__",
     "packages/marketplace-sdk/scf_marketplace/__init__.py:__version__",
