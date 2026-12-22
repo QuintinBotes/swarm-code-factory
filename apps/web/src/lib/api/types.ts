@@ -169,6 +169,8 @@ export interface RetrievedChunk {
 /** A chunk with its ADR-0014 label `"{source kind}:{source uri}:{path}"`. */
 export interface KnowledgePassage extends RetrievedChunk {
   source: string;
+  /** Where a GitHub issue or pull request opens; null for anything else. */
+  url?: string | null;
 }
 
 export interface KnowledgeSearchRequest {
@@ -208,6 +210,9 @@ export interface KnowledgeSourceSummary {
   /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker or a local checkout). */
   syncable: boolean;
   sync_mode: string;
+  /** Status of its newest sync run, and why it failed; null before any. */
+  sync_status: string | null;
+  sync_error: string | null;
   last_synced_at: string | null;
   /** The commit the index matches, null when that is not known. */
   last_synced_commit: string | null;

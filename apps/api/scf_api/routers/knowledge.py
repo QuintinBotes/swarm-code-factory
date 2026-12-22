@@ -39,11 +39,11 @@ import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import lru_cache, partial
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
@@ -89,7 +89,7 @@ from scf_db.models import (
     RepositoryConnection,
     RetrievalChunk,
 )
-from scf_db.models.enums import KnowledgeSourceKind, RunStatus
+from scf_db.models.enums import KnowledgeSourceKind, RepoProvider, RunStatus
 from scf_knowledge import (
     KnowledgeService,
     SearchTimeoutError,
@@ -108,6 +108,7 @@ from scf_knowledge.sync import (
     is_tracker_source,
     refresh_counts,
     resolve_sync_root,
+    tracker_repo,
 )
 from scf_knowledge.text import strip_uri_credentials
 from scf_world.documents import (
@@ -415,7 +416,7 @@ def sync(
 
     A GitHub tracker source reads GitHub through the workspace's connection,
     and a checked-out ``root`` can be any size, so both are enqueued for the
-    worker (202); a tree's run reports its progress at
+    worker (202); the run reports its progress and its failure at
     ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
     A local checkout source syncs its own ``root`` when the request names none.
     """
@@ -423,9 +424,14 @@ def sync(
     with factory() as session:
         _refuse_open_run(session, source.id)
     if is_tracker_source(source):
-        enqueue_source_sync(str(source.id))
+        run_id = _enqueue_run(
+            factory,
+            source,
+            SyncMode.FULL,
+            lambda run_id: enqueue_source_sync(str(source.id), sync_run_id=run_id),
+        )
         response.status_code = status.HTTP_202_ACCEPTED
-        return KnowledgeSyncEnqueued(source_id=str(source.id))
+        return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
     wanted = request.root or (_local_root(source) if request.files is None else None)
     try:
         # A stored root is resolved again on every sync, so a link put in its place is refused.
@@ -578,12 +584,35 @@ def sources(
         .where(KnowledgeSource.workspace_id == principal.workspace_id)
         .order_by(KnowledgeSource.name, KnowledgeSource.id)
     )
+    newest = (
+        select(
+            KnowledgeSyncRun.knowledge_source_id.label("source_id"),
+            func.max(KnowledgeSyncRun.created_at).label("created_at"),
+        )
+        .where(KnowledgeSyncRun.workspace_id == principal.workspace_id)
+        .group_by(KnowledgeSyncRun.knowledge_source_id)
+        .subquery()
+    )
     now = datetime.now(UTC)
     with factory() as session:
-        return [_summary(source, now) for source in session.scalars(stmt)]
+        runs = {
+            run.knowledge_source_id: run
+            for run in session.scalars(
+                select(KnowledgeSyncRun).join(
+                    newest,
+                    and_(
+                        KnowledgeSyncRun.knowledge_source_id == newest.c.source_id,
+                        KnowledgeSyncRun.created_at == newest.c.created_at,
+                    ),
+                )
+            )
+        }
+        return [_summary(source, now, runs.get(source.id)) for source in session.scalars(stmt)]
 
 
-def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
+def _summary(
+    source: KnowledgeSource, now: datetime, run: KnowledgeSyncRun | None = None
+) -> KnowledgeSourceSummary:
     tracker = (source.config or {}).get("tracker")
     return KnowledgeSourceSummary(
         id=str(source.id),
@@ -593,6 +622,8 @@ def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
         tracker=tracker if isinstance(tracker, str) else None,
         syncable=is_tracker_source(source) or _local_root(source) is not None,
         sync_mode=source.sync_mode.value,
+        sync_status=run.status.value if run else None,
+        sync_error=run.error if run else None,
         last_synced_at=_utc(source.last_synced_at),
         last_synced_commit=source.last_synced_commit,
         freshness_sla_minutes=freshness_sla_minutes(source),
@@ -749,9 +780,12 @@ def _local_root(source: KnowledgeSource) -> str | None:
 
 class SourceCreateRequest(BaseModel):
     """Body for ``POST /knowledge/sources``: a repository source on a connection, or a
-    local checkout source named by its ``root`` in the workspace's sync directory."""
+    local checkout source named by its ``root`` in the workspace's sync directory.
+    ``content`` says what of a connected repository is read: its files, or its issues
+    and pull requests."""
 
     repository_connection_id: uuid.UUID | None = None
+    content: Literal["files", "issues"] = "files"
     root: str | None = Field(default=None, min_length=1, max_length=1024)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     freshness_sla_minutes: int | None = Field(default=None, ge=1)
@@ -760,6 +794,8 @@ class SourceCreateRequest(BaseModel):
     def _one_target(self) -> Self:
         if (self.repository_connection_id is None) == (self.root is None):
             raise ValueError("give exactly one of 'repository_connection_id' or 'root'")
+        if self.content == "issues" and self.root is not None:
+            raise ValueError("issues are read from a 'repository_connection_id', not a 'root'")
         return self
 
 
@@ -770,12 +806,16 @@ def create_source(
     factory: KnowledgeSessionFactoryDep,
     settings: SettingsDep,
 ) -> KnowledgeSourceSummary:
-    """Create a ``repo`` knowledge source (WRITE).
+    """Create a knowledge source (WRITE).
 
     On a repository connection: it must be an active one in the caller's
     workspace (404 otherwise, never revealing another tenant's); the uri is
     ``<host>/<name>`` and the name defaults to the connection's. One repo source
     per connection (409 on a second).
+
+    With ``content`` ``issues`` it is the connection's GitHub tracker source instead,
+    also one per repository: its issues and pull requests, read by the worker through
+    the workspace's GitHub connection. Only github.com repositories have one (422).
 
     On a ``root``, with no repository connection or GitHub App: the checkout
     must resolve inside the workspace's sync directory (403 otherwise, as for
@@ -789,7 +829,10 @@ def create_source(
     if request.root is not None:
         return _create_local_source(principal, request, factory, settings, request.root)
     with factory() as session:
-        connection = session.get(RepositoryConnection, request.repository_connection_id)
+        # Locked, so two requests cannot both find that the connection has no source yet.
+        connection = session.get(
+            RepositoryConnection, request.repository_connection_id, with_for_update=True
+        )
         if (
             connection is None
             or connection.workspace_id != principal.workspace_id
@@ -798,11 +841,31 @@ def create_source(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="repository connection not found"
             )
+        kind, name, config = KnowledgeSourceKind.REPO, connection.name, {}
+        uri = f"{connection.host}/{connection.name}"
+        same = KnowledgeSource.repository_connection_id == connection.id
+        if request.content == "issues":
+            kind, name, config = (
+                KnowledgeSourceKind.URL,
+                f"{connection.name} issues",
+                {"tracker": "github"},
+            )
+            uri = f"https://{uri}"
+            same = KnowledgeSource.uri == uri
+            try:
+                if connection.provider != RepoProvider.GITHUB:  # its host is not always stored
+                    raise ValueError("not on GitHub")
+                tracker_repo(uri)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="only the issues of a github.com repository can be read",
+                ) from exc
         taken = session.scalar(
             select(KnowledgeSource.id).where(
                 KnowledgeSource.workspace_id == principal.workspace_id,
-                KnowledgeSource.repository_connection_id == connection.id,
-                KnowledgeSource.kind == KnowledgeSourceKind.REPO,
+                KnowledgeSource.kind == kind,
+                same,
             )
         )
         if taken is not None:
@@ -812,12 +875,12 @@ def create_source(
             )
         source = KnowledgeSource(
             workspace_id=principal.workspace_id,
-            kind=KnowledgeSourceKind.REPO,
-            name=request.name or connection.name,
-            uri=f"{connection.host}/{connection.name}",
+            kind=kind,
+            name=request.name or name,
+            uri=uri,
             repository_connection_id=connection.id,
             freshness_sla_minutes=request.freshness_sla_minutes,
-            config={},
+            config=config,
         )
         session.add(source)
         session.commit()
