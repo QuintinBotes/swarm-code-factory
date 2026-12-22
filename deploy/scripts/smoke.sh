@@ -96,4 +96,9 @@ fetch("http://localhost:3000/")
   .catch((e) => { console.error(e); process.exit(1); });
 '
 
+for service in api worker; do
+  "${DC[@]}" exec -T "$service" python -c 'import anthropic, openai'
+  echo "$service: model SDKs import"
+done
+
 RESULT="PASS"
