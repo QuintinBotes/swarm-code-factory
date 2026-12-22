@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-11-07 (proposed); 2026-11-08 (accepted)
+**Amended by:** ADR-0022, which defines who other than SCF may observe an event.
 
 ## Context
 

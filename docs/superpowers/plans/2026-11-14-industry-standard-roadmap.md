@@ -89,8 +89,10 @@ Still open, not asked yet (the specs keep their stated defaults): the verdict ob
 (spec 010), the reference machine for the ten-minute quickstart (spec 009), the minimum dependency
 age (spec 003), whether MCP OAuth metadata is in scope and which A2A operations are mandatory
 (spec 007), SBOM per change or per release (spec 007), the level set and whether metrics are
-required or informative (spec 008), whether the approval surface is taken from the credential or
-declared by the client (spec 006), and the wording of #183.
+required or informative (spec 008), and the wording of #183.
+
+Decided 2026-12-22: the surface of an approval is taken from the credential only, never declared by
+the client (spec 006 FR-017, ADR-0022, #202 and #204).
 
 Issues added on 2026-11-15: #247 (M0, why the `load-smoke` CI job fails), #248 (M0, the rename) and
 #249 (M5, the context benchmark pass bar). #247 and #248 carry the `owner-decision` label: #247
