@@ -248,8 +248,11 @@ that runs the engine). A run that ended `escalated` is not delivered.
 To push the branch without opening a pull request, set `"delivery": "branch"` on
 the run's repository target (`repo_targets`). The run then pushes
 `<prefix>/run-<id>` with the workspace's GitHub App and records
-`artifacts.delivery` with the branch, the commit and `pushed`. This applies to
-ungoverned runs; a governed run always opens its pull request.
+`artifacts.delivery` with the branch, the commit and `pushed`. With no GitHub App
+the branch stays in the worker's mirror and the status reads `not_configured`. A
+governed run does the same after its gates and checks, records it under
+`context.delivery` of the workflow run, and ends `closed`: with no pull request
+there is no `pr` gate, and merging the branch is up to you.
 
 Follow it live in the **[run-trace viewer](http://localhost:8080/runs)**: every
 step, tool call, and decision is recorded, so you can see exactly what the agent
