@@ -13,7 +13,7 @@ transaction (methods flush, never commit).
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Literal, NamedTuple, cast
@@ -83,6 +83,7 @@ from scf_world.ledger import (
     SourceKind,
     Statement,
     dedup_key,
+    known_by,
 )
 from scf_world.time import Precision, ensure_utc
 from scf_world.values import ValueType
@@ -1005,12 +1006,17 @@ class WorldRepository:
         subject_ids: Sequence[uuid.UUID] | None = None,
         object_ids: Sequence[uuid.UUID] | None = None,
         predicate_key: str | None = None,
+        predicate_keys: Collection[str] | None = None,
+        phrases: Collection[str] | None = None,
         layer: Layer | None = None,
         doubtful: bool = False,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[FactData]:
-        """Facts holding at ``at`` as believed at ``as_of`` (both clocks)."""
+        """Facts holding at ``at`` as believed at ``as_of`` (both clocks).
+
+        ``phrases`` are those, as written, of facts that have no relation.
+        """
         stmt = select(WorldFact).where(
             WorldFact.workspace_id == workspace_id,
             _holds_at_sql(at),
@@ -1025,6 +1031,10 @@ class WorldRepository:
             stmt = stmt.where(WorldFact.object_id.in_(list(object_ids)))
         if predicate_key is not None:
             stmt = stmt.where(WorldFact.predicate_key == predicate_key)
+        if predicate_keys is not None:
+            stmt = stmt.where(WorldFact.predicate_key.in_(predicate_keys))
+        if phrases is not None:
+            stmt = stmt.where(WorldFact.predicate_key.is_(None), WorldFact.phrase.in_(phrases))
         if layer is not None:
             stmt = stmt.where(WorldFact.layer == layer.value)
         stmt = stmt.order_by(WorldFact.created_at, WorldFact.id)
@@ -1129,6 +1139,33 @@ class WorldRepository:
         ).all()
         return {(subject, obj): count for subject, obj, count in rows}
 
+    def fact_page(
+        self, workspace_id: uuid.UUID, *, as_of: datetime, after: uuid.UUID | None, limit: int
+    ) -> list[FactData]:
+        """The next facts by id, withdrawn ones too, as they were known at ``as_of``; not those
+        removed for good."""
+        stmt = select(WorldFact).where(
+            WorldFact.workspace_id == workspace_id,
+            WorldFact.created_at <= ensure_utc(as_of),
+            WorldFact.removed_at.is_(None),
+        )
+        if after is not None:
+            stmt = stmt.where(WorldFact.id > after)
+        rows = self._session.scalars(stmt.order_by(WorldFact.id).limit(limit))
+        return [known_by(_fact_data(row), as_of) for row in rows]
+
+    def entity_page(
+        self, workspace_id: uuid.UUID, *, as_of: datetime, after: uuid.UUID | None, limit: int
+    ) -> list[EntityData]:
+        """The next things by id, with the names and kinds they had at ``as_of``."""
+        stmt = select(WorldEntity).where(
+            WorldEntity.workspace_id == workspace_id, WorldEntity.created_at <= ensure_utc(as_of)
+        )
+        if after is not None:
+            stmt = stmt.where(WorldEntity.id > after)
+        rows = self._session.scalars(stmt.order_by(WorldEntity.id).limit(limit)).all()
+        return self._entities_as_of(workspace_id, rows, ensure_utc(as_of))
+
     def facts_by_ids(
         self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
     ) -> dict[uuid.UUID, FactData]:
@@ -1158,6 +1195,7 @@ class WorldRepository:
         *,
         as_of: datetime,
         predicate_key: str | None = None,
+        predicate_keys: Collection[str] | None = None,
         layer: Layer | None = None,
         subject_ids: Sequence[uuid.UUID] | None = None,
         object_ids: Sequence[uuid.UUID] | None = None,
@@ -1179,6 +1217,8 @@ class WorldRepository:
             stmt = stmt.where(WorldFact.object_id.in_(list(object_ids)))
         if predicate_key is not None:
             stmt = stmt.where(WorldFact.predicate_key == predicate_key)
+        if predicate_keys is not None:
+            stmt = stmt.where(WorldFact.predicate_key.in_(predicate_keys))
         if layer is not None:
             stmt = stmt.where(WorldFact.layer == layer.value)
         stmt = stmt.order_by(WorldFact.created_at, WorldFact.id)
@@ -1247,6 +1287,13 @@ class WorldRepository:
         return [(kind, fact_id, ensure_utc(moment)) for kind, fact_id, moment in rows]
 
     # --- words linked to the vocabulary (#762) -------------------------- #
+
+    def phrases_used(self, workspace_id: uuid.UUID) -> list[str]:
+        """Each phrase, as written, that a fact has or had instead of a relation."""
+        used = select(WorldFact.phrase).where(
+            WorldFact.workspace_id == workspace_id, WorldFact.predicate_key.is_(None)
+        )
+        return list(self._session.scalars(used.distinct()))
 
     def open_phrases(self, workspace_id: uuid.UUID) -> dict[str, int]:
         """Each phrase, as written, that a live fact has instead of a relation; how many do."""
@@ -1457,17 +1504,22 @@ class WorldRepository:
         return _evidence_data(row)
 
     def evidence_for(
-        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        fact_ids: Sequence[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, list[EvidenceData]]:
         if not fact_ids:
             return {}
+        stmt = select(WorldEvidence).where(
+            WorldEvidence.workspace_id == workspace_id,
+            WorldEvidence.fact_id.in_(list(fact_ids)),
+        )
+        if as_of is not None:
+            stmt = stmt.where(WorldEvidence.created_at <= ensure_utc(as_of))
         rows = self._session.scalars(
-            select(WorldEvidence)
-            .where(
-                WorldEvidence.workspace_id == workspace_id,
-                WorldEvidence.fact_id.in_(list(fact_ids)),
-            )
-            .order_by(WorldEvidence.created_at, WorldEvidence.id)
+            stmt.order_by(WorldEvidence.created_at, WorldEvidence.id)
         ).all()
         result: dict[uuid.UUID, list[EvidenceData]] = {}
         for row in rows:

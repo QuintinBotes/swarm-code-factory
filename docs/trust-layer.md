@@ -412,6 +412,33 @@ binds every activity except `scf.resume_agent`:
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
 
+### One run over several repositories (#381)
+
+A governed run changes every repository its task names: one agent, one set of gates and one
+approval. A task gets several when a board route with several targets matches a labelled
+issue, or when `POST /agent/runs` names them in `repo_targets`; one is `primary`, and
+`depends_on` orders the merge. Names given twice, no or two primaries, a dependency
+cycle and `delivery: branch` are refused before anything is cloned.
+
+- **The agent** gets a worktree and a sandbox per repository, each under that repository's
+  own policy, and names the repository in every tool call. The run first claims its paths
+  in all of them, so two runs do not change the same repositories at once.
+- **Checks, the independent review and the adversary** run per repository, on its own commit
+  and policy. Each is shown the acceptance criteria whose proof the agent put there (`repo`
+  in `criterion_proof`); the primary has the rest. A repository left unchanged is not
+  reviewed and gets no pull request.
+- **Pull requests** open in merge order. Each description lists all of them. When one cannot
+  open, or a later check fails, the ones already open get a comment and stay open; a retry
+  opens only what is missing.
+- **The `pr` gate** opens once every changed repository has green CI, an approving review and
+  validated criteria. `merge_guard` on the run's context lists each repository and what it lacks.
+
+A person merges the pull requests, in the listed order: SCF neither merges a group nor
+integrates it automatically, and policy never approves its gates. All repositories must be on
+one code host. Held-out scenarios run on the primary only, the agent is given retrieved
+knowledge (#936) of the primary only, and the run record's evidence page and the exported
+evidence bundle (#218) show the primary only.
+
 ### Current limitations
 
 - **The adversary's test runs on the checks' sandbox tier (#184).** On the
@@ -1099,7 +1126,7 @@ signed + verified, signed + verification-failed, and confirmed-absent ("not
 attested"). A failed fetch renders nothing: an error is not proof of absence.
 
 Verification is offline-first via the `scf-verify` CLI (`python -m
-scf_api.cli_verify`, `apps/api/scf_api/cli_verify.py`). Three
+scf_api.cli_verify`, `apps/api/scf_api/cli_verify.py`). Four
 mutually-exclusive modes, all exiting **non-zero on any verification failure** so
 they can gate a release:
 
@@ -1108,6 +1135,12 @@ they can gate a release:
 | `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `SCF_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
 | `--run <id>` | Load every `Attestation` of the run (or only the one `--attestation-id` names), re-derive each `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored). It prints `missing:` for a head commit attested when its pull request opened but not yet once CI was read; that alone does not fail it | Yes |
 | `--audit-export <ndjson>` | Re-walk an F39 audit-chain export offline: recompute each row's `payload_hash`/`entry_hash` and re-check the per-workspace `prev_hash` linkage | No |
+| `--observability-audit <json>` | Check an answer of `GET /observability/audit`, the chain that holds approval decisions (#209): recompute each entry's `entry_hash`, and compare it with the `prev_hash` of the entry after it. It lists each approval with who decided it and where | No |
+
+The `/observability/audit` chain runs across workspaces, and an answer holds one workspace's entries, the
+newest 1,000 at most. So entries in between can be missing. `CHAIN INTACT WHERE PRESENT` then names the
+number of gaps. An entry marked `not linked` has none after it in the export: its own hash matches, but a
+change that also recomputed that hash would not show.
 
 Exit codes: `0` verified / chain intact, `1` rejected or tampered, `3` no
 database or no key to verify against (a "can't check" distinguished from a

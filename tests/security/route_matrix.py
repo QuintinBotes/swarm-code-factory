@@ -172,6 +172,10 @@ UNGUARDED: dict[str, str] = {
     "POST /world/decisions": "Needs write or run_agent, and refuses every narrowed key and "
     "agent's token (_require_decision_recorder), whose decision would be stored as its "
     "owner's own (the token walk calls it)",
+    "GET /.well-known/agent-card.json": "Public by design: the A2A Agent Card, the same for "
+    "every caller, with no workspace data (test_a2a_card.py)",
+    "POST /a2a": "Each A2A operation checks its own permission before it reads its parameters: "
+    "run_agent to send, write to cancel, read for the rest (test_a2a_interface.py)",
     **dict.fromkeys(
         ["GET /mcp", "POST /mcp"],
         "Hides and refuses write tools without write or run_agent (registry.can_write); "
@@ -537,6 +541,8 @@ DECLARED: dict[str, Permission] = {
             "PUT /world/settings/upkeep",
             "POST /world/jobs/{kind}/{job_id}/retry",
             "POST /world/jobs/{kind}/{job_id}/cancel",
+            "GET /world/export",
+            "GET /world/export/ontology",
             "GET /world/facts/{fact_id}/removal",
             "POST /world/facts/{fact_id}/removal",
             "PUT /approvals/settings",

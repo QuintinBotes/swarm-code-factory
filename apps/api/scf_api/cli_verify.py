@@ -2,9 +2,9 @@
 
 Runnable as ``python -m scf_api.cli_verify`` (wired as the ``scf-verify``
 console script; conforms to the repo's ``cli_<name>.py`` sibling convention —
-cli_bench / cli_cost / cli_marketplace). Three mutually-exclusive verification modes,
+cli_bench / cli_cost / cli_marketplace). Four mutually-exclusive verification modes,
 all of which exit **non-zero on any verification failure** so they can gate a release,
-and a fourth that writes a run's evidence for someone else to check:
+and a fifth that writes a run's evidence for someone else to check:
 
 - ``--attestation <file|->`` — offline DSSE verification of a
   :class:`~scf_contracts.attestation.DsseEnvelope` JSON (from a file or
@@ -24,6 +24,10 @@ and a fourth that writes a run's evidence for someone else to check:
   :func:`~scf_contracts.audit.compute_payload_hash`) and re-checks the
   per-workspace ``prev_hash`` linkage — mirroring ``scf_db.audit.chain``'s
   verifier from the exported dicts rather than live ORM rows.
+- ``--observability-audit <json>`` — offline check of what ``GET
+  /observability/audit`` answered, the chain that holds approval decisions (#209).
+  That chain runs across workspaces and an answer holds one workspace's, so the
+  entries in between are missing: the result says how much of the chain it covers.
 - ``--export-evidence <id> --workspace <id> --out <dir>`` — DB-backed: write a
   completed workflow run's evidence as a Software Factory Specification bundle (#218).
 
@@ -413,6 +417,68 @@ def _cmd_audit_export(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# Mode: --observability-audit (offline, one workspace's part of a chain)      #
+# --------------------------------------------------------------------------- #
+
+
+def _cmd_observability_audit(args: argparse.Namespace) -> int:
+    """Recompute every entry's hash, and compare it with the next entry's link to it.
+
+    The hash has no key, so an entry whose hash was recomputed after a change shows only
+    in the entry after it. Where that one is missing the entry counts as not linked.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    from scf_api.observability.audit import AuditEntry, _hash_entry
+
+    try:
+        text = _read_source(args.observability_audit)
+        entries = TypeAdapter(list[AuditEntry]).validate_json(text)
+    except OSError as exc:
+        print(f"error: cannot read export: {exc}", file=sys.stderr)
+        return 1
+    except ValidationError as exc:
+        print(f"error: not an audit answer: {exc.error_count()} errors", file=sys.stderr)
+        return 1
+    if not entries:
+        print("error: empty audit export", file=sys.stderr)
+        return 1
+    entries.sort(key=lambda entry: entry.seq)
+    broken: str | None = None
+    unlinked: list[int] = []
+    for index, entry in enumerate(entries):
+        after = entries[index + 1] if index + 1 < len(entries) else None
+        if _hash_entry(entry) != entry.entry_hash:
+            broken = f"entry_hash mismatch at seq={entry.seq}"
+        elif entry.seq < 0 or (entry.seq == 0 and entry.prev_hash != GENESIS_HASH):
+            broken = f"prev_hash mismatch at seq={entry.seq}"
+        elif after is None or after.seq > entry.seq + 1:
+            unlinked.append(entry.seq)
+        elif after.seq == entry.seq:
+            broken = f"two entries at seq={entry.seq}"
+        elif after.prev_hash != entry.entry_hash:
+            broken = f"prev_hash mismatch at seq={after.seq}"
+        if broken:
+            print(f"reason: {broken}", file=sys.stderr)
+            print("CHAIN BROKEN")
+            return 1
+    print(f"entries checked: {len(entries)} (seq {entries[0].seq} to {entries[-1].seq})")
+    print(f"linked to the entry after them: {len(entries) - len(unlinked)}")
+    for entry in entries:
+        if entry.category.value == "approval":
+            linked = "not linked" if entry.seq in unlinked else "linked"
+            print(
+                f"approval seq={entry.seq} {entry.action} {entry.status} by {entry.actor} "
+                f"surface={entry.metadata.get('surface')} ({linked})"
+            )
+    if len(unlinked) > 1:  # the newest entry never has one after it
+        print(f"CHAIN INTACT WHERE PRESENT: {len(unlinked) - 1} gaps in this export")
+    else:
+        print("CHAIN INTACT")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # Mode: --export-evidence (DB-backed evidence bundle)                         #
 # --------------------------------------------------------------------------- #
 
@@ -480,6 +546,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="offline re-walk an NDJSON audit-chain export",
     )
     mode.add_argument(
+        "--observability-audit",
+        metavar="JSON",
+        dest="observability_audit",
+        help="offline check of a GET /observability/audit answer ('-' for stdin)",
+    )
+    mode.add_argument(
         "--export-evidence",
         metavar="ID",
         dest="export_evidence",
@@ -515,6 +587,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_attestation(args)
     if args.run is not None:
         return _cmd_run(args)
+    if args.observability_audit is not None:
+        return _cmd_observability_audit(args)
     if args.export_evidence is not None:
         return _cmd_export_evidence(args)
     return _cmd_audit_export(args)

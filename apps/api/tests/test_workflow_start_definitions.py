@@ -464,6 +464,23 @@ def test_a_line_on_a_repository_the_workspace_has_not_connected_is_refused(
     assert (_run_rows(workflow_db), line_client.started) == (0, [])
 
 
+@pytest.mark.parametrize("definition", [{}, {"definition": "implementation_loop"}])
+def test_a_run_on_a_repository_of_another_github_server_is_refused(
+    client, workflow_db, line_client: _LineClient, definition: dict[str, str]
+) -> None:
+    task_id = _task_on(workflow_db)
+    with workflow_db.factory() as session:
+        session.scalars(select(RepositoryConnection)).one().host = "git.example.test"
+        session.commit()
+
+    resp = _start(client, task_id, **definition)
+
+    assert resp.status_code == 422, resp.text
+    for named in ("git.example.test", "server github.com", "SCF_GITHUB_API_URL"):
+        assert named in resp.json()["detail"]
+    assert (_run_rows(workflow_db), line_client.started) == (0, [])
+
+
 @pytest.mark.usefixtures("temporal")
 @pytest.mark.parametrize(
     ("dsl", "detail"),

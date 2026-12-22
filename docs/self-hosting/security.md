@@ -11,8 +11,8 @@ All secrets are supplied through `.env` (see
 [../../.env.example](../../.env.example)) and, for per-workspace provider keys,
 the encrypted BYOK vault in Postgres.
 
-- **Generate strong values.** `SECRET_KEY`, `AUTH_SECRET`, `POSTGRES_PASSWORD`,
-  and `MINIO_ROOT_PASSWORD` must be long and random:
+- **Generate strong values.** `SECRET_KEY`, `AUTH_SECRET`, and
+  `POSTGRES_PASSWORD` must be long and random:
 
   ```bash
   openssl rand -hex 32
@@ -196,6 +196,19 @@ its `message` names which one it checked. With no App it answers
 `not_configured`, and says so when `SCF_GITHUB_APP_ID` is set outside
 development, where runs do not use it.
 
+**One GitHub server per deployment.** `SCF_GITHUB_API_URL` on the API and every
+worker names it: `https://api.github.com` (the default) or, for a GitHub Enterprise
+Server, `https://<host>/api/v3`. Runs mint tokens and open pull requests there, and
+clone and push at `https://<host>`, with a workspace's own App too. Only the operator
+sets it; nothing a workspace stores changes it. The outbound guard checks the address,
+so a server on a private network also needs `SCF_OUTBOUND_ALLOWLIST` (below) on the
+API and the workers.
+
+A repository on another GitHub server can still be registered, and its files indexed
+from a checkout. A run on it is refused at its start, with both servers and this
+setting named; so is a run on a repository registered on both servers. Issues of a
+github.com repository are always read from github.com.
+
 **Upgrade in this order**, so delivery never fails in between:
 
 1. Upgrade the API, which adds the route.
@@ -260,7 +273,6 @@ departure.
 | Credential | How to rotate |
 |---|---|
 | `POSTGRES_PASSWORD` | `ALTER ROLE forge WITH PASSWORD '...'`, update `.env`, recreate `api`/`worker`/`mcp-gateway`. |
-| `MINIO_ROOT_PASSWORD` | Update `.env`, recreate `minio`, re-point clients. |
 | `AUTH_SECRET` | Update `.env`, recreate `api`/`web`; existing sessions are invalidated. |
 | `SECRET_KEY` | Rotate, then re-encrypt the BYOK vault with the new key; recreate `api`/`worker`. |
 | Provider / BYOK keys | Replace in the per-workspace vault through the UI/API; old key stops being used immediately. |
@@ -296,7 +308,7 @@ undecryptable.
    (users re-log-in). API keys are unaffected.
 3. **API keys / BYOK provider keys** — rotate in the per-workspace vault via the
    UI/API; the old value stops being used immediately and the change is audited.
-4. **`POSTGRES_PASSWORD` / `MINIO_ROOT_PASSWORD`** — change at the service, then
+4. **`POSTGRES_PASSWORD`** — change at the service, then
    `.env`, then recreate the dependent app containers.
 5. **Webhook signing secrets** (GitHub/Slack/PM/alert providers) — rotate at the
    provider, update `.env`, recreate dependents. Until the new secret is set the
@@ -417,11 +429,11 @@ reasoning applies to any app you run on `localhost`.
 ## Network policy
 
 The production compose file segments traffic into `edge`, `backend`, `data`, and
-`mcp` networks, with `data` marked `internal` so Postgres, Redis, and MinIO are
+`mcp` networks, with `data` marked `internal` so Postgres and Redis are
 unreachable from the edge. Preserve this posture:
 
 - Only `caddy` should publish ports to the host (`80`/`443`). Do not add host
-  port mappings to `db`, `redis`, or `minio`.
+  port mappings to `db` or `redis`.
 - Terminate TLS at Caddy (automatic HTTPS via [../../deploy/caddy/Caddyfile](../../deploy/caddy/Caddyfile)).
   Set a real `DOMAIN` so certificates are issued.
 - Put the host behind a firewall; expose only 80/443 (and your SSH port) to the
@@ -510,8 +522,7 @@ ran in as `agent_run.sandbox_kind`.
   arbitrary image.
 - **Toolchain images.** See [toolchain images](#toolchain-images) below.
 - **Secrets never enter a container sandbox.** The BYOK model key and GitHub App
-  credentials are never placed in a container sandbox's environment or any
-  persisted `sandbox_instance` row. The `worktree` tier is no sandbox: its
+  credentials are never placed in a container sandbox's environment. The `worktree` tier is no sandbox: its
   commands inherit the worker's environment and can reach the worker's secrets.
   It drops only the `SCF_GITHUB_*` variables, as defence in depth.
 - **No silent downgrade.** If `container` is requested but the daemon/proxy is
@@ -519,8 +530,10 @@ ran in as `agent_run.sandbox_kind`.
   on the host when the operator asked for containment.
 - **Orphan reaping.** A `sandbox.reap_orphans` beat task and a worker-boot pass
   remove any `scf.sandbox=true` container (or `forge.sandbox=true`, its label
-  before the rename, until 0.2.0) whose run is terminal or older than
-  `SCF_SANDBOX_MAX_TTL_SECONDS`.
+  before the rename, until 0.2.0) that has exited, whose run ended at least a
+  minute after it was started, or that is older than
+  `SCF_SANDBOX_MAX_TTL_SECONDS`. A sandbox started after its run ended is that
+  run's checks, and stays.
 
 > Future hardening (V3): Sysbox/gVisor runtimes and Firecracker microVMs plug in
 > behind the same `SandboxProvider` seam — shipped as F34, below.
@@ -568,7 +581,8 @@ tests_command: pnpm exec vitest run
 proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
 ```
 
-- **Where it runs.** In a sandbox of its own, over the same checkout, before the
+- **Where it runs.** On the Docker backend only
+  ([on Kubernetes](kubernetes.md#a-policys-setup-does-not-run-in-a-pod)). In a sandbox of its own, over the same checkout, before the
   sandbox the agent, the checks or the criterion tests get. That sandbox is
   removed before the next one starts. What the setup leaves is the checkout itself
   (`node_modules`, for example) and `/deps`, where the toolchains keep their package
@@ -682,10 +696,8 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
   replacement. Runtime selection is part of `POST /containers/create`, so the
   socket-proxy verb set is **unchanged** and the worker still never touches the
   raw socket.
-- **Auditable trust tier.** Every run's `sandbox_instance` row records the
-  `runtime`, `isolation_class`, and (for microVM) the `guest_kernel_version`,
-  vCPU/RAM sizing and boot latency — auditors can query exactly which boundary
-  contained each piece of untrusted execution.
+- **Auditable trust tier.** Every agent run records the tier its commands ran in
+  (`agent_run.sandbox_kind`). The `sandbox_instance` table is not written.
 - **Residual trust.** `microvm` shifts trust to KVM + the Firecracker VMM; on
   cloud VMs nested virtualization must be enabled. Prefer dedicated bare-metal
   sandbox nodes for the highest-untrust tenants, and gVisor as the no-KVM tier.
@@ -738,10 +750,14 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   RuntimeClass does not exist. A pod that cannot start (an image pull error,
   or still unscheduled at the deadline) fails the run with the reason and is
   deleted. A run never falls back to a weaker tier or to host processes.
+- **A pod that ends during a run.** When a command passes the memory limit, the
+  whole pod ends, not only the command. The run's command fails within seconds with
+  the reason: the memory limit, an eviction, or that the pod was deleted.
+- **A policy's `setup` is refused.** See [the limit](kubernetes.md#a-policys-setup-does-not-run-in-a-pod).
 - **Removal and reaping.** Closing a session deletes its pod. The reaper lists
   only pods labelled `scf.sandbox=true` (or `forge.sandbox=true`) in the sandbox
   namespace and deletes
-  those that have ended, whose run is terminal, that name no run, or that are
+  those that have ended, whose run ended after they were started, that name no run, or that are
   older than `SCF_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
 - **Labels.** Each pod carries `scf.agent_run_id`, `scf.workspace_id` and
   `scf.sandbox_network` (`none` or `egress`), so a network policy can select
@@ -885,6 +901,8 @@ What SCF then holds to:
   owner started, unless the opt-in sets `any_runner`.
 - A runner never gets a source-control credential. SCF checks its commits and opens the pull request.
 - Its change always opens a `pr` gate for a person, and is never integrated automatically.
+- A run governed by a workflow keeps every check, the independent reviewer and the adversary. That the
+  reviewer is of another model family rests on the model the runner reports; without one, a person decides.
 - Registrations, leases, refused leases and changes of the opt-in are in the audit chain.
 - Turning the opt-in off ends every parked and leased run of the workspace.
 

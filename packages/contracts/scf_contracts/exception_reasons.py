@@ -241,8 +241,11 @@ def _reasons(
 def _security_finding(context: Mapping[str, Any]) -> bool:
     """Whether the run's last check attempt failed one of the security gates."""
     attempts = context.get(CHECKS_KEY)
-    last = attempts[-1] if isinstance(attempts, list) and attempts else {}
+    attempts = attempts if isinstance(attempts, list) else []
+    number = attempts[-1].get("attempt") if attempts else None
+    last = [a for a in attempts if a.get("attempt") == number]  # one per repository (#381)
     return any(
         check.get("id") in SECURITY_CHECKS and not check.get("passed")
-        for check in last.get("checks") or []
+        for attempt in last
+        for check in attempt.get("checks") or []
     )

@@ -43,6 +43,7 @@ import { ConflictsPanel } from "./conflicts-panel";
 import { DoubtfulPanel } from "./doubtful-panel";
 import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
+import { ExportMenu } from "./export-menu";
 import { LinksPanel } from "./links-panel";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
@@ -304,6 +305,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           SCF&apos;s world model: entities, facts and their evidence, on two
           clocks. Machines propose; people decide.
         </p>
+        {isAdmin ? <ExportMenu client={client} time={time} /> : null}
       </div>
 
       <section

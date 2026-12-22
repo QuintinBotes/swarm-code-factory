@@ -20,7 +20,7 @@ from scf_api.deps import get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.agent import get_agent_enqueue, get_agent_runner
 from scf_contracts import AgentObjective
-from scf_db.models import AgentRun, Project, Task, Workspace
+from scf_db.models import AgentRun, Project, RepositoryConnection, Task, Workspace
 from scf_db.models.enums import RunStatus
 
 #: conftest's test workspace.
@@ -221,8 +221,6 @@ def test_unconnected_repository_is_refused_before_anything_is_stored(
 def test_connected_repository_is_named_server_side(
     client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
 ) -> None:
-    from scf_db.models import RepositoryConnection
-
     workspace_id = uuid.UUID("00000000-0000-0000-0000-0000000000a1")  # conftest's test workspace
     agent_session.add(
         RepositoryConnection(workspace_id=workspace_id, repo_id="acme/widgets", name="acme/widgets")
@@ -246,8 +244,6 @@ def test_branch_prefix_is_checked_when_the_run_is_made(
     kept: str | None,
 ) -> None:
     """#597: a trailing ``/`` is dropped; a prefix git refuses is a 422, never a queued run."""
-    from scf_db.models import RepositoryConnection
-
     agent_session.add(
         RepositoryConnection(
             workspace_id=TEST_WORKSPACE_ID, repo_id="acme/widgets", name="acme/widgets"
@@ -267,8 +263,6 @@ def test_run_branches_from_the_connections_default_branch(
     client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
 ) -> None:
     """#515: a repository whose default branch is not ``main`` is branched from it."""
-    from scf_db.models import RepositoryConnection
-
     agent_session.add(
         RepositoryConnection(
             workspace_id=TEST_WORKSPACE_ID,
@@ -385,3 +379,29 @@ def test_run_list_is_newest_first_with_tracker_ref_and_times(
 
     page = client.get("/agent/runs", params={"limit": 1, "offset": 1}).json()
     assert [r["id"] for r in page] == [str(older.id)]
+
+
+def test_a_repository_on_another_github_server_is_refused_at_run_start(
+    client: TestClient, agent_session: Session, enqueued: list[AgentObjective]
+) -> None:
+    workspace_id = client.app.dependency_overrides[get_current_principal]().workspace_id
+    agent_session.add(
+        RepositoryConnection(
+            workspace_id=workspace_id, repo_id="7", name="acme/api", host="git.example.test"
+        )
+    )
+    agent_session.commit()
+    body = {"objective": "x", "repo_targets": [{"repo": "acme/api"}]}
+
+    resp = client.post("/agent/runs", json=body)
+
+    assert resp.status_code == 422, resp.text
+    for named in ("git.example.test", "server github.com", "SCF_GITHUB_API_URL"):
+        assert named in resp.json()["detail"]
+    assert enqueued == []
+    assert agent_session.scalars(select(AgentRun)).all() == []
+
+    # Also when it is registered on the deployment's server as well.
+    agent_session.add(RepositoryConnection(workspace_id=workspace_id, repo_id="8", name="acme/api"))
+    agent_session.commit()
+    assert client.post("/agent/runs", json=body).status_code == 422

@@ -9,7 +9,7 @@ import {
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ApiError, type ScfApiClient } from "@/lib/api/client";
+import { ApiError, ScfApiClient } from "@/lib/api/client";
 import type {
   ConflictOut,
   EntityOut,
@@ -20,6 +20,7 @@ import type {
   WorldMergeOut,
   WorldRelationOut,
 } from "@/lib/api/types";
+import { seriousAxeViolations } from "@/lib/test-axe";
 
 import { DocumentView } from "./document-view";
 import { JobsView } from "./jobs-view";
@@ -210,6 +211,8 @@ type MockClient = Record<string, ReturnType<typeof vi.fn>>;
 
 function makeClient(overrides: MockClient = {}): ScfApiClient {
   return {
+    baseUrl: "http://api.test",
+    worldExportUrl: ScfApiClient.prototype.worldExportUrl,
     me: vi.fn(() =>
       Promise.resolve({ user_id: "u", workspace_id: "w", role: "member" }),
     ),
@@ -2682,5 +2685,32 @@ describe("Rules tab", () => {
     expect(
       screen.queryByRole("button", { name: /Add a rule|Change|Remove/ }),
     ).toBeNull();
+  });
+});
+
+describe("export (#776)", () => {
+  it("gives an admin a download of the facts at the moment that is set, or the vocabulary", async () => {
+    renderView(makeClient({ me: vi.fn(() => Promise.resolve({ role: "admin" })) }));
+    fireEvent.click(await screen.findByText("Export"));
+    const download = screen.getByRole("link", { name: "Download" });
+    expect(download).toHaveAttribute("href", "http://api.test/world/export?format=turtle");
+
+    fireEvent.change(screen.getByLabelText("Known as of (as_of)"), {
+      target: { value: "2026-05-01T10:00" },
+    });
+    fireEvent.change(screen.getByLabelText("Format"), { target: { value: "jsonld" } });
+    const asOf = encodeURIComponent(new Date("2026-05-01T10:00").toISOString());
+    expect(download).toHaveAttribute(
+      "href",
+      `http://api.test/world/export?format=jsonld&as_of=${asOf}`,
+    );
+    fireEvent.change(screen.getByLabelText("What"), { target: { value: "vocabulary" } });
+    expect(download).toHaveAttribute("href", "http://api.test/world/export/ontology?format=jsonld");
+    expect(await seriousAxeViolations()).toEqual([]);
+  });
+
+  it("is not there for a member", async () => {
+    await selectAda(makeClient());
+    expect(screen.queryByText("Export")).toBeNull();
   });
 });

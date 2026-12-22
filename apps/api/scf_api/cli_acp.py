@@ -46,6 +46,13 @@ STREAM_READ_SECONDS = 60.0
 
 _TERMINAL = {"thread.completed": "succeeded", "thread.failed": "failed"}
 _FINISHED = frozenset({"succeeded", "failed", "escalated", "cancelled"})
+#: The states a workflow ends in, as the run's status and in words. A rejected plan
+#: cancels the run; a rejected spec does not end it, because SCF asks about the spec again.
+_WORKFLOW_ENDED = {
+    "cancelled": ("cancelled", "was cancelled"),
+    "failed": ("failed", "failed"),
+    "needs_human_input": ("escalated", "stopped and needs a person"),
+}
 
 _PARSE_ERROR, _INVALID_REQUEST, _NO_METHOD, _INVALID_PARAMS = -32700, -32600, -32601, -32602
 _INTERNAL = -32603
@@ -67,6 +74,8 @@ class _Session:
     id: str
     turn: asyncio.Task[None] | None = None
     run_id: str | None = None
+    #: The run waits inside a workflow (#276), so SCF may have no event of it yet.
+    governed: bool = False
     #: The open tool call per tool name: run events name a tool, not a call id.
     calls: dict[str, str] = field(default_factory=dict)
 
@@ -115,9 +124,16 @@ async def _sse(resp: httpx.Response) -> AsyncIterator[str]:
 
 class _Shim:
     def __init__(
-        self, client: httpx.AsyncClient, decide_token: str, out: TextIO, err: TextIO
+        self,
+        client: httpx.AsyncClient,
+        decide_token: str,
+        out: TextIO,
+        err: TextIO,
+        target: dict[str, Any],
     ) -> None:
         self._client = client
+        #: What every run of this command works on: a repository, a board task, or neither.
+        self._target = target
         self._decider = {"Authorization": f"Bearer {decide_token}"}
         self._out = out
         self._err = err
@@ -207,10 +223,14 @@ class _Shim:
     # -- one prompt, one run ---------------------------------------------------- #
 
     async def _turn(self, session: _Session, text: str, request_id: Any) -> None:
-        session.run_id = None
+        session.run_id, session.governed = None, False
         session.calls.clear()
         try:
-            session.run_id = await self._start(text)
+            await self._start(session, text)
+            assert session.run_id is not None
+            if session.governed:
+                text = "This run waits for its workflow. Decide its approvals in SCF."
+                self._say(session, text)
             approvals = asyncio.create_task(self._approvals(session, session.run_id))
             try:
                 status = await self._follow(session, session.run_id)
@@ -235,16 +255,19 @@ class _Shim:
             meta = {"scf": {"run_id": session.run_id, "status": status}}
             self._send({"id": request_id, "result": {"stopReason": stop, "_meta": meta}})
 
-    async def _start(self, text: str) -> str:
+    async def _start(self, session: _Session, text: str) -> None:
         try:  # never retried: a lost answer may still have started a run
-            resp = await self._client.post("/agent/runs", json={"objective": text})
+            body = {"objective": text, **self._target}
+            resp = await self._client.post("/agent/runs", json=body)
         except httpx.HTTPError as exc:
             raise RemoteError(f"cannot start a run: {type(exc).__name__}", EXIT_HTTP) from exc
         if resp.status_code >= 400:
             raise RemoteError(
                 f"cannot start a run: {resp.status_code} {_detail(resp)}".strip(), EXIT_HTTP
             )
-        return str(resp.json()["run_id"])
+        started = resp.json()
+        session.run_id = str(started["run_id"])
+        session.governed = started.get("workflow_run_id") is not None
 
     async def _follow(self, session: _Session, run_id: str) -> str:
         """Forward every event once, in ``seq`` order, until the run ends; its status."""
@@ -256,7 +279,8 @@ class _Shim:
                 async with self._client.stream(
                     "GET", f"/agent/runs/{run_id}/events", headers=headers, timeout=timeout
                 ) as resp:
-                    if resp.status_code >= 400 and not _transient(resp):
+                    parked = session.governed and resp.status_code == 404
+                    if resp.status_code >= 400 and not (_transient(resp) or parked):
                         raise RemoteError(
                             f"cannot follow run {run_id}: {resp.status_code}", EXIT_HTTP
                         )
@@ -273,15 +297,23 @@ class _Shim:
             # look after the run reads as finished sees everything there is.
             if finished is not None:
                 return finished
-            finished = await self._finished(run_id)
+            finished = await self._finished(session, run_id)
             if finished is None:
                 await asyncio.sleep(RECONNECT_SECONDS)
 
-    async def _finished(self, run_id: str) -> str | None:
+    async def _finished(self, session: _Session, run_id: str) -> str | None:
         with contextlib.suppress(httpx.TransportError, ValueError):
             resp = await self._client.get(f"/agent/runs/{run_id}")
             if resp.status_code == 200:
-                status = str(resp.json().get("status"))
+                run = resp.json()
+                # Only a run whose agent has not started names its workflow's state (#724).
+                state = (run.get("artifacts") or {}).get("workflow_state")
+                if state in _WORKFLOW_ENDED:
+                    status, how = _WORKFLOW_ENDED[state]
+                    text = f"The run's workflow {how} before an agent started. See the run in SCF."
+                    self._say(session, text)
+                    return status
+                status = str(run.get("status"))
                 return status if status in _FINISHED else None
         return None
 
@@ -453,6 +485,12 @@ def add_parser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None
         help="name of the environment variable holding the token that decides approvals "
         "(default: the --token-env token)",
     )
+    acp.add_argument(
+        "--repo",
+        default=None,
+        help="owner/name of the connected repository every run works on (default: none)",
+    )
+    acp.add_argument("--task-id", default=None, help="board task every run belongs to")
     acp.add_argument("--timeout", type=float, default=15.0)
 
 
@@ -475,12 +513,18 @@ def run(
         err.write(f"scf-cli acp: {exc}\n")
         return exc.code
 
+    target: dict[str, Any] = {}
+    if args.repo:
+        target["repo_targets"] = [{"repo": args.repo}]
+    if args.task_id:
+        target["task_id"] = args.task_id
+
     async def main() -> None:
         headers = {"Authorization": f"Bearer {token}"}
         async with httpx.AsyncClient(
             base_url=base, headers=headers, transport=transport, timeout=args.timeout
         ) as client:
-            await _serve(_Shim(client, decide_token, out, err), stdin or sys.stdin)
+            await _serve(_Shim(client, decide_token, out, err, target), stdin or sys.stdin)
 
     with contextlib.suppress(KeyboardInterrupt, BrokenPipeError):
         asyncio.run(main())

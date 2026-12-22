@@ -28,6 +28,14 @@ class MultipleOrNoPrimaryError(WorkflowError):
         super().__init__(msg)
 
 
+class DuplicateRepoError(WorkflowError):
+    """Raised when a multi-repo task names a repo twice, in any letter case."""
+
+    def __init__(self, repo: str) -> None:
+        self.repo = repo
+        super().__init__(f"repo {repo!r} is named more than once")
+
+
 class CyclicRepoDependencyError(WorkflowError, CycleError):
     """Raised when the ``depends_on`` edges form a cycle (refused before run)."""
 
@@ -83,6 +91,11 @@ class MergePlanBuilder:
             raise WorkflowError("cannot build a merge plan for zero repo targets")
 
         repo_ids = [t.repo for t in repo_targets]
+        named: set[str] = set()
+        for repo in repo_ids:
+            if repo.lower() in named:
+                raise DuplicateRepoError(repo)
+            named.add(repo.lower())
 
         # --- resolve the primary -------------------------------------------- #
         if len(repo_targets) == 1:
@@ -92,6 +105,10 @@ class MergePlanBuilder:
             if len(primaries) != 1:
                 raise MultipleOrNoPrimaryError(primaries)
             primary = primaries[0]
+            if branch_only := [t.repo for t in repo_targets if t.delivery == "branch"]:
+                raise WorkflowError(  # the group is reviewed and merged as pull requests
+                    f"delivery 'branch' is for a task with one repository: {branch_only!r}"
+                )
 
         # --- build + validate the dependency edges -------------------------- #
         known = set(repo_ids)
@@ -131,6 +148,7 @@ class MergePlanBuilder:
 
 __all__ = [
     "CyclicRepoDependencyError",
+    "DuplicateRepoError",
     "MergePlanBuilder",
     "MultipleOrNoPrimaryError",
     "UnknownDependencyRepoError",

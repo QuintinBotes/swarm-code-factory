@@ -52,6 +52,19 @@ READINESS_TASK = "scf.repository.readiness"
 DETAIL_CHARS = 500
 
 Gap = dict[str, str]
+#: The gaps of one repository; the others are the worker's or the project's (#381).
+REPOSITORY_GAPS = frozenset(
+    {
+        "repository_unavailable",
+        "policy_missing",
+        "policy_invalid",
+        "policy_unreadable",
+        NO_TESTS_COMMAND,
+        "no_checks_declared",
+        "toolchain_missing",
+        "sandbox_unavailable",
+    }
+)
 
 
 def _gap(code: str, detail: object) -> Gap:

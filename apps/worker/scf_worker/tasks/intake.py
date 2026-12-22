@@ -103,12 +103,13 @@ def evidence(session: Session, task: Task, source: IntakeSource) -> IntakeItem |
     previous = (run.context.get("trigger") or {}).get("intake") or {}
     if previous.get("source") == IntakeSource.FLAKY_CHECK:
         return None
-    last: dict = max(
-        run.context.get(CHECKS_KEY) or [], key=lambda a: a.get("attempt", 0), default={}
-    )
+    attempts = run.context.get(CHECKS_KEY) or []
+    number = max((a.get("attempt", 0) for a in attempts), default=0)
     flaky = [
         c["id"]
-        for c in last.get("checks", [])
+        for a in attempts
+        if a.get("attempt", 0) == number  # one per repository
+        for c in a.get("checks", [])
         if c.get("outcome") == "flaky" and c.get("source", "gate") == "gate" and c.get("id")
     ]
     if not flaky:

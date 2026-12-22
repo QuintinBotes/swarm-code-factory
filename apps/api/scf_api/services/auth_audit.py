@@ -25,7 +25,7 @@ from scf_contracts.audit import AuditEvent, AuditSink
 
 __all__ = ["AuthAuditEmitter", "LoggingAuditSink", "actor_type_for"]
 
-logger = logging.getLogger("forge.audit")
+logger = logging.getLogger("scf.audit")
 
 
 class LoggingAuditSink:

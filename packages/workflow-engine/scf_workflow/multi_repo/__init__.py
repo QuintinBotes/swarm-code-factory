@@ -23,6 +23,7 @@ from scf_workflow.multi_repo.merge import (
 )
 from scf_workflow.multi_repo.plan import (
     CyclicRepoDependencyError,
+    DuplicateRepoError,
     MergePlanBuilder,
     MultipleOrNoPrimaryError,
     UnknownDependencyRepoError,
@@ -30,6 +31,7 @@ from scf_workflow.multi_repo.plan import (
 
 __all__ = [
     "CyclicRepoDependencyError",
+    "DuplicateRepoError",
     "MergePlanBuilder",
     "MultiRepoMergeGate",
     "MultiRepoMerger",

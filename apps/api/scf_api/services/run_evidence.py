@@ -226,7 +226,9 @@ def run_evidence(
         (
             r
             for r in run.context.get(REVIEWS_KEY) or []
-            if attempt and r.get("attempt") == attempt.get("attempt")
+            if attempt
+            and r.get("attempt") == attempt.get("attempt")
+            and r.get("repository") == attempt.get("repository")
         ),
         {},
     )

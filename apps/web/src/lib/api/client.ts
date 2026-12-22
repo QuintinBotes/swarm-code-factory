@@ -1997,6 +1997,16 @@ export class ScfApiClient {
     });
   }
 
+  /** The address of an export, for a download link; the session cookie goes with it. */
+  worldExportUrl(
+    what: "facts" | "vocabulary",
+    { format, ...time }: { format: "turtle" | "jsonld" } & WorldTimeQuery,
+  ): string {
+    return what === "facts"
+      ? buildUrl(this.baseUrl, "/world/export", { format, ...time })
+      : buildUrl(this.baseUrl, "/world/export/ontology", { format });
+  }
+
   /** Functional conflicts and reasoning violations at a world time. */
   listWorldConflicts(query?: {
     at?: string;

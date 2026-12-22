@@ -47,7 +47,6 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
-    ExternalRunRefused,
     FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
@@ -60,7 +59,7 @@ from scf_api.services.agent_dispatch import (
     route_task_run,
     start_governed_run,
 )
-from scf_api.services.board_routes import NotRouted, board_repositories, routed_target
+from scf_api.services.board_routes import NotRouted, board_repositories, routed_targets
 from scf_api.services.external_runs import runners_allowed
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
@@ -81,6 +80,7 @@ from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.pm.errors import ExternalNotFound
 from scf_policy import (
     SkillProfileNotAllowedError,
@@ -477,10 +477,10 @@ def _objective_from_tracker_ref(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"repository {outside[0]!r} is not a target of this board's routes",
             )
-        repo_target = body.primary_repo_target
+        targets = body.repo_targets
     else:
         try:
-            repo_target = routed_target(
+            targets = routed_targets(
                 store.session, principal.workspace_id, external.routing, pm_connection_id=board
             )
         except NotRouted as exc:
@@ -490,7 +490,7 @@ def _objective_from_tracker_ref(
     return build_tracker_objective(
         external,
         connection_id=resolved.connection.id,
-        repo_target=repo_target,
+        repo_targets=targets,
         actor=f"user:{principal.user_id}",
         task_id=resolved.task_id,
     )
@@ -579,14 +579,13 @@ def run(
     )
     try:
         if governable and resolve_backend() == "temporal":
-            if external:  # no agent step of a workflow can be parked: no path around its gates
-                raise ExternalRunRefused("external_runner_unsupported: this run is governed")
             workflow_run_id, agent_run_id = start_governed_run(
                 store.session,
                 workspace_id=principal.workspace_id,
                 objective=objective,
                 started_by=f"user:{principal.user_id}",
                 server_context=server_context,
+                external_runner=external,
             )
             return CreateRunResponse(
                 run_id=agent_run_id, task_id=objective.task_id, workflow_run_id=workflow_run_id
@@ -604,6 +603,8 @@ def run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"repository {exc.args[0]!r} is not connected to this workspace",
         ) from exc
+    except RepositoryOnOtherServer as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except AgentEnqueueFailed as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
