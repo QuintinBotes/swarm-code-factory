@@ -29,6 +29,8 @@ from scf_api.auth.service import AuthService
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
+from scf_api.routers import knowledge as knowledge_router
+from scf_api.routers import world_work
 from scf_api.routers.world import get_export_session_factory
 from scf_api.routers.world_vocabulary import get_vocabulary_reader
 from scf_api.services.world_service import (
@@ -44,14 +46,16 @@ from scf_db.base import Base
 from scf_db.models import (
     AuditLog,
     KnowledgeSource,
+    KnowledgeSyncRun,
     RetrievalChunk,
     User,
     Workspace,
     WorldExtractionDrop,
 )
-from scf_db.models.world import WorldDocument
+from scf_db.models.enums import RunStatus
+from scf_db.models.world import WorldCheck, WorldDocument, WorldJob, WorldProposal
 from scf_knowledge.stores import PgVectorStore
-from scf_world import SourceKind, StatementInput, WorldModelService
+from scf_world import SourceKind, StatementInput, WorldModelService, WorldRepository
 from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
 from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
@@ -705,6 +709,349 @@ def test_the_report_says_when_people_agree_often_enough(factory, clock) -> None:
     assert facts() == (74, 73, pytest.approx(0.9270, abs=0.001), False)
     item = client.get("/world/agreement").json()["items"][0]
     assert (item["rejects"], item["rejects_agreed"]) == (3, 2)
+
+
+# --- what waits for a person, and the background (#771) --------------------------- #
+
+
+def _document(session: Session, workspace: uuid.UUID, path: str, status: str, **more: object):
+    row = WorldDocument(
+        workspace_id=workspace,
+        source_ref=path,
+        path=path,
+        version=1,
+        content_hash="a",
+        text="t",
+        status=status,
+        **more,
+    )
+    session.add(row)
+    session.flush()
+    return row
+
+
+def test_each_queue_has_a_count_and_a_list_oldest_first_by_page(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    _declare_based_in(client)
+    for value in ("Berlin", "Oslo"):
+        _assert_based(client, value)
+    for name in ("Globex", "Initech", "Umbrella"):
+        said = {"subject": name, "phrase": "likes", "value": "tea", "confidence": 0.4}
+        clock.tick(minutes=1)
+        assert client.post("/world/facts", json=said).status_code == 201
+    people = _client(factory, clock, None)
+    suggested = []
+    for value in ("one", "two", "three"):
+        body = {"subject": "Acme", "phrase": "likes", "value": value}
+        resp = people.post("/world/proposals", json=body, headers=_bearer(_jwt(MEMBER2)))
+        suggested.append(resp.json()["id"])
+    with factory() as session:
+        for index, proposal_id in enumerate(suggested):
+            row = session.get_one(WorldProposal, uuid.UUID(proposal_id))
+            row.created_at = T0 + timedelta(minutes=index)
+        for index, kind in enumerate(("merge", "link", "vocabulary")):
+            session.add(
+                WorldProposal(
+                    workspace_id=WS,
+                    kind=kind,
+                    payload={},
+                    proposer_kind="rule",
+                    proposer="scf",
+                    created_at=T0 + timedelta(hours=index),
+                )
+            )
+        for index, path in enumerate(("a.md", "b.md")):
+            at = T0 - timedelta(days=index)
+            _document(session, WS, path, "failed", error="why", created_at=at)
+        _document(session, WS, "gone.md", "failed", error="why", deleted_at=T0)
+        _document(session, WS2, "theirs.md", "failed", error="why")
+        session.commit()
+
+    assert client.get("/world/queue").json() == {
+        "suggestions": 3,
+        "duplicates": 1,
+        "links": 2,
+        "contradictions": 1,
+        "doubtful": 3,
+        "failed_readings": 2,
+    }
+
+    def pages(path: str, **params: object) -> list[list[dict]]:
+        found = []
+        for offset in (0, 2):
+            query = {**params, "limit": 2, "offset": offset}
+            resp = client.get(path, params=query)
+            assert resp.status_code == 200, resp.text
+            found.append(resp.json()["items"])
+        return found
+
+    first, rest = pages("/world/proposals", kind="fact", sort="oldest", status="proposed")
+    assert [p["id"] for p in first + rest] == suggested and len(first) == 2
+    first, rest = pages("/world/facts", doubtful=True)
+    things = client.get("/world/facts", params={"doubtful": True}).json()["things"]
+    assert [things[f["subject_id"]]["label"] for f in first + rest] == [
+        "Globex",
+        "Initech",
+        "Umbrella",
+    ]
+    first, rest = pages("/world/documents", failed=True)
+    assert ([d["path"] for d in first], rest) == (["b.md", "a.md"], [])
+    first, rest = pages("/world/conflicts", sort="oldest")
+    assert (len(first), rest) == (1, [])
+
+
+def test_a_person_confirms_a_low_confidence_fact_and_it_leaves_the_queue(
+    factory, clock, auth
+) -> None:
+    client = _client(factory, clock, _principal())
+    facts = []
+    for name in ("Globex", "Initech"):
+        said = {"subject": name, "phrase": "likes", "value": "tea", "confidence": 0.4}
+        facts.append(client.post("/world/facts", json=said).json()["id"])
+    with factory() as session:  # the model checked one before
+        world = make_world_service(session, clock=clock)
+        record_verdicts(world, WS, [Verdict(uuid.UUID(facts[0]), None)])
+        session.commit()
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+
+    def waits() -> list[str]:
+        items = people.get("/world/facts", params={"doubtful": True}, headers=me).json()["items"]
+        assert people.get("/world/queue", headers=me).json()["doubtful"] == len(items)
+        return [item["id"] for item in items]
+
+    def confirm(fact_id: str, headers: dict[str, str] = me) -> int:
+        return people.post(f"/world/facts/{fact_id}/confirm", headers=headers).status_code
+
+    assert confirm(facts[0], _bearer(_key(auth, "person-bound"))) == 403
+    assert confirm(facts[0], _bearer(_jwt(role=UserRole.VIEWER))) == 403
+    assert confirm(str(uuid.uuid4())) == 404
+    assert sorted(waits()) == sorted(facts)
+
+    assert confirm(facts[0]) == 204
+    assert waits() == facts[1:]
+    assert confirm(facts[1]) == 204
+    assert waits() == []
+    assert confirm(facts[1]) == 204  # again changes nothing
+    kept = people.get("/world/facts", headers=me).json()["items"]
+    assert {f["confidence"] for f in kept if f["id"] in facts} == {0.4}
+    with factory() as session:
+        rows = session.scalars(select(WorldCheck).where(WorldCheck.kind == "fact")).all()
+        assert {(row.key, row.verdict, row.decided_by) for row in rows} == {
+            (fact_id, "confirmed", str(MEMBER)) for fact_id in facts
+        }
+        said = session.scalars(select(AuditLog).where(AuditLog.action == "world.fact_confirmed"))
+        assert {(str(row.target_id), row.actor_id) for row in said} == {
+            (fact_id, MEMBER) for fact_id in facts
+        }
+
+    body = {"reason": "other"}
+    assert people.post(f"/world/facts/{facts[0]}/retract", json=body, headers=me).is_success
+    assert confirm(facts[0]) == 409
+
+
+def test_contradictions_come_oldest_first(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    _declare_based_in(client)
+    names = ["Zeta", "Acme", "Mid"]
+    for name in names:
+        for value in ("Berlin", "Oslo"):
+            clock.tick(minutes=1)
+            said = {
+                "subject": name,
+                "phrase": "based in",
+                "predicate_key": "based_in",
+                "value": value,
+                "valid_from": "2020",
+            }
+            assert client.post("/world/facts", json=said).status_code == 201
+    found = client.get("/world/conflicts", params={"sort": "oldest"}).json()["items"]
+    assert [c["facts"][0]["text"].split()[0] for c in found] == names
+
+
+def test_several_decisions_are_each_their_own_and_one_that_fails_leaves_the_rest(
+    factory, clock, auth, monkeypatch
+) -> None:
+    order: list[str] = []
+    lock, decide = WorldRepository.lock_names, world_work._decide
+    monkeypatch.setattr(
+        WorldRepository, "lock_names", lambda *a: (order.append("lock"), lock(*a))[1]
+    )
+    monkeypatch.setattr(world_work, "_decide", lambda *a: (order.append("decide"), decide(*a))[1])
+    people = _client(factory, clock, None)
+
+    def suggest(value: str, by: uuid.UUID) -> str:
+        body = {"subject": "Acme", "phrase": "likes", "value": value}
+        resp = people.post("/world/proposals", json=body, headers=_bearer(_jwt(by)))
+        assert resp.status_code == 201, resp.text
+        return resp.json()["id"]
+
+    tea, own, coffee = suggest("tea", MEMBER2), suggest("milk", MEMBER), suggest("rum", MEMBER2)
+    unknown = str(uuid.uuid4())
+    body = {
+        "decisions": [
+            {"proposal_id": tea, "accept": True},
+            {"proposal_id": own, "accept": True},
+            {"proposal_id": unknown, "accept": True},
+            {"proposal_id": coffee, "accept": False, "reason": "Never."},
+        ]
+    }
+    agent = _bearer(_key(auth, "person-bound"))
+    assert people.post("/world/proposals/decisions", json=body, headers=agent).status_code == 403
+
+    me = _bearer(_jwt())
+    order.clear()
+    resp = people.post("/world/proposals/decisions", json=body, headers=me)
+    assert resp.status_code == 200, resp.text
+    assert order[:2] == ["lock", "decide"], "before a rejection locks any fact"
+    items = {item["proposal_id"]: item for item in resp.json()["items"]}
+    assert {k: item["decided"] for k, item in items.items()} == {
+        tea: True,
+        own: False,
+        unknown: False,
+        coffee: True,
+    }
+    assert all(items[k]["error"] and items[k]["proposal"] is None for k in (own, unknown))
+    assert [items[k]["proposal"]["status"] for k in (tea, coffee)] == ["accepted", "rejected"]
+    facts = people.get("/world/facts", headers=me).json()["items"]
+    assert [f["value"] for f in facts if f["phrase"] == "likes"] == ["tea"]
+    with factory() as session:
+        rows = session.scalars(select(AuditLog).where(AuditLog.action == "world.proposal_decided"))
+        assert {str(row.target_id) for row in rows} == {tea, coffee}
+
+    too_many = {"decisions": [{"proposal_id": tea, "accept": True}] * 101}
+    assert people.post("/world/proposals/decisions", json=too_many, headers=me).status_code == 422
+
+
+def test_an_admin_retries_and_cancels_jobs_of_their_own_workspace(factory, clock) -> None:
+    with factory() as session:
+        source = KnowledgeSource(workspace_id=WS, kind="repo", name="Wiki", uri="w")
+        session.add(source)
+        session.flush()
+        at = {"knowledge_source_id": source.id}
+        ids = {
+            "running": _document(session, WS, "r.md", "running", cost_usd=0.5, **at).id,
+            "failed": _document(session, WS, "f.md", "failed", error="no reply", **at).id,
+            "waiting": _document(
+                session, WS, "w.md", "waiting", error="the daily limit is reached", **at
+            ).id,
+        }
+        _document(session, WS, "done.md", "done", **at)
+        theirs = _document(session, WS2, "theirs.md", "running").id
+        job = WorldJob(workspace_id=WS, kind="refresh", dirty_at=T0, ran_at=T0, error="too long")
+        their_job = WorldJob(workspace_id=WS2, kind="refresh", dirty_at=T0)
+        sync = KnowledgeSyncRun(
+            workspace_id=WS, knowledge_source_id=source.id, status=RunStatus.PENDING
+        )
+        session.add_all([job, their_job, sync])
+        session.commit()
+        job_id, their_job_id, sync_id = job.id, their_job.id, sync.id
+    admin = _client(factory, clock, _principal(UserRole.ADMIN))
+
+    def listed() -> dict[str, tuple]:
+        items = admin.get("/world/jobs").json()["items"]
+        return {i["name"]: (i["kind"], i["state"], i["reason"], i["cost_usd"]) for i in items}
+
+    refresh = "Work out what follows from the facts"
+    assert listed() == {
+        "r.md": ("document", "running", None, 0.5),
+        "f.md": ("document", "failed", "no reply", 0),
+        "w.md": ("document", "waiting", "the daily limit is reached", 0),
+        refresh: ("upkeep", "failed", "too long", 0),
+        "Wiki": ("sync", "waiting", None, None),
+    }
+    states = [item["state"] for item in admin.get("/world/jobs").json()["items"]]
+    assert states == ["running", "failed", "failed", "waiting", "waiting"]
+    page = admin.get("/world/jobs", params={"limit": 2, "offset": 2}).json()
+    assert ([i["state"] for i in page["items"]], page["next_cursor"]) == (["failed", "waiting"], 4)
+
+    def act(kind: str, job_id: uuid.UUID, what: str, client: TestClient = admin) -> int:
+        return client.post(f"/world/jobs/{kind}/{job_id}/{what}").status_code
+
+    member = _client(factory, clock, _principal())
+    assert act("document", ids["running"], "cancel", member) == 403
+    assert act("document", theirs, "cancel") == 404
+    assert act("upkeep", their_job_id, "cancel") == 404
+    assert act("sync", job_id, "cancel") == 404
+    assert act("document", ids["failed"], "cancel") == 409
+    assert act("document", ids["running"], "retry") == 409
+
+    assert act("document", ids["running"], "cancel") == 204
+    assert act("document", ids["waiting"], "cancel") == 204
+    assert act("document", ids["failed"], "retry") == 204
+    assert act("upkeep", job_id, "retry") == 204
+    assert act("sync", sync_id, "cancel") == 204
+    assert {name: job[1] for name, job in listed().items()} == {
+        "r.md": "cancelled",
+        "w.md": "cancelled",
+        "f.md": "waiting",
+        refresh: "waiting",
+    }
+    with factory() as session:
+        assert session.get_one(WorldDocument, theirs).status == "running"
+        assert session.get_one(KnowledgeSyncRun, sync_id).status is RunStatus.CANCELLED
+        actions = session.scalars(select(AuditLog.action).where(AuditLog.workspace_id == WS)).all()
+        assert sorted(actions) == ["world.job_cancelled"] * 3 + ["world.job_retried"] * 2
+
+
+def test_only_a_sync_a_person_can_start_is_retried(
+    factory, clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[str] = []
+    monkeypatch.setattr(
+        knowledge_router, "enqueue_source_sync", lambda sid, **_: started.append(sid)
+    )
+    with factory() as session:
+        runs = {}
+        for name, kind, config in (
+            ("Issues", "url", {"tracker": "github"}),
+            ("Pushed", "repo", {}),
+        ):
+            source = KnowledgeSource(workspace_id=WS, kind=kind, name=name, uri=name, config=config)
+            session.add(source)
+            session.flush()
+            run = KnowledgeSyncRun(
+                workspace_id=WS, knowledge_source_id=source.id, status=RunStatus.FAILED
+            )
+            session.add(run)
+            session.flush()
+            runs[name] = (str(source.id), run.id)
+        session.commit()
+    admin = _client(factory, clock, _principal(UserRole.ADMIN))
+    admin.app.dependency_overrides[knowledge_router.get_knowledge_session_factory] = (  # type: ignore[attr-defined]
+        lambda: factory
+    )
+    items = admin.get("/world/jobs").json()["items"]
+    assert {i["name"]: i["can_retry"] for i in items} == {"Issues": True, "Pushed": False}
+    source_id, run_id = runs["Issues"]
+    resp = admin.post(f"/world/jobs/sync/{run_id}/retry")
+    assert (resp.status_code, started) == (204, [source_id])
+
+
+def test_recent_changes_say_who_made_them_and_about_what(factory, clock) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, _principal())
+    fact = client.post(
+        "/world/facts", json={"subject": "Acme", "phrase": "likes", "value": "tea"}
+    ).json()
+    assert client.post("/world/derive").status_code == 200
+    with factory() as session:
+        for workspace, action, actor in (
+            (WS, "world.document_read", None),
+            (WS, "board.task_created", MEMBER),
+            (WS2, "world.fact_asserted", None),
+        ):
+            session.add(AuditLog(workspace_id=workspace, action=action, actor_id=actor))
+        session.commit()
+    body = client.get("/world/activity").json()
+    seen = {i["action"]: (i["actor"], i["thing"], i["thing_id"]) for i in body["items"]}
+    assert len(body["items"]) == len(seen) == 3
+    assert seen["world.fact_asserted"] == ("Ada Lovelace", "Acme", fact["subject_id"])
+    assert seen["world.document_read"] == (None, None, None)
+    assert "world.derived" in seen
+    assert "tea" not in client.get("/world/activity").text
+    page = client.get("/world/activity", params={"limit": 2}).json()
+    assert (len(page["items"]), page["next_cursor"]) == (2, 2)
 
 
 # --- proposals ---------------------------------------------------------------- #

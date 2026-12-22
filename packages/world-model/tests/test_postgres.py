@@ -1924,6 +1924,29 @@ def test_what_a_blanked_rule_gave_loses_the_words_too(
     assert _labels(firms) == []
 
 
+def test_a_removed_fact_leaves_no_dates_in_what_it_ended_or_held_off(firms: Library) -> None:
+    """Without a permit before and after it: both labels held one of its dates."""
+    world = firms.world
+    world.create_relation(WS, key="permit", label="permit", kind=RelationKind.STATE)
+    free = _reads("permit", "is_null", "", "free")
+    rules.create_rule(world, WS, key="free", name="Free", definition=free, enabled=True)
+    permit = _say(
+        firms, "permit", "yearly", valid_from_text="2025-02-03", valid_to_text="2025-03-04"
+    )
+    world.derive(WS, actor="rules")
+    ends = select(WorldFact.valid_from, WorldFact.valid_to).where(WorldFact.value == "free")
+
+    def dates() -> set[datetime]:
+        return {day for row in firms.session.execute(ends) for day in row if day is not None}
+
+    assert dates() == {permit.valid_from, permit.valid_to}
+    _remove(firms, permit.id)
+    assert dates() == set()
+    world.derive(WS, actor="rules")
+    assert dates() == set()
+    assert len(_labels(firms)) == 2, "both firms are free, whenever one asks"
+
+
 def test_a_rule_follows_a_merge(firms: Library) -> None:
     world = firms.world
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
@@ -2006,6 +2029,40 @@ def test_an_older_document_moves_the_day_a_fact_was_known_back(library: Library)
     assert day == datetime(2026, 4, 1, tzinfo=UTC)
     quotes = library.world.evidence_for(WS, [fact_id])[fact_id]
     assert {quote.source_ref for quote in quotes} == {"may", "june", "april"}
+
+
+def test_a_persons_word_on_a_fact_goes_to_its_copy(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older document, or a rule that ends the fact, gives the same statement a new id."""
+    monkeypatch.setattr("scf_world.repository.DOUBTFUL", 1.1)  # so every stated fact is
+    world, session = library.world, library.session
+    world.create_relation(
+        WS, key="based_in", label="is based in", kind=RelationKind.STATE, functional=True
+    )
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    _say(library, "based_in", "Berlin", "Orion", valid_from_text="2026-01-01")
+
+    def held() -> dict[str | None, uuid.UUID]:
+        rows = select(WorldFact.value, WorldFact.id).where(WorldFact.invalidated_at.is_(None))
+        return dict(session.execute(rows).tuples().all())
+
+    def doubtful() -> set[str | None]:
+        at, now = datetime(2026, 5, 15, tzinfo=UTC), library.clock.now
+        return {f.value for f in world.repository.query_facts(WS, at=at, as_of=now, doubtful=True)}
+
+    before = held()
+    assert {"Postgres", "Berlin"} <= doubtful()
+    for fact_id in before.values():
+        world.confirm(WS, fact_id, actor="user:a")
+    assert doubtful() == set()
+
+    library.read("april", "# April, 1 April 2026", "Orion uses Postgres.")
+    _say(library, "based_in", "Oslo", "Orion", valid_from_text="2026-06-01")
+    after = held()
+    for value in ("Postgres", "Berlin"):
+        assert before[value] != after[value]
+    assert doubtful() == set()
 
 
 def test_what_follows_moves_back_with_the_day_its_premise_was_known(library: Library) -> None:

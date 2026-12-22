@@ -675,7 +675,9 @@ export type InboxKind =
   | "budget_over_cap"
   | "page"
   | "autonomy_proposal"
-  | "autonomy_lowered";
+  | "autonomy_lowered"
+  | "world_review"
+  | "world_alert";
 
 /** Why an item needs a person: `ExceptionReason` of the API (#625). */
 export type ExceptionReason =
@@ -711,7 +713,9 @@ export type ExceptionReason =
   | "not_ready"
   | "run_failed"
   | "incident"
-  | "autonomy_proposal";
+  | "autonomy_proposal"
+  | "world_review"
+  | "world_alert";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -3602,6 +3606,72 @@ export interface ProposalListOut {
   items: ProposalOut[];
 }
 
+/** What waits for a person, by queue (GET /world/queue). */
+export interface WorldQueueOut {
+  suggestions: number;
+  duplicates: number;
+  links: number;
+  contradictions: number;
+  doubtful: number;
+  failed_readings: number;
+}
+
+/** One page of GET /world/facts. */
+export interface WorldFactsOut {
+  items: FactOut[];
+  /** The things in the facts, by their id. */
+  things: Record<string, { id: string; label: string; type_key: string | null }>;
+  next_cursor: number | null;
+}
+
+/** How one of several decisions went (POST /world/proposals/decisions). */
+export interface WorldOneDecided {
+  proposal_id: string;
+  decided: boolean;
+  /** Why it could not be decided. */
+  error: string | null;
+  proposal: ProposalOut | null;
+}
+
+/** Work on the world model in the background (GET /world/jobs). */
+export interface WorldJobOut {
+  /** A reading, a job over the whole model, or a source's sync. */
+  kind: "document" | "upkeep" | "sync";
+  id: string;
+  name: string;
+  state: "running" | "failed" | "waiting" | "cancelled";
+  reason: string | null;
+  /** Null for a sync, which is not measured. */
+  cost_usd: number | null;
+  since: string;
+  next_attempt_at: string | null;
+  can_retry: boolean;
+  can_cancel: boolean;
+}
+
+export interface WorldJobsOut {
+  items: WorldJobOut[];
+  next_cursor: number | null;
+}
+
+/** One change to the world model (GET /world/activity). */
+export interface WorldActivityOut {
+  id: string;
+  /** Such as `world.fact_asserted`. */
+  action: string;
+  /** Null when SCF did it. */
+  actor: string | null;
+  created_at: string;
+  /** What it was about, as it is called now. */
+  thing_id: string | null;
+  thing: string | null;
+}
+
+export interface WorldActivityListOut {
+  items: WorldActivityOut[];
+  next_cursor: number | null;
+}
+
 /** Body for POST /world/proposals/{id}/decision. */
 export interface ProposalDecisionIn {
   accept: boolean;
@@ -3845,6 +3915,7 @@ export type WorldVocabularyImportIn = WorldVocabularySource & {
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
   kind?: string[];
+  sort?: "newest" | "oldest" | "uses";
   limit?: number;
   offset?: number;
 }

@@ -540,6 +540,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "POST /world/facts/{fact_id}/confirm": ("WorldFact",),
     "GET /world/facts/{fact_id}/removal": ("WorldFact",),
     "POST /world/facts/{fact_id}/removal": ("WorldFact",),
     "GET /world/conversations/{conversation_id}": ("WorldConversation",),
@@ -559,6 +560,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
+    # The other kinds of jobs: test_world_router.py.
+    "POST /world/jobs/{kind}/{job_id}/retry": ("=document", "WorldDocument"),
+    "POST /world/jobs/{kind}/{job_id}/cancel": ("=document", "WorldDocument"),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
@@ -880,6 +884,7 @@ NAMED: dict[str, str] = {
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
     "POST /world/proposals subject_id": "WorldEntity",
+    "POST /world/proposals/decisions decisions[].proposal_id": "WorldProposal",
     "POST /world/merges survivor_id": "WorldEntity",
     "POST /world/merges merged_id": "WorldEntity2",
     "POST /world/decisions fact_ids": "WorldFact",
@@ -1003,6 +1008,8 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/databases": ("WorldDatabase",),
     "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
+    "GET /world/jobs": ("WorldDocument",),
+    "GET /world/activity": ("WorldEntity",),
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/links": ("WorldPhraseLink",),
@@ -1090,6 +1097,7 @@ BODIES: dict[str, Any] = {
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
+    "POST /world/proposals/decisions decisions[].proposal_id": {"decisions": [{"accept": True}]},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
@@ -1141,6 +1149,12 @@ UPSERTS: dict[str, str] = {
 #: refused (422) before a lookup, whatever A holds, so B's answer for an identifier of
 #: nothing cannot be the one for A's; that A's resource is left alone is still checked.
 KEYED_UPSERTS = frozenset({"PUT /spec/specs/{spec_id}", "PUT /spec/specs/{spec_id}/manifest"})
+
+#: Writes that answer 200 with a result for each item, and what a refused item says there:
+#: B naming A's must get exactly that, as naming nothing does.
+REFUSED_PER_ITEM: dict[str, str] = {
+    "POST /world/proposals/decisions decisions[].proposal_id": '"decided":false',
+}
 
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
@@ -2197,7 +2211,9 @@ def _expect_named_hidden(
     answer = _send(world, key, own, (param, value))
     none = _send(world, key, own, (param, _missing(value)))
     write = not _reads(key) and f"{key} {param}" not in UPSERTS
-    if answer != none or (write and answer[0] < 400):
+    said = REFUSED_PER_ITEM.get(f"{key} {param}")
+    refused = answer[0] >= 400 or (said is not None and said in answer[1])
+    if answer != none or (write and not refused):
         wrong.append(f"{key} {param}: A's -> {answer[0]} {answer[1][:200]}; none -> {none[0]}")
 
 

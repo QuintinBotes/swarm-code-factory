@@ -44,7 +44,8 @@ The design is in section 11 of `docs/superpowers/specs/2026-11-07-world-model-de
 
 - **The inbox, not a seventh gate type.** The `knowledge` approval gate type is not added. The inbox
   was built after this ADR and reads what is waiting from where it is recorded, so it shows
-  `world_proposal` rows directly, grouped. One record stays in one place.
+  `world_proposal` rows directly, grouped: one item for all that wait, only for people who may
+  decide (#771). One record stays in one place.
 - **A signed-in person decides.** Deciding needs a web session as well as `WRITE`.
 - **The opinion is SCF's.** The gate's verdict and confidence are produced by SCF, never by whoever
   suggests.

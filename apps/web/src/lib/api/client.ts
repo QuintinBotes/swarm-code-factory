@@ -172,6 +172,7 @@ import type {
   ValidationReport,
   WorldChangeQuery,
   WorldClassEditIn,
+  WorldActivityListOut,
   WorldAgreementOut,
   WorldClassIn,
   WorldClassOut,
@@ -223,6 +224,11 @@ import type {
   WorkflowRunPage,
   WorkflowValidationIssue,
   WorldRemovalIn,
+  WorldFactsOut,
+  WorldJobOut,
+  WorldJobsOut,
+  WorldOneDecided,
+  WorldQueueOut,
   WorldRemovalPreviewOut,
 } from "./types";
 
@@ -593,7 +599,10 @@ export class ScfApiClient {
     source?: string;
     status?: string;
     latest?: boolean;
+    /** Only those that couldn't be read, oldest first. */
+    failed?: boolean;
     limit?: number;
+    offset?: number;
   }): Promise<{ items: WorldDocumentOut[] }> {
     return this.request("/world/documents", { query });
   }
@@ -2141,7 +2150,12 @@ export class ScfApiClient {
   }
 
   /** Functional conflicts and reasoning violations at a world time. */
-  listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
+  listWorldConflicts(query?: {
+    at?: string;
+    sort?: "oldest";
+    limit?: number;
+    offset?: number;
+  }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
     });
@@ -2174,21 +2188,62 @@ export class ScfApiClient {
     });
   }
 
+  /** How much waits for a person, by queue. */
+  getWorldQueue(): Promise<WorldQueueOut> {
+    return this.request("/world/queue");
+  }
+
+  /** Facts with their evidence, oldest first; `doubtful` ones have little confidence. */
+  listWorldFacts(query: {
+    doubtful?: boolean;
+    limit?: number;
+    offset?: number;
+  }): Promise<WorldFactsOut> {
+    return this.request("/world/facts", { query });
+  }
+
+  /** Say that a low-confidence fact is right, so that it leaves its queue. */
+  confirmWorldFact(factId: string): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/confirm`, {
+      method: "POST",
+    });
+  }
+
+  /** The background work that runs, failed or waits. */
+  listWorldJobs(query?: { offset?: number }): Promise<WorldJobsOut> {
+    return this.request("/world/jobs", { query: { ...query } });
+  }
+
+  /** Start background work again, or stop it (admin). */
+  changeWorldJob(
+    job: Pick<WorldJobOut, "kind" | "id">,
+    change: "retry" | "cancel",
+  ): Promise<unknown> {
+    return this.request(
+      `/world/jobs/${job.kind}/${encodeURIComponent(job.id)}/${change}`,
+      { method: "POST" },
+    );
+  }
+
+  /** What changed in the world model and who did it, newest first. */
+  listWorldActivity(query?: { offset?: number }): Promise<WorldActivityListOut> {
+    return this.request("/world/activity", { query: { ...query } });
+  }
+
+  /** Decide up to 100 suggestions; one that fails leaves the rest be. */
+  decideWorldProposals(
+    decisions: { proposal_id: string; accept: boolean; reason?: string }[],
+  ): Promise<{ items: WorldOneDecided[] }> {
+    return this.request("/world/proposals/decisions", {
+      method: "POST",
+      body: { decisions },
+    });
+  }
+
   /** The proposal review queue, newest first, optionally by status. */
   listWorldProposals(query?: WorldProposalQuery): Promise<ProposalListOut> {
     return this.request<ProposalListOut>("/world/proposals", {
       query: query as RequestOptions["query"],
-    });
-  }
-
-  /** The words that wait for a link or a place in the vocabulary, most used first. */
-  listWorldWords(): Promise<ProposalListOut> {
-    return this.request("/world/proposals", {
-      query: {
-        status: "proposed",
-        kind: ["link", "vocabulary"],
-        sort: "uses",
-      },
     });
   }
 

@@ -625,7 +625,7 @@ def _summary(
         kind=source.kind.value,
         uri=strip_uri_credentials(source.uri),
         tracker=tracker if isinstance(tracker, str) else None,
-        syncable=is_tracker_source(source) or _local_root(source) is not None,
+        syncable=syncable(source),
         sync_mode=source.sync_mode.value,
         sync_status=run.status.value if run else None,
         sync_error=run.error if run else None,
@@ -775,6 +775,11 @@ def delete_source(
         ),
     )
     return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
+
+
+def syncable(source: KnowledgeSource) -> bool:
+    """Whether a person can start its sync: the others follow a push or their own schedule."""
+    return is_tracker_source(source) or _local_root(source) is not None
 
 
 def _local_root(source: KnowledgeSource) -> str | None:

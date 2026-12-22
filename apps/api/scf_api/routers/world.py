@@ -138,6 +138,7 @@ from scf_world import (
     ModelNotConfiguredError,
     NotFoundError,
     ProposalData,
+    ProposalDecisionOutcome,
     ProposalStatus,
     RelationDef,
     SourceKind,
@@ -773,12 +774,16 @@ def query_facts(
     predicate: Annotated[str | None, Query()] = None,
     object_id: Annotated[uuid.UUID | None, Query(alias="object")] = None,
     layer: Annotated[Layer | None, Query()] = None,
+    doubtful: Annotated[bool, Query()] = False,
     at: Annotated[datetime | None, Query()] = None,
     as_of: Annotated[datetime | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> FactListOut:
-    """Facts holding at ``at`` as known at ``as_of``, with evidence."""
+    """Facts holding at ``at`` as known at ``as_of``, with evidence, oldest first.
+
+    With ``doubtful``, those stated with a confidence under 0.6 that no person confirmed.
+    """
     with _world_errors():
         facts = service.query_facts(
             principal.workspace_id,
@@ -786,6 +791,7 @@ def query_facts(
             predicate=predicate,
             object_id=object_id,
             layer=layer,
+            doubtful=doubtful,
             at=at,
             as_of=as_of,
             limit=limit + 1,
@@ -794,6 +800,7 @@ def query_facts(
     page = _facts_out(service, principal.workspace_id, facts[:limit])
     return FactListOut(
         items=list(page.values()),
+        things=_things_out(service.things_in(principal.workspace_id, facts[:limit])),
         next_cursor=offset + limit if len(facts) > limit else None,
     )
 
@@ -918,6 +925,15 @@ def retract_fact(
         effective_confidence=effective[fact.id],
         unit=_unit_of(service, principal.workspace_id, fact),
     )
+
+
+@router.post("/facts/{fact_id}/confirm", status_code=status.HTTP_204_NO_CONTENT)
+def confirm_fact(principal: PersonDep, service: ServiceDep, fact_id: uuid.UUID) -> None:
+    """Say that a fact is right, so that it no longer waits among the low-confidence ones."""
+    with _world_errors():
+        service.confirm(principal.workspace_id, fact_id, actor=_actor(principal))
+    _audit(service, principal, "fact_confirmed", target_type="world_fact", target_id=fact_id)
+    service.session.commit()
 
 
 def _shown(
@@ -1136,12 +1152,14 @@ def list_documents(
     source: uuid.UUID | None = None,
     status_filter: Annotated[str | None, Query(alias="status", max_length=16)] = None,
     latest: bool = False,
+    failed: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> DocumentListOut:
     """The documents read for facts, newest first, by knowledge source and status.
 
-    A document has one item per version, or with ``latest`` only its newest.
+    A document has one item per version, or with ``latest`` only its newest. With ``failed``,
+    the documents that are still there and couldn't be read, oldest first.
     """
     rows = documents_of(
         session,
@@ -1149,6 +1167,7 @@ def list_documents(
         source_id=source,
         status=status_filter,
         latest=latest,
+        failed_only=failed,
         limit=limit,
         offset=offset,
     )
@@ -1281,12 +1300,12 @@ def list_proposals(
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
     kind: Annotated[list[str] | None, Query(max_length=8)] = None,
-    sort: Annotated[Literal["newest", "uses"], Query()] = "newest",
+    sort: Annotated[Literal["newest", "oldest", "uses"], Query()] = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
-    """The review queue, newest first or most used words first, optionally filtered by status
-    and by kinds."""
+    """The review queue, newest, oldest or most used words first, optionally filtered by
+    status and by kinds."""
     workspace_id = principal.workspace_id
     with _world_errors():
         if sort == "uses":
@@ -1297,7 +1316,12 @@ def list_proposals(
             proposals = most_used_first(service, workspace_id, waiting)[offset : offset + limit]
         else:
             proposals = service.list_proposals(
-                workspace_id, status=status_filter, kinds=kind or (), limit=limit, offset=offset
+                workspace_id,
+                status=status_filter,
+                kinds=kind or (),
+                oldest_first=sort == "oldest",
+                limit=limit,
+                offset=offset,
             )
     items = _proposals_out(service, workspace_id, proposals)
     used = uses_of(service, workspace_id, proposals)
@@ -1398,6 +1422,31 @@ def decide_proposal(
     body: ProposalDecisionIn,
 ) -> ProposalDecisionOut:
     """Accept or reject a proposal (a signed-in person, never its proposer)."""
+    outcome = _decide(principal, service, proposal_id, body)
+    service.session.commit()
+    return ProposalDecisionOut(
+        proposal=_proposals_out(service, principal.workspace_id, [outcome.proposal])[0],
+        fact=(
+            _fact_out(
+                outcome.fact,
+                effective_confidence=_effective(service, principal.workspace_id, [outcome.fact])[
+                    outcome.fact.id
+                ],
+                unit=_unit_of(service, principal.workspace_id, outcome.fact),
+            )
+            if outcome.fact is not None
+            else None
+        ),
+    )
+
+
+def _decide(
+    principal: Principal,
+    service: WorldModelService,
+    proposal_id: uuid.UUID,
+    body: ProposalDecisionIn,
+) -> ProposalDecisionOutcome:
+    """Decide one proposal and record it; the commit is the caller's."""
     with _world_errors():
         outcome = service.decide_proposal(
             principal.workspace_id,
@@ -1451,21 +1500,7 @@ def decide_proposal(
             ),
         },
     )
-    service.session.commit()
-    return ProposalDecisionOut(
-        proposal=_proposals_out(service, principal.workspace_id, [outcome.proposal])[0],
-        fact=(
-            _fact_out(
-                outcome.fact,
-                effective_confidence=_effective(service, principal.workspace_id, [outcome.fact])[
-                    outcome.fact.id
-                ],
-                unit=_unit_of(service, principal.workspace_id, outcome.fact),
-            )
-            if outcome.fact is not None
-            else None
-        ),
-    )
+    return outcome
 
 
 @router.get("/agreement", response_model=AgreementListOut)
@@ -1658,13 +1693,22 @@ def list_conflicts(
     principal: ReaderDep,
     service: ServiceDep,
     at: Annotated[datetime | None, Query()] = None,
+    sort: Annotated[Literal["key", "oldest"], Query()] = "key",
+    limit: Annotated[int | None, Query(ge=1, le=200)] = None,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ConflictsOut:
-    """What can't all be true at once, but for what a person dismissed."""
+    """What can't all be true at once, but for what a person dismissed.
+
+    ``oldest`` puts those first that have been there longest; without a ``limit``, all.
+    """
     with _world_errors():
         conflicts = service.conflicts(principal.workspace_id, at=at)
     facts = service.repository.facts_by_ids(
         principal.workspace_id, [fact_id for conflict in conflicts for fact_id in conflict.fact_ids]
     )
+    if sort == "oldest":  # one is there from its last fact on
+        conflicts.sort(key=lambda c: (max(facts[i].recorded_at for i in c.fact_ids), c.key))
+    conflicts = conflicts[offset : offset + limit if limit else None]
     things = service.things_in(principal.workspace_id, facts.values())
     return ConflictsOut(
         items=[

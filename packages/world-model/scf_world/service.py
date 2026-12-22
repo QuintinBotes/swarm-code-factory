@@ -1434,6 +1434,14 @@ class WorldModelService:
         self._close_after(workspace_id, relation, now=now)
         return result
 
+    def confirm(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, actor: str) -> FactData:
+        """A person says a fact is right: it is no longer one to look at, nor checked again."""
+        fact = self.get_fact(workspace_id, fact_id)
+        if not fact.is_live:
+            raise ConflictError("the fact is no longer held")
+        self._repo.confirm_fact(workspace_id, fact_id, decided_by=actor)
+        return fact
+
     # --- temporal closing application ----------------------------------- #
 
     def _close_after(
@@ -1661,12 +1669,13 @@ class WorldModelService:
         predicate: str | None = None,
         object_id: uuid.UUID | None = None,
         layer: Layer | None = None,
+        doubtful: bool = False,
         at: datetime | None = None,
         as_of: datetime | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> list[FactData]:
-        """Facts holding at ``at`` as known at ``as_of`` (merge-aware)."""
+        """Facts holding at ``at`` as known at ``as_of`` (merge-aware), oldest first."""
         at_moment = ensure_utc(at) if at is not None else self._now()
         as_of_moment = ensure_utc(as_of) if as_of is not None else self._now()
         merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
@@ -1688,6 +1697,7 @@ class WorldModelService:
             object_ids=object_ids,
             predicate_key=predicate,
             layer=layer,
+            doubtful=doubtful,
             limit=limit,
             offset=offset,
         )
@@ -2214,11 +2224,17 @@ class WorldModelService:
         *,
         status: ProposalStatus | None = None,
         kinds: Sequence[str] = (),
+        oldest_first: bool = False,
         limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         return self._repo.list_proposals(
-            workspace_id, status=status, kinds=kinds, limit=limit, offset=offset
+            workspace_id,
+            status=status,
+            kinds=kinds,
+            oldest_first=oldest_first,
+            limit=limit,
+            offset=offset,
         )
 
     def get_proposal(self, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> ProposalData:

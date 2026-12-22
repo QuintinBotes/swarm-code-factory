@@ -10,10 +10,9 @@
  * entity: clicking a neighbour, or stepping out from it, uses data that is
  * already warm.
  *
- * Deciding a proposal invalidates, on success, the proposal queue, every
- * cached profile and the entity search, because an accepted proposal writes
- * a fact (and may create entities) that all three surfaces show. Changing
- * the vocabulary invalidates everything: it can move facts and things.
+ * Every change invalidates everything: a decided proposal writes a fact that the
+ * queues, their counts, the profiles and the search show, and the vocabulary can
+ * move facts and things.
  */
 
 import {
@@ -37,14 +36,19 @@ import type {
   EntityProfileOut,
   ProposalDecisionOut,
   ProposalListOut,
+  WorldActivityListOut,
   WorldAgreementOut,
   WorldChangeQuery,
   WorldClassOut,
   WorldDropsOut,
+  WorldDocumentOut,
   WorldEntityQuery,
+  WorldFactsOut,
+  WorldJobsOut,
   WorldMergesOut,
   WorldPhraseLinkOut,
   WorldProposalQuery,
+  WorldQueueOut,
   WorldRelationOut,
   WorldRuleDefinition,
   WorldRuleMatchesOut,
@@ -57,22 +61,24 @@ import type {
 
 export const worldKeys = {
   all: () => ["world"] as const,
-  entityLists: () => ["world", "entities"] as const,
   entityList: (query?: WorldEntityQuery) =>
     ["world", "entities", query ?? {}] as const,
-  profiles: () => ["world", "profile"] as const,
   profile: (entityId: string, time?: WorldTimeQuery) =>
     ["world", "profile", entityId, time ?? {}] as const,
   changes: (entityId: string, query?: WorldChangeQuery) =>
     ["world", "changes", entityId, query ?? {}] as const,
   conflicts: (at?: string) => ["world", "conflicts", { at }] as const,
+  conflictPages: (at?: string) => ["world", "conflicts", "pages", { at }] as const,
+  queue: () => ["world", "queue"] as const,
+  doubtful: () => ["world", "doubtful"] as const,
+  failedReadings: () => ["world", "failed-readings"] as const,
+  jobs: () => ["world", "jobs"] as const,
+  activity: () => ["world", "activity"] as const,
   drops: () => ["world", "drops"] as const,
   merges: () => ["world", "merges"] as const,
-  proposalLists: () => ["world", "proposals"] as const,
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
   vocabulary: () => ["world", "vocabulary"] as const,
-  words: () => ["world", "words"] as const,
   links: () => ["world", "links"] as const,
   upkeep: () => ["world", "upkeep"] as const,
   agreement: () => ["world", "agreement"] as const,
@@ -180,14 +186,137 @@ export function useWorldConflicts(
   });
 }
 
-/** The proposal review queue, newest first, optionally filtered by status. */
+/** How many a page of a queue has. */
+const PAGE = 50;
+
+/** A queue a page at a time, for a list that doesn't say itself what comes next. */
+function usePages<T extends { items: unknown[] }>(
+  queryKey: readonly unknown[],
+  read: (page: { limit: number; offset: number }) => Promise<T>,
+  enabled = true,
+): UseInfiniteQueryResult<InfiniteData<T>> {
+  return useInfiniteQuery({
+    queryKey,
+    queryFn: ({ pageParam }) => read({ limit: PAGE, offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last, _all, offset) =>
+      last.items.length < PAGE ? undefined : offset + PAGE,
+    enabled,
+  });
+}
+
+/** What waits for a decision, the oldest or the most used words first. */
 export function useWorldProposals(
-  query?: WorldProposalQuery,
+  kind: string[],
+  sort: "oldest" | "uses",
   client: ScfApiClient = apiClient,
-): UseQueryResult<ProposalListOut> {
+): UseInfiniteQueryResult<InfiniteData<ProposalListOut>> {
+  const query: WorldProposalQuery = { status: "proposed", kind, sort };
+  return usePages(worldKeys.proposalList(query), (page) =>
+    client.listWorldProposals({ ...query, ...page }),
+  );
+}
+
+/** The conflicts at a world time, those that are there longest first. */
+export function useWorldConflictPages(
+  at: string | undefined,
+  client: ScfApiClient,
+  enabled: boolean,
+): UseInfiniteQueryResult<InfiniteData<ConflictsOut>> {
+  return usePages(
+    worldKeys.conflictPages(at),
+    (page) => client.listWorldConflicts({ at, sort: "oldest", ...page }),
+    enabled,
+  );
+}
+
+/** The stated facts with little confidence, oldest first. */
+export function useWorldDoubtful(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldFactsOut>> {
+  return usePages(worldKeys.doubtful(), (page) =>
+    client.listWorldFacts({ doubtful: true, ...page }),
+  );
+}
+
+/** The documents that couldn't be read, oldest first. */
+export function useWorldFailedReadings(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<{ items: WorldDocumentOut[] }>> {
+  return usePages(worldKeys.failedReadings(), (page) =>
+    client.listWorldDocuments({ failed: true, ...page }),
+  );
+}
+
+/** How much waits for a person, by queue. */
+export function useWorldQueue(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldQueueOut> {
   return useQuery({
-    queryKey: worldKeys.proposalList(query),
-    queryFn: () => client.listWorldProposals(query),
+    queryKey: worldKeys.queue(),
+    queryFn: () => client.getWorldQueue(),
+  });
+}
+
+/** The background work, a page at a time, read again every 15 seconds. */
+export function useWorldJobs(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldJobsOut>> {
+  return useInfiniteQuery({
+    queryKey: worldKeys.jobs(),
+    queryFn: ({ pageParam }) => client.listWorldJobs({ offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor,
+    refetchInterval: 15_000,
+  });
+}
+
+/** What changed lately, a page at a time. */
+export function useWorldActivity(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldActivityListOut>> {
+  return useInfiniteQuery({
+    queryKey: worldKeys.activity(),
+    queryFn: ({ pageParam }) => client.listWorldActivity({ offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor,
+  });
+}
+
+/** How many decisions one request takes. */
+const DECISIONS = 100;
+
+/** Decide several suggestions the same way. Gives why, by id, some could not be. */
+export function useDecideWorldProposals(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<
+  Record<string, string>,
+  Error,
+  { ids: string[]; accept: boolean; reason?: string }
+> {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ ids, accept, reason }) => {
+      const failed: Record<string, string> = {};
+      for (let from = 0; from < ids.length; from += DECISIONS) {
+        const { items } = await client.decideWorldProposals(
+          ids
+            .slice(from, from + DECISIONS)
+            .map((id) => ({
+              proposal_id: id,
+              accept,
+              ...(reason ? { reason } : {}),
+            })),
+        );
+        for (const one of items) {
+          if (!one.decided) failed[one.proposal_id] = one.error ?? "Not decided";
+        }
+      }
+      return failed;
+    },
+    // Also after an error: a request before the one that failed may have decided some.
+    onSettled: () =>
+      queryClient.invalidateQueries({ queryKey: worldKeys.all() }),
   });
 }
 
@@ -197,11 +326,7 @@ export interface DecideWorldProposalVariables {
   reason?: string;
 }
 
-/**
- * Accept or reject a proposal. On success the queue, all profiles and the
- * entity search are invalidated: an accepted proposal writes a fact (and
- * may create entities) that each of those surfaces shows.
- */
+/** Accept or reject a proposal. */
 export function useDecideWorldProposal(
   client: ScfApiClient = apiClient,
 ): UseMutationResult<ProposalDecisionOut, Error, DecideWorldProposalVariables> {
@@ -213,13 +338,7 @@ export function useDecideWorldProposal(
         reason ? { accept, reason } : { accept },
       ),
     onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: worldKeys.proposalLists(),
-      });
-      void queryClient.invalidateQueries({ queryKey: worldKeys.profiles() });
-      void queryClient.invalidateQueries({
-        queryKey: worldKeys.entityLists(),
-      });
+      void queryClient.invalidateQueries({ queryKey: worldKeys.all() });
     },
   });
 }
@@ -248,16 +367,6 @@ export function useWorldVocabulary(
         problems: check.items,
       };
     },
-  });
-}
-
-/** The words that wait for a link or a place in the vocabulary, most used first. */
-export function useWorldWords(
-  client: ScfApiClient = apiClient,
-): UseQueryResult<ProposalListOut> {
-  return useQuery({
-    queryKey: worldKeys.words(),
-    queryFn: () => client.listWorldWords(),
   });
 }
 

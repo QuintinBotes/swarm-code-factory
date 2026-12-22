@@ -44,6 +44,8 @@ class ExceptionReason(enum.StrEnum):
     SPEC_FACTS_UNRECORDED = "spec_facts_unrecorded"
     #: A repository meets the bar for more autonomy; only an admin raises it (#624).
     AUTONOMY_PROPOSAL = "autonomy_proposal"
+    #: Suggestions for the world model wait for a decision (#771).
+    WORLD_REVIEW = "world_review"
     NEEDS_HUMAN_INPUT = "needs_human_input"
     # A change nobody can vouch for.
     REVIEWER_UNAVAILABLE = "reviewer_unavailable"
@@ -62,6 +64,8 @@ class ExceptionReason(enum.StrEnum):
     REPAIR_LIMIT = "repair_limit"
     RUN_LIMIT = "run_limit"
     SPEND_CAP = "spend_cap"
+    #: A knowledge source reached its daily limit, or keeps failing to sync (#771).
+    WORLD_ALERT = "world_alert"
     # Work that broke, or could not start.
     NOT_READY = "not_ready"
     RUN_FAILED = "run_failed"

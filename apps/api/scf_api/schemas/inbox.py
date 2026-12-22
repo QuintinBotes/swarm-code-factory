@@ -28,6 +28,8 @@ InboxKind = Literal[
     "page",
     "autonomy_proposal",
     "autonomy_lowered",
+    "world_review",
+    "world_alert",
 ]
 
 
