@@ -1,0 +1,5 @@
+# The level Swarm Code Factory claims against the Software Factory Specification.
+# tests/conformance/test_scf_passes_conformance.py fails when it is higher than what the
+# conformance suite reports for a run SCF exports.
+spec_version: "0.1"
+level: traceable

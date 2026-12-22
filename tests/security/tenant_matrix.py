@@ -1463,6 +1463,11 @@ NOT_NAMED: dict[str, str] = {
             "POST /agent/runs knowledge_scope.workspace_id",
             "POST /agent/runs/{run_id}/replay objective.knowledge_scope.workspace_id",
             "POST /agent/runs/{run_id}/fork objective.knowledge_scope.workspace_id",
+            "POST /board/tasks knowledge_scope.source_ids",
+            "PATCH /board/tasks/{task_id} knowledge_scope.source_ids",
+            "POST /agent/runs knowledge_scope.source_ids",
+            "POST /agent/runs/{run_id}/replay objective.knowledge_scope.source_ids",
+            "POST /agent/runs/{run_id}/fork objective.knowledge_scope.source_ids",
         ],
         "Stored with the task or run and copied to its sub-runs; no retrieval reads it "
         "(POST /knowledge/search replaces it with the caller's workspace)",
@@ -1476,6 +1481,9 @@ NOT_NAMED: dict[str, str] = {
     ),
     "POST /knowledge/search scope.workspace_id": "Replaced with the caller's workspace "
     "before the search (routers/knowledge.py)",
+    "POST /knowledge/search scope.source_ids": "Narrows a search that already stays in the "
+    "caller's workspace; another workspace's source finds nothing "
+    "(test_search_narrows_by_source_path_and_date_in_the_tool_as_over_rest)",
     **dict.fromkeys(
         [
             *(f"POST /policy/{op} action.connection_id" for op in ("evaluate", "simulate")),
@@ -1748,7 +1756,7 @@ def tenants() -> Iterator[Tenants]:
                         workspace_id=world.workspace, name="t", token_hash="", token_prefix="t"
                     )
                     # Live servers stand in, so a call gets past "not configured" to its lookup.
-                    manager = MCPConnectionManager(transport_factory=lambda _: FakeTransport())
+                    manager = MCPConnectionManager(transport_factory=lambda *_: FakeTransport())
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
@@ -2138,6 +2146,7 @@ MCP_TOOLS: dict[str, str] = {
     "assemble_context agent_run_id": "AgentRunLive",
     "assemble_context spec_ids": "Spec",
     "knowledge_document source": "KnowledgeSource",
+    "knowledge_search source": "KnowledgeSource",
     "world_propose subject_id": "WorldEntity",
     "world_propose object_id": "WorldEntity2",
 }
@@ -2146,6 +2155,7 @@ MCP_TOOLS: dict[str, str] = {
 MCP_ARGS: dict[str, dict[str, Any]] = {
     "assemble_context": {"task": "x"},
     "knowledge_document": {"path": "a.md"},
+    "knowledge_search": {"query": "x"},
     "world_paths": {"from_id": "{WorldEntity}", "to_id": "{WorldEntity2}"},
     "world_propose": {"phrase": "x", "subject_id": "{WorldEntity}"},
 }
