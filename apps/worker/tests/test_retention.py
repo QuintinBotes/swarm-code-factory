@@ -45,7 +45,7 @@ OLD, RECENT = NOW - timedelta(days=31), NOW - timedelta(days=29)
 
 
 def sweep(db: sessionmaker[Session], *, now: datetime) -> dict[str, dict[str, int]]:
-    def again() -> None:
+    def again(_: uuid.UUID) -> None:
         raise AssertionError("it had time enough")
 
     return retention.sweep(db, now=now, seconds=3600, again=again)
@@ -248,9 +248,6 @@ def test_only_a_source_that_no_longer_syncs_is_emptied(db: sessionmaker[Session]
     assert left == set(kept)
 
 
-@pytest.mark.skipif(
-    not hasattr(KnowledgeSource, "last_synced_commit"), reason="the column comes with #948"
-)
 def test_an_emptied_source_is_read_in_full_by_its_next_sync(
     db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -272,7 +269,11 @@ def test_an_emptied_source_is_read_in_full_by_its_next_sync(
         commits = dict(
             session.execute(select(KnowledgeSource.id, KnowledgeSource.last_synced_commit)).all()
         )
+        [entry] = session.scalars(select(AuditLog))
     assert commits == {idle: None, recent: "c" * 40}
+    # What it deleted before it stopped is not lost to the record.
+    assert entry.action == "workspace.retention_started"
+    assert entry.details == {"source_id": str(idle), "chunks": 1}
     assert sweep(db, now=NOW) == {str(ws): {"sources": 1, "chunks": 1}}
 
 
@@ -306,12 +307,12 @@ def test_a_sweep_that_runs_out_of_time_goes_on_in_the_next(
     monkeypatch.setattr(retention.time, "monotonic", lambda: next(clock))
 
     done: Counter[str] = Counter()
-    sweeps, queued = 0, [True]
+    sweeps, queued = 0, [min(first, second)]
     while queued:
-        queued.pop()
+        start = queued.pop()
         sweeps += 1
         # The clock goes on one second at each look: time for three checks.
-        swept = retention.sweep(db, now=NOW, seconds=4, again=lambda: queued.append(True))
+        swept = retention.sweep(db, now=NOW, seconds=4, again=queued.append, start=start)
         for counts in swept.values():
             done.update(counts)
         assert sweeps < 20, "it does not get any further"
@@ -321,9 +322,68 @@ def test_a_sweep_that_runs_out_of_time_goes_on_in_the_next(
     assert (done["runs"], done["events"], done["recordings"], done["chunks"]) == (3, 3, 3, 3)
     with db() as session:
         assert session.get_one(KnowledgeSource, source).chunk_count == 0
-        entries = session.scalars(select(AuditLog.details)).all()
-    recorded = sum((Counter(entry) for entry in entries), Counter())
-    assert recorded == done  # also what an unfinished sweep deleted
+        entries = session.scalars(
+            select(AuditLog.details).where(AuditLog.action == "workspace.retention_applied")
+        ).all()
+    for kind in ("runs", "events", "recordings", "chunks"):
+        assert sum(entry.get(kind, 0) for entry in entries) == done[kind]
+
+
+def test_the_next_sweep_goes_on_with_the_workspace_that_was_not_finished(
+    db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the first one again, it would never get to the later ones."""
+    first, second, third = sorted(_workspace(db, run_log_days=30) for _ in range(3))
+    seen: list[uuid.UUID] = []
+    slow = [second]
+
+    def delete(_: Any, workspace_id: uuid.UUID, *__: Any) -> None:
+        seen.append(workspace_id)
+        if workspace_id in slow:
+            slow.clear()
+            raise retention.OutOfTimeError
+
+    monkeypatch.setattr(retention, "delete_run_logs", delete)
+    queued: list[uuid.UUID] = []
+
+    def again(workspace_id: uuid.UUID) -> None:
+        queued.append(workspace_id)
+        # A worker may take it at once: the first one must have let go of its lock.
+        retention.sweep(db, now=NOW, seconds=99, again=queued.append, start=workspace_id)
+
+    retention.sweep(db, now=NOW, seconds=99, again=again)
+    assert queued == [second]
+    assert seen == [first, second, second, third]
+
+
+def test_a_batch_that_is_not_recorded_is_not_deleted(
+    db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _run(db, _workspace(db, run_log_days=30), OLD)
+
+    def killed(*_: Any) -> None:
+        raise RuntimeError("killed")
+
+    monkeypatch.setattr(retention, "_audit", killed)
+    with pytest.raises(RuntimeError, match="1 workspaces"):
+        sweep(db, now=NOW)
+    assert _has_log(db, run)
+
+
+def test_a_second_sweep_does_nothing_while_the_first_runs(
+    db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = _workspace(db, run_log_days=30)
+    _run(db, ws, OLD)
+    real, second = retention.delete_run_logs, []
+
+    def delete(*args: Any) -> None:
+        second.append(sweep(db, now=NOW))
+        real(*args)
+
+    monkeypatch.setattr(retention, "delete_run_logs", delete)
+    assert sweep(db, now=NOW) == {str(ws): {"runs": 1, "events": 1, "recordings": 1}}
+    assert second == [{}]
 
 
 def test_it_has_no_time_limit_of_its_own() -> None:

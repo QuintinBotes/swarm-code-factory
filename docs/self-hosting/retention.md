@@ -15,8 +15,9 @@ curl -fsS -X PUT https://<host>/api/workspace/retention \
 ```
 
 `null` keeps that kind of data. The worker deletes once a day, at 03:30 UTC, and records
-what it deleted in the audit log. A sweep with much to delete goes on in further tasks,
-each with an audit entry of its own. **What is deleted cannot be brought back**, except
+what it deleted in the audit log. Runs are deleted in batches, each with an audit entry
+of its own. Before a source is emptied, an entry says so, and another one says how much
+went. A sweep with much to delete goes on in further tasks. **What is deleted cannot be brought back**, except
 from a [backup](backup.md).
 
 What to expect:

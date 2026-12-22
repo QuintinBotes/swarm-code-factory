@@ -6,7 +6,7 @@ the one workspace it names, audit records excepted, as ``0115_workspace_deletion
 Idempotent like 0071: on a fresh chain the baseline, made from the models, has the table.
 
 Revision ID: 0123_workspace_retention
-Revises: 0096_repair_items
+Revises: 0104_external_run_delivery
 Create Date: 2026-12-22
 """
 
@@ -19,7 +19,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import IMMUTABILITY_FN_SQL, Base
 
 revision = "0123_workspace_retention"
-down_revision = "0096_repair_items"
+down_revision = "0104_external_run_delivery"
 branch_labels = None
 depends_on = None
 

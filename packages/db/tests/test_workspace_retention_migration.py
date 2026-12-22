@@ -20,7 +20,7 @@ def test_migration_0123_adds_and_drops_workspace_retention(tmp_path: Path) -> No
     engine = create_engine(url, poolclass=NullPool)
     try:
         command.upgrade(cfg, "0123_workspace_retention")
-        command.downgrade(cfg, "0096_repair_items")
+        command.downgrade(cfg, "0104_external_run_delivery")
         assert not inspect(engine).has_table("workspace_retention")
 
         command.upgrade(cfg, "0123_workspace_retention")
