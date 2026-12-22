@@ -8,6 +8,7 @@ license = { text = "Apache-2.0" }
 authors = [{ name = "The Swarm Code Factory Authors" }]
 dependencies = [
     "scf-contracts",
+    "scf-api",
     "scf-mcp",
     # F38 — metrics facade (scf_mcp_* emission) + telemetry init.
     "scf-obs",

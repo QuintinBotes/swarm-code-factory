@@ -78,6 +78,26 @@ def test_only_the_workers_hold_the_account_and_mount_the_claim() -> None:
         assert (claim in pod.get("volumes", [])) is worker, name
 
 
+def test_no_other_pod_mounts_the_token_of_a_shared_account() -> None:
+    """With an account of the operator's own, the workers' rights are on it (#242 review)."""
+    docs = _render(
+        *ON,
+        "serviceAccount.create=false",
+        "serviceAccount.name=mine",
+        "createAdmin.enabled=true",
+        "createAdmin.email=a@example.com",
+    )
+    pods = {
+        d["metadata"]["name"]: d["spec"]["template"]["spec"]
+        for d in docs
+        if d["kind"] in {"Deployment", "Job", "StatefulSet"}
+    }
+    assert {"scf-api", "scf-web", "scf-mcp-gateway", "scf-beat"} <= set(pods)
+    assert {pod["serviceAccountName"] for pod in pods.values()} == {"mine"}
+    mounting = {n for n, p in pods.items() if p.get("automountServiceAccountToken") is not False}
+    assert mounting == {"scf-worker", "scf-temporal-worker"}
+
+
 def test_the_sandbox_namespace_is_restricted_and_survives_an_uninstall() -> None:
     namespace = _of(_render(*ON), "Namespace")["scf-sandbox"]
     assert namespace["metadata"]["labels"]["pod-security.kubernetes.io/enforce"] == "restricted"
@@ -103,7 +123,7 @@ def test_sandbox_pods_take_no_traffic_and_reach_only_the_named_peers() -> None:
     }
     deny, egress = policies["scf-sandbox"], policies["scf-sandbox-egress"]
     assert deny == {
-        "podSelector": {"matchLabels": {"scf.sandbox": "true"}},
+        "podSelector": {},  # a pod without the sandbox label too
         "policyTypes": ["Ingress", "Egress"],
     }
     assert egress["podSelector"]["matchLabels"]["scf.sandbox_network"] == "egress"
