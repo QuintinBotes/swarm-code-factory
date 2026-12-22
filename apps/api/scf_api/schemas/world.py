@@ -406,6 +406,9 @@ class ProposalOut(BaseModel):
     decision_reason: str | None
     fact_id: uuid.UUID | None
     created_at: datetime
+    #: For words to link or add: how many facts use them, and quotes that do (lists only).
+    uses: int | None = None
+    quotes: list[str] = Field(default_factory=list)
 
 
 class ProposalListOut(BaseModel):

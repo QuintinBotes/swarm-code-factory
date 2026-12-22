@@ -29,7 +29,13 @@ import {
 } from "@/lib/api/world";
 
 import { VocabularyMap } from "./vocabulary-map";
-import { EntryForm, SelectField, TextField, type FormProps } from "./world-form";
+import {
+  CheckField,
+  EntryForm,
+  SelectField,
+  TextField,
+  type FormProps,
+} from "./world-form";
 import { errorDetail } from "./world-format";
 
 /** The relation every workspace has. It can't be changed or removed. */
@@ -357,27 +363,6 @@ function KeyField(props: { value: string; onChange: (value: string) => void }) {
       pattern="[a-z0-9_]{1,40}"
       title="Up to 40 small letters, digits and underscores"
     />
-  );
-}
-
-function CheckField({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <label className="flex items-center gap-2 text-sm text-foreground">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      {label}
-    </label>
   );
 }
 

@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -30,7 +31,9 @@ from scf_world.ledger import (
     Layer,
     NotFoundError,
     ProposalData,
+    ProposalStatus,
     RelationDef,
+    RelationKind,
     RemovedError,
     SourceKind,
     Statement,
@@ -48,6 +51,10 @@ if TYPE_CHECKING:
 LINK_ACTOR = "scf:link"
 #: ``WorldEntity.type_source`` of a kind that came from a link.
 LINK_SOURCE = "link"
+#: A phrase that matches nothing is suggested for the vocabulary once this many facts, from
+#: this many documents, use it; a rejected one again once its facts have doubled.
+WANTED_FACTS = 5
+WANTED_DOCUMENTS = 2
 
 
 @dataclass(frozen=True)
@@ -106,11 +113,11 @@ def _check_key(kind: str, phrase: str) -> str:
     return hashlib.sha256(f"{kind}|{phrase}".encode()).hexdigest()
 
 
-def _checks(world: WorldModelService, workspace_id: uuid.UUID) -> dict[str, WorldCheck]:
+def _checks(
+    world: WorldModelService, workspace_id: uuid.UUID, about: str = "phrase"
+) -> dict[str, WorldCheck]:
     rows = world.session.scalars(
-        select(WorldCheck).where(
-            WorldCheck.workspace_id == workspace_id, WorldCheck.kind == "phrase"
-        )
+        select(WorldCheck).where(WorldCheck.workspace_id == workspace_id, WorldCheck.kind == about)
     )
     return {row.key: row for row in rows}
 
@@ -124,15 +131,28 @@ def _remember(
     verdict: str,
     decided_by: str | None = None,
     proposal_id: uuid.UUID | None = None,
+    about: str = "phrase",
 ) -> None:
     key = _check_key(kind, phrase)
-    row = _checks(world, workspace_id).get(key)
+    row = _checks(world, workspace_id, about).get(key)
     if row is None:
-        row = WorldCheck(workspace_id=workspace_id, kind="phrase", key=key)
+        row = WorldCheck(workspace_id=workspace_id, kind=about, key=key)
         world.session.add(row)
     row.verdict, row.decided_by = verdict, decided_by
     row.proposal_id = proposal_id or row.proposal_id
     world.session.flush()
+
+
+def _link_of(
+    world: WorldModelService, workspace_id: uuid.UUID, kind: str, phrase: str
+) -> WorldPhraseLink | None:
+    return world.session.scalar(
+        select(WorldPhraseLink).where(
+            WorldPhraseLink.workspace_id == workspace_id,
+            WorldPhraseLink.kind == kind,
+            WorldPhraseLink.phrase_norm == phrase,
+        )
+    )
 
 
 def make_link(
@@ -152,14 +172,7 @@ def make_link(
         raise ConflictError(f"there is no {kind} {target_key!r} any more")
     phrase = normalise_phrase(phrase)
     now = world._now()
-    link = next(
-        (
-            row
-            for row in world.repository.phrase_links(workspace_id)
-            if (row.kind, row.phrase_norm) == (kind, phrase)
-        ),
-        None,
-    )
+    link = _link_of(world, workspace_id, kind, phrase)
     if link is None:
         link = WorldPhraseLink(
             workspace_id=workspace_id, kind=kind, phrase_norm=phrase, created_at=now
@@ -200,6 +213,12 @@ def decide(
         proposal_id=proposal.id,
     )
     if not accept:
+        # Words that were linked already, and shown again because the vocabulary changed.
+        link = _link_of(world, workspace_id, kind, phrase)
+        if link is not None:
+            world.session.delete(link)
+            world.session.flush()
+            refresh_links(world, workspace_id)
         return None
     if target_key is not None and target_key not in _vocabulary(world, workspace_id, kind):
         raise WorldValidationError(f"unknown {kind} {target_key!r}")
@@ -237,27 +256,272 @@ def retarget(
     key: str,
     to: RelationDef | ClassDef | None,
 ) -> None:
-    """The links to a relation or kind that was removed: now to ``to``, or gone with it."""
+    """The links to a relation or kind that was removed: now to ``to``, or gone with it.
+
+    Words whose link went, or was only suggested, are as new: they are asked about again.
+    """
+    again: list[str] = []
     for link in world.repository.phrase_links(workspace_id):
         if (link.kind, link.target_key) != (kind, key):
             continue
         if to is None:
+            again.append(link.phrase_norm)
             world.session.delete(link)
         else:
             link.target_key, link.target_fingerprint = to.key, target_fingerprint(to)
+    linked = {row.phrase_norm for row in world.repository.phrase_links(workspace_id)}
+    for proposal in _pending(world, workspace_id):
+        if (proposal.payload["kind"], proposal.payload["target_key"]) != (kind, key):
+            continue
+        world.repository.decide_proposal(
+            workspace_id,
+            proposal.id,
+            accept=False,
+            decided_by=LINK_ACTOR,
+            reason=f"{key} was removed from the vocabulary",
+            fact_id=None,
+            now=world._now(),
+        )
+        if proposal.payload["phrase"] not in linked:
+            again.append(proposal.payload["phrase"])
+    checks = _checks(world, workspace_id)
+    for phrase in set(again):
+        check = checks.get(_check_key(kind, phrase))
+        if check is not None:
+            world.session.delete(check)
     world.session.flush()
+
+
+def _pending(world: WorldModelService, workspace_id: uuid.UUID) -> list[ProposalData]:
+    """The suggested links nobody decided yet."""
+    return world.repository.list_proposals(
+        workspace_id, status=ProposalStatus.PROPOSED, kinds=["link"], limit=None
+    )
+
+
+def look_again(
+    world: WorldModelService,
+    workspace_id: uuid.UUID,
+    kind: LinkKind,
+    target: RelationDef | ClassDef,
+) -> int:
+    """A relation or kind was changed: put the links to it that a model suggested back in the
+    queue; how many. They keep working meanwhile, and one a person chose stays as it is."""
+    now, meaning = world._now(), target_fingerprint(target)
+    names = {target.key, normalise_phrase(target.label)}
+    waiting = {(p.payload["kind"], p.payload["phrase"]) for p in _pending(world, workspace_id)}
+    found = 0
+    for link in world.repository.phrase_links(workspace_id):
+        if (link.kind, link.target_key) != (kind, target.key):
+            continue
+        if link.target_fingerprint == meaning or (kind, link.phrase_norm) in waiting:
+            continue
+        if link.decided_by == LINK_ACTOR:
+            chosen = link.phrase_norm in names  # still the vocabulary's own word
+        else:
+            asked = (
+                world.repository.get_proposal(workspace_id, link.proposal_id)
+                if link.proposal_id is not None
+                else None
+            )
+            chosen = asked is None or (
+                asked.payload.get("target_key"),
+                bool(asked.payload.get("inverse")),
+            ) != (link.target_key, link.inverse)
+        if chosen:
+            link.target_fingerprint = meaning
+            continue
+        link.state, link.updated_at = "stale", now
+        world.repository.insert_proposal(
+            workspace_id,
+            kind="link",
+            payload={
+                "kind": kind,
+                "phrase": link.phrase_norm,
+                "target_key": link.target_key,
+                "inverse": link.inverse,
+                "linked": True,
+            },
+            proposer_kind=SourceKind.RULE,
+            proposer=LINK_ACTOR,
+            rationale=f"{target.key} was changed after these words were linked to it.",
+            gate={},
+            now=now,
+        )
+        found += 1
+    world.session.flush()
+    return found
+
+
+# --- words the vocabulary has nothing for (#763) -------------------------------- #
+
+
+@dataclass(frozen=True)
+class WordUse:
+    """How many live facts use some words, and a few of their quotes."""
+
+    uses: int
+    quotes: tuple[str, ...] = ()
+
+
+def suggest_vocabulary(world: WorldModelService, workspace_id: uuid.UUID) -> int:
+    """Suggest a relation or kind for words that match nothing and come up often; how many.
+
+    Calls no model: those words were judged once, or there is nothing yet to match them to.
+    """
+    linked = {(row.kind, row.phrase_norm) for row in world.repository.phrase_links(workspace_id)}
+    judged = _checks(world, workspace_id)
+    offered = _checks(world, workspace_id, "vocabulary")
+    vocabulary = {k: _vocabulary(world, workspace_id, k) for k in ("relation", "class")}
+    suggested = 0
+    for (kind, phrase), used in _used_words(world, workspace_id).items():
+        if used.count < WANTED_FACTS or (kind, phrase) in linked:
+            continue
+        check = judged.get(_check_key(kind, phrase))
+        nothing = check.verdict in ("none", "rejected") if check else not vocabulary[kind]
+        before = offered.get(_check_key(kind, phrase))
+        if not nothing or (before is not None and not _doubled(world, workspace_id, before, used)):
+            continue
+        facts = _facts_with(world, workspace_id, kind, phrase, used)
+        quotes = world.repository.evidence_for(workspace_id, [fact.id for fact in facts])
+        documents = {quote.source_ref for rows in quotes.values() for quote in rows}
+        key = _free_key(phrase, vocabulary[kind])
+        if len(documents) < WANTED_DOCUMENTS or key is None:
+            continue
+        payload = {"kind": kind, "phrase": phrase, "key": key, "facts": used.count}
+        payload["label"] = phrase if kind == "relation" else phrase[:1].upper() + phrase[1:]
+        if kind == "relation":
+            payload["relation_kind"] = RelationKind.STATE.value
+            payload["value"] = all(fact.object_id is None for fact in facts)
+        proposal = world.repository.insert_proposal(
+            workspace_id,
+            kind="vocabulary",
+            payload=payload,
+            proposer_kind=SourceKind.RULE,
+            proposer=LINK_ACTOR,
+            rationale=f"{used.count} facts from {len(documents)} documents say this.",
+            gate={},
+            now=world._now(),
+        )
+        _remember(
+            world,
+            workspace_id,
+            kind,
+            phrase,
+            verdict="suggested",
+            proposal_id=proposal.id,
+            about="vocabulary",
+        )
+        suggested += 1
+    return suggested
+
+
+def _doubled(
+    world: WorldModelService, workspace_id: uuid.UUID, before: WorldCheck, used: _Used
+) -> bool:
+    """Whether words that were rejected come up twice as often as when they were suggested."""
+    if before.proposal_id is None:
+        return True
+    proposal = world.repository.get_proposal(workspace_id, before.proposal_id)
+    if proposal is None or proposal.status is not ProposalStatus.REJECTED:
+        return False
+    return used.count >= 2 * int(proposal.payload.get("facts", 0))
+
+
+def _free_key(phrase: str, taken: Mapping[str, object]) -> str | None:
+    """A key for the vocabulary out of a phrase; ``None`` when it has no letter to use."""
+    stem = re.sub(r"[^a-z0-9]+", "_", phrase).strip("_")[:36].strip("_")
+    if not stem:
+        return None
+    return next(
+        k for n in range(1, len(taken) + 2) if (k := stem if n == 1 else f"{stem}_{n}") not in taken
+    )
+
+
+def decide_vocabulary(
+    world: WorldModelService,
+    workspace_id: uuid.UUID,
+    proposal: ProposalData,
+    *,
+    decider: str,
+    accept: bool,
+) -> WorldPhraseLink | None:
+    """Add a suggested relation or kind, and link its words to it, or leave them be."""
+    said = proposal.payload
+    kind, phrase, key = str(said["kind"]), str(said["phrase"]), str(said["key"])
+    if not accept:
+        return None
+    if kind == "class":
+        world.create_class(workspace_id, key=key, label=str(said["label"]))
+    else:
+        world.create_relation(
+            workspace_id,
+            key=key,
+            label=str(said["label"]),
+            kind=RelationKind(said["relation_kind"]),
+            range_class="value" if said.get("value") else None,
+        )
+    _remember(world, workspace_id, kind, phrase, verdict="accepted", decided_by=decider)
+    link = make_link(
+        world,
+        workspace_id,
+        kind=kind,
+        phrase=phrase,
+        target_key=key,
+        inverse=False,
+        decided_by=decider,
+        proposal_id=proposal.id,
+    )
+    refresh_links(world, workspace_id)
+    return link
+
+
+def uses_of(
+    world: WorldModelService, workspace_id: uuid.UUID, proposals: Sequence[ProposalData]
+) -> dict[uuid.UUID, WordUse]:
+    """How often the words of each suggestion are used, and quotes of them."""
+    asked = [p for p in proposals if p.kind in ("link", "vocabulary") and p.payload.get("phrase")]
+    used = _used_words(world, workspace_id) if asked else {}
+    out: dict[uuid.UUID, WordUse] = {}
+    for proposal in asked:
+        kind, phrase = proposal.payload["kind"], proposal.payload["phrase"]
+        words = used.get((kind, phrase))
+        out[proposal.id] = (
+            WordUse(words.count, _quotes(world, workspace_id, kind, phrase, words))
+            if words
+            else WordUse(0)
+        )
+    return out
+
+
+def most_used_first(
+    world: WorldModelService, workspace_id: uuid.UUID, proposals: Sequence[ProposalData]
+) -> list[ProposalData]:
+    used = _used_words(world, workspace_id) if proposals else {}
+
+    def uses(proposal: ProposalData) -> int:
+        words = used.get((proposal.payload.get("kind"), proposal.payload.get("phrase")))  # type: ignore[arg-type]
+        return words.count if words else 0
+
+    return sorted(proposals, key=uses, reverse=True)
 
 
 # --- what still needs a link ------------------------------------------------- #
 
 
+@dataclass
+class _Used:
+    """How many live facts use some words, and how those write their phrase."""
+
+    count: int = 0
+    written: list[str] = field(default_factory=list)
+
+
 def _used_words(
     world: WorldModelService, workspace_id: uuid.UUID
-) -> dict[tuple[LinkKind, str], list[str]]:
-    """The words that stand for a relation or a kind, most used first, each with how the
-    facts that use them write their phrase."""
-    uses: dict[tuple[LinkKind, str], int] = {}
-    written: dict[tuple[LinkKind, str], list[str]] = {}
+) -> dict[tuple[LinkKind, str], _Used]:
+    """The words that stand for a relation or a kind, most used first."""
+    used: dict[tuple[LinkKind, str], _Used] = {}
     for phrase, count in world.repository.open_phrases(workspace_id).items():
         norm = normalise_phrase(phrase)
         said: list[tuple[LinkKind, str]] = [("relation", norm)]
@@ -269,10 +533,38 @@ def _used_words(
                 if fact.value
             ]
         for words in said:
-            uses[words] = uses.get(words, 0) + count
-            if phrase not in written.setdefault(words, []):
-                written[words].append(phrase)
-    return {words: written[words] for words in sorted(written, key=lambda w: (-uses[w], w))}
+            its = used.setdefault(words, _Used())
+            its.count += count
+            if phrase not in its.written:
+                its.written.append(phrase)
+    return dict(sorted(used.items(), key=lambda item: (-item[1].count, item[0])))
+
+
+def _facts_with(
+    world: WorldModelService,
+    workspace_id: uuid.UUID,
+    kind: LinkKind,
+    phrase: str,
+    used: _Used,
+    *,
+    limit: int | None = None,
+) -> list[FactData]:
+    """The live facts that use some words, oldest first."""
+    return [
+        fact
+        for fact in world.repository.open_facts(
+            workspace_id, used.written, limit=limit if kind == "relation" else None
+        )
+        if kind == "relation" or normalise_phrase(fact.value or "") == phrase
+    ][:limit]
+
+
+def _quotes(
+    world: WorldModelService, workspace_id: uuid.UUID, kind: LinkKind, phrase: str, used: _Used
+) -> tuple[str, ...]:
+    facts = _facts_with(world, workspace_id, kind, phrase, used, limit=QUOTES_SHOWN)
+    quotes = world.repository.evidence_for(workspace_id, [fact.id for fact in facts])
+    return tuple(dict.fromkeys(q.quote for rows in quotes.values() for q in rows))[:QUOTES_SHOWN]
 
 
 def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
@@ -310,21 +602,12 @@ def words_to_ask(world: WorldModelService, workspace_id: uuid.UUID, *, limit: in
     checks = _checks(world, workspace_id)
     kinds = [k for k in ("relation", "class") if _vocabulary(world, workspace_id, k)]
     out: list[Words] = []
-    for (kind, phrase), written in _used_words(world, workspace_id).items():
+    for (kind, phrase), used in _used_words(world, workspace_id).items():
         if len(out) == limit:
             break
         if kind not in kinds or (kind, phrase) in linked or _check_key(kind, phrase) in checks:
             continue
-        facts = [
-            fact
-            for fact in world.repository.open_facts(
-                workspace_id, written, limit=QUOTES_SHOWN if kind == "relation" else None
-            )
-            if kind == "relation" or normalise_phrase(fact.value or "") == phrase
-        ][:QUOTES_SHOWN]
-        quotes = world.repository.evidence_for(workspace_id, [fact.id for fact in facts])
-        shown = dict.fromkeys(quote.quote for rows in quotes.values() for quote in rows)
-        out.append(Words(kind, phrase, tuple(shown)[:QUOTES_SHOWN]))
+        out.append(Words(kind, phrase, _quotes(world, workspace_id, kind, phrase, used)))
     return out
 
 
@@ -546,13 +829,19 @@ def _type_things(
 __all__ = [
     "LINK_ACTOR",
     "LinksRefreshed",
+    "WordUse",
     "decide",
+    "decide_vocabulary",
     "link_same_words",
+    "look_again",
     "make_link",
+    "most_used_first",
     "refresh_links",
     "retarget",
     "suggest_links",
+    "suggest_vocabulary",
     "undo_link",
+    "uses_of",
     "withdraw_unlinked",
     "withdraw_words_of",
     "words_behind",

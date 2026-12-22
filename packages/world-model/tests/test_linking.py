@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,6 +20,7 @@ from scf_world import (
     FactData,
     InvalidatedReason,
     Layer,
+    ProposalData,
     ProposalStatus,
     RelationKind,
     SourceKind,
@@ -32,9 +34,12 @@ from scf_world.linking import (
     LINK_ACTOR,
     LinksRefreshed,
     make_link,
+    most_used_first,
     refresh_links,
     suggest_links,
+    suggest_vocabulary,
     undo_link,
+    uses_of,
     words_to_ask,
 )
 from scf_world.links import (
@@ -150,7 +155,7 @@ def test_the_vocabularys_own_words_are_linked_and_others_wait_for_a_person(
     assert suggest_links(world, WS, answers) == 2
     refresh_links(world, WS)
     assert ("Acme", None, "Munich") in _said(world, _shown(world)), "only a person links these"
-    proposals = world.list_proposals(WS, kind="link")
+    proposals = world.list_proposals(WS, kinds=["link"])
     assert {(p.proposer, p.proposer_kind, p.status) for p in proposals} == {
         (LINK_ACTOR, SourceKind.RULE, ProposalStatus.PROPOSED)
     }
@@ -173,7 +178,7 @@ def test_a_person_accepts_a_link_as_something_else_or_rejects_it(
     _read(world, "a.md", _statement("Acme", "belongs to", "Globex", thing=True))
     [words] = words_to_ask(world, WS, limit=30)
     suggest_links(world, WS, [LinkAnswer(words, "owns")])
-    [proposal] = world.list_proposals(WS, kind="link")
+    [proposal] = world.list_proposals(WS, kinds=["link"])
     with pytest.raises(WorldValidationError, match="unknown relation"):
         world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True, target_key="nope")
     world.session.rollback()
@@ -185,7 +190,7 @@ def test_accepting_a_link_the_other_way_round_swaps_the_ends(
     _read(world, "a.md", _statement("Acme", "belongs to", "Globex", thing=True))
     [words] = words_to_ask(world, WS, limit=30)
     suggest_links(world, WS, [LinkAnswer(words, "owns")])
-    [proposal] = world.list_proposals(WS, kind="link")
+    [proposal] = world.list_proposals(WS, kinds=["link"])
     world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True, inverse=True)
     assert _said(world, _shown(world)) == {("Globex", "owns", "Acme")}
 
@@ -194,9 +199,9 @@ def test_a_link_to_something_that_is_gone_is_refused(world: WorldModelService) -
     _read(world, "a.md", _statement("Acme", "belongs to", "Globex", thing=True))
     [words] = words_to_ask(world, WS, limit=30)
     suggest_links(world, WS, [LinkAnswer(words, "owns", inverse=True)])
-    [proposal] = world.list_proposals(WS, kind="link")
+    [proposal] = world.list_proposals(WS, kinds=["link"])
     world.delete_relation(WS, "owns")
-    with pytest.raises(ConflictError, match="there is no relation 'owns' any more"):
+    with pytest.raises(ConflictError, match="already decided"):
         world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True)
 
 
@@ -384,7 +389,7 @@ def test_words_that_were_judged_are_not_asked_about_again(world: WorldModelServi
     # Nor suggested again when two runs asked at once.
     assert suggest_links(world, WS, [LinkAnswer(w, "based_in") for w in asked]) == 0
 
-    [proposal] = world.list_proposals(WS, kind="link")
+    [proposal] = world.list_proposals(WS, kinds=["link"])
     world.decide_proposal(WS, proposal.id, decider=PERSON, accept=False, reason="No.")
     assert words_to_ask(world, WS, limit=30) == []
     assert _links(world) == []
@@ -480,6 +485,201 @@ def test_the_closer_of_two_kinds_counts_and_two_that_disagree_give_none(
     )
     kinds = {thing.label: thing.type_key for thing in world.search_entities(WS)}
     assert kinds == {"Acme": "supplier", "Bcme": None}
+
+
+# --- reviewing links (#763) --------------------------------------------------- #
+
+
+def _suggested(world: WorldModelService, phrase: str, target: str, **more: Any) -> ProposalData:
+    """Accepted by a person as the model suggested it, unless ``more`` says otherwise."""
+    [words] = [w for w in words_to_ask(world, WS, limit=30) if w.phrase == phrase]
+    suggest_links(world, WS, [LinkAnswer(words, target)])
+    [proposal] = world.list_proposals(WS, status=ProposalStatus.PROPOSED, kinds=["link"])
+    return world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True, **more).proposal
+
+
+def _waiting(world: WorldModelService, kind: str = "link") -> list[ProposalData]:
+    return world.list_proposals(WS, status=ProposalStatus.PROPOSED, kinds=[kind])
+
+
+def test_the_most_used_words_come_first_with_their_quotes(world: WorldModelService) -> None:
+    _read(world, "a.md", _statement("Acme", "sits in", "Berlin"))
+    for name in ("Acme", "Bcme"):
+        _read(world, f"{name}.md", _statement(name, "belongs to", "Globex", thing=True))
+    asked = words_to_ask(world, WS, limit=30)
+    suggest_links(world, WS, [LinkAnswer(w, "owns" if "to" in w.phrase else None) for w in asked])
+    _read(world, "c.md", _statement("Ccme", "lives in", "Bonn"))
+    suggest_links(world, WS, [LinkAnswer(Words("relation", "lives in"), "based_in")])
+    ordered = most_used_first(world, WS, _waiting(world))
+    used = uses_of(world, WS, ordered)
+    assert [(p.payload["phrase"], used[p.id].uses) for p in ordered] == [
+        ("belongs to", 2),
+        ("lives in", 1),
+    ]
+    assert set(used[ordered[0].id].quotes) == {
+        "Acme belongs to Globex",
+        "Bcme belongs to Globex",
+    }
+
+
+def test_changing_a_relation_puts_only_its_own_suggested_links_back_in_the_queue(
+    world: WorldModelService,
+) -> None:
+    _read(
+        world,
+        "a.md",
+        _statement("Acme", "sits in", "Berlin"),
+        _statement("Acme", "is found in", "Berlin"),
+        _statement("Acme", "based in", "Berlin"),
+        _statement("Acme", "belongs to", "Globex", thing=True),
+        _statement("Acme", "has", "Icme", thing=True),
+    )
+    _suggested(world, "sits in", "based_in")
+    _suggested(world, "is found in", "owns", target_key="based_in")  # a person's own choice
+    _suggested(world, "belongs to", "owns", inverse=True)
+    _suggested(world, "has", "owns")
+    states = {link.phrase_norm: link.state for link in _links(world)}
+    assert set(states.values()) == {"active"} and len(states) == 5
+
+    based_in = world.get_relation(WS, "based_in")
+    assert based_in is not None
+    world.update_relation(WS, replace(based_in, sub_property_of=None, iri="https://x.test/b"))
+    assert _waiting(world) == [], "what it means did not change"
+    world.update_relation(WS, replace(based_in, functional=False))
+    changed = {link.phrase_norm for link in _links(world) if link.state == "stale"}
+    assert changed == {"sits in"}
+    [again] = _waiting(world)
+    assert (again.payload["phrase"], again.payload["linked"]) == ("sits in", True)
+    assert ("Acme", "based_in", "Berlin") in _said(world, _shown(world)), "it works meanwhile"
+    world.update_relation(WS, replace(based_in, functional=False, label="is based in"))
+    # The vocabulary's own word is no longer its word; "sits in" waits already.
+    assert {p.payload["phrase"] for p in _waiting(world)} == {"sits in", "based in"}
+
+    world.decide_proposal(WS, again.id, decider=PERSON, accept=True)
+    assert {link.phrase_norm for link in _links(world) if link.state == "stale"} == {"based in"}
+
+
+def test_rejecting_a_link_that_was_put_back_undoes_it(world: WorldModelService) -> None:
+    _read(world, "a.md", _statement("Acme", "sits in", "Berlin"))
+    _suggested(world, "sits in", "based_in")
+    based_in = world.get_relation(WS, "based_in")
+    assert based_in is not None
+    world.update_relation(WS, replace(based_in, label="is registered in"))
+    [again] = _waiting(world)
+    world.decide_proposal(WS, again.id, decider=PERSON, accept=False, reason="Not registered.")
+    assert _links(world) == []
+    assert _said(world, _shown(world)) == {("Acme", None, "Berlin")}
+    assert words_to_ask(world, WS, limit=30) == []
+
+
+def test_a_removed_relation_closes_its_suggestions_and_asks_about_the_words_again(
+    world: WorldModelService,
+) -> None:
+    _read(world, "a.md", _statement("Acme", "belongs to", "Globex", thing=True))
+    asked = words_to_ask(world, WS, limit=30)
+    suggest_links(world, WS, [LinkAnswer(asked[0], "owns")])
+    _link(world, "nobody says", "owns")
+    world.delete_relation(WS, "owns")
+    [closed] = world.list_proposals(WS, kinds=["link"])
+    assert (closed.status, closed.decided_by) == (ProposalStatus.REJECTED, LINK_ACTOR)
+    assert _links(world) == []
+    assert words_to_ask(world, WS, limit=30) == asked
+
+
+def test_what_a_linked_relation_implies_is_worked_out_and_goes_with_it(
+    world: WorldModelService,
+) -> None:
+    world.create_relation(WS, key="works_for", label="works for", kind=RelationKind.STATE)
+    world.create_relation(
+        WS,
+        key="ceo_of",
+        label="is chief executive of",
+        kind=RelationKind.STATE,
+        sub_property_of="works_for",
+    )
+    _read(world, "a.md", _statement("Ada", "runs", "Acme", thing=True))
+    link_id = _link(world, "runs", "ceo_of")
+    world.derive(WS, actor=PERSON)
+    [implied] = world.query_facts(WS, predicate="works_for")
+    assert implied.layer is Layer.DERIVED
+    assert _said(world, [implied]) == {("Ada", "works_for", "Acme")}
+    undo_link(world, WS, link_id, actor=PERSON)
+    world.derive(WS, actor=PERSON)
+    assert world.query_facts(WS, predicate="works_for") == []
+
+
+# --- what the vocabulary lacks (#763) -------------------------------------------- #
+
+
+def _often(world: WorldModelService, phrase: str, facts: range, *, documents: int = 2) -> None:
+    for number in range(documents):
+        said = [_statement(f"Thing {n}", phrase, f"v{n}") for n in facts if n % documents == number]
+        _read(world, f"{phrase}-{facts.start}-{number}.md", *said)
+
+
+def _nothing(world: WorldModelService) -> None:
+    asked = words_to_ask(world, WS, limit=30)
+    suggest_links(world, WS, [LinkAnswer(words, None) for words in asked])
+
+
+@pytest.mark.parametrize(("facts", "documents"), [(4, 2), (5, 1)])
+def test_words_that_come_up_too_little_are_not_suggested(
+    world: WorldModelService, facts: int, documents: int
+) -> None:
+    _often(world, "weighs", range(facts), documents=documents)
+    _nothing(world)
+    assert suggest_vocabulary(world, WS) == 0
+
+
+def test_words_that_match_nothing_and_come_up_often_are_suggested_for_the_vocabulary(
+    world: WorldModelService,
+) -> None:
+    _often(world, "weighs about", range(5))
+    assert suggest_vocabulary(world, WS) == 0, "nobody asked yet what they mean"
+    _nothing(world)
+    assert suggest_vocabulary(world, WS) == 1
+    assert suggest_vocabulary(world, WS) == 0
+    [proposal] = _waiting(world, "vocabulary")
+    assert proposal.payload == {
+        "kind": "relation",
+        "phrase": "weighs about",
+        "key": "weighs_about",
+        "label": "weighs about",
+        "relation_kind": "state",
+        "value": True,
+        "facts": 5,
+    }
+    assert len(uses_of(world, WS, [proposal])[proposal.id].quotes) == 3
+    assert world.get_relation(WS, "weighs_about") is None, "only a person adds it"
+
+    outcome = world.decide_proposal(WS, proposal.id, decider=PERSON, accept=True)
+    assert outcome.link is not None and outcome.link.target_key == "weighs_about"
+    assert len(world.query_facts(WS, predicate="weighs_about")) == 5
+
+
+def test_a_word_for_a_kind_is_suggested_too(service: WorldModelService) -> None:
+    for number in range(5):
+        _read(service, f"{number % 2}-{number}.md", _statement(f"T{number}", "is a", "ledger"))
+    # With no vocabulary at all there is nothing to ask a model.
+    assert suggest_vocabulary(service, WS) == 1
+    [proposal] = _waiting(service, "vocabulary")
+    assert (proposal.payload["kind"], proposal.payload["label"]) == ("class", "Ledger")
+    service.decide_proposal(WS, proposal.id, decider=PERSON, accept=True)
+    assert {thing.type_key for thing in service.search_entities(WS)} == {"ledger"}
+
+
+def test_a_rejected_suggestion_returns_only_when_its_facts_have_doubled(
+    world: WorldModelService,
+) -> None:
+    _often(world, "weighs", range(5))
+    _nothing(world)
+    suggest_vocabulary(world, WS)
+    [proposal] = _waiting(world, "vocabulary")
+    world.decide_proposal(WS, proposal.id, decider=PERSON, accept=False, reason="No.")
+    _often(world, "weighs", range(5, 9))
+    assert suggest_vocabulary(world, WS) == 0
+    _often(world, "weighs", range(9, 10), documents=1)
+    assert suggest_vocabulary(world, WS) == 1
 
 
 # --- the question and its answer --------------------------------------------- #

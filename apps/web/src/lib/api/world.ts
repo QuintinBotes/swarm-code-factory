@@ -42,6 +42,7 @@ import type {
   WorldDropsOut,
   WorldEntityQuery,
   WorldMergesOut,
+  WorldPhraseLinkOut,
   WorldProposalQuery,
   WorldRelationOut,
   WorldTimeQuery,
@@ -65,6 +66,9 @@ export const worldKeys = {
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
   vocabulary: () => ["world", "vocabulary"] as const,
+  words: () => ["world", "words"] as const,
+  links: () => ["world", "links"] as const,
+  upkeep: () => ["world", "upkeep"] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -232,6 +236,36 @@ export function useWorldVocabulary(
         problems: check.items,
       };
     },
+  });
+}
+
+/** The words that wait for a link or a place in the vocabulary, most used first. */
+export function useWorldWords(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<ProposalListOut> {
+  return useQuery({
+    queryKey: worldKeys.words(),
+    queryFn: () => client.listWorldWords(),
+  });
+}
+
+/** What the words in documents mean in the vocabulary. */
+export function useWorldLinks(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldPhraseLinkOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.links(),
+    queryFn: () => client.listWorldLinks(),
+  });
+}
+
+/** How many model calls a day keeping the world model up may take. */
+export function useWorldUpkeep(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ calls_per_day: number }> {
+  return useQuery({
+    queryKey: worldKeys.upkeep(),
+    queryFn: () => client.getWorldUpkeep(),
   });
 }
 

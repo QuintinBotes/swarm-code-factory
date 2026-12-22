@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { ConflictsPanel } from "./conflicts-panel";
 import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
+import { LinksPanel } from "./links-panel";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
 import { ProposalsPanel } from "./proposals-panel";
@@ -54,12 +55,19 @@ import {
 } from "./world-format";
 
 type WorldTab =
-  "explore" | "conflicts" | "proposals" | "merges" | "vocabulary" | "drops";
+  | "explore"
+  | "conflicts"
+  | "proposals"
+  | "links"
+  | "merges"
+  | "vocabulary"
+  | "drops";
 
 const TABS: { id: WorldTab; label: string }[] = [
   { id: "explore", label: "Explore" },
   { id: "conflicts", label: "Conflicts" },
   { id: "proposals", label: "Proposals" },
+  { id: "links", label: "Links" },
   { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
   { id: "drops", label: "Thrown out" },
@@ -136,7 +144,10 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const profileQuery = useWorldEntityProfile(focusedId, time, client);
   const changesQuery = useWorldEntityChanges(focusedId, undefined, client);
   const conflictsQuery = useWorldConflicts(at, client);
-  const proposalsQuery = useWorldProposals({ status: "proposed" }, client);
+  const proposalsQuery = useWorldProposals(
+    { status: "proposed", kind: "fact" },
+    client,
+  );
   const decideProposal = useDecideWorldProposal(client);
   const canEdit = useCanEditWorld(client);
 
@@ -474,6 +485,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             decisionError={decisionError}
             onDecide={canEdit ? onDecide : undefined}
           />
+        </div>
+      ) : null}
+
+      {tab === "links" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-links"
+          aria-labelledby="world-tab-links"
+        >
+          <LinksPanel client={client} />
         </div>
       ) : null}
 

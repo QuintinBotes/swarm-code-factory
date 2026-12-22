@@ -22,7 +22,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -128,7 +128,7 @@ from scf_world import (
 )
 from scf_world.documents import documents_of
 from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
-from scf_world.linking import undo_link, words_behind
+from scf_world.linking import most_used_first, undo_link, uses_of, words_behind
 from scf_world.removal import (
     MAX_OPTIONAL,
     RemovalChangedError,
@@ -1140,16 +1140,31 @@ def list_proposals(
     principal: ReaderDep,
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
-    kind: Annotated[str | None, Query(max_length=16)] = None,
+    kind: Annotated[list[str] | None, Query(max_length=8)] = None,
+    sort: Annotated[Literal["newest", "uses"], Query()] = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
-    """The review queue, newest first, optionally filtered by status and kind."""
+    """The review queue, newest first or most used words first, optionally filtered by status
+    and by kinds."""
+    workspace_id = principal.workspace_id
     with _world_errors():
-        proposals = service.list_proposals(
-            principal.workspace_id, status=status_filter, kind=kind, limit=limit, offset=offset
-        )
-    return ProposalListOut(items=_proposals_out(service, principal.workspace_id, proposals))
+        if sort == "uses":
+            # shortcut: sorts the whole queue in memory, until it holds many thousands
+            waiting = service.list_proposals(
+                workspace_id, status=status_filter, kinds=kind or (), limit=None
+            )
+            proposals = most_used_first(service, workspace_id, waiting)[offset : offset + limit]
+        else:
+            proposals = service.list_proposals(
+                workspace_id, status=status_filter, kinds=kind or (), limit=limit, offset=offset
+            )
+    items = _proposals_out(service, workspace_id, proposals)
+    used = uses_of(service, workspace_id, proposals)
+    for item in items:
+        if item.id in used:
+            item.uses, item.quotes = used[item.id].uses, list(used[item.id].quotes)
+    return ProposalListOut(items=items)
 
 
 @router.post("/proposals", response_model=ProposalOut, status_code=status.HTTP_201_CREATED)

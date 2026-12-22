@@ -428,7 +428,10 @@ def test_a_link_is_accepted_as_something_else_listed_and_undone(factory, clock, 
     people = _client(factory, clock, None)
     me = _bearer(_jwt())
     assert people.get("/world/proposals?kind=fact", headers=me).json()["items"] == []
-    [proposal] = people.get("/world/proposals?kind=link", headers=me).json()["items"]
+    queue = "/world/proposals?kind=link&kind=vocabulary&sort=uses&status=proposed"
+    [proposal] = people.get(queue, headers=me).json()["items"]
+    assert (proposal["uses"], proposal["quotes"]) == (1, ["Acme sits in Berlin"])
+    assert people.get(f"{queue}&offset=1", headers=me).json()["items"] == []
     decide = f"/world/proposals/{proposal['id']}/decision"
     refused = people.post(decide, json={"accept": True, "target_key": "nope"}, headers=me)
     assert refused.status_code == 422, refused.text

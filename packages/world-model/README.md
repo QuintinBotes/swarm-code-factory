@@ -22,7 +22,9 @@ decided X*.
   words, and reads show that one. The vocabulary's own words are linked without
   asking; for the rest a model only suggests, once per phrase and within a daily
   limit that is 0 until an admin sets it, and a person decides. Undoing a link
-  withdraws what it gave (`scf_world.linking`).
+  withdraws what it gave (`scf_world.linking`). Changing a relation or
+  class puts the links to it that a model suggested back in the queue, and words
+  that match nothing but come up often are suggested as new vocabulary.
 - **Reasoning and drift.** Symmetric/inverse/sub-property/transitive
   consequences are derived with proofs (asserted always beats derived), and a
   recorded decision can be checked for drift against the facts it rested on.

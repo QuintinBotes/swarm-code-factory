@@ -1505,13 +1505,13 @@ class WorldRepository:
         workspace_id: uuid.UUID,
         *,
         status: ProposalStatus | None = None,
-        kind: str | None = None,
-        limit: int = 100,
+        kinds: Sequence[str] = (),
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         stmt = select(WorldProposal).where(WorldProposal.workspace_id == workspace_id)
-        if kind is not None:
-            stmt = stmt.where(WorldProposal.kind == kind)
+        if kinds:
+            stmt = stmt.where(WorldProposal.kind.in_(kinds))
         if status is not None:
             stmt = stmt.where(WorldProposal.status == status.value)
         rows = self._session.scalars(

@@ -3172,6 +3172,9 @@ export interface ProposalOut {
   decision_reason: string | null;
   fact_id: string | null;
   created_at: string;
+  /** For words to link or add: how many facts use them, and quotes that do. */
+  uses?: number | null;
+  quotes?: string[];
 }
 
 /** One page of entity search results (GET /world/entities). */
@@ -3311,6 +3314,25 @@ export interface ProposalListOut {
 export interface ProposalDecisionIn {
   accept: boolean;
   reason?: string;
+  /** For a link: accept it, but to this relation or kind, or in this direction. */
+  target_key?: string;
+  inverse?: boolean;
+}
+
+/** What a phrase, or a word for a kind, in documents means in the vocabulary. */
+export interface WorldPhraseLinkOut {
+  id: string;
+  kind: "relation" | "class";
+  phrase: string;
+  target_key: string;
+  /** The phrase says the relation the other way round. */
+  inverse: boolean;
+  /** `stale` once what it is linked to has changed. */
+  state: "active" | "stale";
+  /** The person, or `scf:link` for the vocabulary's own words. */
+  decided_by: string;
+  decided_by_name: string | null;
+  created_at: string;
 }
 
 /** The decided proposal plus the fact it wrote (`null` when rejected). */
@@ -3400,6 +3422,7 @@ export interface WorldVocabularyProblemOut {
 /** Query parameters accepted by GET /world/proposals (all optional). */
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
+  kind?: string;
   limit?: number;
   offset?: number;
 }

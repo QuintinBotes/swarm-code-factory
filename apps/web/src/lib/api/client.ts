@@ -167,6 +167,7 @@ import type {
   WorldEntityQuery,
   WorldMergeOut,
   WorldMergesOut,
+  WorldPhraseLinkOut,
   WorldProposalQuery,
   WorldRelationEditIn,
   WorldRelationIn,
@@ -1985,6 +1986,37 @@ export class ScfApiClient {
   listWorldProposals(query?: WorldProposalQuery): Promise<ProposalListOut> {
     return this.request<ProposalListOut>("/world/proposals", {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** The words that wait for a link or a place in the vocabulary, most used first. */
+  listWorldWords(): Promise<ProposalListOut> {
+    return this.request(
+      "/world/proposals?status=proposed&kind=link&kind=vocabulary&sort=uses",
+    );
+  }
+
+  /** What the words in documents mean in the vocabulary. */
+  listWorldLinks(): Promise<{ items: WorldPhraseLinkOut[] }> {
+    return this.request("/world/links");
+  }
+
+  /** Undo a link: the facts it gave go, and the documents' own words show again. */
+  undoWorldLink(linkId: string): Promise<unknown> {
+    return this.request(`/world/links/${encodeURIComponent(linkId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** How many model calls a day keeping the world model up may take; 0 is off. */
+  getWorldUpkeep(): Promise<{ calls_per_day: number }> {
+    return this.request("/world/settings/upkeep");
+  }
+
+  setWorldUpkeep(callsPerDay: number): Promise<unknown> {
+    return this.request("/world/settings/upkeep", {
+      method: "PUT",
+      body: { calls_per_day: callsPerDay },
     });
   }
 

@@ -442,9 +442,9 @@ class WorldModelService:
         if old is None:
             raise NotFoundError(f"no class {definition.key!r}")
         _check_class(definition, classes)
-        return VocabularyChange(
-            old, self._repo.update_class(workspace_id, definition, now=self._now())
-        )
+        new = self._repo.update_class(workspace_id, definition, now=self._now())
+        linking.look_again(self, workspace_id, "class", new)
+        return VocabularyChange(old, new)
 
     def delete_class(
         self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
@@ -578,6 +578,7 @@ class WorldModelService:
             facts = self._repo.group_facts(workspace_id, as_of=now, predicate_key=new.key)
             closures, _ = compute_ends(facts, sides=())
             self._apply_closures(workspace_id, closures, facts, now=now)
+        linking.look_again(self, workspace_id, "relation", new)
         return VocabularyChange(old, new)
 
     def delete_relation(
@@ -2073,12 +2074,12 @@ class WorldModelService:
         workspace_id: uuid.UUID,
         *,
         status: ProposalStatus | None = None,
-        kind: str | None = None,
-        limit: int = 100,
+        kinds: Sequence[str] = (),
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         return self._repo.list_proposals(
-            workspace_id, status=status, kind=kind, limit=limit, offset=offset
+            workspace_id, status=status, kinds=kinds, limit=limit, offset=offset
         )
 
     def get_proposal(self, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> ProposalData:
@@ -2134,6 +2135,10 @@ class WorldModelService:
                 accept=accept,
                 target_key=target_key,
                 inverse=inverse,
+            )
+        elif proposal.kind == "vocabulary":
+            link = linking.decide_vocabulary(
+                self, workspace_id, proposal, decider=decider, accept=accept
             )
         elif accept:
             statement_payload = proposal.payload.get("statement")

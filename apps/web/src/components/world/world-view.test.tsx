@@ -1670,3 +1670,168 @@ describe("Versions of a document", () => {
     expect(screen.getByText("“Nobody said this”")).toBeInTheDocument();
   });
 });
+
+describe("Links tab", () => {
+  const words = (part: Partial<ProposalOut>): ProposalOut => ({
+    ...proposal,
+    kind: "link",
+    proposer_kind: "rule",
+    proposer: "scf:link",
+    rationale: "Same meaning.",
+    gate: {},
+    ...part,
+  });
+  const sitsIn = words({
+    id: "w1",
+    payload: {
+      kind: "relation",
+      phrase: "sits in",
+      target_key: "owns",
+      inverse: true,
+    },
+    uses: 12,
+    quotes: ["Acme sits in Berlin."],
+  });
+  const weighs = words({
+    id: "w2",
+    kind: "vocabulary",
+    payload: { kind: "relation", phrase: "weighs", key: "weighs" },
+    rationale: "",
+    uses: 1,
+  });
+  const relation = (key: string, label: string) => ({ key, label });
+
+  function linksClient(role = "member", more: MockClient = {}): ScfApiClient {
+    return makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
+      listWorldWords: vi.fn(() => Promise.resolve({ items: [sitsIn, weighs] })),
+      listWorldLinks: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            {
+              id: "l1",
+              kind: "relation",
+              phrase: "is owned by",
+              target_key: "owns",
+              inverse: true,
+              state: "stale",
+              decided_by: "u9",
+              decided_by_name: "Ada Lovelace",
+              created_at: "2026-01-03T00:00:00Z",
+            },
+          ],
+        }),
+      ),
+      listWorldClasses: vi.fn(() => Promise.resolve({ items: [] })),
+      listWorldRelations: vi.fn(() =>
+        Promise.resolve({
+          items: [relation("owns", "owns"), relation("based_in", "based in")],
+        }),
+      ),
+      checkWorldVocabulary: vi.fn(() => Promise.resolve({ items: [] })),
+      undoWorldLink: vi.fn(() => Promise.resolve({})),
+      getWorldUpkeep: vi.fn(() => Promise.resolve({ calls_per_day: 0 })),
+      setWorldUpkeep: vi.fn(() => Promise.resolve({})),
+      ...more,
+    });
+  }
+
+  async function openLinks(client: ScfApiClient) {
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Links" }));
+    await screen.findByRole("heading", { name: "Words to decide" });
+  }
+
+  it("shows the words to decide with their quotes and what they affect", async () => {
+    await openLinks(linksClient());
+    expect(
+      screen.getByText("“sits in” may mean owns, the other way round"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Affects 12 facts · Same meaning.")).toBeVisible();
+    expect(screen.getByText("Acme sits in Berlin.")).toBeInTheDocument();
+    expect(screen.getByText("Affects 1 fact")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Linked by Ada Lovelace · Changed since/),
+    ).toBeInTheDocument();
+  });
+
+  it("accepts a link as something else", async () => {
+    const client = linksClient();
+    await openLinks(client);
+    fireEvent.change(await screen.findByLabelText("Means"), {
+      target: { value: "based_in" },
+    });
+    fireEvent.click(screen.getByLabelText("The other way round"));
+    fireEvent.click(screen.getByRole("button", { name: "Accept “sits in”" }));
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenCalledWith("w1", {
+        accept: true,
+        target_key: "based_in",
+        inverse: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Words to decide" }),
+      ).toHaveFocus(),
+    );
+  });
+
+  it("adds what is missing, and asks why before it rejects it", async () => {
+    const client = linksClient();
+    await openLinks(client);
+    fireEvent.click(await screen.findByRole("button", { name: "Add “weighs”" }));
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenCalledWith("w2", {
+        accept: true,
+      }),
+    );
+    const card = screen
+      .getByText(/“weighs” is not in the vocabulary/)
+      .closest("li") as HTMLElement;
+    const reject = within(card).getByRole("button", { name: "Reject “weighs”" });
+    fireEvent.click(reject);
+    expect(within(card).getByRole("alert")).toHaveTextContent(
+      "Say why you reject it.",
+    );
+    fireEvent.change(
+      within(card).getByLabelText("Reason (required to reject)"),
+      { target: { value: "Not needed" } },
+    );
+    fireEvent.click(reject);
+    await waitFor(() =>
+      expect(client.decideWorldProposal).toHaveBeenLastCalledWith("w2", {
+        accept: false,
+        reason: "Not needed",
+      }),
+    );
+  });
+
+  it("undoes a link", async () => {
+    const client = linksClient();
+    await openLinks(client);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Undo “is owned by”" }),
+    );
+    await waitFor(() =>
+      expect(client.undoWorldLink).toHaveBeenCalledWith("l1"),
+    );
+  });
+
+  it("offers nothing to decide to a viewer, and the limit to an admin only", async () => {
+    await openLinks(linksClient("viewer"));
+    expect(screen.queryByRole("button", { name: /Accept|Reject|Undo/ })).toBeNull();
+    expect(screen.queryByLabelText(/Model calls a day/)).toBeNull();
+  });
+
+  it("lets an admin set the daily limit", async () => {
+    const client = linksClient("admin");
+    await openLinks(client);
+    const field = await screen.findByLabelText(/Model calls a day/);
+    expect(field).toHaveValue("0");
+    fireEvent.change(field, { target: { value: "50" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(client.setWorldUpkeep).toHaveBeenCalledWith(50));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+});
