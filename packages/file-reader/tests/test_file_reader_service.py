@@ -59,6 +59,25 @@ def test_a_file_it_will_not_read_has_a_reason(
         ask_reader(name, data, url=url)
 
 
+_NAMES = """<!DOCTYPE rdf:RDF [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;">]>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">&b;</rdf:RDF>"""
+
+
+def test_a_vocabulary_comes_back_as_kinds_and_relations(url: str) -> None:
+    owl = "http://www.w3.org/2002/07/owl#"
+    found = ask_reader("a.ttl", f"<urn:x:Team> a <{owl}Class> .".encode(), url=url)
+    assert [kind["address"] for kind in found["kinds"]] == ["urn:x:Team"]
+    for name, data, reason in (
+        ("a.ttl", "<urn:x:a> a\n<urn:x:b> ] .", "line 2"),
+        ("a.ttl", "a\0b", "not what its ending"),
+        ("a.rdf", _NAMES, "entities"),
+        ("a.jsonld", '{"@context": "https://a.test/c"}', "a.test"),
+        ("a.jsonld", "<rdf/>", "not what its ending"),
+    ):
+        with pytest.raises(FileRefusedError, match=reason):
+            ask_reader(name, data.encode(), url=url)
+
+
 def test_one_that_hangs_or_dies_is_stopped_and_the_next_is_read(
     url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -99,7 +118,7 @@ def test_a_reader_that_is_not_there_says_nothing_of_the_file(
 
 
 def test_which_files_are_for_the_reader() -> None:
-    assert [name for name in ("a.PDF", "b.docx", "c.md", "d") if readable(name)] == [
+    assert [name for name in ("a.PDF", "b.docx", "c.md", "d", "e.ttl") if readable(name)] == [
         "a.PDF",
         "b.docx",
     ]

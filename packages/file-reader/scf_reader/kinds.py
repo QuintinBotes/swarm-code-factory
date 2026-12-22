@@ -32,6 +32,8 @@ class Kind:
     starts: Callable[[bytes], bool]
     max_bytes: int = 25 * MB
     seconds: int = 120
+    #: Whether it holds text to search. A repository's or an upload's other files are left alone.
+    document: bool = True
 
 
 def _pdf(head: bytes) -> bool:
@@ -43,9 +45,21 @@ def _zip_or_ole(head: bytes) -> bool:
     return head.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))
 
 
+def _text(first: tuple[bytes, ...]) -> Callable[[bytes], bool]:
+    return lambda head: (
+        b"\0" not in head and head.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(first)
+    )
+
+
 KINDS: dict[str, Kind] = {
     ".pdf": Kind("scf_reader.pdf:read", _pdf),
     ".docx": Kind("scf_reader.word:read", _zip_or_ole),
+    # A vocabulary, for the world model's import (#787).
+    ".ttl": Kind("scf_reader.vocabulary:turtle", _text((b"",)), max_bytes=5 * MB, document=False),
+    ".rdf": Kind("scf_reader.vocabulary:xml", _text((b"<",)), max_bytes=5 * MB, document=False),
+    ".jsonld": Kind(
+        "scf_reader.vocabulary:json_ld", _text((b"{", b"[")), max_bytes=5 * MB, document=False
+    ),
 }
 
 

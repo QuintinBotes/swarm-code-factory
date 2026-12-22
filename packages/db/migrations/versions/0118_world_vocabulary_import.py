@@ -7,7 +7,7 @@ Idempotent like 0089: ``upgrade`` adds only what is missing (a fresh chain's
 metadata-driven baseline already has it all).
 
 Revision ID: 0118_world_vocabulary_import
-Revises: 0096_repair_items
+Revises: 0111_added_documents
 Create Date: 2026-12-22
 """
 
@@ -23,7 +23,7 @@ from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
 revision: str = "0118_world_vocabulary_import"
-down_revision: str | None = "0096_repair_items"
+down_revision: str | None = "0111_added_documents"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

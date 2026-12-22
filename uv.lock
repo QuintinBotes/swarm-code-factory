@@ -3619,6 +3619,7 @@ dependencies = [
     { name = "scf-obs" },
     { name = "scf-orchestration-policy" },
     { name = "scf-policy" },
+    { name = "scf-reader" },
     { name = "scf-skill" },
     { name = "scf-workflow" },
     { name = "scf-world" },
@@ -3654,6 +3655,7 @@ requires-dist = [
     { name = "scf-obs", editable = "packages/observability" },
     { name = "scf-orchestration-policy", editable = "packages/orchestration-policy" },
     { name = "scf-policy", editable = "packages/policy-sdk" },
+    { name = "scf-reader", editable = "packages/file-reader" },
     { name = "scf-skill", editable = "packages/skill-sdk" },
     { name = "scf-workflow", editable = "packages/workflow-engine" },
     { name = "scf-world", editable = "packages/world-model" },
@@ -4030,6 +4032,7 @@ dependencies = [
     { name = "lxml" },
     { name = "pdfplumber" },
     { name = "python-docx" },
+    { name = "scf-world" },
 ]
 
 [package.metadata]
@@ -4038,6 +4041,7 @@ requires-dist = [
     { name = "lxml", specifier = ">=5.3" },
     { name = "pdfplumber", specifier = ">=0.11.11" },
     { name = "python-docx", specifier = ">=1.2.0" },
+    { name = "scf-world", editable = "packages/world-model" },
 ]
 
 [[package]]
