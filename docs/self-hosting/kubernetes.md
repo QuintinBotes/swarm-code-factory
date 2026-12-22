@@ -376,6 +376,9 @@ for it in the release namespace and closes the run out when the Job ends
 worker's, and a worker can be replaced while a run goes on. Close-out removes the Job, its
 pod, its Secret and any sandbox it left.
 
+An automation line's agent stations are the exception: they need `runs.executor: inline`,
+and read `not_configured` otherwise.
+
 ```yaml
 runs:
   executor: kubernetes      # or inline
