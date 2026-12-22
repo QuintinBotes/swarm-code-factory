@@ -83,7 +83,10 @@ class WorkflowRun(WorkspaceScopedModel):
     )
 
     task_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("task.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True),
+        ForeignKey("task.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     workflow_name: Mapped[str] = mapped_column(
         String(128), default="default_feature", nullable=False
@@ -135,9 +138,13 @@ class AgentRun(WorkspaceScopedModel):
         Uuid(as_uuid=True),
         ForeignKey("workflow_run.id", ondelete="CASCADE"),
         nullable=True,
+        index=True,
     )
     task_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("task.id", ondelete="SET NULL"), nullable=True
+        Uuid(as_uuid=True),
+        ForeignKey("task.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
     )
     role: Mapped[str] = mapped_column(String(64), default="primary", nullable=False)
     skill_profile: Mapped[str | None] = mapped_column(String(128), nullable=True)

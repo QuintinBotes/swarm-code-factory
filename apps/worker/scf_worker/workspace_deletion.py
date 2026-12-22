@@ -2,7 +2,8 @@
 
 ``POST /workspace/deletion`` queues ``scf.workspace.delete`` once an admin has typed the
 workspace's name. The rows go in one transaction, which commits only after the files are
-gone: a deletion that fails leaves the workspace listed, to be deleted again.
+gone: a deletion that fails leaves the workspace listed, to be deleted again. When the
+worker dies, the broker delivers the task again and it starts over.
 
 Other workers may keep copies on disks of their own (in Helm, each worker pod has its own
 mirrors and dependency caches), so every worker process sweeps its disk as well.
@@ -36,6 +37,7 @@ from scf_worker.dispatch import mirrors_dir
 from scf_worker.syncer import knowledge_sync_root
 
 __all__ = [
+    "DeletionRunningError",
     "delete_workspace",
     "delete_workspace_task",
     "start_sweeping",
@@ -45,8 +47,10 @@ __all__ = [
 
 logger = logging.getLogger("scf.workspace_deletion")
 
-#: A large index takes a while; the workspace is locked meanwhile, no other one is.
-TIME_LIMIT = 4 * 3600
+#: The workspace is locked meanwhile, no other one is. With the grace period not above the
+#: knowledge sync's: the longest limit decides when any lost task is delivered again.
+TIME_LIMIT = 3600
+RETRY_SECONDS = 600
 SWEEP_SECONDS = 3600
 DELETED = "workspace.deleted"
 
@@ -123,6 +127,10 @@ def start_sweeping(**_kwargs: object) -> None:
 worker_ready.connect(start_sweeping, weak=False)
 
 
+class DeletionRunningError(Exception):
+    """Another task is deleting this workspace; nothing was changed."""
+
+
 def delete_workspace(
     factory: sessionmaker[Session],
     workspace_id: uuid.UUID,
@@ -133,6 +141,10 @@ def delete_workspace(
 ) -> dict[str, int] | None:
     """Delete it and return the rows deleted per table; ``None`` when nothing was deleted."""
     with factory() as session:
+        # Not the row's lock: an ordinary insert into the workspace holds that for a moment.
+        key = func.hashtextextended(f"{DELETE_TASK}:{workspace_id}", 0)
+        if not session.scalar(select(func.pg_try_advisory_xact_lock(key))):
+            raise DeletionRunningError(workspace_id)
         # The lock also holds back every insert that refers to the workspace.
         found = session.scalar(
             select(Workspace.id).where(Workspace.id == workspace_id).with_for_update()
@@ -195,16 +207,22 @@ def _remove(path: Path, workspace_id: uuid.UUID) -> None:
         shutil.rmtree(path)
 
 
-@celery_app.task(name=DELETE_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)
+@celery_app.task(
+    name=DELETE_TASK, bind=True, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60
+)
 def delete_workspace_task(
-    workspace_id: str, actor_id: str | None = None, actor_label: str | None = None
+    self: Any, workspace_id: str, actor_id: str | None = None, actor_label: str | None = None
 ) -> dict[str, int] | None:
     """Celery entrypoint; run again after a failure, it finishes the deletion."""
     ws = uuid.UUID(workspace_id)
-    return delete_workspace(
-        create_session_factory(),
-        ws,
-        workspace_dirs(ws),
-        actor_id=uuid.UUID(actor_id) if actor_id else None,
-        actor_label=actor_label,
-    )
+    try:
+        return delete_workspace(
+            create_session_factory(),
+            ws,
+            workspace_dirs(ws),
+            actor_id=uuid.UUID(actor_id) if actor_id else None,
+            actor_label=actor_label,
+        )
+    except DeletionRunningError as exc:
+        # Look again later: the other one may be a lost worker's, about to roll back.
+        raise self.retry(exc=exc, countdown=RETRY_SECONDS, max_retries=None) from exc

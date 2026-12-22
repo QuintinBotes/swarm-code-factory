@@ -22,7 +22,10 @@ worker deletes (`202`):
 - its spec files, knowledge sync checkouts, repository mirrors and dependency caches.
 
 The rows go in one transaction that ends only after the files are gone. If the
-deletion fails, the workspace is still there: ask for it again.
+deletion fails, the workspace is still there: ask for it again. If the worker stops
+meanwhile, the deletion starts over by itself, after up to 70 minutes. It has an hour, and
+until it ends, whatever adds data to this workspace waits for it. The largest one we
+timed, 1.2 million rows, took seconds.
 
 A worker with a disk of its own, as each worker pod has in Kubernetes, holds its own
 mirrors and dependency caches. Every worker removes those of deleted workspaces when it

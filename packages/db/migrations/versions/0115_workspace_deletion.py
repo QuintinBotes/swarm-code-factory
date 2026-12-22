@@ -4,6 +4,9 @@ The audit tables lose their foreign keys to ``workspace`` and ``app_user``, and 
 triggers that keep append-only tables unchanged let a transaction delete the rows of the
 one workspace it names, except the audit records.
 
+Four references get an index: without it, each deleted run or task scans the whole table
+that refers to it, and deleting a large workspace takes hours instead of seconds.
+
 Revision ID: 0115_workspace_deletion
 Revises: 0096_repair_items
 Create Date: 2026-12-22
@@ -30,10 +33,21 @@ _KEYS = (
     ("marketplace_audit_log", "workspace_id", "workspace", "CASCADE"),
 )
 
+#: ``(table, column)`` of the references that get an index.
+_INDEXES = (
+    ("workflow_run", "task_id"),
+    ("agent_run", "workflow_run_id"),
+    ("agent_run", "task_id"),
+    ("cost_event", "agent_run_id"),
+)
+
 _GUARDS = (IMMUTABILITY_FN_SQL, FACT_GUARD_SQL, WORLD_GUARD_SQL)
 
 
 def upgrade() -> None:
+    # On a fresh database an earlier revision already created them from the metadata.
+    for table, column in _INDEXES:
+        op.create_index(f"ix_{table}_{column}", table, [column], if_not_exists=True)
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":  # SQLite, in unit tests, enforces neither
         return
@@ -47,6 +61,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    for table, column in _INDEXES:
+        op.drop_index(f"ix_{table}_{column}", table, if_exists=True)
     bind = op.get_bind()
     if bind.dialect.name != "postgresql":
         return

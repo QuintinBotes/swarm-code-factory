@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from alembic import command
+from celery.exceptions import Retry
 from sqlalchemy import (
     Engine,
     Table,
@@ -27,6 +28,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.settings import get_settings
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.chain import verify_chain
 from scf_db.audit.writer import SqlAuditWriter
@@ -37,7 +39,12 @@ from scf_db.models.enums import RunStatus, UserRole
 from scf_db.testing import seed_workspace
 from scf_db.workspace_tables import owned_by, owned_tables
 from scf_worker import workspace_deletion
-from scf_worker.workspace_deletion import delete_workspace, sweep_deleted, workspace_dirs
+from scf_worker.workspace_deletion import (
+    DeletionRunningError,
+    delete_workspace,
+    sweep_deleted,
+    workspace_dirs,
+)
 
 pytestmark = pytest.mark.usefixtures("pg_engine")
 
@@ -186,6 +193,87 @@ def test_delivered_twice_it_does_nothing_the_second_time(db: Engine, two: list[S
     assert _delete(db, two[0][0]) is None
 
 
+def test_a_second_copy_changes_nothing_while_the_first_runs(
+    db: Engine, two: list[Seeded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (gone, _), (kept, _) = two
+    directory = tmp_path / str(gone)
+    directory.mkdir()
+    remove, second = workspace_deletion._remove, []
+
+    def meanwhile(path: Path, workspace_id: uuid.UUID) -> None:
+        """The first copy has deleted the rows, and has not committed."""
+        with pytest.raises(DeletionRunningError):
+            _delete(db, gone, [directory])
+        second.append(directory.is_dir())
+        assert _delete(db, kept)  # another workspace's deletion does not wait
+        remove(path, workspace_id)
+
+    monkeypatch.setattr(workspace_deletion, "_remove", meanwhile)
+    assert _delete(db, gone, [directory])
+    assert second == [True] and not directory.exists()
+    with Session(db) as session:
+        deleted = select(AuditLog.id).where(
+            AuditLog.workspace_id == gone, AuditLog.action == "workspace.deleted"
+        )
+        assert len(session.scalars(deleted).all()) == 1
+
+
+def test_a_deletion_whose_connection_is_lost_starts_over(
+    db: Engine, two: list[Seeded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = two[0][0]
+    directory = tmp_path / str(gone)
+    directory.mkdir()
+    before = {t.name: _rows(db, t, gone) for t in owned_tables()}
+
+    def killed(*_: Any) -> None:
+        with db.connect() as connection:
+            connection.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory'"
+                    " AND database ="
+                    " (SELECT oid FROM pg_database WHERE datname = current_database())"
+                )
+            )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_deletion, "_remove", killed)
+        with pytest.raises(DBAPIError):
+            _delete(db, gone, [directory])
+    assert {t.name: _rows(db, t, gone) for t in owned_tables()} == before
+    assert _delete(db, gone, [directory])  # delivered again
+    assert not directory.exists()
+
+
+def test_the_copy_that_finds_a_deletion_running_looks_again_later(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def running(*_: Any, **__: Any) -> None:
+        raise DeletionRunningError
+
+    asked: dict[str, Any] = {}
+
+    def retry(**options: Any) -> Exception:
+        asked.update(options)
+        return Retry()
+
+    monkeypatch.setattr(workspace_deletion, "delete_workspace", running)
+    monkeypatch.setattr(workspace_deletion, "create_session_factory", lambda: None)
+    monkeypatch.setattr(workspace_deletion, "workspace_dirs", lambda _: [])
+    monkeypatch.setattr(workspace_deletion.delete_workspace_task, "retry", retry)
+    with pytest.raises(Retry):
+        workspace_deletion.delete_workspace_task(str(uuid.uuid4()))
+    assert (asked["countdown"], asked["max_retries"]) == (600, None)
+
+
+def test_it_does_not_delay_the_redelivery_of_other_tasks() -> None:
+    from scf_worker.syncer import sync_source_task
+
+    own = workspace_deletion.delete_workspace_task.time_limit
+    assert own <= sync_source_task.time_limit
+
+
 def test_it_is_refused_while_work_is_unfinished(
     db: Engine, two: list[Seeded], tmp_path: Path
 ) -> None:
@@ -285,7 +373,11 @@ def test_the_directories_are_the_workspaces_own(
     monkeypatch.setenv("SCF_KNOWLEDGE_SYNC_ROOT", str(tmp_path / "sync"))
     monkeypatch.setenv("SCF_SANDBOX_WORKTREE_ROOT", str(tmp_path / "trees"))
     workspace_id = uuid.uuid4()
-    dirs = workspace_dirs(workspace_id)
+    get_settings.cache_clear()
+    try:
+        dirs = workspace_dirs(workspace_id)
+    finally:
+        get_settings.cache_clear()
     assert {path.name for path in dirs} == {str(workspace_id)}
     assert {tmp_path / "mirrors", tmp_path / "sync", tmp_path / "trees" / "deps-cache"} < {
         path.parent for path in dirs
