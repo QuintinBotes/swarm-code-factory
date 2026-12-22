@@ -57,6 +57,7 @@ Start here and follow the path that fits you.
 | **[Platform specification](./SCF_SPEC.md)** | The full SCF spec |
 | **[Software Factory Specification v0.1](./software-factory-spec/v0.1/spec.md)** | The open "work item in, attested change out" contract: conformance levels, evidence bundle format, schemas and examples (draft for comment) |
 | **[Checking a bundle](./software-factory-spec/v0.1/conformance.md)** | Run the conformance suite on an evidence bundle and read its report |
+| **[SCF's conformance](./software-factory-spec/scf-conformance.md)** | The level SCF claims, how the claim is tested, and what the next level needs |
 | **[Release readiness](../RELEASE_READINESS.md)** | Automated gate status at the beta bar |
 | **[Eval results](./EVAL_RESULTS.md)** | Real-corpus retrieval evaluation |
 | **[Factory benchmark](./benchmarks/forge-factory-bench.md)** | The end-to-end benchmark: what it measures, how to run it, its reference baseline |

@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import os
 import shlex
+import uuid
 from collections.abc import Callable, Sequence
+
+import httpx
 
 from scf_contracts import MCPAuthType, MCPConnection, MCPTransport
 from scf_mcp.exceptions import MCPSecurityError
@@ -28,8 +31,8 @@ from scf_mcp.transport import Transport
 from scf_mcp.transports.http import DEFAULT_PROTOCOL_VERSION, HttpMcpTransport
 from scf_mcp.transports.stdio import StdioMcpTransport
 
-#: Resolves a connection's bearer token (from the vault); ``None`` for auth.none.
-TokenResolver = Callable[[MCPConnection], str | None]
+#: Resolves an authenticated connection's bearer token, given the workspace that registered it.
+TokenResolver = Callable[[MCPConnection, uuid.UUID | None], str | None]
 
 #: Resolves the argv for a stdio connection (default: ``MCP_STDIO_COMMAND`` env).
 StdioCommandResolver = Callable[[MCPConnection], Sequence[str]]
@@ -49,6 +52,7 @@ def _default_stdio_command(conn: MCPConnection) -> Sequence[str]:
 def live_transport_factory(
     *,
     token_resolver: TokenResolver,
+    http_transport: Callable[[], httpx.BaseTransport],
     timeout_s: float = 30.0,
     protocol_version: str = DEFAULT_PROTOCOL_VERSION,
     stdio_command_resolver: StdioCommandResolver | None = None,
@@ -59,12 +63,15 @@ def live_transport_factory(
       carrying the resolved token and the RFC 8707 ``resource`` indicator;
     * ``stdio`` -> :class:`StdioMcpTransport` over the resolved command.
 
+    ``http_transport`` builds each http/sse connection's httpx transport. It is required:
+    the caller decides which addresses a connection may reach.
+
     Raises :class:`MCPSecurityError` (before any I/O) for an authenticated
     http/sse connection with no resource binding, or a missing endpoint/command.
     """
     resolve_command = stdio_command_resolver or _default_stdio_command
 
-    def _factory(conn: MCPConnection) -> Transport:
+    def _factory(conn: MCPConnection, workspace_id: uuid.UUID | None = None) -> Transport:
         transport = conn.transport
         if transport in (MCPTransport.HTTP, MCPTransport.SSE):
             authed = conn.auth.type is not MCPAuthType.NONE
@@ -78,13 +85,14 @@ def live_transport_factory(
                 raise MCPSecurityError(
                     f"{transport.value} connection {conn.id!r} requires an endpoint"
                 )
-            token = token_resolver(conn) if authed else None
+            token = token_resolver(conn, workspace_id) if authed else None
             return HttpMcpTransport(
                 conn.endpoint,
                 token=token,
                 resource=resource,
                 protocol_version=protocol_version,
                 timeout_s=timeout_s,
+                http_transport=http_transport(),
                 sse_compat=transport is MCPTransport.SSE,
             )
         if transport is MCPTransport.STDIO:
