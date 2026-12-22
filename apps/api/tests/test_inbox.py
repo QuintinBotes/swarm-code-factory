@@ -503,6 +503,7 @@ def test_nobody_is_asked_about_their_own_suggestions(
 def test_the_workspaces_stopped_limit_alerts_an_admin_once_a_day(
     make_client: Callable[..., TestClient], workflow_db: Any
 ) -> None:
+    workflow_db.seed_task()  # and its workspace
     with workflow_db.factory() as s:
         for kind in ("link", "opinion"):
             s.add(

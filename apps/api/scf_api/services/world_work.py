@@ -192,8 +192,6 @@ def alert_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
 
 def _stopped_upkeep(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
     """The upkeep jobs that wait for tomorrow because the workspace's limit is reached."""
-    if not upkeep_limit(session.get_one(Workspace, workspace_id).settings):
-        return []
     rows = session.scalars(
         select(WorldJob)
         .where(
@@ -203,7 +201,7 @@ def _stopped_upkeep(session: Session, workspace_id: uuid.UUID) -> list[InboxItem
         )
         .order_by(WorldJob.kind)
     ).all()
-    if not rows:
+    if not rows or not upkeep_limit(session.get_one(Workspace, workspace_id).settings):
         return []
     day = max(_utc(row.next_attempt_at) for row in rows if row.next_attempt_at) - timedelta(days=1)
     return [

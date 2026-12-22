@@ -822,7 +822,7 @@ def test_a_person_confirms_a_low_confidence_fact_and_it_leaves_the_queue(
     assert confirm(facts[0], _bearer(_key(auth, "person-bound"))) == 403
     assert confirm(facts[0], _bearer(_jwt(role=UserRole.VIEWER))) == 403
     assert confirm(str(uuid.uuid4())) == 404
-    assert waits() == facts
+    assert sorted(waits()) == sorted(facts)
 
     assert confirm(facts[0]) == 204
     assert waits() == facts[1:]
@@ -994,7 +994,9 @@ def test_only_a_sync_a_person_can_start_is_retried(
     factory, clock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started: list[str] = []
-    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", started.append)
+    monkeypatch.setattr(
+        knowledge_router, "enqueue_source_sync", lambda sid, **_: started.append(sid)
+    )
     with factory() as session:
         runs = {}
         for name, kind, config in (

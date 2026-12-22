@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { CircleCheck, CircleX, FilePlus2 } from "lucide-react";
+import { CircleCheck, CircleX, FilePlus2, ListChecks } from "lucide-react";
 import Link from "next/link";
 
 import { NAV_FOOTER, NAV_SECTIONS } from "@/components/app-shell";
@@ -35,7 +35,11 @@ const ADVANCED = [
   ...NAV_SECTIONS,
   {
     label: "More",
-    items: [{ label: "New spec", href: "/specs/new", icon: FilePlus2 }, ...NAV_FOOTER],
+    items: [
+      { label: "New spec", href: "/specs/new", icon: FilePlus2 },
+      { label: "Background work", href: "/knowledge/jobs", icon: ListChecks },
+      ...NAV_FOOTER,
+    ],
   },
 ];
 
