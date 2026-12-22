@@ -38,15 +38,16 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 | `items[].updated` | no | Any text that changes when the entry does. SCF also compares the text itself |
 | `next` | no | The next page of the feed, on the same host |
 
-An entry without an `id`, or with neither text nor a `url`, fails the whole
-sync and the message names its number. Nothing that was indexed is lost.
+An entry without an `id`, or with neither text nor a `url`, is left out. The
+sync's `files_skipped_sample` names its number and the reason.
 
 ## What to know
 
 - **Leaving an entry out does not delete it.** A feed usually lists only its
   newest entries. Delete a document on the Knowledge page, or the whole source.
 - **Limits**: 10 MB for one page of the feed, 200 pages and 50 MB in all, 1 MB
-  for an entry (a larger one is left out) and for a page that an entry links to, and 50 such pages in one sync. The rest follow in the next.
+  for an entry (a larger one is left out) and for a page that an entry links to,
+  and 50 such pages in one sync. The rest follow in the next.
 - **No sign-in.** SCF sends no key and no cookie. An address with a user name or
   password in it is refused. A key in the query (`?key=...`) works for a feed; the
   Knowledge page shows the address without its query.

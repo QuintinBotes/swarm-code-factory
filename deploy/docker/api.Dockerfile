@@ -18,7 +18,8 @@ RUN apt-get update \
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY apps ./apps
-RUN uv sync --frozen --no-dev --no-editable
+# `providers`: the anthropic and openai SDKs, which POST /agent/runs calls a model with.
+RUN uv sync --frozen --no-dev --group providers --no-editable
 # The guides of this version, for the help search (#753).
 COPY docs ./docs
 

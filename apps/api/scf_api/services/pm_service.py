@@ -43,6 +43,7 @@ from scf_api.auth.vault import SecretNotFoundError, SecretVault
 from scf_api.enqueue import celery_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig, check_sender_ids
+from scf_api.services.pushed_sync import sync_pushed_sources
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.pm import (
     AdapterContext,
@@ -62,6 +63,7 @@ from scf_db.models.enums import (
     PMProvider,
     PMSyncDirection,
     PMSyncState,
+    RepoProvider,
 )
 from scf_db.models.pm import (
     QUEUE_PICK_ORDER,
@@ -484,6 +486,9 @@ class PMConnectionService:
             # tracker (hidden ``<!-- scf:run:<id> -->`` marker) — never a
             # board write, never a dispatch.
             status = PMDeliveryStatus.ECHO_SUPPRESSED
+        push = event.payload.get("push") if status == PMDeliveryStatus.RECEIVED else None
+        if push:  # about the repository, not an issue: nothing for the board (#948)
+            status = PMDeliveryStatus.SKIPPED
 
         payload_hash = hashlib.sha256(body).hexdigest()
         with self._sf() as session:
@@ -536,6 +541,14 @@ class PMConnectionService:
             status=status.value,
             payload_hash=payload_hash,
         )
+        if push:
+            gitlab = connection.provider == PMProvider.GITLAB
+            sync_pushed_sources(
+                self._sf,
+                RepoProvider.GITLAB if gitlab else RepoProvider.GITHUB,
+                workspace_id=connection.workspace_id,
+                **push,
+            )
         if status == PMDeliveryStatus.RECEIVED:
             try:
                 # Only the label-trigger trackers (spec M M3, #378) need the

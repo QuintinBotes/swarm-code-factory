@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -772,6 +773,29 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class PolicyMutation(_Model):
+    """The ``mutation`` block: a declared mutation-testing command (#401).
+
+    ``command`` writes a mutation-testing-report-schema JSON report at ``report_path``,
+    a path from the repository root. Mutants that survive on lines the change adds are
+    shown to the reviewer and attested; they block nothing.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    report_path: str = Field(min_length=1)
+    timeout_seconds: int = Field(default=900, gt=0)
+
+    @field_validator("report_path")
+    @classmethod
+    def _inside_the_repository(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if path.is_absolute() or ".." in path.parts or not path.name or path.parts[0] == ".git":
+            raise ValueError("report_path must be a file path from the repository root")
+        return value
+
+
 class PolicySetup(_Model):
     """The ``setup`` block: installs the repository's dependencies before its checks (#693).
 
@@ -849,6 +873,8 @@ class Policy(_Model):
     risk_rules: RiskRules | None = None
     #: #404: absent means no end-to-end check is declared (``e2e: none_declared``).
     e2e: E2ECheck | None = None
+    #: #401: absent means no mutation testing is declared.
+    mutation: PolicyMutation | None = None
 
     @model_validator(mode="after")
     def _validate_rules(self) -> Policy:
@@ -1554,6 +1580,7 @@ __all__ = [
     "OpenQuestion",
     "PRGroup",
     "Policy",
+    "PolicyMutation",
     "PolicySkillProfiles",
     "ProviderFailureStopReason",
     "PullRequest",

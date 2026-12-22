@@ -60,6 +60,7 @@ from scf_contracts.attestation import (
     CriteriaSummary,
     DigestSet,
     HeldOutSummary,
+    MutationSummary,
     ScopeSummary,
     StageVerdict,
     Statement,
@@ -76,6 +77,7 @@ from scf_contracts.run_context import (
     INDEPENDENT_REVIEW_CHECK,
     INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
+    MUTATION_KEY,
     RED_TEAM_CHECK,
     REVIEWS_KEY,
     SCOPE_KEY,
@@ -186,6 +188,12 @@ def _tool_calls(steps: list[Any]) -> list[str]:
             if isinstance(tool, str) and tool:
                 names.append(tool)
     return names
+
+
+def _mutation_summary(recorded: dict[str, Any]) -> MutationSummary:
+    """The attempt's mutation result, each survivor by place and mutator, not its code (#401)."""
+    survivors = [f"{s['file']}:{s['line']} {s['mutator']}" for s in recorded.get("survivors") or []]
+    return MutationSummary.model_validate({**recorded, "survivors": survivors})
 
 
 def _criteria_summary(criteria: list[Mapping[str, Any]]) -> CriteriaSummary:
@@ -542,6 +550,7 @@ class AttestationService:
                 verdict=(last or {}).get(SCOPE_KEY) or "not_run",
                 instruction_files=len((last or {}).get(INSTRUCTION_FILES_KEY) or []),
             ),
+            mutation=_mutation_summary((last or {}).get(MUTATION_KEY) or {}),
         )
 
     def _representative_agent_run(

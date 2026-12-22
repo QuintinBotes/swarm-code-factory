@@ -80,3 +80,7 @@ TESTS_MODIFIED_KEY = "tests_modified"
 SCOPE_KEY = "scope"
 #: On a check attempt, the agent instruction files the change touches (#396).
 INSTRUCTION_FILES_KEY = "instruction_files"
+#: On a check attempt, the declared mutation testing on the lines the change adds (#401):
+#: ``{"status": "ran", "killed", "survived", "no_coverage", "timed_out", "survivors"}``,
+#: ``{"status": "not_run", "reason"}`` or ``{"status": "none_declared"}``. It blocks nothing.
+MUTATION_KEY = "mutation"

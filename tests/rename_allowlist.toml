@@ -33,6 +33,11 @@ category = "historical"
 reason = "Dated design specs and plans; the roadmap carries one line noting the rename."
 
 [[paths]]
+path = "deploy/scripts/upgrade-test.sh"
+category = "compatibility"
+reason = "It also starts releases from before the rename, whose compose file reads the volume and network names from the old variables only."
+
+[[paths]]
 path = "deploy/scripts/migrate-names.sh"
 category = "compatibility"
 reason = "The data migration from the names before the rename: it names each old volume, role and database it copies or renames."

@@ -22,7 +22,6 @@ first, see [quickstart.md](quickstart.md).
 |---|---|---|
 | `db` | `pgvector/pgvector:pg16` | Postgres with the pgvector extension |
 | `redis` | `redis:7.4-alpine` | Queue, cache, and session store |
-| `minio` | `cgr.dev/chainguard/minio` | S3-compatible object storage for artifacts. MinIO's own images on Docker Hub and quay.io are no longer anonymously pullable, so this is Chainguard's public MinIO build (the `-dev` variant, which has the `sh`, `wget` and `mc` that the healthcheck and backup script use). It runs as root, as the previous image did, so existing `minio-data` volumes keep working |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
 | `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
@@ -42,7 +41,7 @@ The production file follows the spec's "Production Docker Compose Requirements":
   unhealthy.
 - **Resource limits** — CPU and memory limits on every container.
 - **Named volumes** for all stateful data (`db-data`, `redis-data`,
-  `minio-data`, `caddy-data`, `caddy-config`) — never bind mounts.
+  `caddy-data`, `caddy-config`) — never bind mounts.
 - **Segmented networks** — seven networks: `edge`, `backend`, `data`, `mcp`,
   `sandbox_ctl`, `sandbox_egress`, and `observability`. `data`, `sandbox_ctl`,
   `sandbox_egress`, and `observability` are marked `internal` (no route to the
@@ -66,7 +65,7 @@ The production file follows the spec's "Production Docker Compose Requirements":
   `deploy/.env.dev`; its `temporal` service is Temporal's single-process dev
   server, as in the chart's evaluation engine (#638).
 
-  `minio-data`, `scf-specs`, `scf_repos`, `caddy-data`, `caddy-config`) —
+  `scf-specs`, `scf_repos`, `caddy-data`, `caddy-config`) —
   never bind mounts. `scf-specs` is the spec engine's document store, mounted
   into `api`, `worker`, `temporal-worker` (read-only: a governed run reads its
   task's spec) and `mcp-gateway` so all four read the same specs;
@@ -131,6 +130,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Expire pending approvals past their `expires_at` SLA | 60s | `SCF_APPROVAL_EXPIRE_INTERVAL_SECONDS` |
 | Reconcile runs launched to a non-inline executor | 60s | `SCF_RUN_RECONCILE_INTERVAL_SECONDS` |
 | Dispatch due scheduled (cron) automation rules | every minute | none |
+| Dispatch, once, an automation trigger left unprocessed for `SCF_AUTOMATION_SWEEP_AFTER_SECONDS` (default 300); delete processed triggers after 30 days | 300s | none |
 | Reap orphaned sandbox containers | 300s | `SCF_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Read knowledge sources again when their [refresh time](knowledge-sync.md#refresh-times) has come | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |

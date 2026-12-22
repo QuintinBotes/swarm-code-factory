@@ -31,7 +31,7 @@ from __future__ import annotations
 import base64
 import re
 
-__all__ = ["PLATFORM_KEY_PATTERN", "REDACTED", "redact_secrets"]
+__all__ = ["PEM_RE", "PLATFORM_KEY_PATTERN", "REDACTED", "redact_secrets"]
 
 #: Placeholder substituted for any redacted secret (matches scf_mcp.security).
 REDACTED = "[redacted]"
@@ -40,10 +40,10 @@ REDACTED = "[redacted]"
 # with no END before the next BEGIN runs over the key-body lines after it, behind any
 # indent, quote or comment marker, and over ``\n``-escaped lines in a one-line string.
 # Whole files are scanned, so the search for an END never passes another BEGIN.
-_PEM_RE = re.compile(
+PEM_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
     r"(?:(?:(?!-----BEGIN ).)*?-----END [A-Z0-9 ]*PRIVATE KEY-----"  # stops at a next BEGIN
-    r"|(?:(?:\r?\n|(?:\\r)?\\n)[ \t>|\"'#*/]*[A-Za-z0-9+/=]*(?=[ \t]*(?:[\r\n\\\"',]|\Z)))*)",
+    r"|(?:(?:\r?\n|(?:\\r)?\\n)[ \t>|\"'#*/]*+[A-Za-z0-9+/=]*+(?=[ \t]*(?:[\r\n\\\"',]|\Z)))*)",
     re.DOTALL,
 )
 # AWS access key ids (AKIA/ASIA/... + 16 base32 chars).
@@ -385,7 +385,7 @@ def redact_secrets(text: str) -> str:
     """
     if not text:
         return text
-    text = _PEM_RE.sub(_pem, text)
+    text = PEM_RE.sub(_pem, text)
     text = _URL_USERINFO_RE.sub(r"\1", text)
     text = _SIG_PARAM_RE.sub(r"\g<1>" + REDACTED, text)
     text = _AUTH_SCHEME_RE.sub(r"\g<1>" + REDACTED, text)

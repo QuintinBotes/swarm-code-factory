@@ -31,6 +31,7 @@ from typing import Any
 
 from scf_agent.sandbox.base import (
     ArtifactStore,
+    SandboxExecError,
     SandboxRuntimeUnavailable,
     SandboxStartupError,
     known_status,
@@ -42,6 +43,7 @@ from scf_agent.sandbox.container import (
     ContainerSandboxSession,
     _container_name,
     _validate_subpath,
+    outlived_run,
     sandbox_run_id,
 )
 from scf_contracts import SandboxKind, SandboxSpec
@@ -62,6 +64,12 @@ _FATAL_WAIT_REASONS = frozenset(
     }
 )
 _CONTAINER = "sandbox"
+#: How often a running command checks that its pod still exists.
+_ENDED_POLL_SECONDS = 5
+#: How long a failed exec waits for the pod to report its end, which can come after it.
+_ENDED_REPORT_SECONDS = 5.0
+#: The exit status of a command that was killed (128 + SIGKILL).
+_KILLED = 137
 
 
 def _load_kubernetes() -> tuple[Any, Any, Callable[..., Any]]:
@@ -206,6 +214,48 @@ class KubernetesSandboxSession(ContainerSandboxSession):
     def _exec_sync(
         self, exec_cmd: list[str], cwd: str, env: Mapping[str, str] | None
     ) -> dict[str, Any]:
+        try:
+            result = self._pod_exec_sync(exec_cmd, cwd, env)
+        except Exception as exc:
+            if (ended := self._await_end()) is None:
+                raise
+            raise SandboxExecError(ended) from exc
+        if result["exit_code"] == _KILLED and (ended := self._await_end()):
+            result["stderr"] += f"\n{ended}".encode()  # the command ended with its pod
+        return result
+
+    def _await_end(self) -> str | None:
+        """That the pod has ended, and why; ``None`` when it does not report an end in time."""
+        deadline = time.monotonic() + _ENDED_REPORT_SECONDS
+        while (reason := self._end_reason()) is None:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.5)
+        return f"the sandbox pod {self.sandbox_id} has ended: {reason}"
+
+    def _end_reason(self) -> str | None:
+        """Why the pod can run nothing more; ``None`` while it can, or when unknown."""
+        try:
+            pod = self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
+        except Exception as exc:
+            return "it was deleted" if _status(exc) == 404 else None
+        limit = f"its memory limit of {self._spec.limits.memory_mb} MiB"
+        if self._oom_killed(pod):
+            return f"it passed {limit} (OOMKilled)"
+        if pod.metadata.deletion_timestamp is not None:
+            return "it was deleted"
+        if pod.status.reason:  # the kubelet's own, such as Evicted
+            return f"{pod.status.reason}: {pod.status.message or ''}".rstrip(": ")
+        for status in pod.status.container_statuses or []:
+            if (terminated := status.state.terminated) is not None:
+                if terminated.exit_code == _KILLED:  # a runtime can miss that memory was why
+                    return f"it was killed (exit code {_KILLED}), most likely at {limit}"
+                return f"{terminated.reason} (exit code {terminated.exit_code})"
+        return f"phase {pod.status.phase}" if pod.status.phase in _ENDED_PHASES else None
+
+    def _pod_exec_sync(
+        self, exec_cmd: list[str], cwd: str, env: Mapping[str, str] | None
+    ) -> dict[str, Any]:
         # Pod exec has no working directory or environment: set both in the shell.
         prefix = (
             "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in env.items()) + " " if env else ""
@@ -226,9 +276,15 @@ class KubernetesSandboxSession(ContainerSandboxSession):
         # Keep only what can be returned or offloaded, as the container session does.
         keep = _MAX_ARTIFACT_BYTES if self._artifact_store else self._output_cap_bytes + 1
         stdout_b, stderr_b = bytearray(), bytearray()
+        next_check = time.monotonic() + _ENDED_POLL_SECONDS
         try:
             while ws.is_open():
                 ws.update(timeout=1)
+                if time.monotonic() >= next_check:
+                    # A pod that ends can leave the stream open with nothing more on it.
+                    if self._end_reason() is not None:
+                        raise SandboxExecError("the sandbox pod has ended")
+                    next_check = time.monotonic() + _ENDED_POLL_SECONDS
                 if ws.peek_stdout():
                     stdout_b += ws.read_stdout()[: max(0, keep - len(stdout_b))]
                 if ws.peek_stderr():
@@ -245,14 +301,19 @@ class KubernetesSandboxSession(ContainerSandboxSession):
 
     def _read_oom(self) -> bool:
         try:
-            pod = self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
-            for status in pod.status.container_statuses or []:
-                for state in (status.state, status.last_state):
-                    terminated = getattr(state, "terminated", None)
-                    if terminated is not None and terminated.reason == "OOMKilled":
-                        return True
+            return self._oom_killed(
+                self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
+            )
         except Exception:
             return False
+
+    @staticmethod
+    def _oom_killed(pod: Any) -> bool:
+        for status in pod.status.container_statuses or []:
+            for state in (status.state, status.last_state):
+                terminated = getattr(state, "terminated", None)
+                if terminated is not None and terminated.reason == "OOMKilled":
+                    return True
         return False
 
     def _kill(self) -> None:
@@ -431,7 +492,7 @@ class KubernetesSandboxProvider:
                 )
             time.sleep(self._poll_seconds)
 
-    async def reap_orphans(self, *, terminal_run_ids: set[str] | None = None) -> int:
+    async def reap_orphans(self, *, ended_runs: Mapping[str, datetime] | None = None) -> int:
         core, _, _ = self._apis()
 
         def _reap() -> int:
@@ -461,7 +522,7 @@ class KubernetesSandboxProvider:
                 pods,
                 now=datetime.now(UTC),
                 max_ttl_seconds=self._max_ttl_seconds,
-                terminal_run_ids=terminal_run_ids or set(),
+                ended_runs=ended_runs or {},
             ):
                 try:
                     core.delete_namespaced_pod(
@@ -513,13 +574,13 @@ def select_orphan_pods(
     *,
     now: datetime,
     max_ttl_seconds: int,
-    terminal_run_ids: set[str],
+    ended_runs: Mapping[str, datetime],
 ) -> list[Any]:
     """Pure selection: which labelled sandbox pods to delete.
 
     Only pods labelled ``scf.sandbox=true`` (or, from before the rename,
     ``forge.sandbox=true``) are candidates. One is an orphan when it
-    has ended, its run is terminal, it names no run (its run is unknown), or it is
+    has ended, its run ended after it was started, it names no run (its run is unknown), or it is
     older than the TTL. A pod of a live run inside the TTL is left alone.
     """
     orphans: list[Any] = []
@@ -527,10 +588,11 @@ def select_orphan_pods(
         labels = pod.metadata.labels or {}
         if "true" not in (labels.get(SANDBOX_LABEL), labels.get(LEGACY_SANDBOX_LABEL)):
             continue
-        run_id = sandbox_run_id(labels)
         created = pod.metadata.creation_timestamp
         expired = created is not None and (now - created).total_seconds() > max_ttl_seconds
-        if pod.status.phase in _ENDED_PHASES or not run_id or run_id in terminal_run_ids or expired:
+        leftover = created is not None and outlived_run(labels, created, ended_runs)
+        ended = pod.status.phase in _ENDED_PHASES
+        if ended or not sandbox_run_id(labels) or leftover or expired:
             orphans.append(pod)
     return orphans
 

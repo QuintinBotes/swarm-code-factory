@@ -79,6 +79,9 @@ class KnowledgeSource(WorkspaceScopedModel):
         enum_type(SyncMode), default=SyncMode.FULL, nullable=False
     )
     last_synced_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    #: The commit the index matches: cleared while a sync writes, unknown after one that
+    #: failed or read a changed tree. A push re-indexes from here, or everything (#948).
+    last_synced_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
     freshness_sla_minutes: Mapped[int | None] = mapped_column(nullable=True)
     config: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
     # What the source holds, stored when a sync ends (#675): listing sources
