@@ -43,7 +43,9 @@ can't be asked for.
 
 Every question is in the audit log: who asked, when, the query without its values, the number of rows
 and the time it took. The question and its values are stored apart from it, because an audit entry can
-never be changed: when you remove a fact for good, SCF also removes the questions that repeat it.
+never be changed: when you remove a fact for good, SCF also removes the questions that repeat one of
+its quotes, names or values. A plain number of up to four digits, such as 40, counts only when the
+question names what the fact is about as well.
 
 ## Say what a table means
 

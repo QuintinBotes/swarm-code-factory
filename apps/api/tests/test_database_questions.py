@@ -1040,11 +1040,31 @@ def test_a_linked_row_leaves_no_name_where_a_removal_can_not_reach(site: Site) -
     _sources(site, ada)
     assert not any("Ada" in json.dumps(details) for _, details in site.audited("asked"))
     assert "ada" in _words_kept(site)
+    _forget(site, _known_as(site, ada))
+    assert "ada" not in _words_kept(site)
+
+
+def _known_as(site: Site, thing: str) -> uuid.UUID:
     with site.factory() as session:
-        known_as = WorldFact.predicate_key == "known_as"
-        named = select(WorldFact.id).where(known_as, WorldFact.subject_id == uuid.UUID(ada))
-        [fact_id] = session.scalars(named)
-    _forget(site, fact_id)
+        about = WorldFact.subject_id == uuid.UUID(thing)
+        named = select(WorldFact.id).where(WorldFact.predicate_key == "known_as", about)
+        return session.scalars(named).one()
+
+
+def test_a_removal_before_a_linked_row_is_read_reaches_the_question(site: Site) -> None:
+    _linked(site)
+    ada = _ada(site, "2024-01-05")
+
+    class Slow(Model):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            if len(self.requests) == 1:  # It has read about Ada; the row comes next.
+                _forget(site, _known_as(site, ada))
+            return super().complete(request)
+
+    model = Slow({"entity_id": ada}, tool="world_entity", text="It says so [1].")
+    client = site.client(UserRole.MEMBER, model=model, tools=WORLD_TOOLS)
+    client.post("/world/chat", json={"question": "When did Ada join?"})
+    assert len(site.audited("asked")) == 1
     assert "ada" not in _words_kept(site)
 
 
@@ -1497,18 +1517,78 @@ def test_the_form_leaves_the_policy_schema_as_it_is() -> None:
     assert json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) == policy_json_schema()
 
 
-def test_a_removal_leaves_a_question_that_only_repeats_a_value(site: Site) -> None:
-    shop, url = site.shop, site.connected()
+@pytest.mark.parametrize(
+    ("value", "asked", "stays"),
+    [
+        ("40", "Which orders are over 40?", True),
+        ("40", "Is the size of Apollo 40?", False),
+        ("zoe.quill@home.example", "Which order is from zoe.quill@home.example?", False),
+        ("0612345678", "Who has 0612345678?", False),
+    ],
+)
+def test_a_removal_reaches_a_value_alone_unless_it_is_a_short_number(
+    site: Site, value: str, asked: str, stays: bool
+) -> None:
+    url = site.connected()
     with site.factory() as session:
-        said = StatementInput(phrase="has size", subject_name="Apollo", value="40")
+        said = StatementInput(phrase="has", subject_name="Apollo", value=value)
         world = make_world_service(session)
         fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="u1").fact
         session.commit()
-    member = site.client(UserRole.MEMBER)
-    for question in ("Which orders are over 40?", "Is the size of Apollo 40?"):
-        asked = {**_question(shop), "question": question}
-        assert member.post(f"{url}/ask", json=asked).status_code == 200
+    body = {**_question(site.shop), "question": asked}
+    assert site.client().post(f"{url}/ask", json=body).status_code == 200
     _forget(site, fact.id)
     with site.factory() as session:
-        kept = {row.question for row in session.scalars(select(WorldDatabaseQuestion))}
-    assert kept == {"Which orders are over 40?", "[removed]"}
+        [row] = session.scalars(select(WorldDatabaseQuestion))
+    assert row.question == (asked if stays else "[removed]")
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_a_removal_while_the_model_thinks_reaches_the_question(site: Site, saved: bool) -> None:
+    shop, url, fact_id = site.shop, site.connected(), _known(site, "Ada")
+
+    class Slow(Model):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            if not self.requests:
+                _forget(site, fact_id)
+            return super().complete(request)
+
+    about = _about(shop, "Ada")
+    model = Slow({"database_id": url.rsplit("/", 1)[1], "query": about["query"]})
+    client = site.client(UserRole.MEMBER, model=model)
+    body = {"question": about["question"]}
+    if saved:
+        body["conversation_id"] = client.post("/world/conversations", json={}).json()["id"]
+    assert "event: done" in client.post("/world/chat", json=body).text
+    assert len(site.audited("asked")) == 1
+    assert "ada" not in _words_kept(site)
+
+
+def test_a_password_is_read_with_the_address_it_belongs_to(site: Site, monkeypatch) -> None:
+    """An edit of both waits until the pair was read, so a new password has no old address."""
+    url, admin, vault = site.connected(), site.client(), site.auth.vault
+    real, waited = vault.get_secret, []
+    with ThreadPoolExecutor(1) as pool:
+
+        def reading_it(*args: Any, **more: Any) -> str:
+            editing = pool.submit(admin.patch, url, json=site.body())
+            time.sleep(1)
+            waited.append(not editing.done())
+            return real(*args, **more)
+
+        monkeypatch.setattr(vault, "get_secret", reading_it)
+        assert admin.post(f"{url}/ask", json=_question(site.shop)).status_code == 200
+    assert waited == [True]
+
+
+@pytest.mark.parametrize(
+    ("right", "reason"), [("CREATEROLE", "make roles"), ("REPLICATION", "whole database")]
+)
+def test_a_refused_login_hears_which_right_it_is(shop: Shop, right: str, reason: str) -> None:
+    role = sql.Identifier(shop.reader.username)
+    with _raw(shop.owner) as conn:
+        conn.execute(sql.SQL(f"ALTER ROLE {{}} {right}").format(role))
+    with _open(shop.reader) as conn, pytest.raises(DatabaseRefusedError) as refused:
+        check_login(conn)
+    assert reason in str(refused.value)
+    assert "superuser" not in str(refused.value)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -561,8 +562,8 @@ class _Planner:
     ) -> dict[uuid.UUID, str]:
         """The questions to a connected database that repeat what goes (#786).
 
-        That is a quote, a name that goes, or a fact: its value with its subject. A value
-        alone, such as 40, can be about anything.
+        That is a quote, a name or a value that goes. A short number, such as 40, can be about
+        anything: it counts only beside its subject.
         """
         of = WorldDatabaseQuestion
         gone = lost | {
@@ -570,7 +571,8 @@ class _Planner:
             for fact in covered.values()
             if fact.predicate_key == KNOWN_AS_KEY
         }
-        named = match._replace(values=frozenset(gone))
+        long = {value for value in match.values if not re.fullmatch(r"\d{1,4}", value)}
+        alone = match._replace(values=frozenset(gone | long))
         facts = [
             (
                 match._replace(values=frozenset(map(words, names[fact.subject_id]))),
@@ -591,7 +593,7 @@ class _Planner:
             row_id: REMOVED_TEXT
             for row_id, said in texts.items()
             if match.holds(said)
-            or named.says_any(said)
+            or alone.says_any(said)
             or any(subject.says_any(said) and value.says_any(said) for subject, value in facts)
         }
 

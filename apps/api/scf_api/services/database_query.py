@@ -233,6 +233,14 @@ def _refusal(exc: psycopg.Error) -> DatabaseRefusedError:
 # --- wall one: the login --------------------------------------------------- #
 
 _POWERFUL = ["pg_execute_server_program", "pg_read_server_files", "pg_write_server_files"]
+#: What a login is refused for, in the order :func:`check_login` asks.
+_RIGHTS = [
+    "is a superuser",
+    "can make roles (CREATEROLE)",
+    "can copy the whole database (REPLICATION)",
+    "passes by the rules on rows (BYPASSRLS)",
+    "reaches the server's files",
+]
 
 #: The tables that are asked about, with what they inherit from and what inherits from them:
 #: their partitions among others. A change to one is a change to the other.
@@ -255,18 +263,21 @@ def check_login(connection: psycopg.Connection[Any], tables: Iterable[str] = ())
 
     Whatever a role it may take on can do counts as its own.
     """
-    [(strong,)] = connection.execute(
-        "SELECT pg_catalog.bool_or(r.rolsuper OR r.rolcreaterole OR r.rolreplication "
-        "OR r.rolbypassrls OR r.rolname = ANY(%s)) "
+    [rights] = connection.execute(
+        "SELECT pg_catalog.bool_or(r.rolsuper), pg_catalog.bool_or(r.rolcreaterole), "
+        "pg_catalog.bool_or(r.rolreplication), pg_catalog.bool_or(r.rolbypassrls), "
+        "pg_catalog.bool_or(r.rolname = ANY(%s)) "
         "FROM pg_catalog.pg_roles r "
         "WHERE pg_catalog.pg_has_role(session_user, r.oid, 'MEMBER')",
         [_POWERFUL],
     ).fetchall()
-    if strong:
+    if any(rights):
+        # A superuser has all the others too.
+        which = (
+            _RIGHTS[:1] if rights[0] else [w for w, has in zip(_RIGHTS, rights, strict=True) if has]
+        )
         raise DatabaseRefusedError(
-            "This login can do too much: it is a superuser, makes roles, copies the whole "
-            "database, passes by the rules on rows or reaches the server's files. "
-            "Make one that can only read."
+            f"This login can do too much: it {' and '.join(which)}. Make one that can only read."
         )
     names = [list(tables)]
     owned = connection.execute(
