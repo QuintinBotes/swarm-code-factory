@@ -48,6 +48,7 @@ from scf_contracts import SandboxKind
 from scf_contracts.env import getenv
 
 TIERS = tuple(PROVIDERS)
+ON_KUBERNETES = {"backend": "kubernetes", "k8s_policy_check_address": "probe.example:443"}
 
 
 @pytest.fixture(autouse=True)
@@ -111,7 +112,7 @@ async def test_runaway_output_is_capped_without_buffering(kind) -> None:
 async def test_class_controls_present_on_the_pod_and_pod_deleted(kind, attempt) -> None:
     kube = FakeKubernetes()
     spec = spec_for(kind)
-    settings = SandboxSettings(kind=kind, backend="kubernetes")
+    settings = SandboxSettings(kind=kind, **ON_KUBERNETES)
     provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
     session = await provider.create(spec)
     assert missing_pod_controls(kube.created[0], spec, attempt.pod_controls) == []
@@ -141,7 +142,7 @@ async def test_no_worker_credential_is_anywhere_in_the_pod(kind, tmp_path, monke
     }  # fmt: skip
     for name, value in held.items():
         monkeypatch.setenv(name, value)
-    settings = SandboxSettings(kind=kind, backend="kubernetes", worktree_volume="worktrees")
+    settings = SandboxSettings(kind=kind, worktree_volume="worktrees", **ON_KUBERNETES)
     spec = resolve_sandbox_settings(
         settings,
         None,
