@@ -343,6 +343,105 @@ source again.
 
 The knowledge page offers it to admins as **Delete** on the source's row.
 
+## Web pages and feeds
+
+A source can be a public web address instead: one page, an RSS or Atom feed, or
+a [custom feed](../integrations/custom-feed.md) in JSON. It needs none of the
+settings above. An admin adds one on the Knowledge page under **Add a web page
+or feed**; through the API any role that may write can:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"url": "https://docs.example.com/guide", "format": "page", "refresh_minutes": 1440}'
+```
+
+`format` is `page` (the default), `feed` or `json_feed`. The first sync starts
+at once. An address that is already a source is refused with `409`, and one that
+is not public with `422`.
+
+- **A page is one document.** SCF reads the text of the page and leaves out its
+  menus, scripts and forms. It follows no links, and a page that shows its text
+  with a script cannot be read.
+- **A feed has one document for each entry.** An entry that the feed no longer
+  lists is kept. Where a feed has only summaries, SCF reads the linked pages, 50
+  in one sync. While a page cannot be read, its last text is kept, or the summary
+  if there is none, and every sync tries it again.
+- **A page that starts to redirect to another site**, such as a login, keeps the
+  text it had, and its sync fails with the reason.
+- **Limits**: 1 MB for a page or an entry, before and after it is turned into
+  text, 10 MB for a feed, 50 MB for all
+  the pages of a custom feed together, 30 seconds and 5 redirects for each address. `robots.txt` is respected for the user agent `scf-knowledge`.
+- **Every address is checked before it is read**, redirects included: one on a
+  private or local network is refused.
+- **Everyone in the workspace** can find what was read. Do not add a page whose
+  address holds a secret key: the address of a page is shown with its passages.
+
+## Issues of a GitLab or Jira board
+
+The issues and comments of a [connected](../integrations/byok-and-boards.md)
+GitLab or Jira board can be a source too. An admin adds it on the Knowledge page
+under **Add a board's issues**, or with the connection's id:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"pm_connection_id": "00000000-0000-0000-0000-0000000000c1", "refresh_minutes": 1440}'
+```
+
+- SCF reads with the key that the board was connected with, and only reads. The
+  key needs to see the issues and their comments: `read_api` on GitLab, browse
+  access to the project on Jira.
+- **Everyone in the workspace can find what that key can see**, also a
+  confidential issue, an internal note or a comment for one group. SCF does not
+  copy the board's own permissions. Connect the board with a key that sees less
+  if that is not what you want.
+- A sync lists every issue, up to the 5,000 that changed last
+  (`MCP_INDEX_MAX_RESOURCES`), and reads the comments of those that changed. An
+  issue that a sync no longer finds is asked for by itself, and goes from the
+  index when the board says that it is gone, that it moved to another project, or
+  that the key can't see it any more. One sync asks for 500 at most, and the next
+  syncs for the rest.
+- **On a board with more issues than `MCP_INDEX_MAX_RESOURCES`, nothing is
+  removed**: a sync can't tell a deleted issue from one it did not get to, so a
+  deleted issue stays findable. Set it higher than the number of issues to have
+  deleted ones removed.
+- An issue whose comments can't be read does not stop the others. What was read
+  of it before stays; a new one is kept without its comments. The next sync tries
+  again. `files_skipped` counts these as `comments_not_found`, or as `too_large`
+  above 25 MB in one answer or 50 pages of comments.
+- A key that is refused or can't be read, or a connection that is switched off, is
+  a failed sync: what was read stays.
+- Only Jira Cloud is read. A GitLab of your own on a private network needs its
+  host in `SCF_OUTBOUND_ALLOWLIST`.
+
+## Refresh times
+
+Every source that SCF can read by itself can be read again **hourly**,
+**daily** or **weekly**, or only by hand, which is how a new repository source
+starts. Whoever adds a page or a feed chooses its first one. Only an admin can change
+it, or set it for another source, with **Read again** on the source's row, or:
+
+```bash
+curl -fsS -X PATCH "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"refresh_minutes": 1440}'
+```
+
+`refresh_minutes` is `60`, `1440`, `10080` or `null`.
+
+- A repository source must have been synced once from a `root`. Later refreshes,
+  and **Sync now**, read that same directory. SCF does not pull it: whatever
+  updates the checkout stays yours.
+- A connected MCP server that is synced keeps the interval of its freshness SLA,
+  30 minutes without one.
+- The worker looks for sources that are due every 5 minutes
+  (`MCP_INDEX_POLL_SECONDS`). One source has one sync at a time.
+- After a failed sync the wait doubles with each failure, up to a week. The row
+  shows the reason and the next try. A sync that succeeds resets it.
+- A source that suddenly lists nothing keeps its documents, and its sync fails
+  with the reason.
+
 ## Time limit
 
 A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
@@ -405,6 +504,9 @@ knowledge_rules:
 
 - `index_paths`: when given, only files that match one of these globs are read.
 - `exclude_paths`: files that match one of these globs are left out.
+
+The next sync takes the files that these rules now leave out from the index, and
+from what a [search at a past date](#searching-a-past-date) finds.
 
 An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
@@ -567,6 +669,35 @@ removed it from the index, and it returns by itself when the source has it
 again. A sync that fails, stops half-way or reads nothing never counts, and
 neither does a file that is there but could not be read.
 
+## Searching a past date
+
+**On a past date** beside the search box finds what the documents said at the
+end of that day. The API and the agent tools take the moment as `at`:
+`POST /knowledge/search`, `GET /knowledge/document`, `POST /context/assemble`,
+`knowledge_search`, `knowledge_document` and `assemble_context`. A brief for a
+past moment has the facts, passages and instruction files of that moment; its
+specs are today's.
+
+- The date is when **SCF** had the text. A document written in March and first
+  synced in June is found from June on.
+- **What is kept**: passages of documents, tracker items, pages and MCP
+  resources that changed or went. Code and commits are not, for git has them: a
+  past search finds only the code that did not change since.
+- **Where history begins**: at the upgrade that added this, or when the source
+  was added. For an earlier date a source gives nothing, and the answer names it
+  in `history_starts`.
+- **How long**: 365 days. An admin changes it under the search box, or with
+  `PUT /knowledge/settings/history` and `{"days": 90}`. What is older is deleted
+  the next night, about 8 KB for each passage that is searched by meaning.
+- Deleting a source deletes its past too. Leaving out a path with
+  `knowledge_rules` deletes the past of that path at the next sync. A document
+  that a person deleted is found at earlier dates for 30 days, as long as it can
+  be brought back.
+- A passage that SCF would mask today, because it holds a removed quote or what
+  looks like a credential, is not kept when it leaves the index.
+- A passage that was replaced before it got its vector is found by its words
+  only.
+
 ## Removing a fact for good
 
 Withdrawing a fact keeps it readable at a past moment. When its words have to
@@ -584,6 +715,8 @@ kind of reason. A read at a past moment says "Removed".
 Reading the same document again brings back neither the fact nor the passage,
 and a person who states the fact again is refused (`409`). A rewritten passage
 is found by its words at once, and by its meaning after the source's next sync.
+A search at a date before the removal finds neither the words nor the rest of
+the passages that held them.
 
 It does not reach:
 

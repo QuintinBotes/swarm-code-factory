@@ -21,6 +21,7 @@ import {
   errorDetail,
   findQuote,
   formatTimestamp,
+  formatValidBound,
   isReadFile,
   readableMarks,
 } from "./world-format";
@@ -144,7 +145,11 @@ export function DocumentView({
 
 function describe(document: WorldDocumentOut): string {
   const status = document.status === "done" ? "read" : document.status;
-  return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}`;
+  const dated = formatValidBound(
+    document.doc_date,
+    document.doc_date_precision ?? "unknown",
+  );
+  return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}${dated ? `, dated ${dated}` : ""}`;
 }
 
 function Text({ document, quote }: { document: WorldDocumentPageOut; quote: string }) {

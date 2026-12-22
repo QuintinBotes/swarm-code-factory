@@ -172,6 +172,13 @@ def test_missing_field_negative_ops_true() -> None:
         assert evaluate_condition(_g(cond), {}, field_whitelist=WL) is True
 
 
+def test_none_holds_when_nothing_in_the_group_does() -> None:
+    a, b = (Condition(field=name, op=ConditionOp.EQ, value=1) for name in ("a", "b"))
+    group = ConditionGroup(match="none", conditions=[a], groups=[_g(b)])
+    for facts, met in (({}, True), ({"a": 1}, False), ({"b": 1}, False), ({"a": 2, "b": 2}, True)):
+        assert evaluate_condition(group, facts, field_whitelist=WL) is met
+
+
 # --------------------------------------------------------------------------- #
 # Time window correctness (AC13)                                              #
 # --------------------------------------------------------------------------- #

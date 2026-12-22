@@ -40,7 +40,7 @@ from scf_api.services.remember_service import (
     resolve_upkeep_reader,
 )
 from scf_api.services.world_service import make_world_service
-from scf_world import Layer, SourceKind
+from scf_world import Layer, SourceKind, rules
 from scf_world.service import MAX_PATH_STEPS
 
 #: MCP pages are smaller than REST pages (spec I §4).
@@ -109,6 +109,14 @@ class WorldPathsIn(BaseModel):
 
 class WorldRulesIn(BaseModel):
     pass
+
+
+class WorldRuleMatchesIn(_Page):
+    rule: str | None = Field(default=None, description="A rule's `key`; or give `entity_id`")
+    entity_id: uuid.UUID | None = None
+    at: datetime | None = None
+    as_of: datetime | None = None
+    limit: int = Field(default=10, ge=1, le=MAX_LIMIT)
 
 
 def _call[T](fn: Callable[[], T]) -> T:
@@ -197,7 +205,7 @@ def _timeline(ctx: ToolContext, args: WorldTimelineIn) -> BaseModel:
                 TimelineFactOut(
                     **out[fact.id].model_dump(),
                     state=state,
-                    dated=(fact.valid_from or fact.valid_to) is not None,
+                    dated=(fact.valid_from or fact.known_on or fact.valid_to) is not None,
                 )
                 for fact, state in page
             ],
@@ -287,7 +295,28 @@ def _rules(ctx: ToolContext, args: WorldRulesIn) -> BaseModel:
     service = make_world_service(ctx.session)
     kinds = world_router.list_classes(principal=ctx.principal, service=service).items
     relations = world_router.list_relations(principal=ctx.principal, service=service).items
-    return RulesOut(kinds=kinds, relations=relations, logic=_logic(kinds, relations))
+    own = world_router.list_rules(principal=ctx.principal, service=service).items
+    return RulesOut(kinds=kinds, relations=relations, logic=_logic(kinds, relations), own=own)
+
+
+def _rule_matches(ctx: ToolContext, args: WorldRuleMatchesIn) -> BaseModel:
+    service, workspace_id = make_world_service(ctx.session), ctx.principal.workspace_id
+
+    def find() -> BaseModel:
+        with world_router._world_errors():
+            found = rules.rule_matches(
+                service,
+                workspace_id,
+                key=args.rule,
+                thing_id=args.entity_id,
+                at=args.at,
+                as_of=args.as_of,
+            )
+        return world_router._matches_out(
+            service, workspace_id, found, limit=args.limit, offset=args.cursor
+        )
+
+    return _call(find)
 
 
 def _logic(kinds: list[ClassOut], relations: list[RelationOut]) -> list[LogicRuleOut]:
@@ -305,6 +334,8 @@ def _logic(kinds: list[ClassOut], relations: list[RelationOut]) -> list[LogicRul
             "inverse_functional": f"One thing at a time has a given value of {key}.",
             "transitive": f"If A {key} B and B {key} C, then A {key} C.",
             "symmetric": f"If A {key} B, then B {key} A.",
+            "asymmetric": f"If A {key} B, then not B {key} A.",
+            "irreflexive": f"Nothing {key} itself.",
             "inverse_of": f"If A {key} B, then B {inverse} A.",
             "sub_property_of": f"If A {key} B, then A {general} B.",
         }
@@ -323,8 +354,6 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
                 proposer_kind=world_router._proposer_kind(ctx.principal, person=SourceKind.MCP),
                 proposer=world_router._actor(ctx.principal),
                 rationale=args.rationale,
-                verdict=args.verdict,
-                confidence=args.gate_confidence,
             )
 
     proposal = _call(create)
@@ -337,7 +366,6 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
         details={
             "proposer_kind": proposal.proposer_kind.value,
             "predicate_key": args.predicate_key,
-            "gate_decision": proposal.gate.get("decision"),
             "via": "mcp",
         },
     )
@@ -412,7 +440,9 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
     McpTool(
         "world_entity",
         "One entity: its names and the facts holding at `at` as SCF knew them at `as_of`, "
-        "each with verbatim evidence. `neighbours` names the other entities in those facts.",
+        "each with verbatim evidence. `neighbours` names the other entities in those facts. "
+        "`known_on`, unlike `valid_from`, is a day a fact was known true on, not when it began; "
+        "`unknown` lists those known true only after `at`.",
         WorldEntityIn,
         _entity,
     ),
@@ -421,6 +451,7 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
         "Facts filtered by subject, relation, object or layer, on both clocks, with evidence, a "
         "page at a time. `mood` marks a plan, and `why` how a fact was worked out from others. "
         "A quote's `document_id` is the version of a document it is from. A fact with "
+        "`known_on` was known true on that day; when it began is unknown. A fact with "
         "`removed_at` had its words removed for good; `removed_reason` says why.",
         WorldFactsIn,
         _facts,
@@ -462,9 +493,18 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
     ),
     McpTool(
         "world_rules",
-        "The kinds and relations the world model knows, and the logic rules it applies to them.",
+        "The kinds and relations the world model knows, the logic rules it applies to them, and "
+        "in `own` the rules people wrote.",
         WorldRulesIn,
         _rules,
+    ),
+    McpTool(
+        "world_rule_matches",
+        "The entities that meet a person's rule (`rule`), or the rules that are on and an entity "
+        "meets (`entity_id`), a page at a time, each with the facts that made it so. `at` is "
+        "world time, `as_of` record time. Of `unclear` entities the facts can't tell.",
+        WorldRuleMatchesIn,
+        _rule_matches,
     ),
     McpTool(
         "world_propose",

@@ -1,0 +1,931 @@
+{
+ "about": "Made-up phrases for matching a document's words to a vocabulary (#762). 'target' is the relation or kind a phrase means, null for none; 'inverse' that it says it the other way round. 'replies' holds what the model named in 'recorded_with' answered to exactly the requests build_link_request makes of these phrases, unedited.",
+ "relations": [
+  {
+   "key": "based_in",
+   "label": "based in",
+   "domain": "organisation",
+   "range": "place"
+  },
+  {
+   "key": "owns",
+   "label": "owns",
+   "domain": "organisation",
+   "range": "organisation"
+  },
+  {
+   "key": "works_for",
+   "label": "works for",
+   "domain": "person",
+   "range": "organisation"
+  },
+  {
+   "key": "reports_to",
+   "label": "reports to",
+   "domain": "person",
+   "range": "person"
+  },
+  {
+   "key": "supplies",
+   "label": "supplies",
+   "domain": "organisation",
+   "range": "product"
+  },
+  {
+   "key": "founded_in",
+   "label": "founded in",
+   "domain": "organisation",
+   "range": "value"
+  },
+  {
+   "key": "depends_on",
+   "label": "depends on",
+   "domain": "service",
+   "range": "service"
+  },
+  {
+   "key": "maintains",
+   "label": "maintains",
+   "domain": "team",
+   "range": "service"
+  },
+  {
+   "key": "wrote",
+   "label": "wrote",
+   "domain": "person",
+   "range": "document"
+  },
+  {
+   "key": "member_of",
+   "label": "member of",
+   "domain": "person",
+   "range": "team"
+  },
+  {
+   "key": "costs",
+   "label": "costs",
+   "domain": "product",
+   "range": "value"
+  },
+  {
+   "key": "replaces",
+   "label": "replaces",
+   "domain": "service",
+   "range": "service"
+  }
+ ],
+ "kinds": [
+  {
+   "key": "organisation",
+   "label": "Organisation"
+  },
+  {
+   "key": "supplier",
+   "label": "Supplier"
+  },
+  {
+   "key": "customer",
+   "label": "Customer"
+  },
+  {
+   "key": "person",
+   "label": "Person"
+  },
+  {
+   "key": "team",
+   "label": "Team"
+  },
+  {
+   "key": "service",
+   "label": "Service"
+  },
+  {
+   "key": "product",
+   "label": "Product"
+  },
+  {
+   "key": "place",
+   "label": "Place"
+  },
+  {
+   "key": "document",
+   "label": "Document"
+  },
+  {
+   "key": "event",
+   "label": "Event"
+  }
+ ],
+ "phrases": [
+  {
+   "kind": "class",
+   "phrase": "client",
+   "quote": "Brightwell is a client.",
+   "target": "customer",
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "vendor",
+   "quote": "Tarn Dairy is a vendor.",
+   "target": "supplier",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is in the hands of",
+   "quote": "Tarn Dairy is in the hands of Marlow Foods.",
+   "target": "owns",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "cannot run without",
+   "quote": "The search service cannot run without the index service.",
+   "target": "depends_on",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the owner of",
+   "quote": "Kestrel AG is the owner of Brightwell.",
+   "target": "owns",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "penned",
+   "quote": "Priya Raman penned the style guide.",
+   "target": "wrote",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "applied for a job at",
+   "quote": "Jonas Weber applied for a job at Northwind.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has a price of",
+   "quote": "The skimmed milk has a price of EUR 0.95.",
+   "target": "costs",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "used to work for",
+   "quote": "Ines Okafor used to work for Kestrel AG.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has been replaced by",
+   "quote": "The bookkeeping service has been replaced by the ledger service.",
+   "target": "replaces",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the author of",
+   "quote": "Ines Okafor is the author of the onboarding guide.",
+   "target": "wrote",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "weighs",
+   "quote": "The gift box weighs 1.2 kg.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "was discounted by",
+   "quote": "The oat base was discounted by EUR 0.50.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "bug",
+   "quote": "The rounding error is a bug.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "currency",
+   "quote": "The krone is a currency.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "authored",
+   "quote": "Tomas Lind authored the incident report.",
+   "target": "wrote",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is from the hand of",
+   "quote": "The incident report is from the hand of Tomas Lind.",
+   "target": "wrote",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "quotes from",
+   "quote": "Tomas Lind quotes from the onboarding guide.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "complained about",
+   "quote": "Team Otter complained about the mail service.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has as manager",
+   "quote": "Jonas Weber has as manager Ines Okafor.",
+   "target": "reports_to",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is supplied by",
+   "quote": "The oat base is supplied by Marlow Foods.",
+   "target": "supplies",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "has an office in",
+   "quote": "Northwind has an office in Lisbon.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is owned by",
+   "quote": "Halden is owned by Northwind.",
+   "target": "owns",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is a dependency of",
+   "quote": "The ledger service is a dependency of the billing service.",
+   "target": "depends_on",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "plans to move to",
+   "quote": "Halden plans to move to Bergen.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is managed by",
+   "quote": "Priya Raman is managed by Jonas Weber.",
+   "target": "reports_to",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is located in",
+   "quote": "The company Brightwell is located in Leeds.",
+   "target": "based_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "keeps running",
+   "quote": "Team Lynx keeps running the mail service.",
+   "target": "maintains",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "celebrated its anniversary in",
+   "quote": "Northwind celebrated its anniversary in 2012.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "advertises",
+   "quote": "Marlow Foods advertises the oat base.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is a colleague of",
+   "quote": "Tomas Lind is a colleague of Priya Raman.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "employs",
+   "quote": "Northwind employs Ines Okafor.",
+   "target": "works_for",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is looked after by",
+   "quote": "The search service is looked after by Team Otter.",
+   "target": "maintains",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is priced at",
+   "quote": "The oat base is priced at EUR 4.20.",
+   "target": "costs",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "holds a minority stake in",
+   "quote": "Northwind holds a minority stake in Kestrel AG.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "delivers",
+   "quote": "Tarn Dairy delivers the skimmed milk.",
+   "target": "supplies",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "provides",
+   "quote": "Halden provides the steel brackets.",
+   "target": "supplies",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "wants to buy",
+   "quote": "Marlow Foods wants to buy Brightwell.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "conference",
+   "quote": "PackTech 2026 is a conference.",
+   "target": "event",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "sends logs to",
+   "quote": "The checkout service sends logs to the log service.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the line manager of",
+   "quote": "Ines Okafor is the line manager of Tomas Lind.",
+   "target": "reports_to",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the parent company of",
+   "quote": "Northwind Group is the parent company of Halden.",
+   "target": "owns",
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "human being",
+   "quote": "Ines Okafor is a human being.",
+   "target": "person",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has its head office in",
+   "quote": "Halden has its head office in Oslo.",
+   "target": "based_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "belongs to the team",
+   "quote": "Tomas Lind belongs to the team Heron.",
+   "target": "member_of",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is a wholly owned subsidiary of",
+   "quote": "Brightwell is a wholly owned subsidiary of Kestrel AG.",
+   "target": "owns",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "sells for",
+   "quote": "The steel bracket sells for EUR 1.10.",
+   "target": "costs",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "dates back to",
+   "quote": "The company Kestrel AG dates back to 1911.",
+   "target": "founded_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "takes the place of",
+   "quote": "The index service takes the place of the lookup service.",
+   "target": "replaces",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "was established in",
+   "quote": "Halden was established in 1952.",
+   "target": "founded_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is dependent on",
+   "quote": "The billing service is dependent on the ledger service.",
+   "target": "depends_on",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "does freelance work for",
+   "quote": "Priya Raman does freelance work for Halden.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "went public in",
+   "quote": "Kestrel AG went public in 1998.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "programming language",
+   "quote": "Kotlin is a programming language.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is home to",
+   "quote": "Utrecht is home to the company Northwind.",
+   "target": "based_in",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "comes from supplier",
+   "quote": "The skimmed milk comes from supplier Tarn Dairy.",
+   "target": "supplies",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "was founded in",
+   "quote": "Northwind was founded in 1987.",
+   "target": "founded_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has on its staff",
+   "quote": "Brightwell has on its staff Priya Raman.",
+   "target": "works_for",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "has as author",
+   "quote": "The style guide has as author Priya Raman.",
+   "target": "wrote",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is required by",
+   "quote": "The index service is required by the search service.",
+   "target": "depends_on",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "started in business in",
+   "quote": "Brightwell started in business in 2004.",
+   "target": "founded_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "sold",
+   "quote": "Northwind sold Halden.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "supersedes",
+   "quote": "The ledger service supersedes the bookkeeping service.",
+   "target": "replaces",
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "bank holiday",
+   "quote": "Whit Monday is a bank holiday.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the boss of",
+   "quote": "Ines Okafor is the boss of Jonas Weber.",
+   "target": "reports_to",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is one of the members of",
+   "quote": "Jonas Weber is one of the members of Team Lynx.",
+   "target": "member_of",
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "wild cat",
+   "quote": "The lynx is a wild cat.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has existed since",
+   "quote": "Tarn Dairy has existed since 1974.",
+   "target": "founded_in",
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "firm",
+   "quote": "Halden is a firm.",
+   "target": "organisation",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "was built by",
+   "quote": "The search service was built by Team Heron.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the employer of",
+   "quote": "Halden is the employer of Tomas Lind.",
+   "target": "works_for",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "counts among its members",
+   "quote": "Team Otter counts among its members Priya Raman.",
+   "target": "member_of",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "used to be based in",
+   "quote": "Kestrel AG used to be based in Basel.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "translated",
+   "quote": "Ines Okafor translated the incident report.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "ships to",
+   "quote": "Tarn Dairy ships to Denmark.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "company",
+   "quote": "Northwind is a company.",
+   "target": "organisation",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is on the team",
+   "quote": "Priya Raman is on the team Otter.",
+   "target": "member_of",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "stopped supplying",
+   "quote": "Halden stopped supplying the steel bracket.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "runs alongside",
+   "quote": "The ledger service runs alongside the bookkeeping service.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "competes with",
+   "quote": "Halden competes with Brightwell.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has as member",
+   "quote": "Team Heron has as member Tomas Lind.",
+   "target": "member_of",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is on the payroll of",
+   "quote": "Jonas Weber is on the payroll of Kestrel AG.",
+   "target": "works_for",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "operates out of",
+   "quote": "Marlow Foods operates out of Ghent.",
+   "target": "based_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "was written by",
+   "quote": "The onboarding guide was written by Ines Okafor.",
+   "target": "wrote",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "goes for",
+   "quote": "The gift box goes for EUR 25.",
+   "target": "costs",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has a job at",
+   "quote": "Tomas Lind has a job at Halden.",
+   "target": "works_for",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "relies on",
+   "quote": "The checkout service relies on the pricing service.",
+   "target": "depends_on",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "looks after",
+   "quote": "Team Otter looks after the search service.",
+   "target": "maintains",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is responsible for upkeep of",
+   "quote": "Team Heron is responsible for upkeep of the billing service.",
+   "target": "maintains",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is headquartered in",
+   "quote": "Northwind is headquartered in Rotterdam.",
+   "target": "based_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "needs",
+   "quote": "The mail service needs the template service.",
+   "target": "depends_on",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is superseded by",
+   "quote": "The lookup service is superseded by the index service.",
+   "target": "replaces",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "reviewed",
+   "quote": "Jonas Weber reviewed the style guide.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "location",
+   "quote": "Rotterdam is a location.",
+   "target": "place",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "belongs to",
+   "quote": "The company Halden belongs to Northwind Group.",
+   "target": "owns",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "is faster than",
+   "quote": "The index service is faster than the lookup service.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "deadline",
+   "quote": "The last day of May is a deadline.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is employed by",
+   "quote": "Ines Okafor is employed by Northwind.",
+   "target": "works_for",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is an employee of",
+   "quote": "Priya Raman is an employee of Brightwell.",
+   "target": "works_for",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "left",
+   "quote": "Jonas Weber left Team Heron.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "class",
+   "phrase": "river",
+   "quote": "The Maas is a river.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "has its seat in",
+   "quote": "Kestrel AG has its seat in Zurich.",
+   "target": "based_in",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "manages",
+   "quote": "Jonas Weber manages Priya Raman.",
+   "target": "reports_to",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "buys",
+   "quote": "Brightwell buys the steel bracket.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is the supplier of",
+   "quote": "Marlow Foods is the supplier of the oat base.",
+   "target": "supplies",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is relied on by",
+   "quote": "The pricing service is relied on by the checkout service.",
+   "target": "depends_on",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "holds all shares in",
+   "quote": "Marlow Foods holds all shares in Tarn Dairy.",
+   "target": "owns",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is named after",
+   "quote": "Team Lynx is named after a wild cat.",
+   "target": null,
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is delivered by",
+   "quote": "The steel bracket is delivered by Halden.",
+   "target": "supplies",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "has as maintainer",
+   "quote": "The mail service has as maintainer Team Lynx.",
+   "target": "maintains",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "answers to",
+   "quote": "Tomas Lind answers to Ines Okafor.",
+   "target": "reports_to",
+   "inverse": false
+  },
+  {
+   "kind": "relation",
+   "phrase": "is maintained by",
+   "quote": "The billing service is maintained by Team Heron.",
+   "target": "maintains",
+   "inverse": true
+  },
+  {
+   "kind": "relation",
+   "phrase": "mentors",
+   "quote": "Ines Okafor mentors Priya Raman.",
+   "target": null,
+   "inverse": false
+  }
+ ],
+ "recorded_with": "claude-haiku-5-5",
+ "replies": [
+  {
+   "question": "44b79f6ac8030edbef520db31f1535d64de90df272e971adfe696fe6c36ac444",
+   "content": "{\"answers\": [{\"n\": 1, \"target\": \"customer\", \"inverse\": false, \"why\": \"A client is a customer, the same kind of party.\"}, {\"n\": 2, \"target\": \"supplier\", \"inverse\": false, \"why\": \"A vendor is a supplier, the same kind of party.\"}, {\"n\": 3, \"target\": null, \"inverse\": false, \"why\": \"Being in the hands of someone is looser than owning or supplying.\"}, {\"n\": 4, \"target\": \"depends_on\", \"inverse\": false, \"why\": \"Cannot run without the index service means search depends on index.\"}, {\"n\": 5, \"target\": \"owns\", \"inverse\": false, \"why\": \"Kestrel AG is the owner of Brightwell, so Kestrel owns Brightwell.\"}, {\"n\": 6, \"target\": \"wrote\", \"inverse\": false, \"why\": \"Penning the style guide means writing it.\"}, {\"n\": 7, \"target\": null, \"inverse\": false, \"why\": \"Applying for a job is not a relation in the vocabulary.\"}, {\"n\": 8, \"target\": \"costs\", \"inverse\": false, \"why\": \"A product with a price of EUR 0.95 costs that amount.\"}, {\"n\": 9, \"target\": null, \"inverse\": false, \"why\": \"Used to work for is about a past time, so it is not works_for.\"}, {\"n\": 10, \"target\": \"replaces\", \"inverse\": true, \"why\": \"Bookkeeping replaced by ledger means ledger replaces bookkeeping, reversed direction.\"}, {\"n\": 11, \"target\": \"wrote\", \"inverse\": false, \"why\": \"Being the author of a document means having written it.\"}, {\"n\": 12, \"target\": null, \"inverse\": false, \"why\": \"Weight is not a relation in the vocabulary.\"}, {\"n\": 13, \"target\": null, \"inverse\": false, \"why\": \"A discount is not a price relation.\"}, {\"n\": 14, \"target\": null, \"inverse\": false, \"why\": \"Bug is a kind of thing with no vocabulary match.\"}, {\"n\": 15, \"target\": null, \"inverse\": false, \"why\": \"Currency is not in the kinds vocabulary.\"}, {\"n\": 16, \"target\": \"wrote\", \"inverse\": false, \"why\": \"Authored the incident report means wrote it.\"}, {\"n\": 17, \"target\": \"wrote\", \"inverse\": true, \"why\": \"A report from the hand of a person means the person wrote it, reversed direction.\"}, {\"n\": 18, \"target\": null, \"inverse\": false, \"why\": \"Quoting from a document is not authorship.\"}, {\"n\": 19, \"target\": null, \"inverse\": false, \"why\": \"Complaining is not a vocabulary relation.\"}, {\"n\": 20, \"target\": \"reports_to\", \"inverse\": false, \"why\": \"Jonas has Ines as manager, so Jonas reports to Ines.\"}, {\"n\": 21, \"target\": \"supplies\", \"inverse\": true, \"why\": \"The oat base is supplied by Marlow Foods, so Marlow supplies the product.\"}, {\"n\": 22, \"target\": null, \"inverse\": false, \"why\": \"An office is weaker than being based in a place.\"}, {\"n\": 23, \"target\": \"owns\", \"inverse\": true, \"why\": \"Halden is owned by Northwind, so Northwind owns Halden.\"}, {\"n\": 24, \"target\": \"depends_on\", \"inverse\": true, \"why\": \"Ledger is a dependency of billing, so billing depends on ledger.\"}, {\"n\": 25, \"target\": null, \"inverse\": false, \"why\": \"Planning a move is about a future time, not a location.\"}, {\"n\": 26, \"target\": \"reports_to\", \"inverse\": false, \"why\": \"Priya is managed by Jonas, so Priya reports to Jonas.\"}, {\"n\": 27, \"target\": null, \"inverse\": false, \"why\": \"Located in is not clearly the same as based in, so doubt gives null.\"}, {\"n\": 28, \"target\": \"maintains\", \"inverse\": false, \"why\": \"Keeps running the mail service means maintaining it.\"}, {\"n\": 29, \"target\": null, \"inverse\": false, \"why\": \"An anniversary is not a founding date.\"}, {\"n\": 30, \"target\": null, \"inverse\": false, \"why\": \"Advertising is not a vocabulary relation.\"}]}"
+  },
+  {
+   "question": "899caa80f2f7e68369f2fc0302ecb6fbd036a38d00c27ba0f4362053c3287bcb",
+   "content": "{\"answers\": [{\"n\": 1, \"target\": null, \"inverse\": false, \"why\": \"Colleague is not a vocabulary relation; reports_to is a different relation.\"}, {\"n\": 2, \"target\": \"works_for\", \"inverse\": true, \"why\": \"Northwind employs Ines means Ines works for Northwind, the reverse direction.\"}, {\"n\": 3, \"target\": \"maintains\", \"inverse\": true, \"why\": \"Being looked after by a team means the team maintains the service.\"}, {\"n\": 4, \"target\": \"costs\", \"inverse\": false, \"why\": \"Priced at a literal amount from a product is the costs relation.\"}, {\"n\": 5, \"target\": null, \"inverse\": false, \"why\": \"A minority stake is weaker than ownership, so owns does not match.\"}, {\"n\": 6, \"target\": null, \"inverse\": false, \"why\": \"Delivering may be logistics rather than supplying, so it is in doubt.\"}, {\"n\": 7, \"target\": \"supplies\", \"inverse\": false, \"why\": \"Halden provides the brackets means Halden supplies them to the buyer.\"}, {\"n\": 8, \"target\": null, \"inverse\": false, \"why\": \"Wanting to buy is an intention, not a relation of supply or ownership.\"}, {\"n\": 9, \"target\": null, \"inverse\": false, \"why\": \"Conference is not a kind in the vocabulary.\"}, {\"n\": 10, \"target\": null, \"inverse\": false, \"why\": \"Sending logs is not in the vocabulary.\"}, {\"n\": 11, \"target\": \"reports_to\", \"inverse\": true, \"why\": \"A line manager of Tomas means Tomas reports to Ines, the reverse direction.\"}, {\"n\": 12, \"target\": null, \"inverse\": false, \"why\": \"A parent company implies ownership but is narrower than owns, so it is null.\"}, {\"n\": 13, \"target\": \"person\", \"inverse\": false, \"why\": \"A human being names the same kind of thing as Person.\"}, {\"n\": 14, \"target\": \"based_in\", \"inverse\": false, \"why\": \"Head office in a place is the based_in relation.\"}, {\"n\": 15, \"target\": \"member_of\", \"inverse\": false, \"why\": \"Belonging to a team means being a member of the team.\"}, {\"n\": 16, \"target\": null, \"inverse\": false, \"why\": \"Wholly owned subsidiary is narrower than owns, so it does not match.\"}, {\"n\": 17, \"target\": \"costs\", \"inverse\": false, \"why\": \"Selling for a literal price means the product costs that amount.\"}, {\"n\": 18, \"target\": null, \"inverse\": false, \"why\": \"Dating back to a year is about another time and is not the same as founded in.\"}, {\"n\": 19, \"target\": \"replaces\", \"inverse\": false, \"why\": \"Taking the place of means the index service replaces the lookup service.\"}, {\"n\": 20, \"target\": \"founded_in\", \"inverse\": false, \"why\": \"Was established in a year is the founded_in relation.\"}, {\"n\": 21, \"target\": \"depends_on\", \"inverse\": false, \"why\": \"Dependent on another service means it depends on that service.\"}, {\"n\": 22, \"target\": null, \"inverse\": false, \"why\": \"Freelance work is weaker than works_for, so it does not match.\"}, {\"n\": 23, \"target\": null, \"inverse\": false, \"why\": \"Going public is not in the vocabulary.\"}, {\"n\": 24, \"target\": null, \"inverse\": false, \"why\": \"Programming language is not a kind in the vocabulary.\"}, {\"n\": 25, \"target\": \"based_in\", \"inverse\": true, \"why\": \"Utrecht is home to Northwind means Northwind is based in Utrecht.\"}, {\"n\": 26, \"target\": \"supplies\", \"inverse\": true, \"why\": \"Milk comes from supplier Tarn Dairy means Tarn Dairy supplies the milk.\"}, {\"n\": 27, \"target\": \"founded_in\", \"inverse\": false, \"why\": \"Was founded in a year is the founded_in relation.\"}, {\"n\": 28, \"target\": \"works_for\", \"inverse\": true, \"why\": \"A company having a person on its staff means the person works for it.\"}, {\"n\": 29, \"target\": \"wrote\", \"inverse\": true, \"why\": \"Having an author means the person wrote the document, the reverse direction.\"}, {\"n\": 30, \"target\": \"depends_on\", \"inverse\": true, \"why\": \"Required by a service means the requiring service depends on it, the reverse direction.\"}]}"
+  },
+  {
+   "question": "683e0a42d5d2d7e6ab56fe9261a1089164a5642715591b6c21ecedc927babf29",
+   "content": "{\"answers\": [{\"n\": 1, \"target\": \"founded_in\", \"inverse\": false, \"why\": \"Started in business in a year means the same as founded in that year for an organisation.\"}, {\"n\": 2, \"target\": null, \"inverse\": false, \"why\": \"Sold implies a transfer of ownership, which is not the same as supplies.\"}, {\"n\": 3, \"target\": \"replaces\", \"inverse\": false, \"why\": \"Supersedes between two services means the same as replaces.\"}, {\"n\": 4, \"target\": null, \"inverse\": false, \"why\": \"A bank holiday is a day type, not a kind of organisation, person or other listed kind.\"}, {\"n\": 5, \"target\": \"reports_to\", \"inverse\": true, \"why\": \"Being the boss of someone means that someone reports to you, so the direction is reversed.\"}, {\"n\": 6, \"target\": \"member_of\", \"inverse\": false, \"why\": \"One of the members of a team means the person is a member of that team.\"}, {\"n\": 7, \"target\": null, \"inverse\": false, \"why\": \"A wild cat is an animal kind with no match in the vocabulary.\"}, {\"n\": 8, \"target\": null, \"inverse\": false, \"why\": \"Has existed since states a time span, which is not the same as founded in.\"}, {\"n\": 9, \"target\": \"organisation\", \"inverse\": false, \"why\": \"A firm is a business organisation, the same kind as an Organisation.\"}, {\"n\": 10, \"target\": null, \"inverse\": false, \"why\": \"Built by describes creation, which is not the same as maintains.\"}, {\"n\": 11, \"target\": \"works_for\", \"inverse\": true, \"why\": \"The employer of a person is the organisation the person works for, stated in reverse direction.\"}, {\"n\": 12, \"target\": \"member_of\", \"inverse\": true, \"why\": \"A team counting someone among its members states the member_of relation in reverse.\"}, {\"n\": 13, \"target\": null, \"inverse\": false, \"why\": \"Used to be based in refers to a past time, so it does not match based_in.\"}, {\"n\": 14, \"target\": null, \"inverse\": false, \"why\": \"Translated is not the same as wrote.\"}, {\"n\": 15, \"target\": null, \"inverse\": false, \"why\": \"Ships to is a delivery relation, not supplies.\"}, {\"n\": 16, \"target\": \"organisation\", \"inverse\": false, \"why\": \"A company is an organisation, the same kind.\"}, {\"n\": 17, \"target\": \"member_of\", \"inverse\": false, \"why\": \"Being on the team means being a member of the team.\"}, {\"n\": 18, \"target\": null, \"inverse\": false, \"why\": \"Stopped supplying is negated and past, so it is not supplies.\"}, {\"n\": 19, \"target\": null, \"inverse\": false, \"why\": \"Runs alongside is a loose relation, not replaces or depends_on.\"}, {\"n\": 20, \"target\": null, \"inverse\": false, \"why\": \"Competes with is not any listed relation.\"}, {\"n\": 21, \"target\": \"member_of\", \"inverse\": true, \"why\": \"A team that has someone as a member states member_of in reverse.\"}, {\"n\": 22, \"target\": \"works_for\", \"inverse\": false, \"why\": \"Being on the payroll of an organisation means working for it.\"}, {\"n\": 23, \"target\": \"based_in\", \"inverse\": false, \"why\": \"Operates out of a place is close to based in that place, though this is a judgement call.\"}, {\"n\": 24, \"target\": \"wrote\", \"inverse\": true, \"why\": \"A document written by a person is the wrote relation in passive form.\"}, {\"n\": 25, \"target\": \"costs\", \"inverse\": false, \"why\": \"A product that goes for a price states its cost.\"}, {\"n\": 26, \"target\": \"works_for\", \"inverse\": false, \"why\": \"Having a job at an organisation means working for it.\"}, {\"n\": 27, \"target\": \"depends_on\", \"inverse\": false, \"why\": \"Relies on is the same as depends on for services.\"}, {\"n\": 28, \"target\": \"maintains\", \"inverse\": false, \"why\": \"Looks after a service means the team maintains it.\"}, {\"n\": 29, \"target\": \"maintains\", \"inverse\": false, \"why\": \"Responsible for upkeep of a service means the team maintains it.\"}, {\"n\": 30, \"target\": \"based_in\", \"inverse\": false, \"why\": \"Is headquartered in a place means the organisation is based in it.\"}]}"
+  },
+  {
+   "question": "a502766d01d0d16de28c6bbea5c7f2fee4e3160cc368f2d0804a7f2335d5163d",
+   "content": "{\"answers\": [{\"n\": 1, \"target\": \"depends_on\", \"inverse\": false, \"why\": \"\\\"needs\\\" between two services has the same meaning as \\\"depends on\\\" in this sentence.\"}, {\"n\": 2, \"target\": \"replaces\", \"inverse\": true, \"why\": \"\\\"is superseded by\\\" says the replacement relation in the opposite direction.\"}, {\"n\": 3, \"target\": null, \"inverse\": false, \"why\": \"Reviewing a document is not writing it, so the wrote relation does not match.\"}, {\"n\": 4, \"target\": \"place\", \"inverse\": false, \"why\": \"\\\"location\\\" and \\\"place\\\" name the same kind of thing.\"}, {\"n\": 5, \"target\": null, \"inverse\": false, \"why\": \"\\\"belongs to\\\" is looser than owning, so it does not match owns.\"}, {\"n\": 6, \"target\": null, \"inverse\": false, \"why\": \"\\\"is faster than\\\" is not in the vocabulary.\"}, {\"n\": 7, \"target\": null, \"inverse\": false, \"why\": \"\\\"deadline\\\" is not a kind in the vocabulary.\"}, {\"n\": 8, \"target\": \"works_for\", \"inverse\": false, \"why\": \"\\\"is employed by\\\" goes from person to organisation in the same direction as works_for.\"}, {\"n\": 9, \"target\": \"works_for\", \"inverse\": false, \"why\": \"\\\"is an employee of\\\" goes from person to organisation in the same direction as works_for.\"}, {\"n\": 10, \"target\": null, \"inverse\": false, \"why\": \"\\\"left\\\" ends membership, which is the opposite of member_of.\"}, {\"n\": 11, \"target\": null, \"inverse\": false, \"why\": \"\\\"river\\\" is not a kind in the vocabulary.\"}, {\"n\": 12, \"target\": \"based_in\", \"inverse\": false, \"why\": \"\\\"has its seat in\\\" means the organisation is based in the place.\"}, {\"n\": 13, \"target\": null, \"inverse\": false, \"why\": \"Managing someone is not the same as reporting to them, so reports_to does not match.\"}, {\"n\": 14, \"target\": null, \"inverse\": false, \"why\": \"Buying a product does not necessarily mean the buyer is the supplies relation's source, so it is not a match.\"}, {\"n\": 15, \"target\": \"supplies\", \"inverse\": false, \"why\": \"\\\"is the supplier of\\\" states the supplies relation in the same direction.\"}, {\"n\": 16, \"target\": \"depends_on\", \"inverse\": true, \"why\": \"\\\"is relied on by\\\" states that the checkout service depends on the pricing service, in the opposite direction.\"}, {\"n\": 17, \"target\": \"owns\", \"inverse\": false, \"why\": \"Holding all shares in a company is owning it, in the same direction.\"}, {\"n\": 18, \"target\": null, \"inverse\": false, \"why\": \"\\\"is named after\\\" is not a relation in the vocabulary.\"}, {\"n\": 19, \"target\": null, \"inverse\": false, \"why\": \"Delivery by a company does not necessarily mean it supplies the product, so supplies does not match.\"}, {\"n\": 20, \"target\": \"maintains\", \"inverse\": true, \"why\": \"\\\"has as maintainer\\\" states the maintains relation in the opposite direction.\"}, {\"n\": 21, \"target\": \"reports_to\", \"inverse\": false, \"why\": \"\\\"answers to\\\" means reporting to, in the same direction.\"}, {\"n\": 22, \"target\": \"maintains\", \"inverse\": true, \"why\": \"\\\"is maintained by\\\" states the maintains relation in the opposite direction.\"}, {\"n\": 23, \"target\": null, \"inverse\": false, \"why\": \"Mentoring is not the same as reporting or managing, so no relation matches.\"}]}"
+  }
+ ]
+}

@@ -339,9 +339,14 @@ def tsquery_literal(terms: list[str]) -> str:
 # -- Repository instruction files ------------------------------------------ #
 
 
+def storable(text: str) -> str:
+    """``text`` as PostgreSQL and UTF-8 can hold it: no NUL, no half of a surrogate pair."""
+    return text.replace("\0", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def is_instruction_path(path: str | None) -> bool:
     """True for repo instruction files: AGENTS.md, CLAUDE.md, .cursor/rules/*."""
-    if not path:
+    if not path or path.startswith(("http://", "https://")):  # a web page is not the repository's
         return False
     normalised = path.replace("\\", "/")
     basename = normalised.rsplit("/", 1)[-1]
@@ -376,6 +381,7 @@ __all__ = [
     "is_instruction_path",
     "pg_lexeme",
     "query_terms",
+    "storable",
     "strip_uri_credentials",
     "tokenize",
     "tsquery_literal",

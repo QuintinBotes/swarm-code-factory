@@ -122,8 +122,10 @@ def _classify(
     workflow_run_id = objective.context.get("workflow_run_id")
     with sessions()() as session:
         risk = RiskRepository(session)
-        if risk.list_classifications(workspace_id, agent_run_id=run_id, limit=1):
-            return  # a retried close-out (#239): the run is classified once
+        if risk.list_classifications(
+            workspace_id, agent_run_id=run_id, commit_sha=str(head), limit=1
+        ):
+            return  # a retried close-out (#239): each head is classified once
         # The change's identity as its attestation reads it (#193).
         spec_key, spec_version, link_prs = spec_and_prs(session, workspace_id, objective.task_id)
         risk.record_classification(

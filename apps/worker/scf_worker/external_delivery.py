@@ -10,6 +10,7 @@ closes out as a worker-executed one does, once.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
@@ -23,11 +24,13 @@ from typing import Any, cast
 from sqlalchemy import CursorResult, or_, select, update
 from sqlalchemy.orm import undefer
 
+from scf_api.realtime.approval_events import create_published, relay_url
 from scf_api.services.external_runs import end_external_run
+from scf_approval.models import GateType
 from scf_contracts import AgentObjective, AgentRunResult, Policy, RepoChangeSet, RunStatus
 from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_contracts.run_events import OBSERVED_BY_SCF
-from scf_db.models import AgentRun, ExternalRun, Task
+from scf_db.models import AgentRun, ApprovalGate, ApprovalRequest, ExternalRun, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_worker.advisories import advisory_source
@@ -38,11 +41,12 @@ from scf_worker.agent_runner import (
     _event_sink,
     close_out_run,
 )
+from scf_worker.approval_activity import build_approval_service
 from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.dispatch import resolve_run_repository
 from scf_worker.launched_runs import _close_out_lease
 from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch, policy_at
-from scf_worker.run_workspace import run_branch
+from scf_worker.run_workspace import REVISION_BRANCH_KEY, run_branch
 
 __all__ = [
     "MAX_ADDED_PATHS",
@@ -197,6 +201,8 @@ def import_bundle(mirror: Path, bundle: bytes, *, branch: str, base_commit: str)
             head = _git(fresh, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
             if _git(fresh, "merge-base", base_commit, head).strip() != base_commit:
                 raise BundleRefused(f"it does not descend from the leased commit {base_commit}")
+            if _git(fresh, "rev-list", "--max-parents=0", f"{base_commit}..{head}").strip():
+                raise BundleRefused("it holds a commit with no parent")  # no gate can diff one
             _refuse_oversized(fresh, base_commit, head)
             # This fetch checks every new object on any git version.
             _git(mirror, "fetch", "--quiet", "--no-tags", str(fresh), f"{ref}:{ref}")
@@ -240,6 +246,12 @@ def prepare_external_run(run_id: uuid.UUID) -> bool:
         prefix = (target.branch_prefix if target else None) or BRANCH_PREFIX
         row.base_branch, row.base_commit = base, commit
         row.branch = run_branch(prefix, run_id)
+        if run.workflow_run_id is not None:
+            # The policy is the base branch's, also when a revision (#387) starts elsewhere.
+            context = {**run.inputs["context"], POLICY_COMMIT_KEY: commit}
+            run.inputs = {**run.inputs, "context": context}
+            if revision := context.get(REVISION_BRANCH_KEY):
+                row.base_commit, row.branch = revision["head"], revision["branch"]
         session.commit()
     return True
 
@@ -322,12 +334,15 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
         "base_commit": base,
         "head_commit": head,
         # The policy the run was leased under, never the one its own commits carry.
-        POLICY_COMMIT_KEY: base,
+        POLICY_COMMIT_KEY: objective.context[POLICY_COMMIT_KEY],
     }
     if head == base:
         return
-    if result.status == RunStatus.SUCCEEDED and not _passes_gates(
-        mirror, objective, result, base=base, head=head
+    governed = objective.context.get("workflow_run_id") is not None  # its own checks judge it
+    if (
+        result.status == RunStatus.SUCCEEDED
+        and not governed
+        and not _passes_gates(mirror, objective, result, base=base, head=head)
     ):
         return  # its paths may hold what a gate refused
     changed = _git(mirror, "diff", "--name-only", "-z", "--no-renames", f"{base}..{head}")
@@ -342,6 +357,33 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
             has_changes=True,
         )
     ]
+
+
+def _delivered(artifacts: dict[str, Any]) -> str | None:
+    """What the close-out handed to the code host: the pull request, or the branch."""
+    pull_request = artifacts.get("pull_request") or {}
+    if pull_request.get("status") == "opened":
+        return str(pull_request.get("url"))
+    if (artifacts.get("delivery") or {}).get("status") == "pushed":
+        return str(artifacts.get("branch"))
+    return None
+
+
+async def _open_pr_gate(
+    run_id: uuid.UUID, workspace_id: uuid.UUID, row: ExternalRun, delivered: str
+) -> None:
+    """A person always decides on a runner's change (#263); no policy is asked."""
+    await create_published(
+        build_approval_service(create_session_factory()),
+        redis_url=relay_url(),
+        workspace_id=workspace_id,
+        gate_type=GateType.PR,
+        subject_type="agent_run",
+        subject_id=run_id,
+        agent_run_id=run_id,
+        title=f"A change an external runner made: {delivered}",
+        gate_payload={"executed_by": (row.result or {})["artifacts"]["executed_by"]},
+    )
 
 
 def close_out_external_run(run_id: uuid.UUID) -> bool:
@@ -362,6 +404,7 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         assert row is not None and run is not None
         ended = run.completed_at is not None
         inputs, workspace_id = run.inputs, run.workspace_id
+        governed = run.workflow_run_id is not None  # the workflow checks and delivers it (#264)
         session.expunge_all()
     if not ended:
         objective = AgentObjective.model_validate(inputs)
@@ -372,7 +415,8 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         else:
             # A failure here, such as an unreachable host, leaves the claim to expire.
             objective = resolve_run_repository(objective)
-            objective.context[POLICY_COMMIT_KEY] = row.base_commit
+            if not governed:
+                objective.context[POLICY_COMMIT_KEY] = row.base_commit
             try:
                 _imported(row, objective, result)
             except BundleRefused as exc:
@@ -381,7 +425,7 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         events = _event_sink(run_id, workspace_id)
         try:
             prepared = PreparedRun(objective, run_id, workspace_id, True, events)
-            close_out_run(prepared, result, reuse_existing=True)
+            close_out_run(prepared, result, deliver=not governed, reuse_existing=True)
         except Exception:  # recorded as failed before raising, unless that write failed too
             logger.exception("close-out of external run %s failed", run_id)
     with create_session_factory()() as session:
@@ -389,6 +433,15 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         if run is None or run.completed_at is None:
             logger.error("external run %s recorded no outcome; its close-out is retried", run_id)
             return False
+        delivered = _delivered((run.output or {}).get("artifacts") or {})
+        gated = session.scalar(
+            select(ApprovalRequest.id).where(
+                ApprovalRequest.agent_run_id == run_id, ApprovalRequest.gate == ApprovalGate.PR
+            )
+        )
+    if delivered and gated is None:  # before the bundle goes: a failure here is retried
+        asyncio.run(_open_pr_gate(run_id, workspace_id, row, delivered))
+    with create_session_factory()() as session:
         session.execute(
             update(ExternalRun)
             .where(ExternalRun.agent_run_id == run_id)

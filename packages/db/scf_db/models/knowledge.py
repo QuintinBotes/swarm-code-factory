@@ -1,4 +1,4 @@
-"""Knowledge / retrieval models: KnowledgeSource, RetrievalChunk.
+"""Knowledge / retrieval models: KnowledgeSource, RetrievalChunk, RetrievalChunkPast.
 
 ``RetrievalChunk`` carries the hybrid-retrieval columns:
 - ``embedding`` — pgvector ``Vector(EMBEDDING_DIM)`` (degrades to JSON on SQLite),
@@ -11,7 +11,7 @@ still creates on SQLite for fast unit tests.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from pgvector.sqlalchemy import Vector
@@ -96,6 +96,18 @@ class KnowledgeSource(WorkspaceScopedModel):
         Integer, default=0, server_default=text("0"), nullable=False
     )
     newest_chunk_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # How often it is read again (#778), null for only by hand; when that next is; and how
+    # many syncs in a row have failed, each of which doubles the wait.
+    refresh_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_refresh_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failures: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    #: The first moment its documents can be searched at (#781): when it was added, or
+    #: when keeping passages began, or the oldest one still kept.
+    history_from: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=True
+    )
 
     workspace: Mapped[Workspace] = relationship(back_populates="knowledge_sources")
     chunks: Mapped[list[RetrievalChunk]] = relationship(
@@ -103,22 +115,8 @@ class KnowledgeSource(WorkspaceScopedModel):
     )
 
 
-class RetrievalChunk(WorkspaceScopedModel):
-    """An indexed, embedded, attributed chunk for hybrid retrieval."""
-
-    __tablename__ = "retrieval_chunk"
-    __table_args__ = (
-        Index("ix_retrieval_chunk_source", "knowledge_source_id"),
-        # GIN over the tsvector on Postgres (a plain index elsewhere).
-        Index("ix_retrieval_chunk_tsv", "tsv", postgresql_using="gin"),
-        # Context assembly's instruction lookup (#524): only flagged rows.
-        Index(
-            "ix_retrieval_chunk_instruction",
-            "knowledge_source_id",
-            postgresql_where=text("is_instruction"),
-            sqlite_where=text("is_instruction"),
-        ),
-    )
+class _PassageColumns:
+    """What a passage is made of, in the index and among the past ones."""
 
     knowledge_source_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -160,7 +158,43 @@ class RetrievalChunk(WorkspaceScopedModel):
         Boolean, default=False, server_default=false(), nullable=False
     )
 
+
+class RetrievalChunk(_PassageColumns, WorkspaceScopedModel):
+    """An indexed, embedded, attributed chunk for hybrid retrieval."""
+
+    __tablename__ = "retrieval_chunk"
+    __table_args__ = (
+        Index("ix_retrieval_chunk_source", "knowledge_source_id"),
+        # GIN over the tsvector on Postgres (a plain index elsewhere).
+        Index("ix_retrieval_chunk_tsv", "tsv", postgresql_using="gin"),
+        # Context assembly's instruction lookup (#524): only flagged rows.
+        Index(
+            "ix_retrieval_chunk_instruction",
+            "knowledge_source_id",
+            postgresql_where=text("is_instruction"),
+            sqlite_where=text("is_instruction"),
+        ),
+    )
+
     source: Mapped[KnowledgeSource] = relationship(back_populates="chunks")
+
+
+class RetrievalChunkPast(_PassageColumns, WorkspaceScopedModel):
+    """A document's passage as it was until ``gone_at``: a search at a past date reads it (#781).
+
+    ``created_at`` is when the index got it. Only the store writes here, as it deletes.
+    """
+
+    __tablename__ = "retrieval_chunk_past"
+    __table_args__ = (
+        Index("ix_retrieval_chunk_past_source_path", "knowledge_source_id", "path"),
+        Index("ix_retrieval_chunk_past_tsv", "tsv", postgresql_using="gin"),
+        Index("ix_retrieval_chunk_past_gone", "workspace_id", "gone_at"),
+    )
+
+    gone_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    source: Mapped[KnowledgeSource] = relationship()
 
 
 class RetrievalTermStat(WorkspaceScopedModel):

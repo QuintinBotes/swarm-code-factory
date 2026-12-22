@@ -246,6 +246,23 @@ def test_a_document_is_kept_and_quoted_with_credentials_masked(
     assert _documents(factory)[0].text == "# Keys\n\nUse [redacted] here."
 
 
+def test_a_documents_own_date_is_kept_and_never_the_day_it_was_synced(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    dated = "---\ndate: 2026-04-14\n---\n" + README
+    _sync(factory, knowledge, _source(factory), {"dated.md": dated, "undated.md": README})
+    assert _read(factory, _reader(REPLY, REPLY)) == ["done", "done"]
+    [first, second] = _documents(factory)
+    assert first.doc_date is not None
+    assert first.doc_date.date().isoformat() == "2026-04-14"
+    assert (first.doc_date_precision, first.doc_date_words) == ("day", "2026-04-14")
+    assert (second.doc_date, second.doc_date_words) == (None, None)
+    with factory() as s:
+        known = {fact.known_on and fact.known_on.date() for fact in s.scalars(select(WorldFact))}
+    assert known <= {None, first.doc_date.date()}
+    assert first.doc_date.date() in known
+
+
 # --- 3: the daily limit ----------------------------------------------------- #
 
 
@@ -451,6 +468,7 @@ def test_a_documents_text_can_only_add_facts(
         "world_entity",
         "world_evidence",
         "world_fact",
+        "world_job",  # only that the facts changed, so the upkeep is due (#762)
     }
     # What was recorded before stays exactly as it was; the document only added to it.
     for name in ("world_entity", "world_evidence", "world_fact"):
@@ -760,7 +778,7 @@ def test_a_handed_in_document_is_stored_as_the_request_would_have(
         assert _facts(s, WS) == _facts(s, other)
         assert ("is based in", "Paris", "user:ann") in [fact[:3] for fact in _facts(s, WS)]
         quotes = s.scalars(select(WorldEvidence).where(WorldEvidence.document_id == document_id))
-        assert {quote.doc_time.replace(tzinfo=UTC) for quote in quotes if quote.doc_time} == {NOW}
+        assert {quote.doc_time.date() for quote in quotes if quote.doc_time} == {NOW.date()}
         document = s.get_one(WorldDocument, document_id)
         assert (document.status, document.facts, document.handed) == ("done", 1, None)
     [request] = reader[0].requests

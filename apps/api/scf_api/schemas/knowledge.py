@@ -27,6 +27,7 @@ __all__ = [
     "DocumentAdded",
     "DocumentIn",
     "KnowledgeDocumentResponse",
+    "KnowledgeHistoryStart",
     "KnowledgePassage",
     "KnowledgeReading",
     "KnowledgeReadingIn",
@@ -60,6 +61,15 @@ class KnowledgePassage(RetrievedChunk):
 _TRACKER_ITEM = re.compile(r"(issues|pulls)/([0-9]+)")
 
 
+class KnowledgeHistoryStart(BaseModel):
+    """A source that can't say what it held at the moment asked for (#781)."""
+
+    source_id: str
+    name: str
+    #: The first moment it can be searched at.
+    starts_at: datetime
+
+
 class KnowledgeSearchResponse(BaseModel):
     """Envelope for ``POST /knowledge/search``."""
 
@@ -67,6 +77,10 @@ class KnowledgeSearchResponse(BaseModel):
     legs: list[str] = Field(default_factory=lambda: ["bm25"])
     vector_leg: str = "unconfigured"
     rerank: str = "off"
+    #: The moment that was searched, null for now; and the sources whose history begins
+    #: only after it, of which nothing is in ``results``.
+    at: datetime | None = None
+    history_starts: list[KnowledgeHistoryStart] = Field(default_factory=list)
     #: The ``offset`` of the next page; ``None`` after the last one.
     next_offset: int | None = None
 
@@ -150,6 +164,13 @@ class KnowledgeSourceSummary(BaseModel):
     sync_mode: str
     sync_status: str | None = None
     sync_error: str | None = None
+    #: ``page``, ``feed`` or ``json_feed`` for what is read from the web.
+    web_format: str | None = None
+    #: How often it is read again, null for only by hand; when next; and how many syncs in a
+    #: row have failed, each of which doubles the wait.
+    refresh_minutes: int | None = None
+    next_refresh_at: datetime | None = None
+    failures: int = 0
     last_synced_at: datetime | None = None
     #: The commit the index matches, ``None`` when that is not known.
     last_synced_commit: str | None = None

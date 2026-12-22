@@ -21,7 +21,7 @@ def test_upload_table_upgrade_and_downgrade(tmp_path: Path) -> None:
     try:
         command.upgrade(cfg, "0121_knowledge_upload")
         assert there()
-        command.downgrade(cfg, "0111_added_documents")
+        command.downgrade(cfg, "0113_past_passages")
         assert not there()
         command.upgrade(cfg, "0121_knowledge_upload")
         assert there()

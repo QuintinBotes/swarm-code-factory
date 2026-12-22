@@ -13,7 +13,11 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from scf_api.services.external_runs import expire_leases
+from scf_api.services.external_runs import (
+    end_revoked_runs,
+    end_unawaited_runs,
+    expire_leases,
+)
 from scf_db.models import AgentRun, ExternalRun
 from scf_db.models.enums import RunStatus
 from scf_db.session import create_session_factory
@@ -64,9 +68,9 @@ def undone(session: Session, now: datetime) -> tuple[list[uuid.UUID], list[uuid.
 
 @celery_app.task(name=EXTERNAL_RUN_SWEEP_TASK)
 def expire_external_run_leases() -> int:
-    """Beat entrypoint: fail every run whose lease ran out; how many."""
+    """Beat entrypoint: fail every run whose lease, opt-in or workflow is over; how many."""
     with create_session_factory()() as session:
-        ended = expire_leases(session)
+        ended = end_revoked_runs(session) + expire_leases(session) + end_unawaited_runs(session)
         prepare, close = undone(session, datetime.now(UTC))
     for run_id in prepare:
         prepare_external_run_task.delay(str(run_id))

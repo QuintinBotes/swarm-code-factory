@@ -53,6 +53,7 @@ from scf_world.documents import (
     Claim,
     _due,
     claim_document,
+    document_date_columns,
     due_documents,
     fail_document,
     prune_versions,
@@ -62,7 +63,7 @@ from scf_world.documents import (
     used_today,
     versions_kept,
 )
-from scf_world.reading import read_pages, split_pages
+from scf_world.reading import find_document_date, given_document_date, read_pages, split_pages
 from scf_world.uploads import (
     forget_uploads,
     keep_text,
@@ -85,7 +86,7 @@ PHASE = "world_read"
 MAX_READINGS = 2
 #: Seconds a reading may take; the lease on its document is five minutes longer.
 TIME_LIMIT = 1_800
-_MAX_TOKENS = 4_096
+MAX_TOKENS = 4_096
 #: Seconds one run reads uploaded files for; the next one, a minute later, goes on.
 FILES_FOR = 600
 
@@ -104,11 +105,11 @@ class _NoLongerHeldError(Exception):
     """The document was taken away from this reading while it read."""
 
 
-def _utc_now() -> datetime:
+def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _default_reader() -> Reader | None:  # pragma: no cover - prod seam
+def default_reader() -> Reader | None:  # pragma: no cover - prod seam
     config = ModelClientConfig.from_env()
     if config is None:
         return None
@@ -231,7 +232,7 @@ def read_document(
     reader: Reader,
     *,
     meter: UsageMeter | None = None,
-    clock: Callable[[], datetime] = _utc_now,
+    clock: Callable[[], datetime] = utc_now,
 ) -> str:
     """Read one document: ``not_due``, ``done``, ``failed`` or ``dropped``; never raises.
 
@@ -279,7 +280,7 @@ def _read(
     def complete(request: ModelRequest) -> ModelResponse:
         nonlocal calls
         calls += 1
-        response = client.complete(request.model_copy(update={"max_tokens": _MAX_TOKENS}))
+        response = client.complete(request.model_copy(update={"max_tokens": MAX_TOKENS}))
         usage = response.usage
         tokens_in = usage.input_tokens if usage else 0
         tokens_out = usage.output_tokens if usage else 0
@@ -309,6 +310,12 @@ def _read(
             raise _NoLongerHeldError
         return response
 
+    handed = claim.handed if isinstance(claim, HandedClaim) else {}
+    dated = (
+        given_document_date(datetime.fromisoformat(handed["doc_time"]))
+        if handed.get("doc_time")
+        else find_document_date(claim.text)
+    )
     reading = read_pages(
         claim.pages,
         title=claim.path,
@@ -316,6 +323,7 @@ def _read(
         complete=complete,
         model=model,
         strict=True,
+        document_date=dated,
     )
     with factory() as session:
         world = make_world_service(session, clock=clock)
@@ -330,29 +338,16 @@ def _read(
             lease_until=None,
             facts=len(reading.statements),
             drops=len(reading.drops),
+            **document_date_columns(dated),
         ):
             raise _NoLongerHeldError
-        if isinstance(claim, HandedClaim):
-            # shortcut: store_reading takes no document time, and evidence cannot be changed
-            # afterwards; give it a doc_time parameter and call it here too.
-            doc_time = claim.handed["doc_time"]
-            result, _ = world._store_reading(
-                claim.workspace_id,
-                reading,
-                source_ref=claim.source_ref,
-                actor=claim.handed["actor"],
-                document_id=claim.document_id,
-                doc_time=datetime.fromisoformat(doc_time) if doc_time else None,
-            )
-            result = world._withdraw_unstated(claim.workspace_id, claim.source_ref, result)
-        else:
-            result = world.store_reading(
-                claim.workspace_id,
-                reading,
-                source_ref=claim.source_ref,
-                actor=ACTOR,
-                document_id=claim.document_id,
-            )
+        result = world.store_reading(
+            claim.workspace_id,
+            reading,
+            source_ref=claim.source_ref,
+            actor=handed.get("actor", ACTOR),
+            document_id=claim.document_id,
+        )
         _prune(session, claim)
         SqlAuditWriter(session).emit(
             AuditEvent(
@@ -394,7 +389,7 @@ def index_documents(service: KnowledgeService) -> int:
     """
     factory = service.session_factory
     with factory() as session:
-        forget_uploads(session, now=_utc_now())
+        forget_uploads(session, now=utc_now())
         session.commit()
         waiting = pending_added(session)
     indexed, sources = 0, set()
@@ -423,7 +418,7 @@ def index_documents(service: KnowledgeService) -> int:
         with factory() as session:
             source = session.get(KnowledgeSource, source_id)
             if source is not None:
-                source.last_synced_at = _utc_now()
+                source.last_synced_at = utc_now()
                 session.commit()
     return indexed
 
@@ -434,7 +429,7 @@ def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
     ``False`` when there is no file reader to ask: the files wait for it.
     """
     with factory() as session:
-        taken = take_upload(session, document_id, now=_utc_now())
+        taken = take_upload(session, document_id, now=utc_now())
         session.commit()
     if taken is None:
         return True
@@ -458,25 +453,28 @@ def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
     from scf_worker.tasks.pm_dispatch import _session_factory
+    from scf_worker.world_upkeep import RUN_JOB_TASK, sweep_jobs
 
-    with _session_factory()() as session:
+    factory, now = _session_factory(), utc_now()
+    configured = ModelClientConfig.from_env() is not None
+    with factory() as session:
         if pending_added(session):
             celery_app.send_task(INDEX_DOCUMENTS_TASK, expires=600)
-    return sweep(
-        _session_factory(),
-        # A worker too busy to start one in ten minutes is asked again by a later sweep.
-        lambda document_id: celery_app.send_task(
-            READ_DOCUMENT_TASK, args=[document_id], expires=600
-        ),
-        reader_configured=ModelClientConfig.from_env() is not None,
-        now=_utc_now(),
-    )
+
+    # A worker too busy to start one in ten minutes is asked again by a later sweep.
+    def start(task: str) -> Callable[[str], object]:
+        return lambda row_id: celery_app.send_task(task, args=[row_id], expires=600)
+
+    return [
+        *sweep(factory, start(READ_DOCUMENT_TASK), reader_configured=configured, now=now),
+        *sweep_jobs(factory, start(RUN_JOB_TASK), model_configured=configured, now=now),
+    ]
 
 
 def _read_document_task(document_id: str) -> str:  # pragma: no cover - prod seam
     from scf_worker.tasks.pm_dispatch import _session_factory
 
-    reader = _default_reader()
+    reader = default_reader()
     if reader is None:
         return "no_model"
     return read_document(_session_factory(), uuid.UUID(document_id), reader)
