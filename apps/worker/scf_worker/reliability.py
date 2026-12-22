@@ -32,6 +32,7 @@ import celery
 from celery.signals import task_postrun
 from celery.states import RETRY
 
+from scf_api.enqueue import RETRY_HEADER
 from scf_contracts import env as scf_env
 from scf_contracts.env import getenv
 
@@ -332,6 +333,10 @@ class ScfTask(celery.Task):
         """
         if not idem_key:
             return False
+        # An admin's retry of a failed task (#950) claims its own key: the failed one still
+        # holds the first.
+        if retry := self.request.get(RETRY_HEADER):
+            idem_key = f"{idem_key}:retry:{retry}"
         backend, key = resolve_dedup_backend(), self.dedup_key(idem_key)
         ttl_s = ttl_s or _DEDUP_TTL_S
         if self.request.called_directly:  # not in a worker: nothing would end a lease

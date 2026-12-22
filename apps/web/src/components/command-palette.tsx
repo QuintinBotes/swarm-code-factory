@@ -8,6 +8,7 @@ import {
   Cpu,
   Gauge,
   GitBranch,
+  RotateCcw,
   KanbanSquare,
   KeyRound,
   Layers,
@@ -231,6 +232,13 @@ export const DEFAULT_COMMANDS: CommandAction[] = [
     group: "Admin",
     icon: <GitBranch />,
     run: (router) => router.push("/settings/repositories"),
+  },
+  {
+    id: "go-failed-tasks",
+    label: "Go to Failed tasks",
+    group: "Admin",
+    icon: <RotateCcw />,
+    run: (router) => router.push("/settings/failed-tasks"),
   },
   // Help
   {

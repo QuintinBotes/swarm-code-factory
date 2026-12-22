@@ -257,6 +257,19 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
             "model_label": "a",
         },
     ),
+    (
+        "FailedTask",
+        "FailedTask",
+        {
+            "task_name": "scf.pm.resume_dispatch",
+            "task_id": "a-task-id",
+            "fingerprint": "a",
+            "arguments": {"args": ["a"], "kwargs": {}},
+            "error": "a",
+            "first_failed_at": NOW,
+            "last_failed_at": NOW,
+        },
+    ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
     ("BoardRoute", "POST /integration/routes", {"pm_connection_id": "{PMConnection}", **_ROUTE}),
     ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
@@ -648,6 +661,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
     "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "POST /failed-tasks/{failed_task_id}/retry": ("FailedTask",),
+    "POST /failed-tasks/{failed_task_id}/discard": ("FailedTask",),
     "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
@@ -927,6 +942,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
+    "GET /failed-tasks": ("FailedTask",),
     "GET /marketplace/listings": ("MarketplaceListing",),
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),

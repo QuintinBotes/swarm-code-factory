@@ -10,6 +10,7 @@ import {
   Cpu,
   Gauge,
   GitBranch,
+  RotateCcw,
   Inbox,
   KanbanSquare,
   KeyRound,
@@ -104,6 +105,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "SSO", href: "/settings/sso", icon: KeyRound },
       { label: "Integrations", href: "/settings/integrations", icon: Cable },
       { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
+      { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
     ],
   },
 ];
