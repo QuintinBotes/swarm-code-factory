@@ -1277,6 +1277,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
 NO_API_SURFACE: dict[str, str] = {
+    "WorldDatabaseQuestion": "Written when a database is asked and blanked by a removal, both in "
+    "the caller's own workspace; no route serves it",
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
     "AutomationTrigger": "Written by the producer of a trigger in its own workspace and read by "

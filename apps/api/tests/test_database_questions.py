@@ -7,10 +7,15 @@ from __future__ import annotations
 
 import json
 import logging
+import socket
+import threading
+import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -43,7 +48,7 @@ from scf_api.services.database_query import (
     shown_sql,
     tick,
 )
-from scf_api.services.world_chat import ChatModel
+from scf_api.services.world_chat import ChatModel, _same
 from scf_api.services.world_service import make_world_service
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -54,8 +59,17 @@ from scf_contracts import (
     TokenUsage,
     UserRole,
 )
-from scf_db.models import AuditLog, User, Workspace, WorldDatabase, WorldFact
+from scf_db.models import (
+    AuditLog,
+    User,
+    Workspace,
+    WorldDatabase,
+    WorldDatabaseQuestion,
+    WorldFact,
+)
+from scf_policy.schema import SCHEMA_PATH, policy_json_schema
 from scf_world import RelationKind, SourceKind, StatementInput
+from scf_world.removal import plan_removal, remove_fact
 from scf_world.table_links import suggest_table_links
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000de01")
@@ -614,9 +628,14 @@ def test_a_question_shows_its_query_and_is_recorded_without_its_rows(site: Site)
 
     [(result, details)] = site.audited("asked")
     assert (result, details["rows"], details["sql"]) == ("success", 2, found["sql"])
-    assert details["parameters"] == ["open"]
-    assert details["question"].startswith("Which orders are open?")
-    assert "ghp_aaa" not in details["question"]
+    assert details["columns"] == columns
+    # Its words are in a row that can be blanked; the audit entry only names that row.
+    with site.factory() as session:
+        [row] = session.scalars(select(WorldDatabaseQuestion))
+    assert (details["question_id"], row.parameters, row.error) == (str(row.id), ["open"], None)
+    assert row.question.startswith("Which orders are open?")
+    assert "ghp_aaa" not in row.question
+    assert "Which orders" not in json.dumps(details) and '"open"' not in json.dumps(details)
     assert "10.50" not in json.dumps(details)
 
     refused = site.client(UserRole.MEMBER).post(
@@ -655,12 +674,32 @@ def test_every_wall_stands_at_every_question(site: Site) -> None:
 
 
 def test_one_question_at_a_time(site: Site) -> None:
-    url = site.connected()
+    url, now = site.connected(), datetime.now(UTC)
     with site.factory() as other:
-        other.scalars(select(WorldDatabase).with_for_update()).one()
+        # As a question that never ended leaves it.
+        other.scalars(select(WorldDatabase)).one().asking_until = now + timedelta(seconds=30)
+        other.commit()
         busy = site.client().post(f"{url}/ask", json=_question(site.shop))
         assert (busy.status_code, "Someone else" in busy.json()["detail"]) == (409, True)
-    assert site.client().post(f"{url}/ask", json=_question(site.shop)).status_code == 200
+        other.scalars(select(WorldDatabase)).one().asking_until = now - timedelta(seconds=1)
+        other.commit()
+    for _ in range(2):
+        assert site.client().post(f"{url}/ask", json=_question(site.shop)).status_code == 200
+
+
+def test_an_admin_does_not_undo_another(site: Site, monkeypatch) -> None:
+    """The other server is asked with nothing held, so the row can change meanwhile."""
+    url, admin = site.connected(), site.client()
+
+    def meanwhile(*args: Any) -> None:
+        assert admin.patch(url, json={"row_limit": 7}).status_code == 200
+        check_login(*args)
+
+    monkeypatch.setattr("scf_api.services.world_databases.check_login", meanwhile)
+    late = admin.patch(url, json={"tables": []})
+    assert (late.status_code, "meanwhile" in late.text) == (409, True)
+    found = admin.get(url).json()
+    assert (found["row_limit"], len(found["tables"]) > 0) == (7, True)
 
 
 def test_who_may_do_what(site: Site) -> None:
@@ -752,7 +791,9 @@ def test_chat_answers_from_rows_which_are_data(site: Site) -> None:
         assert block.index(order) < block.index("# End")
         assert order not in (request.system or "")
     [(_, details)] = site.audited("asked")
-    assert details["question"] == "How many orders are open?"
+    with site.factory() as session:
+        [row] = session.scalars(select(WorldDatabaseQuestion))
+    assert (row.question, str(row.id)) == ("How many orders are open?", details["question_id"])
     assert order not in json.dumps(details)
 
 
@@ -972,11 +1013,13 @@ def test_a_linked_row_stands_beside_the_facts_and_both_show_where_they_differ(si
     assert row["labels"] == ["disputed: joined"]
     assert row["text"].endswith("customers about Ada: 1 row")
     [(result, details)] = site.audited("asked")
-    assert (result, details["question"], details["parameters"][0]) == (
-        "success",
-        "When did Ada join?",
-        "Ada",
-    )
+    with site.factory() as session:
+        asked = session.get_one(WorldDatabaseQuestion, uuid.UUID(details["question_id"]))
+        assert (result, asked.question, asked.parameters[0]) == (
+            "success",
+            "When did Ada join?",
+            "Ada",
+        )
     # Nothing of the row went into the ledger.
     with site.factory() as session:
         assert session.query(WorldFact).count() == before
@@ -991,6 +1034,101 @@ def test_a_linked_row_that_agrees_or_is_about_now_disputes_nothing(site: Site) -
     assert row["labels"] == ["as it is today"]
 
 
+def test_a_linked_row_leaves_no_name_where_a_removal_can_not_reach(site: Site) -> None:
+    _linked(site)
+    ada = _ada(site, "2024-01-05")
+    _sources(site, ada)
+    assert not any("Ada" in json.dumps(details) for _, details in site.audited("asked"))
+    assert "ada" in _words_kept(site)
+    with site.factory() as session:
+        known_as = WorldFact.predicate_key == "known_as"
+        named = select(WorldFact.id).where(known_as, WorldFact.subject_id == uuid.UUID(ada))
+        [fact_id] = session.scalars(named)
+    _forget(site, fact_id)
+    assert "ada" not in _words_kept(site)
+
+
+def test_a_linked_table_that_is_no_longer_ticked_is_not_asked(site: Site) -> None:
+    url, shop = _linked(site), site.shop
+    ada = _ada(site, "2023-06-01")
+    customers = {"table": shop.table("customers"), "columns": ["id", "joined"]}
+    orders = {"table": shop.table("orders"), "columns": ["id"]}
+    for ticks in ([customers, orders], [orders]):  # without its name, then without the table
+        assert site.client().patch(url, json={"tables": ticks}).status_code == 200
+        model = Model({"entity_id": ada}, tool="world_entity", text="It says so [1].")
+        client = site.client(UserRole.MEMBER, model=model, tools=WORLD_TOOLS)
+        events = client.post("/world/chat", json={"question": "When did Ada join?"}).text
+        assert "database_ask" not in events
+        assert '"labels":["disputed' not in events.replace(" ", "")
+    assert site.audited("asked") == []
+
+
+def test_a_row_with_another_name_of_the_same_thing_disputes_nothing(site: Site) -> None:
+    shop = site.shop
+    _vocabulary(site)
+    with site.factory() as session:
+        world = make_world_service(session)
+        world.create_relation(
+            WS,
+            key="works_for",
+            label="works for",
+            kind=RelationKind.STATE,
+            domain_class="party",
+            range_class="party",
+            functional=True,
+        )
+        said = [
+            StatementInput(subject_name="Ada", subject_type="customer", phrase="works for",
+                           predicate_key="works_for", object_name="Acme", object_type="party"),
+            StatementInput(subject_name="Acme", subject_type="party", phrase="known as",
+                           predicate_key="known_as", value="Acme BV"),
+        ]  # fmt: skip
+        ada, _ = (
+            world.assert_input(WS, one, source_kind=SourceKind.PERSON, actor="u1").fact.subject_id
+            for one in said
+        )
+        session.commit()
+    names = {"t": sql.Identifier(shop.schema, "customers")}
+    with _raw(shop.owner) as conn:
+        conn.execute(sql.SQL("ALTER TABLE {t} ADD COLUMN employer text").format(**names))
+        conn.execute(sql.SQL("UPDATE {t} SET employer = 'Acme BV'").format(**names))
+    table = shop.table("customers")
+    url = site.connected({table: ["name", "employer"]})
+    body = {"table": table, "type_key": "party", "key_column": "name",
+            "columns": {"employer": "works_for"}}  # fmt: skip
+    assert site.client().put(f"{url}/links", json=body).status_code == 200
+    assert [source["labels"] for source in _sources(site, str(ada))] == [[], []]
+    with _raw(shop.owner) as conn:
+        conn.execute(sql.SQL("UPDATE {t} SET employer = 'Other'").format(**names))
+    fact, row = _sources(site, str(ada))
+    assert (len(fact["labels"]), row["labels"]) == (1, ["disputed: works for"])
+
+
+@pytest.mark.parametrize(
+    ("row", "fact", "same"),
+    [
+        ("10.50", "10.5", True),
+        ("Paris", "paris", True),
+        ("Paris", "Rome", False),
+        ("2024-01-05 00:00:00", "2024-01-05", True),
+        ("2024-01-05 13:30:00.25", "2024-01-05", True),
+        ("2024-01-06 00:00:00", "2024-01-05", False),
+        ("2024-01-05", "2024", True),
+        ("2024-01-05", "2024-Q1", True),
+        ("2024-01-05", "2023", False),
+        # Midnight in Amsterdam, as a server there and one on UTC write it.
+        ("2024-01-05 00:00:00+01", "2024-01-05", True),
+        ("2024-01-04 23:00:00+00", "2024-01-05", True),
+        ("2024-01-08 00:00:00+00", "2024-01-05", False),
+        # Both say the zone, so the moment itself counts.
+        ("2024-01-05 10:00:00+01", "2024-01-05T09:00:00Z", True),
+        ("2024-01-05 10:00:00+00", "2024-01-05T10:00:00+01:00", False),
+    ],
+)
+def test_when_a_row_and_a_fact_say_the_same(row: str, fact: str, same: bool) -> None:
+    assert _same(row, fact) is same
+
+
 def test_two_rows_with_one_name_are_shown_and_not_compared(site: Site) -> None:
     _linked(site)
     with _raw(site.shop.owner) as conn:
@@ -1002,3 +1140,375 @@ def test_two_rows_with_one_name_are_shown_and_not_compared(site: Site) -> None:
     fact, row = _sources(site, _ada(site, "2023-06-01"))
     assert (len(row["rows"]), row["labels"], fact["labels"]) == (2, [], [])
     assert row["text"].endswith("2 rows with this name")
+
+
+# --- what holds when things go wrong ----------------------------------------- #
+
+
+def _words_kept(site: Site) -> str:
+    """What the audit record and the questions hold."""
+    with site.factory() as session:
+        audit = [row.details for row in session.scalars(select(AuditLog))]
+        asked = [
+            (row.question, row.parameters, row.error)
+            for row in session.scalars(select(WorldDatabaseQuestion))
+        ]
+    return json.dumps([audit, asked]).lower()
+
+
+def _about(shop: Shop, name: str) -> dict[str, Any]:
+    field = shop.ref("customers", "name")
+    return {
+        "question": f"When did {name} join?",
+        "query": {
+            "table": shop.table("customers"),
+            "columns": [field],
+            "where": {"conditions": [{"field": field, "op": "eq", "value": name}]},
+        },
+    }
+
+
+def _known(site: Site, name: str) -> uuid.UUID:
+    with site.factory() as session:
+        fact = make_world_service(session).assert_input(
+            WS,
+            StatementInput(phrase="is led by", subject_name="Apollo", object_name=name),
+            source_kind=SourceKind.PERSON,
+            actor="u1",
+        )
+        session.commit()
+        return fact.fact.id
+
+
+def _forget(site: Site, fact_id: uuid.UUID) -> None:
+    with site.factory() as session:
+        world = make_world_service(session)
+        digest = plan_removal(world, WS, fact_id).digest
+        remove_fact(
+            world, WS, fact_id, digest=digest, reason_kind="personal_data", actor="user:admin"
+        )
+        session.commit()
+
+
+def test_a_removal_for_good_reaches_what_was_asked(site: Site) -> None:
+    shop, url, fact_id = site.shop, site.connected(), _known(site, "Ada")
+    member = site.client(UserRole.MEMBER)
+    assert member.post(f"{url}/ask", json=_about(shop, "Ada")).json()["rows"] == [["Ada"]]
+    # A model can put any word in the place of a name, and the refusal repeats it.
+    odd = {"question": "Who?", "query": {"table": "ada", "columns": ["x"]}}
+    assert member.post(f"{url}/ask", json=odd).status_code == 422
+    assert member.post(f"{url}/ask", json=_about(shop, "Bob")).status_code == 200
+    assert "ada" in _words_kept(site)
+    assert not any("ada" in json.dumps(d).lower() for _, d in site.audited("asked"))
+
+    _forget(site, fact_id)
+
+    kept = _words_kept(site)
+    assert "ada" not in kept
+    assert "bob" in kept
+    [(_, first), *_] = site.audited("asked")
+    with site.factory() as session:
+        row = session.get_one(WorldDatabaseQuestion, uuid.UUID(first["question_id"]))
+        assert (row.question, row.parameters) == ("[removed]", [])
+
+
+def test_a_removal_while_a_question_runs_reaches_it(site: Site, monkeypatch) -> None:
+    shop, url, fact_id = site.shop, site.connected(), _known(site, "Ada")
+
+    def removing(*args: Any, **more: Any) -> Any:
+        _forget(site, fact_id)
+        return fetch(*args, **more)
+
+    monkeypatch.setattr("scf_api.services.world_databases.fetch", removing)
+    assert site.client().post(f"{url}/ask", json=_about(shop, "Ada")).status_code == 200
+    assert "ada" not in _words_kept(site)
+    assert len(site.audited("asked")) == 1
+
+
+@contextmanager
+def _stalling(target: Login) -> Iterator[tuple[Login, threading.Event]]:
+    """A proxy before the database that says nothing more once the event is set."""
+    stalled, sockets = threading.Event(), []
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pump(source: socket.socket, to: socket.socket) -> None:
+        with suppress(OSError):
+            while data := source.recv(65536):
+                if not stalled.is_set():
+                    to.sendall(data)
+
+    def serve() -> None:
+        with suppress(OSError):
+            while True:
+                near, _ = listener.accept()
+                far = socket.create_connection((target.host, target.port))
+                sockets.extend([near, far])
+                for ends in ((near, far), (far, near)):
+                    threading.Thread(target=pump, args=ends, daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        yield replace(target, host="127.0.0.1", port=listener.getsockname()[1]), stalled
+    finally:
+        for one in [listener, *sockets]:
+            with suppress(OSError):
+                one.shutdown(socket.SHUT_RDWR)
+            one.close()
+
+
+def test_a_server_that_stops_answering_holds_nothing_up(site: Site, monkeypatch) -> None:
+    monkeypatch.setattr("scf_api.services.database_query.SECONDS", 2.0)
+    with _stalling(site.shop.reader) as (login, stalled):
+        admin = site.client()
+        made = admin.post("/world/databases", json=site.body(login)).json()
+        url = f"/world/databases/{made['id']}"
+        ticks = [{"table": t, "columns": c} for t, c in site.shop.ticks.items()]
+        assert admin.patch(url, json={"tables": ticks}).status_code == 200
+        reached = threading.Event()
+
+        def silent(*args: Any, **more: Any) -> None:
+            stalled.set()
+            reached.set()
+            check_login(*args, **more)
+
+        monkeypatch.setattr("scf_api.services.world_databases.check_login", silent)
+        with ThreadPoolExecutor(1) as pool:
+            started = time.monotonic()
+            asked = pool.submit(admin.post, f"{url}/ask", json=_question(site.shop))
+            assert reached.wait(10)
+            # Another question is told to wait, and an admin can remove the database meanwhile.
+            busy = site.client().post(f"{url}/ask", json=_question(site.shop))
+            assert (busy.status_code, "Someone else" in busy.text) == (409, True)
+            assert site.client().delete(url).status_code == 204
+            assert not asked.done()
+            answer = asked.result(timeout=20)
+            assert time.monotonic() - started < 6
+    assert (answer.status_code, "longer than 2 seconds" in answer.text) == (422, True)
+    assert [result for result, _ in site.audited("asked")] == ["failure"]
+
+
+def test_the_time_is_for_the_whole_question(site: Site, monkeypatch) -> None:
+    url = site.connected()
+    monkeypatch.setattr("scf_api.services.database_query.SECONDS", 1.0)
+
+    def slow(connection: Any, *args: Any) -> None:
+        for _ in range(4):
+            connection.execute("SELECT pg_catalog.pg_sleep(0.6)")
+
+    monkeypatch.setattr("scf_api.services.world_databases.check_login", slow)
+    refused = site.client().post(f"{url}/ask", json=_question(site.shop))
+    assert (refused.status_code, "longer than 1 seconds" in refused.text) == (422, True)
+    # The database is free again at once.
+    monkeypatch.undo()
+    assert site.client().post(f"{url}/ask", json=_question(site.shop)).status_code == 200
+
+
+def test_stopping_an_answer_stops_its_query(shop: Shop) -> None:
+    stop = threading.Event()
+    threading.Timer(0.5, stop.set).start()
+    started = time.monotonic()
+    slow = connect(shop.owner, allowlist=[shop.owner.host], stop=stop)
+    with pytest.raises(DatabaseRefusedError, match="stopped"), slow as conn, reading(conn):
+        [(pid,)] = conn.execute("SELECT pg_catalog.pg_backend_pid()").fetchall()
+        conn.execute("SELECT pg_catalog.pg_sleep(8)")
+    assert time.monotonic() - started < 4
+    with _raw(shop.owner) as conn:
+        running = "SELECT count(*) FROM pg_stat_activity WHERE pid = %s AND state = 'active'"
+        assert conn.execute(running, [pid]).fetchone() == (0,)
+
+
+@pytest.mark.parametrize(
+    ("give", "words"),
+    [
+        ("ALTER TABLE {s}.orders OWNER TO {r}; REVOKE ALL ON {s}.orders FROM {r};"
+         " GRANT SELECT ON {s}.orders TO {r}", "owns"),
+        ("ALTER SCHEMA {s} OWNER TO {r}", "owns"),
+        ("GRANT TRIGGER ON {s}.orders TO {r}", "can write to"),
+        ("GRANT INSERT ON {s}.parts_1 TO {r}", "can write to"),
+        ("ALTER ROLE {r} CREATEROLE", "can do too much"),
+        ("ALTER ROLE {r} REPLICATION", "can do too much"),
+        ("ALTER ROLE {r} BYPASSRLS", "can do too much"),
+        # The same, one SET ROLE away.
+        ("ALTER ROLE {r} NOINHERIT; ALTER ROLE {w} BYPASSRLS; GRANT {w} TO {r}",
+         "can do too much"),
+        ("ALTER ROLE {r} NOINHERIT; ALTER SCHEMA {s} OWNER TO {w}; GRANT {w} TO {r}", "owns"),
+    ],
+)  # fmt: skip
+def test_a_login_that_could_become_a_writer_is_refused(shop: Shop, give: str, words: str) -> None:
+    names = {
+        "s": sql.Identifier(shop.schema),
+        "r": sql.Identifier(shop.reader.username),
+        "w": sql.Identifier(shop.writer.username),
+    }
+    parts = (
+        "CREATE TABLE {s}.parts (id int) PARTITION BY RANGE (id);"
+        "CREATE TABLE {s}.parts_1 PARTITION OF {s}.parts FOR VALUES FROM (0) TO (9);"
+        "GRANT SELECT ON {s}.parts TO {r};REVOKE INSERT ON {s}.orders FROM {w}"
+    )
+    tables = [shop.table("orders"), shop.table("parts")]
+    with _raw(shop.owner) as conn:
+        for statement in parts.split(";"):
+            conn.execute(sql.SQL(statement).format(**names))
+        with _open(shop.reader) as reader:
+            check_login(reader, tables)
+        for statement in give.split(";"):
+            conn.execute(sql.SQL(statement).format(**names))
+    try:
+        with _open(shop.reader) as conn, pytest.raises(DatabaseRefusedError, match=words):
+            check_login(conn, tables)
+    finally:
+        with _raw(shop.owner) as conn:
+            conn.execute(sql.SQL("ALTER SCHEMA {s} OWNER TO CURRENT_USER").format(**names))
+            conn.execute(sql.SQL("ALTER TABLE {s}.orders OWNER TO CURRENT_USER").format(**names))
+
+
+def test_the_owner_of_the_database_is_refused(shop: Shop) -> None:
+    name = sql.Identifier(f"db_{shop.schema}")
+    with _raw(shop.owner) as conn:
+        conn.execute(
+            sql.SQL("CREATE DATABASE {} OWNER {}").format(
+                name, sql.Identifier(shop.reader.username)
+            )
+        )
+    try:
+        with (
+            _open(replace(shop.reader, database=f"db_{shop.schema}")) as conn,
+            pytest.raises(DatabaseRefusedError, match="owns"),
+        ):
+            check_login(conn)
+    finally:
+        with _raw(shop.owner) as conn:
+            conn.execute(sql.SQL("DROP DATABASE {}").format(name))
+
+
+@pytest.mark.parametrize("encoding", ["LATIN1", "SQL_ASCII"])
+def test_a_database_in_another_encoding(site: Site, encoding: str) -> None:
+    shop = site.shop
+    name = f"enc_{shop.schema}"
+    reader = sql.Identifier(shop.reader.username)
+    with _raw(shop.owner) as conn:
+        conn.execute(
+            sql.SQL(
+                "CREATE DATABASE {} TEMPLATE template0 ENCODING {} LC_COLLATE 'C' LC_CTYPE 'C'"
+            ).format(sql.Identifier(name), sql.Literal(encoding))
+        )
+    try:
+        there = replace(shop.owner, database=name)
+        with _raw(there) as conn:
+            conn.execute("CREATE TABLE public.people (name text, raw text)")
+            conn.execute("INSERT INTO public.people VALUES ('Ada', 'x')")
+            if encoding == "SQL_ASCII":
+                conn.execute("UPDATE public.people SET raw = E'\\xff'")
+            conn.execute(sql.SQL("GRANT SELECT ON public.people TO {}").format(reader))
+        admin = site.client()
+        login = replace(shop.reader, database=name)
+        made = admin.post("/world/databases", json=site.body(login))
+        assert made.status_code == 201, made.text
+        url = f"/world/databases/{made.json()['id']}"
+        ticks = {"tables": [{"table": "public.people", "columns": ["name", "raw"]}]}
+        assert admin.patch(url, json=ticks).status_code == 200
+
+        def ask(value: str, column: str = "name") -> Any:
+            field = {"field": "public.people.name", "op": "eq", "value": value}
+            query = {"table": "public.people", "columns": [f"public.people.{column}"],
+                     "where": {"conditions": [field]}}  # fmt: skip
+            return admin.post(f"{url}/ask", json={"question": f"Who is {value}?", "query": query})
+
+        assert ask("Ada").json()["rows"] == [["Ada"]]
+        odd = ask("東") if encoding == "LATIN1" else ask("Ada", "raw")
+        assert odd.status_code == 422, odd.text
+        assert [result for result, _ in site.audited("asked")] == ["success", "failure"]
+        admin.delete(url)
+    finally:
+        with _raw(shop.owner) as conn:
+            conn.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
+
+
+@pytest.mark.parametrize("odd", ["\0", "\ud800"])
+def test_text_that_nothing_can_store_is_refused_and_recorded(site: Site, odd: str) -> None:
+    url, shop = site.connected(), site.shop
+    client = TestClient(site.client().app, raise_server_exceptions=False)
+    for body in (
+        {**_question(shop), "question": f"Who{odd}?"},
+        _about(shop, "Ada") | {"question": "Who?", "query": _about(shop, f"A{odd}")["query"]},
+    ):
+        # As ASCII, so that a lone surrogate can be sent at all.
+        sent = client.post(
+            f"{url}/ask", content=json.dumps(body), headers={"content-type": "application/json"}
+        )
+        assert sent.status_code == 422, sent.text
+    # Half of a pair in the question itself is no JSON text: it is refused before it is asked.
+    asked = 2 if odd == "\0" else 1
+    assert [result for result, _ in site.audited("asked")] == ["failure"] * asked
+
+
+def test_an_error_nobody_foresaw_is_recorded_too(site: Site, monkeypatch) -> None:
+    url = site.connected()
+
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("no idea")
+
+    monkeypatch.setattr("scf_api.services.world_databases.fetch", broken)
+    client = TestClient(site.client().app, raise_server_exceptions=False)
+    assert client.post(f"{url}/ask", json=_question(site.shop)).status_code == 500
+    [(result, details)] = site.audited("asked")
+    assert (result, details["error"]) == ("failure", "RuntimeError")
+    monkeypatch.undo()
+    assert site.client().post(f"{url}/ask", json=_question(site.shop)).status_code == 200
+
+
+def test_a_name_with_dots_is_never_another_table(site: Site) -> None:
+    shop = site.shop
+    names = {
+        "s": sql.Identifier(shop.schema),
+        "dotted": sql.Identifier(f"{shop.schema}.a"),
+        "t": sql.Identifier("a.b"),
+        "r": sql.Identifier(shop.reader.username),
+    }
+
+    def run(statements: str) -> None:
+        with _raw(shop.owner) as conn:
+            for statement in statements.split(";"):
+                conn.execute(sql.SQL(statement).format(**names))
+
+    run("CREATE TABLE {s}.{t} (word text);INSERT INTO {s}.{t} VALUES ('ticked');"
+        "GRANT SELECT ON {s}.{t} TO {r}")  # fmt: skip
+    table = f"{shop.schema}.a.b"
+    url = site.connected({table: ["word"]})
+    asked = {"question": "Which?", "query": {"table": table, "columns": [f"{table}.word"]}}
+    try:
+        assert site.client().post(f"{url}/ask", json=asked).json()["rows"] == [["ticked"]]
+        run("CREATE SCHEMA {dotted};CREATE TABLE {dotted}.b (word text);"
+            "INSERT INTO {dotted}.b VALUES ('not ticked');GRANT USAGE ON SCHEMA {dotted} TO {r};"
+            "GRANT SELECT ON {dotted}.b TO {r}")  # fmt: skip
+        both = site.client().post(f"{url}/ask", json=asked)
+        assert (both.status_code, "Two tables" in both.text) == (422, True)
+        run("DROP TABLE {s}.{t}")
+        swapped = site.client().post(f"{url}/ask", json=asked)
+        assert (swapped.status_code, "not ticked" in swapped.text) == (422, False)
+    finally:
+        run("DROP SCHEMA IF EXISTS {dotted} CASCADE")
+
+
+def test_the_form_leaves_the_policy_schema_as_it_is() -> None:
+    """They share the condition group, whose schema a description on a field changes."""
+    assert "YYYY-MM-DD" in DatabaseQuery.model_json_schema()["description"]
+    create_app().openapi()  # Only this wrote it there.
+    assert json.loads(SCHEMA_PATH.read_text(encoding="utf-8")) == policy_json_schema()
+
+
+def test_a_removal_leaves_a_question_that_only_repeats_a_value(site: Site) -> None:
+    shop, url = site.shop, site.connected()
+    with site.factory() as session:
+        said = StatementInput(phrase="has size", subject_name="Apollo", value="40")
+        world = make_world_service(session)
+        fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="u1").fact
+        session.commit()
+    member = site.client(UserRole.MEMBER)
+    for question in ("Which orders are over 40?", "Is the size of Apollo 40?"):
+        asked = {**_question(shop), "question": question}
+        assert member.post(f"{url}/ask", json=asked).status_code == 200
+    _forget(site, fact.id)
+    with site.factory() as session:
+        kept = {row.question for row in session.scalars(select(WorldDatabaseQuestion))}
+    assert kept == {"Which orders are over 40?", "[removed]"}

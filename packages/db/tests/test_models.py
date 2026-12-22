@@ -236,6 +236,7 @@ EXPECTED_MODELS = [
     "WorldEntityPast",
     "WorldConversation",
     "WorldDatabase",
+    "WorldDatabaseQuestion",
     "WorldMessage",
     "WorldDerivation",
     "WorldDecision",

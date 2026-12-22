@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from threading import Event
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import TypeAdapter
 from sqlalchemy import select
@@ -56,7 +56,7 @@ from scf_obs.cost.repository import SqlCostLedger
 from scf_world import EntityProfile, FactData, RelationDef, WorldModelError
 from scf_world.identity import ancestors, normalise_name
 from scf_world.table_links import table_links
-from scf_world.time import Precision, ensure_utc
+from scf_world.time import Precision, ensure_utc, parse_bound, period_end
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +174,7 @@ class Chat:
         self._principal = principal
         self._model = model
         self._tools = reading_tools(registry, principal)
+        self._stop = stop or Event()
         #: What the connected databases hold, for a person: an agent doesn't ask them.
         self._databases = ""
         if principal.web_session:
@@ -186,10 +187,9 @@ class Chat:
                 self._databases = described(row for row in rows if row.tables)
             if self._databases:
                 visible = self._tools.visible(principal)
-                self._tools = ToolRegistry([*visible, database_tool(self._question)])
+                self._tools = ToolRegistry([*visible, database_tool(self._question, self._stop)])
         self._factory = factory
         self._overrides = overrides or {}
-        self._stop = stop or Event()
         self._keep_answer = keep
         self._id = uuid.uuid4()
         self._calls = 0
@@ -353,9 +353,12 @@ class Chat:
             with self._factory() as session:
                 databases = for_chat(ToolContext(self._principal, session, self._overrides))
                 try:
-                    found = shortened(databases.about(link, thing, self._question))
+                    found = databases.about(link, thing, self._question, stop=self._stop)
+                    if found is None:
+                        continue
                     if found.rows:
-                        self._add_row(session, link, thing, _rows_source(found.model_dump()))
+                        source = _rows_source(shortened(found).model_dump())
+                        self._add_row(session, link, thing, source)
                 except (DatabaseRefusedError, WorldModelError) as exc:
                     error = str(exc)
                 except Exception:
@@ -371,7 +374,12 @@ class Chat:
         # A row is about now, so it disagrees with nothing about another moment.
         now = not any(self._moment) and len(source.rows) == 1
         relations = {r.key: r for r in service.list_relations(workspace_id)} if now else {}
-        differs = _differing(link, thing, source, relations)
+
+        def names(id_: uuid.UUID) -> list[str]:
+            other = service.get_entity_profile(workspace_id, id_)
+            return [other.entity.label, *other.names]
+
+        differs = _differing(link, thing, source, relations, names)
         labels = [f"disputed: {relation.label}" for relation in differs]
         rows = len(source.rows)
         self._put(
@@ -602,6 +610,7 @@ def _differing(
     thing: EntityProfile,
     source: ChatSource,
     relations: Mapping[str, RelationDef],
+    names: Callable[[uuid.UUID], list[str]],
 ) -> dict[RelationDef, list[FactData]]:
     """The relations with one value where the row's isn't the facts', with those facts."""
     [row] = source.rows if relations else [[]]
@@ -614,22 +623,59 @@ def _differing(
             continue
         facts = [f for f in thing.facts if f.predicate_key == key and f.mood is None]
         said = [
-            f.value if f.object_id is None else thing.neighbours[f.object_id].label for f in facts
+            text
+            for fact in facts
+            for text in ([fact.value or ""] if fact.object_id is None else names(fact.object_id))
         ]
-        if facts and not any(_same(value, other or "") for other in said):
+        if facts and not any(_same(value, other) for other in said):
             differs[relation] = facts
     return differs
 
 
 def _same(one: str, other: str) -> bool:
-    """Whether two values say the same: 10.50 and 10.5, or Paris and paris.
+    """Whether two values say the same: 10.50 and 10.5, Paris and paris, or a day and a
+    moment on it.
 
     shortcut: "3 M" and 3000000 differ here; use ``value_norm`` once #769 is merged.
     """
     try:
         return Decimal(one) == Decimal(other)
     except InvalidOperation:
-        return normalise_name(one) == normalise_name(other)
+        pass
+    if (first := _period(one)) and (second := _period(other)):
+        return _overlap(first, second)
+    return normalise_name(one) == normalise_name(other)
+
+
+class _Period(NamedTuple):
+    start: datetime
+    end: datetime
+    #: It says its time zone. Without one it began somewhere from UTC+14 to UTC-12.
+    zoned: bool
+
+
+def _period(text: str) -> _Period | None:
+    """The time that ``text`` stands for, as long as it is exact: a year, a day or a second."""
+    text = text.strip()
+    try:
+        bound = parse_bound(text)
+        zoned = len(text) > len("2024-01-05") and datetime.fromisoformat(text).tzinfo is not None
+        if bound.instant is None:
+            return None
+        return _Period(bound.instant, period_end(bound.instant, bound.precision), zoned)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _overlap(one: _Period, other: _Period) -> bool:
+    """Whether both can be the same time. One zone against none gets the benefit of the doubt:
+    midnight on the 5th in Amsterdam is the 4th to a server on UTC."""
+    if one.zoned == other.zoned:
+        return one.start < other.end and other.start < one.end
+    local, exact = (other, one) if one.zoned else (one, other)
+    return local.start - timedelta(hours=14) < exact.end and exact.start < local.end + timedelta(
+        hours=12
+    )
 
 
 def _fact_sources(

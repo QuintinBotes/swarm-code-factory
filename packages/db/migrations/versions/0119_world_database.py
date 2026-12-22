@@ -26,7 +26,7 @@ down_revision: str | None = "0116_world_chat"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_TABLES = ("world_database",)
+_TABLES = ("world_database", "world_database_question")
 
 
 def _existing_tables() -> set[str]:

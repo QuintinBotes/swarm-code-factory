@@ -508,6 +508,26 @@ class WorldDatabase(WorkspaceScopedModel):
     created_by: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
     )
+    #: A question is being asked until then: one at a time, without a lock on this row.
+    asking_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WorldDatabaseQuestion(WorkspaceScopedModel):
+    """The words of one question to a database (#786).
+
+    They are here and not in the audit entry, which names this row: a removal for good
+    blanks them, and nothing can change an audit entry.
+    """
+
+    __tablename__ = "world_database_question"
+
+    #: No foreign key: a question outlives its database, as its audit entry does.
+    database_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    #: What stood for ``$1``, ``$2`` and so on in the query.
+    parameters: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
+    #: Why it was refused, which can repeat a word of the question.
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WorldTableLink(WorkspaceScopedModel):
