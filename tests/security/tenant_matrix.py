@@ -794,6 +794,7 @@ NAMED: dict[str, str] = {
     "POST /knowledge/index source_id": "KnowledgeSource",
     "POST /knowledge/sync source_id": "KnowledgeSource",
     "POST /knowledge/sources repository_connection_id": "RepositoryConnection",
+    "POST /knowledge/sources pm_connection_id": "PMConnection",
     "GET /knowledge/document source": "KnowledgeSource",
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
