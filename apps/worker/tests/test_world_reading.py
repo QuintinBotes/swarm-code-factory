@@ -930,7 +930,7 @@ def test_a_file_that_is_never_read_is_let_go(
 ) -> None:
     document_id, _ = _uploaded(factory, b"%PDF-1")
     monkeypatch.setattr(
-        world_reading, "_utc_now", lambda: datetime.now(UTC) + KEPT_FOR + timedelta(hours=1)
+        world_reading, "utc_now", lambda: datetime.now(UTC) + KEPT_FOR + timedelta(hours=1)
     )
     _reads(monkeypatch)
     assert index_documents(knowledge) == 0
