@@ -260,8 +260,11 @@ def compute_factory_metrics(
             **_ratio(intervened, len(settled), sample=len(settled), reason=NO_SETTLED)
         ),
         cycle_time=CycleTimeMetric(
-            **_ratio(0, len(landed), sample=len(landed), reason=NO_LANDED)
-            | {"value": median, "numerator": None},
+            **{
+                **_ratio(0, len(landed), sample=len(landed), reason=NO_LANDED),
+                "value": median,
+                "numerator": None,
+            },
             median_seconds=median,
             p90_seconds=p90,
         ),
@@ -302,8 +305,11 @@ def _person_wait_time(landed: Sequence[Attempt]) -> PersonWaitMetric:
         shares.append(a.person_wait_seconds / cycle if cycle > 0 else 0.0)
     median = statistics.median(shares) if shares else None
     return PersonWaitMetric(
-        **_ratio(0, len(waits), sample=len(waits), reason=NOT_KNOWN if landed else NO_LANDED)
-        | {"value": median, "numerator": None},
+        **{
+            **_ratio(0, len(waits), sample=len(waits), reason=NOT_KNOWN if landed else NO_LANDED),
+            "value": median,
+            "numerator": None,
+        },
         median_share=median,
         p90_share=_p90(shares) if shares else None,
         median_seconds=statistics.median(waits) if waits else None,
@@ -496,6 +502,8 @@ class SqlFactoryMetricsReader:
                 .where(CostEvent.workspace_id == workspace_id, CostEvent.agent_run_id.in_(members))
                 .group_by(CostEvent.agent_run_id)
             ):
+                if run_id is None:  # the query already leaves these out
+                    continue
                 entry = cost[root(run_id)]
                 entry[0] += Decimal(str(total or 0))
                 entry[1] += events

@@ -127,39 +127,6 @@ class SlackNotifier:
     def notify_approval(self, request: ApprovalRequest) -> SlackDeliveryResult:
         return self.notify(self.build_approval_message(request))
 
-    def update_message(
-        self,
-        *,
-        channel: str,
-        ts: str,
-        text: str,
-        blocks: list[dict[str, Any]] | None = None,
-    ) -> SlackDeliveryResult:
-        """Edit an already-posted message in place via ``chat.update``.
-
-        Used by the interactivity handler to render "Approved by …" on the
-        original approval message. Same bounded, retry-aware path as
-        :meth:`notify`; never raises.
-        """
-        payload: dict[str, Any] = {"channel": channel, "ts": ts, "text": text}
-        if blocks is not None:
-            payload["blocks"] = blocks
-
-        try:
-            resp = self._post("/chat.update", payload)
-        except httpx.HTTPError as exc:
-            return SlackDeliveryResult(ok=False, channel=channel, error=str(exc))
-
-        if resp.status_code >= 400:
-            return SlackDeliveryResult(ok=False, channel=channel, error=f"http {resp.status_code}")
-        data = resp.json()
-        return SlackDeliveryResult(
-            ok=bool(data.get("ok")),
-            channel=data.get("channel") or channel,
-            ts=data.get("ts") or ts,
-            error=data.get("error"),
-        )
-
     def health(self) -> HealthResult:
         start = time.perf_counter()
         try:
@@ -263,20 +230,7 @@ class SlackNotifier:
             lines.append("Risks: " + ", ".join(request.risks))
         text = "\n".join(lines)
 
-        ref = str(request.id) if request.id is not None else gate
-        blocks: list[dict[str, Any]] = [
-            {"type": "section", "text": {"type": "mrkdwn", "text": text}},
-            {
-                "type": "actions",
-                "block_id": f"approval:{ref}",
-                "elements": [
-                    self._button("Approve", "approve", ref, style="primary"),
-                    self._button("Reject", "reject", ref, style="danger"),
-                    self._button("Request changes", "request_changes", ref),
-                ],
-            },
-        ]
-        return SlackMessage(channel=resolved, text=text, blocks=blocks)
+        return SlackMessage(channel=resolved, text=text)
 
     def _resolve_channel(self, request: ApprovalRequest, channel: str | None) -> str:
         if channel:
@@ -285,18 +239,6 @@ class SlackNotifier:
         if payload_channel:
             return str(payload_channel)
         return self._default_channel or FALLBACK_CHANNEL
-
-    @staticmethod
-    def _button(label: str, action: str, ref: str, *, style: str | None = None) -> dict[str, Any]:
-        element: dict[str, Any] = {
-            "type": "button",
-            "text": {"type": "plain_text", "text": label},
-            "action_id": f"approval_{action}",
-            "value": f"{action}:{ref}",
-        }
-        if style:
-            element["style"] = style
-        return element
 
 
 def _now() -> datetime:
