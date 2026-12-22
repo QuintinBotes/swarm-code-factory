@@ -1,6 +1,6 @@
 # main.tf — prod environment composition.
 #
-# HA-leaning tier: a large primary node (Postgres/pgvector + MinIO +
+# HA-leaning tier: a large primary node (Postgres/pgvector +
 # the full compose stack) plus a second reserved-capacity node on the
 # same private network, a floating IP for zero-downtime primary
 # replacement, large volumes, and delete protection hard-enforced. See
@@ -41,7 +41,6 @@ module "control_plane" {
   admin_ssh_cidrs = var.admin_ssh_cidrs
 
   postgres_volume_size = var.postgres_volume_size
-  minio_volume_size    = var.minio_volume_size
 
   enable_floating_ip = var.enable_floating_ip
 

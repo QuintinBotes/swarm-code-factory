@@ -29,7 +29,7 @@ output "server_private_ips" {
 }
 
 output "primary_server_id" {
-  description = "ID of the primary server (index 0) that hosts the stateful Postgres + MinIO containers and their volumes."
+  description = "ID of the primary server (index 0) that hosts the stateful Postgres container and its volume."
   value       = hcloud_server.this[0].id
 }
 
@@ -64,10 +64,9 @@ output "ssh_key_ids" {
 }
 
 output "volume_ids" {
-  description = "IDs of the persistent data volumes, keyed by role (postgres, minio)."
+  description = "IDs of the persistent data volumes, keyed by role (postgres)."
   value = {
     postgres = hcloud_volume.postgres.id
-    minio    = hcloud_volume.minio.id
   }
 }
 
@@ -76,16 +75,10 @@ output "postgres_volume_id" {
   value       = hcloud_volume.postgres.id
 }
 
-output "minio_volume_id" {
-  description = "ID of the persistent MinIO object-data volume."
-  value       = hcloud_volume.minio.id
-}
-
 output "volume_devices" {
   description = "Stable /dev/disk/by-id device paths for the data volumes (as mounted by cloud-init), keyed by role."
   value = {
     postgres = hcloud_volume.postgres.linux_device
-    minio    = hcloud_volume.minio.linux_device
   }
 }
 
