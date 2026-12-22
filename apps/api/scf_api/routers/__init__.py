@@ -58,6 +58,7 @@ from scf_api.routers import (
     workflow,
     workflow_editor,
     world,
+    world_chat,
 )
 
 #: Mounted at the application root (no API prefix, no auth) for probes.
@@ -71,6 +72,7 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
     spec.project_router,
     knowledge.router,
     world.router,
+    world_chat.router,
     context.router,
     workflow.router,
     workflow_editor.router,
@@ -163,4 +165,5 @@ __all__ = [
     "workflow",
     "workflow_editor",
     "world",
+    "world_chat",
 ]

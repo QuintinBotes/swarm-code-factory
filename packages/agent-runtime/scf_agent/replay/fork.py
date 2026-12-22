@@ -94,6 +94,7 @@ class ForkModelClient:
         # ``complete``; reconstruct a single text event from the response.
         response = self.complete(request)
         yield ModelStreamEvent(type="text", text=response.content, delta=response.content)
+        yield ModelStreamEvent(type="end", response=response)
 
 
 class ForkToolRegistry:
