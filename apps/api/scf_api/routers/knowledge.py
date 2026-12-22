@@ -1091,13 +1091,13 @@ class SourceUpdateRequest(BaseModel):
 
 @router.patch("/sources/{source_id}", response_model=KnowledgeSourceSummary)
 def update_source(
-    principal: WriterDep,
+    principal: AdminDep,
     source_id: str,
     request: SourceUpdateRequest,
     factory: KnowledgeSessionFactoryDep,
     settings: SettingsDep,
 ) -> KnowledgeSourceSummary:
-    """Choose how often a source of any kind is read again (WRITE).
+    """Choose how often a source of any kind is read again (ADMIN).
 
     422 for one that can't be read without a person, such as a repository that was never
     synced. The worker looks for the sources that are due every five minutes.

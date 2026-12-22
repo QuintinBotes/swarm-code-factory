@@ -25,6 +25,7 @@ from scf_knowledge.fetch import Fetched, FetchError, Robots, WebClient
 from scf_knowledge.html_text import html_title, html_to_markdown
 from scf_knowledge.mcp_chunking import McpResourceSnapshot
 from scf_knowledge.mcp_indexer import ResourceRef
+from scf_knowledge.text import storable
 
 __all__ = [
     "BOARD_TRACKERS",
@@ -50,6 +51,10 @@ BOARD_TRACKERS = ("gitlab", "jira")
 MAX_PAGE_BYTES = 1_000_000
 #: A feed carries many entries.
 MAX_FEED_BYTES = 10_000_000
+#: The most all the pages of one feed may be together.
+MAX_ALL_FEED_BYTES = 50_000_000
+#: A longer address is left out: it is kept with every passage.
+MAX_URL = 2_000
 #: The most entries' pages one sync reads, where the feed itself has only their summaries.
 MAX_ENTRY_PAGES = 50
 #: The most pages of one custom feed that a sync follows.
@@ -206,6 +211,7 @@ class FeedFetcher:
         self._entries: dict[str, Entry] = {}
         self._pages_left = MAX_ENTRY_PAGES
         self._feeds_read = 0
+        self._bytes_left = MAX_ALL_FEED_BYTES
         self._last = state
         self.state: str | None = None
         self.skipped: list[tuple[str, str]] = []
@@ -223,6 +229,9 @@ class FeedFetcher:
             headers=_conditional(self._last) if cursor is None else None,
             check=self._robots.check,
         )
+        self._bytes_left -= len(answer.body)
+        if self._bytes_left < 0:
+            raise FetchError(f"the feed has more than {MAX_ALL_FEED_BYTES:,} bytes")
         if answer.not_modified:
             self.state = self._last
             return [], None
@@ -234,6 +243,9 @@ class FeedFetcher:
         refs = []
         for entry in entries:
             if entry.uri in self._entries:
+                continue
+            if len(entry.text.encode()) > MAX_PAGE_BYTES:
+                self._skip(entry.url or entry.uri, "too_large")
                 continue
             if not entry.whole and entry.url and self._known(entry.uri) != entry.token:
                 if self._pages_left == 0:  # the next sync finds that it doesn't have it yet
@@ -248,14 +260,17 @@ class FeedFetcher:
 
     def read_resource(self, uri: str) -> McpResourceSnapshot:
         entry = self._entries[uri]
-        text = entry.text
+        text, partial = entry.text, False
         if not entry.whole and entry.url:
             try:
                 page = self._client.get(
                     entry.url, max_bytes=MAX_PAGE_BYTES, check=self._robots.check
                 )
                 text = _readable(page)[1].strip() or text
-            except FetchError as exc:  # its summary is kept
+            except FetchError as exc:
+                # shortcut: tried again at every sync, so 50 pages that never can be read
+                # leave no room for older entries; count the tries when a feed does that.
+                partial = True
                 self._skip(entry.url, str(exc))
         return McpResourceSnapshot(
             uri=uri,
@@ -264,6 +279,7 @@ class FeedFetcher:
             mime_type="text/markdown",
             title=entry.title or None,
             url=entry.url,
+            partial=partial,
         )
 
     def _skip(self, url: str, reason: str) -> None:
@@ -298,7 +314,8 @@ def _link(base: str, href: str | None) -> str | None:
         parts = urlsplit(url)
     except ValueError:
         return None
-    return url if href and parts.scheme in ("http", "https") and parts.netloc else None
+    web = parts.scheme in ("http", "https") and parts.netloc
+    return url if href and web and len(url) <= MAX_URL else None
 
 
 def _name(element: etree._Element) -> str:
@@ -412,7 +429,7 @@ def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None]:
         if not isinstance(item, dict):
             raise FetchError(f"items[{number}] is not an object")
         fields = {
-            name: item[name] if isinstance(item.get(name), str) else ""
+            name: storable(item[name]) if isinstance(item.get(name), str) else ""
             for name in ("id", "title", "url", "updated", "text", "markdown", "html")
         }
         if isinstance(item.get("id"), int):
@@ -420,10 +437,9 @@ def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None]:
         if not fields["id"]:
             raise FetchError(f"items[{number}] has no 'id'")
         text = fields["markdown"] or html_to_markdown(fields["html"]) or fields["text"]
-        text = text.replace("\0", "")
         entry = _entry(
-            fields["id"].replace("\0", ""),
-            fields["title"].replace("\0", ""),
+            fields["id"],
+            fields["title"],
             _link(url, fields["url"]),
             fields["updated"],
             text,

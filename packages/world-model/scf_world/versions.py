@@ -19,6 +19,7 @@ from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.chunking import chunk_file
 from scf_knowledge.mcp_chunking import McpResourceChunker, McpResourceSnapshot
+from scf_knowledge.web_sources import web_format
 from scf_world.ledger import ConflictError, FactData, InvalidatedReason
 from scf_world.removal import passages
 from scf_world.service import WorldModelService
@@ -116,17 +117,18 @@ def _index(world: WorldModelService, document: WorldDocument, text: str) -> None
     if document.knowledge_source_id is None or document.path is None:
         return
     chunks: list[Chunk]
-    if document.path.startswith("mcp://"):
+    source = world.session.get(KnowledgeSource, document.knowledge_source_id)
+    if source is not None and web_format(source):
+        chunks = McpResourceChunker().chunk(
+            McpResourceSnapshot(
+                uri=document.path, content=text, connection_slug="", mime_type="text/markdown"
+            )
+        )
+    elif document.path.startswith("mcp://"):
         slug, _, uri = document.path.removeprefix("mcp://").partition("/")
         chunks = McpResourceChunker().chunk(
             McpResourceSnapshot(
                 uri=uri, content=text, connection_slug=slug, mime_type="text/markdown"
-            )
-        )
-    elif document.path.startswith(("http://", "https://", "entry:")):  # read from the web
-        chunks = McpResourceChunker().chunk(
-            McpResourceSnapshot(
-                uri=document.path, content=text, connection_slug="", mime_type="text/markdown"
             )
         )
     else:

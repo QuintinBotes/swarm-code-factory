@@ -358,3 +358,22 @@ def test_a_chunker_change_rechunks_unchanged_resources_once(
 
     assert (rechunked.resources_indexed, rechunked.resources_skipped) == (2, 0)
     assert (settled.resources_indexed, settled.resources_skipped) == (0, 2)
+
+
+def test_a_title_is_masked_like_the_text_and_cut() -> None:
+    class Masking(FakeChunkStore):
+        def redactor(self, _source_id: str):
+            return lambda text: text.replace("Ada", "[removed]")
+
+    uri = "conf://a"
+    title = "Ada's page " + "x" * 2000
+    fetcher = FakeMcpResourceFetcher([FakeResource(uri, "# About Ada\n\nText.", title=title)])
+    harness = _indexer(fetcher)
+    harness.indexer._indexer = store = Masking()
+    _sync(harness, SyncDirection.full)
+    [chunks] = store.by_path.values()
+    row = harness.ledger.rows[(SOURCE_ID, uri)]
+    assert chunks[0].metadata["title"] == row.title
+    assert row.title is not None
+    assert row.title.startswith("[removed]'s page")
+    assert len(row.title) == 1000

@@ -334,9 +334,10 @@ is not public with `422`.
   with a script cannot be read.
 - **A feed has one document for each entry.** An entry that the feed no longer
   lists is kept. Where a feed has only summaries, SCF reads the linked pages, 50
-  in one sync.
-- **Limits**: 1 MB for a page, 10 MB for a feed, 30 seconds and 5 redirects for
-  each address. `robots.txt` is respected for the user agent `scf-knowledge`.
+  in one sync. While a page cannot be read, its last text is kept, or the summary
+  if there is none, and every sync tries it again.
+- **Limits**: 1 MB for a page or an entry, 10 MB for a feed, 50 MB for all
+  the pages of a custom feed together, 30 seconds and 5 redirects for each address. `robots.txt` is respected for the user agent `scf-knowledge`.
 - **Every address is checked before it is read**, redirects included: one on a
   private or local network is refused.
 - **Everyone in the workspace** can find what was read. Do not add a page whose
@@ -373,7 +374,7 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 
 Every source that SCF can read by itself can be read again **hourly**,
 **daily** or **weekly**, or only by hand, which is how a new repository source
-starts. An admin chooses it with **Read again** on the source's row, or:
+starts. Only an admin can choose it, with **Read again** on the source's row, or:
 
 ```bash
 curl -fsS -X PATCH "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
