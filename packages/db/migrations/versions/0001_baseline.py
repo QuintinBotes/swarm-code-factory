@@ -91,7 +91,7 @@ DEFERRED_TABLES = frozenset(
         # by 0093_world_entity_past.
         "world_entity_past",
         # #762 linking documents' words (FK -> world_fact and world_proposal, which 0041 drops
-        # on downgrade) — created by 0098_world_links.
+        # on downgrade) — created by 0103_world_links.
         "world_job",
         "world_phrase_link",
         "world_fact_link",
