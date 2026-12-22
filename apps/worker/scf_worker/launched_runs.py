@@ -59,6 +59,7 @@ from scf_worker.beat import RUN_RECONCILE_TASK, STALE_INLINE_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import RepositoryUnavailable
 from scf_worker.run_executor import (
+    DEADLINE_EXCEEDED,
     INLINE,
     RunExecutor,
     build_executor,
@@ -403,7 +404,12 @@ def _reconcile(
     else:
         executor = build_executor(record["name"])
         try:
-            phase: str = executor.state(unit).phase
+            unit_state = executor.state(unit)
+            phase: str = unit_state.phase
+            if unit_state.reason == DEADLINE_EXCEEDED:
+                status, error = RunStatus.ESCALATED, WALL_CLOCK_EXCEEDED
+            elif unit_state.reason:
+                error = f"{EXECUTOR_LOST}: {redact_text(unit_state.reason)}"
         except Exception:
             if not overdue:
                 raise  # an unreachable runtime decides nothing before the deadline

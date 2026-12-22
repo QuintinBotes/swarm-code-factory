@@ -19,12 +19,14 @@ from docker.errors import ImageNotFound, NotFound
 import scf_worker.docker_executor as docker_executor
 from scf_agent.sandbox.container import SANDBOX_LABEL
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
+from scf_worker import run_areas
 from scf_worker.docker_executor import (
     RUN_UNIT_LABEL,
     DockerExecutorSettings,
     DockerRunExecutor,
 )
 from scf_worker.launched_runs import unit_environment
+from scf_worker.run_areas import run_area
 from scf_worker.run_executor import ExecutorUnavailable, UnitState, build_executor
 from scf_worker.run_main import (
     RUN_PROCESS_ALLOWED_ENV,
@@ -219,7 +221,7 @@ def test_a_unit_that_does_not_start_is_removed_and_the_launch_fails() -> None:
         _executor(client).launch(RUN, WS, env=_unit_env())
 
     assert client.store == {} and len(client.removed) == 1
-    assert not docker_executor.run_area(ENV["SCF_SANDBOX_WORKTREE_ROOT"], RUN).exists()
+    assert not run_area(ENV["SCF_SANDBOX_WORKTREE_ROOT"], RUN).exists()
 
 
 @pytest.mark.parametrize("name", ["SCF_RUN_CPUS", "SCF_RUN_MEMORY_MB", "SCF_RUN_PIDS_LIMIT"])
@@ -429,7 +431,7 @@ def test_a_bundle_that_is_not_a_plain_small_file_is_refused(
         bundle.unlink()
         os.mkfifo(bundle)
     else:
-        monkeypatch.setattr(docker_executor, "MAX_BUNDLE_BYTES", 10)
+        monkeypatch.setattr(run_areas, "MAX_BUNDLE_BYTES", 10)
 
     with pytest.raises((OSError, ValueError)):
         executor.collect(RUN, str(mirror), "scf/run-1", head)
@@ -507,12 +509,12 @@ def test_no_worker_git_call_looks_for_a_repository_where_it_runs(
         calls.append((list(args), kwargs.get("cwd")))
         return real(args, **kwargs)
 
-    monkeypatch.setattr(docker_executor.subprocess, "run", recording)
+    monkeypatch.setattr(subprocess, "run", recording)
     executor = _executor(FakeClient())
     executor.launch(RUN, WS, env=_unit_env(), repository=REPO)
-    monkeypatch.setattr(docker_executor.subprocess, "run", real)
+    monkeypatch.setattr(subprocess, "run", real)
     _clone, _base, head = _unit_commits(root)
-    monkeypatch.setattr(docker_executor.subprocess, "run", recording)
+    monkeypatch.setattr(subprocess, "run", recording)
 
     executor.collect(RUN, str(mirror), "scf/run-1", head)
     (root / "runs" / str(RUN) / "branch.bundle").unlink()

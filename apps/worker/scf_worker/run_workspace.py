@@ -341,8 +341,9 @@ def prepared_workspace(
         worktree_sandbox.cleanup()
 
 
-def _volume_subpath(worktree: Path, root: str) -> str:
-    """``worktree`` relative to ``root``: the one directory a container sandbox mounts."""
+def _volume_subpath(worktree: Path, settings: SandboxSettings) -> str:
+    """``worktree`` within the worktree volume: the one directory a container sandbox mounts."""
+    root = settings.worktree_root
     if not root:
         raise SandboxStartupError(
             "SCF_SANDBOX_WORKTREE_ROOT is unset: a container sandbox mounts one run's "
@@ -357,7 +358,7 @@ def _volume_subpath(worktree: Path, root: str) -> str:
             f"the checkout {worktree} is not a directory under SCF_SANDBOX_WORKTREE_ROOT "
             f"({root}), so a container sandbox cannot mount it alone"
         )
-    return subpath.as_posix()
+    return (Path(settings.worktree_subpath) / subpath).as_posix()
 
 
 def resolve_sandbox(
@@ -386,7 +387,7 @@ def resolve_sandbox(
     if network is not None:  # the caller's posture wins over the policy's (checks: none)
         spec = spec.model_copy(update={"network": network})
     if spec.kind in CONTAINER_BACKED_KINDS:
-        subpath = _volume_subpath(worktree, resolved_settings.worktree_root)
+        subpath = _volume_subpath(worktree, resolved_settings)
         spec = spec.model_copy(update={"worktree_subpath": subpath})
         # The sandbox runs as another uid; open only this checkout to it. Its holder
         # directory stays private to the worker (mkdtemp makes it 0700).
@@ -496,7 +497,7 @@ def prepared_sandbox(
         deps.mkdir()
     deps.chmod(0o777)  # nosec B103  # the sandbox is another uid; the holder is 0700
     spec = spec.model_copy(
-        update={"deps_subpath": _volume_subpath(deps, settings.worktree_root)},
+        update={"deps_subpath": _volume_subpath(deps, settings)},
     )
     run = _run_setup(spec, policy.setup, settings)
     if not run.passed:

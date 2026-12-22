@@ -41,6 +41,7 @@ from scf_worker.launched_runs import (
     reconcile_launched_runs,
 )
 from scf_worker.run_executor import (
+    DEADLINE_EXCEEDED,
     RECONCILE_GRACE_ENV,
     RUN_EXECUTOR_ENV,
     SANDBOX_BACKEND_ENV,
@@ -739,6 +740,30 @@ def test_a_unit_past_its_wall_clock_limit_and_grace_is_stopped_and_escalated(
     assert (audits[-1]["details"]["outcome"], audits[-1]["result"]) == ("escalated", "error")
 
 
+@pytest.mark.parametrize(
+    ("reason", "status", "error"),
+    [
+        (DEADLINE_EXCEEDED, DbRunStatus.ESCALATED, WALL_CLOCK_EXCEEDED),
+        (
+            "ErrImagePull: not found",
+            DbRunStatus.FAILED,
+            f"{EXECUTOR_LOST}: ErrImagePull: not found",
+        ),
+    ],
+)
+def test_a_unit_its_platform_ended_reports_the_platforms_reason(
+    reason: str, status: DbRunStatus, error: str, factory, executor, no_loop
+) -> None:
+    run_id, inputs = _seed(factory)
+    run_agent_task(inputs)
+    executor.units["unit-0"] = UnitState("exited", 1, reason)
+
+    assert reconcile_launched_runs() == {error: 1}
+
+    row = _row(factory, run_id)
+    assert (row.status, row.output["error"]) == (status, error)
+
+
 def test_an_unreachable_runtime_decides_nothing_until_the_deadline_then_escalates(
     factory, executor, no_loop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -786,16 +811,17 @@ def test_a_failed_preflight_or_launch_fails_the_run_naming_the_executor(
     assert executor.launched == [] and reconcile_launched_runs() == {}
 
 
-def test_kubernetes_fails_every_run_until_it_is_built(
+def test_the_kubernetes_executor_fails_a_run_it_cannot_launch_without_running_it(
     factory, no_loop, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """#241 criterion 7, through the real executor: it has no settings here."""
     monkeypatch.setenv(RUN_EXECUTOR_ENV, "kubernetes")
     run_id, inputs = _seed(factory)
 
     returned = run_agent_task(inputs)
 
     assert returned["status"] == "failed"
-    assert "the kubernetes run executor is not available" in returned["error"]
+    assert "SCF_RUN_IMAGE" in returned["error"]
     assert _row(factory, run_id).status is DbRunStatus.FAILED
 
 

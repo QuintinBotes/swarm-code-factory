@@ -120,6 +120,18 @@ def test_a_container_sandbox_mounts_only_the_runs_subpath(
     assert mount["VolumeOptions"] == {"Subpath": subpath}
 
 
+def test_a_root_that_is_a_directory_of_the_volume_mounts_from_there(
+    repo: Path, volume: Path, daemon: _Daemon
+) -> None:
+    """A run Job sees only its area; its sandbox pods mount from the whole claim (#241)."""
+    settings = _container(volume).model_copy(update={"worktree_subpath": "runs/a"})
+    with _prepare(repo, settings) as workspace:
+        assert workspace is not None
+        subpath = workspace.path.relative_to(volume).as_posix()
+    [mount] = daemon.created[0]["mounts"]
+    assert mount["VolumeOptions"] == {"Subpath": f"runs/a/{subpath}"}
+
+
 def test_the_spec_given_to_the_provider_names_the_runs_subpath(
     repo: Path, volume: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -66,7 +66,7 @@ PORT_ENV = "SCF_RUN_UNIT_PROXY_PORT"
 NETWORK_ENV = "SCF_RUN_NETWORK"
 #: The run-unit label (``scf_worker.docker_executor.RUN_UNIT_LABEL``), kept import-light.
 RUN_UNIT_LABEL = "scf.run_unit"
-#: Each run's area of the worktree volume (``scf_worker.docker_executor.RUNS_DIR``).
+#: Each run's area of the worktree volume (``scf_worker.run_areas.RUNS_DIR``).
 RUNS_DIR = "runs"
 #: The sandbox providers' container names (``scf-sbx-<run>``): a unit names no other.
 SANDBOX_NAME_PREFIX = "scf-sbx-"

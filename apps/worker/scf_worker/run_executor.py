@@ -21,6 +21,7 @@ from scf_contracts import SandboxKind
 from scf_contracts import env as scf_env
 
 __all__ = [
+    "DEADLINE_EXCEEDED",
     "DEFAULT_RECONCILE_GRACE",
     "INLINE",
     "RECONCILE_GRACE_ENV",
@@ -48,6 +49,10 @@ RECONCILE_GRACE_ENV = "SCF_RUN_RECONCILE_GRACE_SECONDS"
 DEFAULT_RECONCILE_GRACE = 300.0
 
 
+#: The ``UnitState.reason`` of a unit its platform stopped at the run's wall-clock limit.
+DEADLINE_EXCEEDED = "DeadlineExceeded"
+
+
 class ExecutorUnavailable(Exception):
     """The executor's runtime cannot launch a unit."""
 
@@ -58,6 +63,8 @@ class UnitState:
 
     phase: Literal["running", "exited", "missing"]
     exit_code: int | None = None
+    #: Why it ended or never started, as the platform says.
+    reason: str | None = None
 
 
 class RunExecutor(Protocol):
@@ -134,7 +141,10 @@ def build_executor(name: str) -> RunExecutor:
         from scf_worker.docker_executor import DockerRunExecutor  # needs the docker SDK
 
         return DockerRunExecutor.from_env()
-    # shortcut: kubernetes refuses every launch until #241 builds it.
+    if name == "kubernetes":
+        from scf_worker.kubernetes_executor import KubernetesRunExecutor
+
+        return KubernetesRunExecutor.from_env()
     return UnavailableExecutor(name)
 
 
@@ -212,4 +222,8 @@ def check_run_executor(env: Mapping[str, str] | None = None) -> str:
         from scf_worker.docker_executor import DockerExecutorSettings
 
         DockerExecutorSettings.from_env(source)  # a limit that is not a number stops the worker
+    else:
+        from scf_worker.kubernetes_executor import KubernetesExecutorSettings
+
+        KubernetesExecutorSettings.from_env(source)
     return name
