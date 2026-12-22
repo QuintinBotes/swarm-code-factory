@@ -286,8 +286,20 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _path_patterns(glob: str) -> list[str]:
+    """``KnowledgeScope.path_globs`` entry ``glob`` as LIKE patterns (escaped with a backslash)."""
+    literal = re.sub(r"([\\%_])", r"\\\1", glob.strip().removeprefix("./"))
+    if "*" in glob or "?" in glob:
+        return [literal.replace("*", "%").replace("?", "_")]
+    return [literal.rstrip("/"), f"{literal.rstrip('/')}/%"]
+
+
+def _as_utc(moment: datetime) -> datetime:
+    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+
+
 def _scope_filter(stmt: Select, scope: KnowledgeScope | None) -> Select:
-    """Apply ``KnowledgeScope`` predicates (workspace, source kind, repos).
+    """Apply ``KnowledgeScope`` predicates (workspace, source, path, date, repos).
 
     The statement must already select from / join ``RetrievalChunk``; this joins
     ``KnowledgeSource`` for source-level predicates.
@@ -299,6 +311,22 @@ def _scope_filter(stmt: Select, scope: KnowledgeScope | None) -> Select:
         stmt = stmt.where(RetrievalChunk.workspace_id == scope.workspace_id)
     if scope.source_types:
         stmt = stmt.where(KnowledgeSource.kind.in_(list(scope.source_types)))
+    if scope.source_ids:
+        stmt = stmt.where(RetrievalChunk.knowledge_source_id.in_(list(scope.source_ids)))
+    if scope.path_globs:
+        stmt = stmt.where(
+            or_(
+                *(
+                    RetrievalChunk.path.like(pattern, escape="\\")
+                    for glob in scope.path_globs
+                    for pattern in _path_patterns(glob)
+                )
+            )
+        )
+    if scope.indexed_after is not None:
+        stmt = stmt.where(RetrievalChunk.created_at >= _as_utc(scope.indexed_after))
+    if scope.indexed_before is not None:
+        stmt = stmt.where(RetrievalChunk.created_at < _as_utc(scope.indexed_before))
     if scope.repos:
         # The whole repository, never a prefix: ``org/api`` matches a uri equal
         # to it or ending in ``/org/api`` (``.git`` optional), not ``org/api-v2``.

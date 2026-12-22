@@ -75,6 +75,7 @@ __all__ = [
     "DsseSignature",
     "ExternalExecution",
     "HeldOutSummary",
+    "MutationSummary",
     "RunnerReport",
     "ScopeSummary",
     "StageVerdict",
@@ -292,6 +293,24 @@ class ScopeSummary(_Model):
     instruction_files: int = 0
 
 
+class MutationSummary(_Model):
+    """Mutation testing on the lines the change adds (#401): advice, never a gate.
+
+    ``status`` is ``ran``, ``none_declared`` without a ``mutation`` block, or
+    ``not_run`` with a ``reason`` when no usable report was read or the stage was not
+    reached. ``survivors`` names the first of those no test caught, as
+    ``<path>:<line> <mutator>``.
+    """
+
+    status: Literal["ran", "not_run", "none_declared"] = "not_run"
+    reason: str | None = None
+    killed: int = 0
+    survived: int = 0
+    no_coverage: int = 0
+    timed_out: int = 0
+    survivors: list[str] = Field(default_factory=list)
+
+
 class Verification(_Model):
     """What SCF verified about the change before a person reviewed it (#175).
 
@@ -315,6 +334,7 @@ class Verification(_Model):
     spec_validated: bool | None = None
     test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
     scope: ScopeSummary = Field(default_factory=ScopeSummary)
+    mutation: MutationSummary = Field(default_factory=MutationSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).
