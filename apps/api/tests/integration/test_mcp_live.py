@@ -26,8 +26,10 @@ from fastapi.testclient import TestClient
 from scf_api.main import create_app
 from scf_api.observability import AuditCategory, AuditLog, MCPAuditSink
 from scf_api.routers.mcp import get_mcp_manager
+from scf_api.services import mcp_transport
+from scf_api.settings import Settings
 from scf_contracts import MCPConnection, MCPTransport
-from scf_mcp import MCPConnectionManager, TeeAuditLog, live_transport_factory
+from scf_mcp import MCPConnectionManager, TeeAuditLog
 from scf_mcp.reference_server import PLANTED_SECRET, start_http_server
 
 pytestmark = [pytest.mark.integration, pytest.mark.live_mcp]
@@ -61,13 +63,18 @@ def platform_log() -> AuditLog:
 
 @pytest.fixture
 def client(
-    authenticate_app: Callable[..., FastAPI], server: object, platform_log: AuditLog
+    authenticate_app: Callable[..., FastAPI],
+    server: object,
+    platform_log: AuditLog,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[TestClient]:
     app = create_app()
     authenticate_app(app)
-    factory = live_transport_factory(token_resolver=lambda conn: None)
+    # The operator allows the loopback reference server by name.
+    allowed = Settings(outbound_allowlist=["127.0.0.1"])
+    monkeypatch.setattr(mcp_transport, "get_settings", lambda: allowed)
     manager = MCPConnectionManager(
-        transport_factory=factory,
+        transport_factory=mcp_transport.connection_transport_factory(),
         audit_log=TeeAuditLog(MCPAuditSink(platform_log)),
     )
     app.dependency_overrides[get_mcp_manager] = lambda: manager

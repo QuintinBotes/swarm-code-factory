@@ -34,7 +34,7 @@ running is the version you intend and rollback is a one-line change:
 SCF_VERSION=0.2.0
 ```
 
-> Base images (`db`, `redis`, `minio`, `caddy`) are pinned to version tags, not
+> Base images (`db`, `redis`, `caddy`) are pinned to version tags, not
 > immutable `@sha256` digests. Pin them by digest before a production rollout;
 > see the PARKED note at the top of
 > [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml).
@@ -162,6 +162,100 @@ After upgrading, clear them once (skip this if other software uses the same Redi
 docker compose -f deploy/docker-compose.yml exec redis \
   redis-cli DEL knowledge auth marketplace
 ```
+
+## Object storage is gone (#382)
+
+SCF never stored anything in MinIO, so the Compose files and the chart no longer run it.
+
+**Compose.** Add `--remove-orphans` to the `up -d` of this upgrade to remove the old
+container. Its volume (`<project>_minio-data`) stays on the host and is no longer
+mounted. If you put files of your own in it, copy them out. Then delete the volume with
+`docker volume rm <project>_minio-data`, and the `MINIO_*` lines from `.env`. Older
+backups contain a `minio/` directory; `restore.sh` ignores it.
+
+**Chart.** The `minio` and `externalObjectStore` values are ignored. For an install that
+had `minio.enabled=true`, see the next section.
+
+## The chart's Bitnami datastores (#382)
+
+Only for a chart install with bundled datastores (`postgresql.enabled=true` or
+`redis.enabled=true`, or MinIO). With `externalDatabase` and `externalRedis`, skip this.
+
+The bundled Postgres and Redis were Bitnami subcharts. The chart now runs its own
+single-replica pods on the official images, under the same Service names. `helm upgrade`
+refuses until the steps that apply to your install are done, and names them. Take a
+[backup](backup.md) of the database first. The commands assume release and namespace `scf`.
+From a checkout, first delete the old subcharts, which Helm would still render:
+`rm -rf deploy/helm/swarm-code-factory/charts`.
+
+**MinIO.** A plain upgrade would delete its claim. Keep it, then remove it yourself once
+you know nothing of yours is on it:
+
+```bash
+kubectl -n scf annotate pvc scf-minio helm.sh/resource-policy=keep
+```
+
+**Redis.** Its claim is not reused. Queued jobs and rate-limit counters start empty, so
+upgrade while no run is active. The old claim, `redis-data-scf-redis-master-0`, stays
+until you delete it.
+
+```bash
+kubectl -n scf delete statefulset scf-redis-master
+```
+
+**Postgres on the `pgvector/pgvector` image** (the chart's old default). No step before
+the upgrade: the new pod uses the same claim and data. The image is now pinned and may have
+an older C library than the one your data was created with. If the Postgres log then warns of
+a `collation version mismatch`, rebuild the indexes while no run is active:
+
+```bash
+kubectl -n scf exec scf-postgresql-0 -- sh -c 'for q in "REINDEX DATABASE scf" \
+  "ALTER DATABASE scf REFRESH COLLATION VERSION"; do
+  PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U scf -d scf -c "$q"; done'
+```
+
+If the old pod never became ready (its root filesystem was read-only, which this image could
+not start on), the StatefulSet waits for it: delete the pod `scf-postgresql-0` once.
+
+**Postgres on a Bitnami image** (`postgresql.image` set to `bitnami/*` or
+`bitnamilegacy/*`). The new image cannot start on that data, so dump it and restore it:
+
+```bash
+# 1. Stop the writers and dump. Check that the dump lists your tables.
+kubectl -n scf scale deploy scf-api scf-worker scf-beat --replicas=0
+kubectl -n scf exec scf-postgresql-0 -- sh -c \
+  'PGPASSWORD="${POSTGRES_PASSWORD:-$(cat "$POSTGRES_PASSWORD_FILE")}" pg_dump -U scf -Fc scf' > scf.dump
+pg_restore --list scf.dump | grep -c 'TABLE DATA'
+
+# 2. Remove the old database. This deletes its claim: the dump is now the only copy.
+kubectl -n scf delete statefulset scf-postgresql
+kubectl -n scf delete pvc data-scf-postgresql-0
+
+# 3. Upgrade without migrating, which starts an empty database, and restore into it.
+helm upgrade scf deploy/helm/swarm-code-factory -n scf -f <your values> \
+  --set migrations.enabled=false --set postgresql.image.repository=pgvector/pgvector
+kubectl -n scf rollout status statefulset/scf-postgresql
+kubectl -n scf exec -i scf-postgresql-0 -- \
+  pg_restore -h 127.0.0.1 -U scf -d scf --clean --if-exists --no-owner < scf.dump
+
+# 4. Upgrade again, with your `postgresql.image` override removed, to migrate.
+helm upgrade scf deploy/helm/swarm-code-factory -n scf -f <your values>
+```
+
+Use your own names if you changed `postgresql.auth.username` or `postgresql.auth.database`.
+
+## Tokens and private hosts of MCP servers
+
+Only if you set `MCP_LIVE_TRANSPORT=true`. In production `MCP_TOKEN` is no longer read, and
+a server on a private address is refused until you allow it. Follow
+[sections 4 and 5 of the live MCP runbook](../runbooks/live-mcp.md#4-credentials--token-binding-production):
+store each server's token in its workspace's vault and add private host names to
+`SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
+`auth.token_ref` through the API. Registering one that authenticates needs the admin role.
+
+## Logger names
+
+Four loggers kept the project's old name and are renamed: a log filter or alert on `forge.agent_runner`, `forge.multi_agent`, `forge.audit` or `forge.slack_digest` now needs `scf.` in place of `forge.`.
 
 ## Verify after upgrading
 

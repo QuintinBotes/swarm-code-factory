@@ -7,6 +7,7 @@ import { CommandPaletteProvider } from "@/components/command-palette";
 import type { ScfApiClient } from "@/lib/api/client";
 import type { OnboardingProgress } from "@/lib/api/types";
 
+import { HelpView } from "./help-view";
 import { WalkthroughView } from "./walkthrough-view";
 import { TOUR_STEPS } from "./tour-steps";
 
@@ -265,5 +266,55 @@ describe("WalkthroughView", () => {
     expect(
       screen.getByText(/restart walkthrough from the beginning/i),
     ).toBeInTheDocument();
+  });
+});
+
+describe("HelpView", () => {
+  function renderHelp(client: Partial<ScfApiClient>, page?: string) {
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <HelpView client={client as ScfApiClient} page={page} />
+      </QueryClientProvider>,
+    );
+  }
+
+  it("searches the shipped guides and links each passage to its guide", async () => {
+    const searchHelp = vi.fn(() =>
+      Promise.resolve({
+        version: "1.2.3",
+        results: [
+          {
+            page: "self-hosting/backup.md",
+            title: "Backups",
+            heading: "Backups > Verify your backups",
+            line: 85,
+            text: "Restore it somewhere else.",
+          },
+        ],
+      }),
+    );
+    renderHelp({ searchHelp });
+    fireEvent.change(screen.getByLabelText("Search the guides"), {
+      target: { value: "restore a backup" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+
+    const link = await screen.findByRole("link", { name: "Backups > Verify your backups" });
+    expect(searchHelp).toHaveBeenCalledWith("restore a backup");
+    expect(link).toHaveAttribute("href", "/help?page=self-hosting%2Fbackup.md");
+    expect(screen.getByText("Restore it somewhere else.")).toBeInTheDocument();
+  });
+
+  it("shows a guide as plain text", async () => {
+    const text = "# Backups\n\n<b>bold</b>";
+    const getHelpGuide = vi.fn((page: string) =>
+      Promise.resolve({ version: "1.2.3", page, title: "Backups", text }),
+    );
+    renderHelp({ getHelpGuide }, "self-hosting/backup.md");
+    expect(await screen.findByRole("heading", { name: "Backups" })).toBeInTheDocument();
+    expect(screen.getByText(/<b>bold<\/b>/)).toBeInTheDocument();
+    expect(getHelpGuide).toHaveBeenCalledWith("self-hosting/backup.md");
   });
 });

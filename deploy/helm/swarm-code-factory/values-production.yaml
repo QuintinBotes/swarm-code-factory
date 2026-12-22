@@ -111,8 +111,6 @@ postgresql:
   enabled: false
 redis:
   enabled: false
-minio:
-  enabled: false
 
 # Managed endpoints over TLS. Passwords live in secrets.existingSecret; see
 # docs/self-hosting/kubernetes.md, "Managed datastores".
@@ -132,11 +130,6 @@ externalRedis:
   passwordKey: REDIS_PASSWORD
   tls:
     enabled: true
-externalObjectStore:
-  endpoint: https://s3.us-east-1.amazonaws.com
-  bucket: scf-prod
-  region: us-east-1
-  existingSecret: scf-external
 
 # Durable engine ON against a managed Temporal frontend: without it production
 # refuses every repository-changing run (#277). The codec key is in the Secret.

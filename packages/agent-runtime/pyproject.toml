@@ -17,7 +17,7 @@ dependencies = [
 [project.optional-dependencies]
 # HARD-02: BYOK live-model providers. Optional extra, imported lazily inside the
 # adapter modules so the hermetic default suite needs neither installed. Install
-# with `uv sync --extra providers` to run the `pytest -m live_model` lane.
+# with `uv sync --group providers` to run the `pytest -m live_model` lane.
 providers = [
     "anthropic>=0.49",
     "openai>=2.45.0",

@@ -6,7 +6,7 @@
 #
 #   - /api/*  -> FastAPI backend (api:8000)
 #   - /ws, /ws/* -> FastAPI realtime WebSockets (api:8000)
-#   - /mcp/*  -> MCP gateway service (mcp-gateway:8001)
+#   - /mcp/health -> MCP gateway health (mcp-gateway:8001); any other /mcp path -> 404
 #   - /*      -> Next.js frontend (web:3000)
 
 {
@@ -46,6 +46,12 @@
 		reverse_proxy api:8000
 	}
 
+	# The A2A Agent Card (scf_api.routers.a2a), which clients look for at the domain
+	# root. The interface it declares is under /api like every other route.
+	handle /.well-known/agent-card.json {
+		reverse_proxy api:8000
+	}
+
 	# Realtime WebSockets (scf_api.routers.realtime): board push (`/ws`) and
 	# CRDT spec co-editing (`/ws/spec/{spec_id}`). These mount at the API app
 	# ROOT — `app.include_router(realtime_router)` with no prefix (see
@@ -70,9 +76,15 @@
 		reverse_proxy api:8000
 	}
 
-	# MCP gateway surface.
-	handle_path /mcp/* {
+	# MCP gateway: only its health route is published. Services inside the
+	# stack reach the rest on the internal network.
+	handle /mcp/health {
+		rewrite * /health
 		reverse_proxy mcp-gateway:8001
+	}
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		respond 404
 	}
 
 	# Temporal Web UI (F25) — admin-gated, opt-in `temporal` profile. The frontend

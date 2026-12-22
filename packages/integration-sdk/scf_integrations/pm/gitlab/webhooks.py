@@ -77,6 +77,15 @@ def label_added_hint(body: dict[str, Any]) -> TriggerHint | None:
     )
 
 
+def _push(body: dict[str, Any]) -> dict[str, Any] | None:
+    """The pushed repository, ref and commit of a push hook (#948)."""
+    if body.get("object_kind") != "push":
+        return None
+    project = body.get("project") or {}
+    url = project.get("web_url") if isinstance(project, dict) else None
+    return {"repository_url": url, "ref": body.get("ref"), "after": body.get("after")}
+
+
 def parse_gitlab(body: dict[str, Any], *, delivery_id: str, signature_valid: bool) -> WebhookEvent:
     """Map a GitLab ``issue`` hook body onto the normalized :class:`WebhookEvent`."""
     attrs = body.get("object_attributes") or {}
@@ -94,6 +103,7 @@ def parse_gitlab(body: dict[str, Any], *, delivery_id: str, signature_valid: boo
         payload={
             "action": action,
             "object_kind": body.get("object_kind"),
+            "push": _push(body),
             "trigger": hint.model_dump() if (hint := label_added_hint(body)) else None,
             # #379: SCF's own note coming back (only the run id surfaces).
             "forge_run_marker": extract_run_marker(attrs.get("note"))

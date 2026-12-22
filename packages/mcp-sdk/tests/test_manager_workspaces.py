@@ -15,7 +15,7 @@ A, B = uuid.uuid4(), uuid.uuid4()
 
 
 def test_a_same_named_connection_is_another_workspaces_own() -> None:
-    manager = MCPConnectionManager(transport_factory=lambda _: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda *_: sample_transport())
     conn = sample_connection()
     manager.register(conn, workspace_id=A)
     manager.call_tool(conn.id, "search_pages", {"q": "vault"}, workspace_id=A)
@@ -33,7 +33,7 @@ def test_a_same_named_connection_has_its_own_rate_limit() -> None:
     """Draining B's budget must not refuse A's calls on its own same-named connection."""
     limiter = InMemoryRateLimiter(capacity=1, refill_per_sec=0.001)
     manager = MCPConnectionManager(
-        transport_factory=lambda _: sample_transport(), rate_limiter=limiter
+        transport_factory=lambda *_: sample_transport(), rate_limiter=limiter
     )
     conn = sample_connection()
     manager.register(conn, workspace_id=A)

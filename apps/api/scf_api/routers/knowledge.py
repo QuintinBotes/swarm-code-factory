@@ -34,6 +34,7 @@ swap in deterministic clients behind the same dependency via
 
 from __future__ import annotations
 
+import hashlib
 import os
 import uuid
 from collections.abc import Callable
@@ -311,6 +312,8 @@ class SearchRequest(BaseModel):
     query: str
     scope: KnowledgeScope = Field(default_factory=KnowledgeScope)
     k: int = Field(default=10, ge=1, le=MAX_SEARCH_K)
+    # Results to skip: a page's ``next_offset`` reads the next page.
+    offset: int = Field(default=0, ge=0, le=1_000)
     # Strict vector requirement (ADR-0018): when true, a search with no
     # configured embedder refuses with 503 instead of answering BM25-only.
     require_vector: bool = False
@@ -364,7 +367,7 @@ def search(
             ),
         )
     try:
-        results = svc.search(request.query, scope, k=request.k)
+        page = svc.search_page(request.query, scope, k=request.k, offset=request.offset)
     except (VectorLegUnconfiguredError, SearchTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -372,18 +375,20 @@ def search(
     # The envelope names what *this call* did: a configured reranker whose
     # call degraded to weighted-RRF (every rerank_score None) reports
     # "fallback", not the provider name. Derived from this call's own
-    # results — never svc.last_rerank, which a concurrent request on the
+    # page — never svc.last_rerank, which a concurrent request on the
     # shared singleton can overwrite.
     rerank = svc.rerank_status
-    if rerank != "off" and results and all(c.rerank_score is None for c in results):
+    if rerank != "off" and page.rerank_fell_back:
         rerank = "fallback"
     return KnowledgeSearchResponse(
         results=[
-            KnowledgePassage(**chunk.model_dump(), source=chunk_label(chunk)) for chunk in results
+            KnowledgePassage(**chunk.model_dump(), source=chunk_label(chunk))
+            for chunk in page.results
         ],
         legs=svc.legs,
         vector_leg=svc.vector_leg,
         rerank=rerank,
+        next_offset=request.offset + len(page.results) if page.more else None,
     )
 
 
@@ -453,6 +458,9 @@ def sync(
                 detail="incremental sync requires 'root' and 'base_ref'",
             )
     elif request.files is not None:
+        with factory() as session:  # inline files are no commit, also when this fails halfway
+            session.get_one(KnowledgeSource, source.id).last_synced_commit = None
+            session.commit()
         result = full_sync(svc, request.source_id, request.files, prune=request.prune)
         if not result.errors:  # a sync that reported errors is not fresh
             _record_sync(factory, source.id)
@@ -622,6 +630,7 @@ def _summary(
         sync_status=run.status.value if run else None,
         sync_error=run.error if run else None,
         last_synced_at=_utc(source.last_synced_at),
+        last_synced_commit=source.last_synced_commit,
         freshness_sla_minutes=freshness_sla_minutes(source),
         stale=is_stale(source, now),
         chunk_count=source.chunk_count,
@@ -952,7 +961,7 @@ def source_is_id(source: str) -> bool:
     return True
 
 
-def _workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> KnowledgeSource:
+def workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> KnowledgeSource:
     """The caller's source by id, name (as ``GET /knowledge/sources`` lists it), uri,
     or a passage label's ``kind:uri``; 404 for a missing *or* foreign one."""
     kind, _, uri = source.partition(":")
@@ -1007,15 +1016,22 @@ def document(
     source: Annotated[str, Query(min_length=1, description="Knowledge source id, name or uri")],
     path: Annotated[str, Query(min_length=1, description="Document path in that source")],
     max_tokens: Annotated[int, Query(ge=1, le=MAX_DOCUMENT_TOKENS)] = 8_000,
+    cursor: Annotated[
+        str | None, Query(max_length=64, description="next_cursor of the part before")
+    ] = None,
 ) -> KnowledgeDocumentResponse:
     """A whole document's chunks in order, capped at ``max_tokens`` (READ).
+
+    ``cursor`` reads on where the part before ended, so the parts together are the
+    document. It is refused (409) once the document has been indexed again with other
+    text: read it from the start then.
 
     Whole chunks only, never a cut one; each passage costs its serialized
     size, metadata included, and ``truncated`` says the rest was left out.
     Symbol summaries are index entries, not document text, so they are
     skipped. Workspace-scoped: another workspace's source is not found.
     """
-    found = _workspace_source(session, principal.workspace_id, source)
+    found = workspace_source(session, principal.workspace_id, source)
     rows = session.scalars(
         select(RetrievalChunk)
         .where(
@@ -1032,10 +1048,12 @@ def document(
     ).all()
     if not rows:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
+    version = hashlib.sha256("".join(row.content_hash for row in rows).encode()).hexdigest()[:16]
+    first = _document_position(cursor, version) if cursor is not None else 0
     uri = strip_uri_credentials(found.uri)
     passages: list[KnowledgePassage] = []
     tokens = 0
-    for row in rows:
+    for row in rows[first:]:
         passage = KnowledgePassage(
             id=str(row.id),
             content=row.content,
@@ -1055,6 +1073,7 @@ def document(
             break
         tokens += cost
         passages.append(passage)
+    end = first + len(passages)
     return KnowledgeDocumentResponse(
         source_id=str(found.id),
         source=uri,
@@ -1062,5 +1081,21 @@ def document(
         passages=passages,
         tokens=tokens,
         total_chunks=len(rows),
-        truncated=len(passages) < len(rows),
+        truncated=end < len(rows),
+        next_cursor=f"{end}.{version}" if end < len(rows) else None,
     )
+
+
+def _document_position(cursor: str, version: str) -> int:
+    """The chunk a ``next_cursor`` (``<chunk>.<version of the document>``) starts at."""
+    position, _, of = cursor.partition(".")
+    if not (position.isascii() and position.isdigit() and of):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="not a document cursor"
+        )
+    if of != version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="the document changed since this cursor was given; read it from the start",
+        )
+    return int(position)
