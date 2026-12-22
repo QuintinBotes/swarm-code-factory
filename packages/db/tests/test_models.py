@@ -258,6 +258,8 @@ EXPECTED_MODELS = [
     # #610: who stopped the factory, and who resumed it.
     "FactoryPause",
     "FactoryStop",
+    # #950: background tasks that failed for good.
+    "FailedTask",
     # #624: a repository's autonomy level and its history.
     "RepositoryAutonomy",
     # #208: external runners, and the runs parked for one of them.

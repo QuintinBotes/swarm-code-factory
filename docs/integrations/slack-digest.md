@@ -60,7 +60,7 @@ is not posted again: the digest can be missed, but never posted twice.
 
 Everything a run needs a person for has one reason, which the inbox groups by
 (`ExceptionReason` in `packages/contracts/scf_contracts/exception_reasons.py`).
-Five of them cannot wait for the inbox or the digest, and are posted to a Slack
+Six of them cannot wait for the inbox or the digest, and are posted to a Slack
 channel within about a minute:
 
 | Reason | When |
@@ -70,6 +70,7 @@ channel within about a minute:
 | `kill_switch` | an admin stopped the factory |
 | `fuse_tripped` | a repository lost its autonomy |
 | `benchmark_regression` | a scheduled benchmark fell more than its margin below its baseline |
+| `task_failed` | a background task failed with no retry left; once a day for each kind of task |
 
 Nothing is posted until a workspace admin turns it on:
 

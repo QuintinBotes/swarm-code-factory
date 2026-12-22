@@ -98,6 +98,7 @@ from scf_db.models.enums import (
 from scf_db.models.external_runner import ExternalRun, ExternalRunner, ExternalRunnerOptIn
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
 from scf_db.models.factory_pause import FactoryPause, FactoryStop
+from scf_db.models.failed_task import FailedTask
 from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
@@ -305,6 +306,7 @@ __all__ = [
     "ExternalRunnerOptIn",
     "FactoryPause",
     "FactoryStop",
+    "FailedTask",
     "FeatureFlag",
     "FxRate",
     "GateCheckName",

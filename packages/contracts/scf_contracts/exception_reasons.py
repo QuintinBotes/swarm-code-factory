@@ -71,6 +71,8 @@ class ExceptionReason(enum.StrEnum):
     FUSE_TRIPPED = "fuse_tripped"
     #: A scheduled benchmark fell beyond its margin below the baseline (#627).
     BENCHMARK_REGRESSION = "benchmark_regression"
+    #: A background task failed with no retry left (#950).
+    TASK_FAILED = "task_failed"
 
     @property
     def pages(self) -> bool:
@@ -86,6 +88,7 @@ _PAGES = frozenset(
         _R.KILL_SWITCH,
         _R.FUSE_TRIPPED,
         _R.BENCHMARK_REGRESSION,
+        _R.TASK_FAILED,
     }
 )
 

@@ -508,6 +508,7 @@ export type ExceptionReason =
   | "kill_switch"
   | "fuse_tripped"
   | "benchmark_regression"
+  | "task_failed"
   | "canary_restore_failed"
   | "security_finding"
   | "factory_paused"
@@ -3578,4 +3579,20 @@ export interface WorldProposalQuery {
   kind?: string[];
   limit?: number;
   offset?: number;
+}
+
+/** A background task that failed for good (`GET /failed-tasks`, #950). */
+export interface FailedTask {
+  id: string;
+  task_name: string;
+  /** Redacted; `null` when too large to keep. */
+  arguments: { args: unknown[]; kwargs: Record<string, unknown> } | null;
+  error: string;
+  failures: number;
+  first_failed_at: string;
+  last_failed_at: string;
+  state: "open" | "retried" | "discarded";
+  resolved_at: string | null;
+  /** Why it can't be retried; `null` when it can. */
+  retry_refused: string | null;
 }
