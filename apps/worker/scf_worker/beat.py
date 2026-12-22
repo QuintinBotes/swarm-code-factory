@@ -59,6 +59,8 @@ STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #781: delete the past passages that are older than a workspace keeps (nightly).
+FORGET_PAST_TASK = "scf.knowledge.forget_past"
 # #760: queue synced documents and start reading them for facts (every minute).
 WORLD_SWEEP_TASK = "scf.world.sweep"
 # #612: poll every deployment that waits for its deploy, health or rollback (every 30s).
@@ -272,6 +274,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "knowledge-forget-past": {
+            "task": FORGET_PAST_TASK,
+            "schedule": crontab(hour=3, minute=20),
+        },
         "world-sweep": {
             "task": WORLD_SWEEP_TASK,
             "schedule": 60.0,
@@ -297,6 +303,7 @@ __all__ = [
     "BEAT_SCHEDULE",
     "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
+    "FORGET_PAST_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",

@@ -16,12 +16,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, func, or_, select, update
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
-from scf_db.models import IdempotencyKey, RetrievalChunk
+from scf_db.models import IdempotencyKey, RetrievalChunk, RetrievalChunkPast
 from scf_db.models.world import (
     REMOVAL_BLANKS,
     REMOVED_TEXT,
@@ -167,7 +167,9 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
-        edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
+        documents = list(edits["world_document"])
+        edits["retrieval_chunk"] = self._passages(match, documents)
+        edits["retrieval_chunk_past"] = self._past_passages(match, documents)
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
         } | {table: tuple(sorted(texts, key=str)) for table, texts in edits.items()}
@@ -497,41 +499,84 @@ class _Planner:
         masked = {row_id: match.quotes.mask(text or "") for row_id, text in rows}
         return {row_id: masked[row_id] for row_id, text in rows if masked[row_id] != text}
 
-    def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
-        """The search passages that hold a quote, or part of one cut between two of them."""
-        if not match.needles:
-            return {}
-        of = RetrievalChunk
+    def _places(
+        self,
+        match: _Match,
+        documents: Sequence[uuid.UUID],
+        of: type[RetrievalChunk] | type[RetrievalChunkPast],
+    ) -> set[tuple[uuid.UUID | None, str | None]]:
+        """The source and path of every text that may hold a quote."""
         hold = select(of.knowledge_source_id, of.path).where(
             of.workspace_id == self.workspace_id, holds_any(match.needles, of.content)
         )
         read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
             WorldDocument.id.in_(documents)
         )
-        places = {
+        return {
             (source_id, path)
             for query in (hold, read_from)
             for source_id, path in self.session.execute(query)
         }
+
+    def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """The search passages that hold a quote, or part of one cut between two of them."""
+        if not match.needles:
+            return {}
+        of = RetrievalChunk
         out: dict[uuid.UUID, str] = {}
-        for source_id, path in places:
+        for source_id, path in self._places(match, documents, of):
             rows = self.session.scalars(
                 select(of)
                 .where(of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path))
                 .order_by(of.start_line, of.end_line, of.id)
             ).all()
-            texts = [match.quotes.mask(row.content) for row in rows]
-            if path is not None:
-                # Past the line each piece repeats, so that a quote runs on.
-                starts, header = [], None
-                for text in texts:
-                    first = text.partition("\n")[0]
-                    repeated = first == header or first.startswith(path)
-                    starts.append(len(first) if repeated else 0)
-                    header = first
-                texts = match.quotes.mask_pieces(texts, starts)
-            out |= {r.id: text for r, text in zip(rows, texts, strict=True) if text != r.content}
+            out |= _masked(match, path, rows)
         return out
+
+    def _past_passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Those that a search at a past date finds (#781), put together as they stood then."""
+        if not match.needles:
+            return {}
+        past, live = RetrievalChunkPast, RetrievalChunk
+        out: dict[uuid.UUID, str] = {}
+        for source_id, path in self._places(match, documents, past):
+            gone = self.session.scalars(
+                select(past).where(
+                    past.knowledge_source_id == source_id, past.path.is_not_distinct_from(path)
+                )
+            ).all()
+            still = self.session.scalars(
+                select(live).where(
+                    live.knowledge_source_id == source_id, live.path.is_not_distinct_from(path)
+                )
+            ).all()
+            ids = {row.id for row in gone}
+            for moment in {row.created_at for row in (*gone, *still)}:
+                then: list[RetrievalChunk | RetrievalChunkPast] = [
+                    row for row in gone if row.created_at <= moment < row.gone_at
+                ]
+                then += [row for row in still if row.created_at <= moment]
+                then.sort(key=lambda row: (row.start_line or 0, row.end_line or 0, str(row.id)))
+                changed = _masked(match, path, then)
+                out |= {row_id: text for row_id, text in changed.items() if row_id in ids}
+        return out
+
+
+def _masked(
+    match: _Match, path: str | None, rows: Sequence[RetrievalChunk | RetrievalChunkPast]
+) -> dict[uuid.UUID, str]:
+    """The text of each of one document's passages that holds a quote, without it."""
+    texts = [match.quotes.mask(row.content) for row in rows]
+    if path is not None:
+        # Past the line each piece repeats, so that a quote runs on.
+        starts, header = [], None
+        for text in texts:
+            first = text.partition("\n")[0]
+            repeated = first == header or first.startswith(path)
+            starts.append(len(first) if repeated else 0)
+            header = first
+        texts = match.quotes.mask_pieces(texts, starts)
+    return {r.id: text for r, text in zip(rows, texts, strict=True) if text != r.content}
 
 
 class _Match(NamedTuple):
@@ -699,6 +744,12 @@ def passages(world: WorldModelService) -> PgVectorStore:
 def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
     """Put each masked passage in the index and take the old one out, in this transaction."""
     session = world.session
+    # What was replaced since is not rewritten: a search at a past date finds it no more.
+    session.execute(
+        delete(RetrievalChunkPast)
+        .where(RetrievalChunkPast.id.in_(plan.rows["retrieval_chunk_past"]))
+        .execution_options(synchronize_session=False)
+    )
     store = passages(world)
     by_source: dict[uuid.UUID, list[RetrievalChunk]] = {}
     for row in session.scalars(

@@ -2577,6 +2577,7 @@ class WorldModelService:
         workspace_id: uuid.UUID,
         *,
         at: datetime | None = None,
+        as_of: datetime | None = None,
         entity_ids: Sequence[uuid.UUID] | None = None,
     ) -> list[Conflict]:
         """Functional overlaps + unordered successions + reasoning violations.
@@ -2586,7 +2587,7 @@ class WorldModelService:
         caller assembling context for a few entities does not pay for a
         whole-workspace derivation. The default considers every fact.
         """
-        now = self._now()
+        now = ensure_utc(as_of) if as_of is not None else self._now()
         at_moment = ensure_utc(at) if at is not None else now
         relations = self._relations_map(workspace_id)
 

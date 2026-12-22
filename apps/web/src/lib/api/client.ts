@@ -78,6 +78,7 @@ import type {
   InstallRequest,
   InstallResult,
   KnowledgeDocumentResponse,
+  KnowledgeHistorySettings,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
   KnowledgeReading,
@@ -577,9 +578,23 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
+    at?: string,
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path },
+      query: { source, path, at },
+    });
+  }
+
+  /** How many days documents that changed or went can be searched back. */
+  getKnowledgeHistory(): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history");
+  }
+
+  /** Set it (admin). What is older is deleted the next night. */
+  setKnowledgeHistory(days: number): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history", {
+      method: "PUT",
+      body: { days },
     });
   }
 

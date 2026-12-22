@@ -36,6 +36,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
+from scf_knowledge.history import HistoryStart, history_starts
 from scf_knowledge.removed import RemovalKey
 from scf_knowledge.retriever import HybridRetriever
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SessionFactory
@@ -260,11 +261,17 @@ class KnowledgeService:
             )
         return self._vector_store
 
+    def history_starts(self, scope: KnowledgeScope) -> list[HistoryStart]:
+        """The sources that say nothing about ``scope.at``: their history begins later (#781)."""
+        with self.session_factory() as session:
+            return history_starts(session, scope)
+
     def search(self, query: str, scope: KnowledgeScope, k: int = 10) -> list[RetrievedChunk]:
         """Hybrid search: semantic + keyword -> RRF -> rerank -> attributed top-k.
 
         In BM25-only mode (no embedder) only the keyword leg runs; callers
-        surface that via :attr:`legs` / :attr:`vector_leg` (ADR-0018).
+        surface that via :attr:`legs` / :attr:`vector_leg` (ADR-0018). With ``scope.at``
+        it searches what the documents said at that moment (#781).
         """
         keyword = self._retriever.keyword(query, scope, self._candidate_k)
         rankings = [keyword]

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -120,6 +120,15 @@ class KnowledgeScope(_Model):
     #: between sync and query, and it blocks cross-tenant namespace leakage).
     #: Chunks with no ``mcp_namespace`` (e.g. repo content) are unaffected.
     namespaces: list[str] = Field(default_factory=list)
+    #: Search what the documents said at this moment (UTC when it names no zone), not now.
+    at: datetime | None = None
+
+    @field_validator("at")
+    @classmethod
+    def _utc(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 class IndexResult(_Model):

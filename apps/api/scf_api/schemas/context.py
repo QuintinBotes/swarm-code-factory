@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
+
+from scf_api.schemas.knowledge import KnowledgeHistoryStart
 
 #: Bundle section names, in priority order (spec J §2.1).
 SectionName = Literal["facts", "knowledge", "specs", "memories", "instructions"]
@@ -37,6 +40,10 @@ class AssembleIn(BaseModel):
     #: carry. Left out, a run's ``repo_targets`` decide (#524).
     repos: list[Annotated[str, Field(min_length=1, max_length=200)]] | None = Field(
         default=None, max_length=20
+    )
+    at: datetime | None = Field(
+        default=None,
+        description="A past moment: the facts and passages as SCF had them then (default now)",
     )
 
 
@@ -86,6 +93,10 @@ class AssembleOut(BaseModel):
     dropped_total: int = 0
     context_refs: list[ContextRefOut]
     agent_run_id: uuid.UUID | None = None
+    #: The moment that was asked for, null for now; and the sources whose history begins
+    #: only after it, of which the bundle holds no passage (#781).
+    at: datetime | None = None
+    history_starts: list[KnowledgeHistoryStart] = Field(default_factory=list)
 
 
 __all__ = [

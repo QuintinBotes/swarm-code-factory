@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -125,6 +125,7 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     searchKnowledge: vi.fn(() => Promise.resolve(searchResponse)),
     getKnowledgeDocument: vi.fn(() => Promise.resolve(documentResponse)),
     getSourceReading: vi.fn(() => Promise.resolve(reading())),
+    getKnowledgeHistory: vi.fn(() => Promise.resolve({ days: 365 })),
     ...over,
   } as unknown as ScfApiClient;
 }
@@ -667,6 +668,54 @@ describe("KnowledgeView", () => {
     expect(within(item).getByText("External content (MCP resource)")).toBeInTheDocument();
   });
 
+  it("searches a past date, says so, and opens the document as it was then", async () => {
+    const client = makeClient({
+      searchKnowledge: vi.fn(() =>
+        Promise.resolve({
+          ...searchResponse,
+          results: [passage()],
+          history_starts: [
+            { source_id: "s2", name: "forge tracker", starts_at: "2026-05-03T10:00:00Z" },
+          ],
+        }),
+      ),
+    });
+    renderView(client);
+    fireEvent.change(await screen.findByLabelText("On a past date (optional)"), {
+      target: { value: "2026-04-01" },
+    });
+    const user = await searchFor("rotation");
+
+    const at = new Date("2026-04-01T23:59:59.999").toISOString();
+    expect(client.searchKnowledge).toHaveBeenCalledWith(expect.objectContaining({ at }));
+    expect(await screen.findByText(/not what they say now/)).toBeInTheDocument();
+    expect(screen.getByText(/History for forge tracker starts on .*2026/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "docs/rotation.md" }));
+    await screen.findByRole("dialog");
+    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md", at);
+  });
+
+  it("lets an admin, and nobody else, change how long history is kept", async () => {
+    const client = makeClient({
+      me: asAdmin(),
+      setKnowledgeHistory: vi.fn((days: number) => Promise.resolve({ days })),
+    });
+    const { unmount } = renderView(client);
+    const user = userEvent.setup();
+    const days = await screen.findByLabelText("Days of history kept");
+    expect(days).toHaveValue(365);
+    await user.clear(days);
+    await user.type(days, "90");
+    await user.click(screen.getByRole("button", { name: "Save history" }));
+    await waitFor(() => expect(client.setKnowledgeHistory).toHaveBeenCalledWith(90));
+    unmount();
+
+    const member = makeClient();
+    renderView(member, <RoleProbe client={member} />);
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
+    expect(screen.queryByLabelText("Days of history kept")).toBeNull();
+  });
+
   it("renders document text literally (no HTML from the document view)", async () => {
     const client = makeClient({
       getKnowledgeDocument: vi.fn(() =>
@@ -695,7 +744,7 @@ describe("KnowledgeView", () => {
     await user.click(hit);
 
     const dialog = await screen.findByRole("dialog");
-    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md");
+    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md", undefined);
     expect(
       await within(dialog).findByText("Truncated: showing 1 of 3 chunks (12 tokens)."),
     ).toBeInTheDocument();

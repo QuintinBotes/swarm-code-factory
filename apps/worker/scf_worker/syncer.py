@@ -45,6 +45,7 @@ from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.session import create_session_factory
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
+from scf_knowledge.history import forget_past
 from scf_knowledge.interrupts import SyncStopped
 from scf_knowledge.sync import (
     PageClient,
@@ -55,7 +56,7 @@ from scf_knowledge.sync import (
     sync_tracker,
     tracker_repo,
 )
-from scf_worker.beat import SYNC_RUN_SWEEP_TASK
+from scf_worker.beat import FORGET_PAST_TASK, SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
 from scf_worker.reliability import ScfTask, _env_int
@@ -514,3 +515,12 @@ def sweep_abandoned_sync_runs(
 def sweep_abandoned_sync_runs_task() -> int:
     """Beat entrypoint: one sweep over abandoned sync runs."""
     return sweep_abandoned_sync_runs()
+
+
+@celery_app.task(name=FORGET_PAST_TASK)
+def forget_past_task() -> int:
+    """Beat entrypoint: forget the passages of a past that is kept no longer (#781)."""
+    with create_session_factory()() as session:
+        forgotten = forget_past(session, now=datetime.now(UTC))
+        session.commit()
+    return forgotten

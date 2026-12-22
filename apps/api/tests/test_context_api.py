@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
@@ -43,6 +43,7 @@ from scf_db.models import (
     AgentRun,
     KnowledgeSource,
     RetrievalChunk,
+    RetrievalChunkPast,
     User,
     Workspace,
     WorldEntity,
@@ -265,6 +266,53 @@ def _seed_everything(client: TestClient, knowledge: KnowledgeService, engine) ->
         ],
     )
     _spec(engine, Requirement(id="R1", text="Payments must validate oauth tokens."))
+
+
+def test_a_bundle_for_a_past_date_has_the_facts_and_passages_of_then(
+    client: TestClient, factory, knowledge: KnowledgeService, clock: FakeClock
+) -> None:
+    source_id = str(_source_id(WS))
+
+    def write(when: datetime, path: str, text: str) -> None:
+        """A document says ``text`` from ``when`` on."""
+        chunk = Chunk(content=text, path=path, chunk_type=ChunkType.MARKDOWN)
+        knowledge.delete_source_paths(source_id, [path])
+        _index(knowledge, WS, [chunk])
+        with factory() as session:
+            for column in (RetrievalChunk.created_at, RetrievalChunkPast.gone_at):
+                session.execute(
+                    update(column.class_)
+                    .where(column > datetime(2026, 12, 1, tzinfo=UTC))
+                    .values({column.key: when})
+                )
+            session.execute(update(KnowledgeSource).values(history_from=T0))
+            session.commit()
+
+    then, later = T0 + timedelta(days=1), T0 + timedelta(days=31)
+    _declare_based_in(client)
+    _based_in(client, "Berlin")
+    write(T0, "acme.md", "Acme ships from the Berlin warehouse.")
+    write(T0, "AGENTS.md", "Acme rule: ask Berlin first.")
+    clock.now = later
+    _based_in(client, "Lisbon", valid_from=later.isoformat())
+    write(later, "acme.md", "Acme ships from the Lisbon warehouse.")
+    write(later, "AGENTS.md", "Acme rule: ask Lisbon first.")
+    clock.tick(days=30)
+
+    def texts(**body: object) -> str:
+        bundle = _assemble(client, task="Where does Acme ship from? warehouse", **body)
+        return "\n".join(item["text"] for item in bundle["items"])
+
+    now, past = texts(), texts(at=then.isoformat())
+    assert "Lisbon" in now
+    assert "ships from the Berlin" not in now
+    assert past.count("Berlin") >= 3, "a fact, a passage and an instruction"
+    assert "Lisbon" not in past
+
+    early = _assemble(client, task="Acme", at="2025-06-01T00:00:00Z")
+    assert early["items"] == []
+    assert [start["name"] for start in early["history_starts"]] == ["api"]
+    assert early["at"] == "2025-06-01T00:00:00Z"
 
 
 # --- the bundle --------------------------------------------------------------- #

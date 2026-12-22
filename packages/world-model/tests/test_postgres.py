@@ -24,19 +24,21 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from conftest import T0, FakeClock, FakeModelClient
-from sqlalchemy import JSON, Engine, String, Text, cast, func, inspect, select, text
+from sqlalchemy import JSON, Engine, String, Text, cast, func, inspect, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
 from scf_contracts import ModelRequest, ModelResponse
+from scf_contracts.dtos import Chunk
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     IdempotencyKey,
     KnowledgeSource,
     RetrievalChunk,
+    RetrievalChunkPast,
     RetrievalTermStat,
     Workspace,
     WorldAllowance,
@@ -760,6 +762,11 @@ def removal(pg_database: Engine) -> Iterator[tuple[Session, WorldModelService, F
             lambda: Session(pg_database, expire_on_commit=False), None, removal_key=lambda: KEY
         )
         full_sync(sync, str(SOURCE), {"a.md": DOCUMENT, "copy.md": f"Seen: {QUOTE}."})
+        # And in what was searched before: a document that went (#781).
+        sync.index(
+            str(SOURCE), [Chunk(content=f"Once: {QUOTE}.", path="went.md", chunk_type="markdown")]
+        )
+        sync.delete_source_paths(str(SOURCE), ["went.md"])
         yield session, _world(session, clock, replies=3), clock
 
 
@@ -848,6 +855,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_decision.links",
         "retrieval_chunk.content",
         "retrieval_chunk.tsv",
+        "retrieval_chunk_past.content",
+        "retrieval_chunk_past.tsv",
         "retrieval_term_stats.term",
     }
     passages = len(session.scalars(select(RetrievalChunk.id)).all())
@@ -884,6 +893,36 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     assert fact_id not in {fact.id for fact in world.query_facts(WS)}
     with pytest.raises(ConflictError, match="already removed"):
         plan_removal(world, WS, fact_id)
+
+
+def test_a_removed_quote_that_ran_over_two_past_passages_is_found_at_no_date(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    session, world, clock = removal
+    fact_id = _spread(session, world, clock)
+    store = PgVectorStore(lambda: Session(session.get_bind()), None, removal_key=lambda: KEY)
+    words = QUOTE.split()
+    half = len(words) // 2
+    for number, piece in enumerate((words[:half], words[half:], ["Another", "paragraph."])):
+        chunk = Chunk(
+            content=" ".join(piece), path="cut.md", start_line=number * 9, chunk_type="markdown"
+        )
+        store.index(str(SOURCE), [chunk])
+    store.delete_source_paths(str(SOURCE), ["cut.md"])
+    # They came in one sync, as the pieces of one version do.
+    now = session.scalar(select(func.now()))
+    session.execute(
+        update(RetrievalChunkPast).where(RetrievalChunkPast.path == "cut.md").values(created_at=now)
+    )
+    session.execute(update(RetrievalChunkPast).values(gone_at=now + timedelta(days=1)))
+    session.commit()
+
+    plan = plan_removal(world, WS, fact_id)
+    assert plan.counts["retrieval_chunk_past"] == 3
+    remove_fact(world, WS, fact_id, digest=plan.digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    left = session.scalars(select(RetrievalChunkPast.content)).all()
+    assert left == ["Another paragraph."]
 
 
 def test_what_was_removed_does_not_come_back(
@@ -1253,10 +1292,13 @@ def test_a_deleted_document_comes_back_with_its_facts(
     with pytest.raises(ConflictError, match="30 days"):
         restore_document(world, document)
     session.rollback()
+    store.delete_source_paths(str(SOURCE), ["b.md"])  # as a sync does
     forget_deleted(session, now=library.clock.now)
     session.commit()
     session.expire_all()
     assert session.get_one(WorldDocument, document.id).text is None
+    # No past date finds it any more, but one still finds what a sync took out (#781).
+    assert set(session.scalars(select(RetrievalChunkPast.path))) == {"b.md"}
 
 
 def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(

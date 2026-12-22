@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from sqlalchemy import (
+    ColumnElement,
     Float,
     Select,
     bindparam,
@@ -76,9 +77,11 @@ from scf_contracts.protocols import EmbeddingClient
 from scf_db.models import (
     KnowledgeSource,
     RetrievalChunk,
+    RetrievalChunkPast,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
+from scf_db.models.enums import ChunkType as DbChunkType
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.interrupts import INTERRUPTS
@@ -96,18 +99,31 @@ from scf_knowledge.text import (
 from scf_knowledge.text import query_terms as _query_terms_of
 
 __all__ = [
+    "HISTORY_FROM",
     "Bm25Store",
     "KnowledgeSourceNotFoundError",
     "PgVectorStore",
     "SearchTimeoutError",
     "VectorLegUnconfiguredError",
     "bm25_score",
+    "passage_tables",
     "rebuild_bm25_stats",
+    "source_filter",
+    "there_at",
 ]
 
 # A session factory: anything callable that returns a new ``Session`` (e.g. a
 # SQLAlchemy ``sessionmaker``). Matches ``scf_db.create_session_factory``.
 SessionFactory = Callable[[], Session]
+
+#: A passage: one in the index, or one that left it.
+Passage = RetrievalChunk | RetrievalChunkPast
+
+#: The passages that history keeps (#781): documents. Git has the past of code and commits.
+_KEPT_AS_PAST = (
+    RetrievalChunk.chunk_type.not_in((DbChunkType.CODE, DbChunkType.SUMMARY)),
+    or_(RetrievalChunk.path.is_(None), RetrievalChunk.path.not_like("commits/%")),
+)
 
 # Okapi BM25 free parameters. ``b`` is below the textbook 0.75 because code
 # chunks are whole AST units, never split, so lengths run from a few tokens to
@@ -252,14 +268,14 @@ def _idf(doc_freq: int, n_docs: int) -> float:
     return math.log(1 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
 
 
-def _defined_symbol(row: RetrievalChunk, identifiers: frozenset[str]) -> str | None:
+def _defined_symbol(row: Passage, identifiers: frozenset[str]) -> str | None:
     """The query identifier ``row`` defines (its class or function name), if any."""
     symbol = (row.chunk_metadata or {}).get("symbol")
     term = symbol.lower() if isinstance(symbol, str) else None
     return term if term in identifiers else None
 
 
-def _defines_identifier(row: RetrievalChunk, identifiers: frozenset[str]) -> bool:
+def _defines_identifier(row: Passage, identifiers: frozenset[str]) -> bool:
     """Whether ``row`` defines a query identifier, or is the file named by one."""
     stem = (row.path or "").replace("\\", "/").rsplit("/", 1)[-1].split(".", 1)[0].lower()
     return _defined_symbol(row, identifiers) is not None or (bool(stem) and stem in identifiers)
@@ -269,19 +285,42 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _scope_filter(stmt: Select, scope: KnowledgeScope | None) -> Select:
-    """Apply ``KnowledgeScope`` predicates (workspace, source kind, repos).
+def _scope_filter(
+    stmt: Select, scope: KnowledgeScope | None, of: type[Passage] = RetrievalChunk
+) -> Select:
+    """Apply ``KnowledgeScope`` predicates (workspace, source kind, repos, moment).
 
-    The statement must already select from / join ``RetrievalChunk``; this joins
+    The statement must already select from / join ``of``; this joins
     ``KnowledgeSource`` for source-level predicates.
     """
-    stmt = stmt.join(KnowledgeSource, RetrievalChunk.knowledge_source_id == KnowledgeSource.id)
+    stmt = stmt.join(KnowledgeSource, of.knowledge_source_id == KnowledgeSource.id)
     if scope is None:
         return stmt
     if scope.workspace_id is not None:
-        stmt = stmt.where(RetrievalChunk.workspace_id == scope.workspace_id)
+        stmt = stmt.where(of.workspace_id == scope.workspace_id)
+    stmt = stmt.where(*source_filter(scope))
+    stmt = stmt.where(*there_at(of, scope.at))
+    if scope.namespaces:
+        # F40 MCP ACL re-check: an indexed MCP chunk records its origin namespace
+        # in ``metadata.mcp_namespace`` (see McpResourceChunker). Re-enforce the
+        # connection's namespace entitlement at query time — an MCP chunk survives
+        # only if its namespace is allow-listed. Chunks with no ``mcp_namespace``
+        # (repo/other content) are unaffected. ``->>`` on Postgres JSONB /
+        # ``json_extract`` on SQLite; NULL when the key is absent.
+        mcp_ns = of.chunk_metadata["mcp_namespace"].as_string()
+        stmt = stmt.where(or_(mcp_ns.is_(None), mcp_ns.in_(list(scope.namespaces))))
+    return stmt
+
+
+#: From when a source can be searched at a past moment (#781).
+HISTORY_FROM = func.coalesce(KnowledgeSource.history_from, KnowledgeSource.created_at)
+
+
+def source_filter(scope: KnowledgeScope) -> list[ColumnElement[bool]]:
+    """Which sources ``scope`` names, in its workspace."""
+    where: list[ColumnElement[bool]] = []
     if scope.source_types:
-        stmt = stmt.where(KnowledgeSource.kind.in_(list(scope.source_types)))
+        where.append(KnowledgeSource.kind.in_(list(scope.source_types)))
     if scope.repos:
         # The whole repository, never a prefix: ``org/api`` matches a uri equal
         # to it or ending in ``/org/api`` (``.git`` optional), not ``org/api-v2``.
@@ -295,21 +334,27 @@ def _scope_filter(stmt: Select, scope: KnowledgeScope | None) -> Select:
             )
         ]
         repo_match.append(KnowledgeSource.name.in_(list(scope.repos)))
-        stmt = stmt.where(or_(*repo_match))
-    if scope.namespaces:
-        # F40 MCP ACL re-check: an indexed MCP chunk records its origin namespace
-        # in ``metadata.mcp_namespace`` (see McpResourceChunker). Re-enforce the
-        # connection's namespace entitlement at query time — an MCP chunk survives
-        # only if its namespace is allow-listed. Chunks with no ``mcp_namespace``
-        # (repo/other content) are unaffected. ``->>`` on Postgres JSONB /
-        # ``json_extract`` on SQLite; NULL when the key is absent.
-        mcp_ns = RetrievalChunk.chunk_metadata["mcp_namespace"].as_string()
-        stmt = stmt.where(or_(mcp_ns.is_(None), mcp_ns.in_(list(scope.namespaces))))
-    return stmt
+        where.append(or_(*repo_match))
+    return where
 
 
-def _to_retrieved(row: RetrievalChunk, *, score: float) -> RetrievedChunk:
-    """Project a ``RetrievalChunk`` ORM row to a contract ``RetrievedChunk``.
+def passage_tables(at: datetime | None) -> tuple[type[Passage], ...]:
+    """What to read: the past passages only when a moment is asked for (#781)."""
+    return (RetrievalChunk,) if at is None else (RetrievalChunk, RetrievalChunkPast)
+
+
+def there_at(of: type[Passage], at: datetime | None) -> list[ColumnElement[bool]]:
+    """Which rows of ``of``, joined with their source, were in the index ``at`` a moment."""
+    if at is None:
+        return []
+    where = [of.created_at <= at, at >= HISTORY_FROM]
+    if of is RetrievalChunkPast:
+        where.append(RetrievalChunkPast.gone_at > at)
+    return where
+
+
+def _to_retrieved(row: Passage, *, score: float) -> RetrievedChunk:
+    """Project a passage's ORM row to a contract ``RetrievedChunk``.
 
     Called inside an open session so the ``source`` relationship can supply
     ``source_uri`` and ``metadata["source_kind"]`` (set last, so stored chunk
@@ -847,8 +892,8 @@ class PgVectorStore:
             session.commit()
 
     def delete_chunk_ids(self, source_id: str, ids: Iterable[uuid.UUID]) -> int:
-        """Delete these chunks of ``source_id``."""
-        return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.id, ids)
+        """Delete these chunks of ``source_id`` for good: no past date finds them."""
+        return self._delete_in(uuid.UUID(str(source_id)), RetrievalChunk.id, ids, keep=False)
 
     def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
         """Delete chunks at ``current``'s paths whose hash is not listed for that path.
@@ -891,13 +936,20 @@ class PgVectorStore:
     def delete_chunks(
         self, source_id: str, *, progress: Callable[[int], None] | None = None
     ) -> int:
-        """Delete every chunk of ``source_id`` and keep the source; how many.
+        """Delete every chunk of ``source_id``, past ones too, and keep the source; how many.
 
         A page of chunks at a time, each page its own transaction that backs its
         BM25 statistics out, so a large source never holds the workspace's
         statistics locked for long.
         """
         source_uuid = uuid.UUID(str(source_id))
+        with self._session_factory() as session:
+            session.execute(
+                delete(RetrievalChunkPast).where(
+                    RetrievalChunkPast.knowledge_source_id == source_uuid
+                )
+            )
+            session.commit()
         removed = 0
         while True:
             with self._session_factory() as session:
@@ -908,13 +960,19 @@ class PgVectorStore:
                 ).all()
             if not page:
                 break
-            removed += self._delete_in(source_uuid, RetrievalChunk.id, page)
+            removed += self._delete_in(source_uuid, RetrievalChunk.id, page, keep=False)
             if progress is not None:
                 progress(removed)
         return removed
 
-    def _delete_in(self, source_uuid: uuid.UUID, column: Any, values: Iterable[Any]) -> int:
-        """Delete this source's rows whose ``column`` is in ``values``; back out stats."""
+    def _delete_in(
+        self, source_uuid: uuid.UUID, column: Any, values: Iterable[Any], *, keep: bool = True
+    ) -> int:
+        """Delete this source's rows whose ``column`` is in ``values``; back out stats.
+
+        With ``keep``, the documents' passages among them stay to be searched at a past
+        date (#781), written in the same transaction.
+        """
         # Sorted, so concurrent deletes page through rows in the same order.
         value_list = sorted(set(values))
         if not value_list:
@@ -928,10 +986,25 @@ class PgVectorStore:
             totals_by_workspace: dict[uuid.UUID, tuple[int, int]] = {}
             removed = 0
             for page in _pages(value_list, _IN_PAGE):
+                gone = (
+                    RetrievalChunk.knowledge_source_id == source_uuid,
+                    column.in_(list(page)),
+                )
+                if keep:
+                    # In the database, so that no vector passes through here. Two deletes of
+                    # the same rows at once keep them once.
+                    columns = cast("Table", RetrievalChunk.__table__).columns
+                    session.execute(
+                        _dialect_insert(session, RetrievalChunkPast)
+                        .from_select(
+                            [*columns.keys(), "gone_at"],
+                            select(*columns, func.now()).where(*gone, *_KEPT_AS_PAST),
+                        )
+                        .on_conflict_do_nothing()
+                    )
                 rows = session.execute(
                     delete(RetrievalChunk)
-                    .where(RetrievalChunk.knowledge_source_id == source_uuid)
-                    .where(column.in_(list(page)))
+                    .where(*gone)
                     .returning(
                         RetrievalChunk.workspace_id,
                         RetrievalChunk.content,
@@ -983,23 +1056,29 @@ class PgVectorStore:
     def _search_postgres(
         self, session: Session, query_vector: list[float], scope: KnowledgeScope, k: int
     ) -> list[RetrievedChunk]:
-        distance = RetrievalChunk.embedding.cosine_distance(query_vector)
-        stmt: Select = select(RetrievalChunk, distance.label("distance")).where(
-            RetrievalChunk.embedding.isnot(None)
-        )
-        stmt = _scope_filter(stmt, scope).order_by(distance.asc()).limit(k)
-        return [
-            _to_retrieved(row, score=1.0 - float(dist)) for row, dist in session.execute(stmt).all()
-        ]
+        found: list[tuple[Passage, float]] = []
+        for of in passage_tables(scope.at):
+            distance = of.embedding.cosine_distance(query_vector)
+            stmt: Select = select(of, distance.label("distance")).where(of.embedding.isnot(None))
+            stmt = _scope_filter(stmt, scope, of).order_by(distance.asc()).limit(k)
+            found.extend((row, float(dist)) for row, dist in session.execute(stmt))
+        if scope.at is not None:
+            found.sort(key=lambda item: item[1])
+        return [_to_retrieved(row, score=1.0 - distance) for row, distance in found[:k]]
 
     def _search_python(
         self, session: Session, query_vector: list[float], scope: KnowledgeScope, k: int
     ) -> list[RetrievedChunk]:
-        stmt: Select = select(RetrievalChunk).where(RetrievalChunk.embedding.isnot(None))
-        rows = list(session.scalars(_scope_filter(stmt, scope)))
+        rows: list[Passage] = [
+            row
+            for of in passage_tables(scope.at)
+            for row in session.scalars(
+                _scope_filter(select(of).where(of.embedding.isnot(None)), scope, of)
+            )
+        ]
         query_arr = np.asarray(query_vector, dtype=np.float64)
         query_norm = float(np.linalg.norm(query_arr))
-        scored: list[tuple[float, RetrievalChunk]] = []
+        scored: list[tuple[float, Passage]] = []
         for row in rows:
             vector = np.asarray(row.embedding, dtype=np.float64)
             norm = float(np.linalg.norm(vector))
@@ -1048,12 +1127,16 @@ class Bm25Store:
             # Only a symbol among the scored query terms can earn the definition boost.
             identifiers = identifier_terms(query).intersection(query_terms)
             if session.get_bind().dialect.name == "postgresql":
-                candidates = self._candidates_postgres(
-                    session, query_terms, scope, identifiers, df, n_docs
-                )
-                corpus: list[RetrievalChunk] | None = None
+                candidates = [
+                    row
+                    for of in passage_tables(scope.at)
+                    for row in self._candidates_postgres(
+                        session, query_terms, scope, identifiers, df, n_docs, of
+                    )
+                ]
+                corpus: list[Passage] | None = None
             else:
-                candidates = list(session.scalars(_scope_filter(select(RetrievalChunk), scope)))
+                candidates = self._corpus(session, scope)
                 corpus = candidates
             if not candidates:
                 return []
@@ -1063,7 +1146,7 @@ class Bm25Store:
                 # a pre-migration index): derive them from the visible corpus
                 # — identically on both dialects — instead of ranking blind.
                 if corpus is None:
-                    corpus = list(session.scalars(_scope_filter(select(RetrievalChunk), scope)))
+                    corpus = self._corpus(session, scope)
                 df, n_docs, avg_len = self._derive_stats(corpus, query_terms)
             if n_docs <= 0:
                 return []
@@ -1094,6 +1177,14 @@ class Bm25Store:
                 results.append(hit)
             return results
 
+    @staticmethod
+    def _corpus(session: Session, scope: KnowledgeScope) -> list[Passage]:
+        return [
+            row
+            for of in passage_tables(scope.at)
+            for row in session.scalars(_scope_filter(select(of), scope, of))
+        ]
+
     def _candidates_postgres(
         self,
         session: Session,
@@ -1102,7 +1193,8 @@ class Bm25Store:
         identifiers: frozenset[str],
         df: Mapping[str, int],
         n_docs: int,
-    ) -> list[RetrievalChunk]:
+        of: type[Passage],
+    ) -> list[Passage]:
         # OR semantics keep BM25's recall (``plainto_tsquery`` ANDs and loses
         # it). The query is the exact tokens as quoted lexemes, matching the
         # stored vector built the same way, so a candidate contains a query
@@ -1115,7 +1207,7 @@ class Bm25Store:
         # ``tsv`` is set by every writer and backfilled for every pre-existing
         # row by migration 0042, so query it directly — the GIN index
         # ``ix_retrieval_chunk_tsv`` is usable (a ``coalesce`` wrapper was not).
-        rank = func.ts_rank_cd(RetrievalChunk.tsv, ts_query)
+        rank = func.ts_rank_cd(of.tsv, ts_query)
         # ``ts_rank_cd`` has no IDF: chunks dense in a common term (a file
         # extension) filled the pool and pushed out the one holding the rare
         # term (#564). Rank first by the summed IDF of the terms a chunk holds.
@@ -1123,7 +1215,7 @@ class Bm25Store:
             (
                 case(
                     (
-                        RetrievalChunk.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
+                        of.tsv.op("@@")(cast_(tsquery_literal([term]), TSQUERY)),
                         _idf(df.get(term, 0), n_docs),
                     ),
                     else_=0.0,
@@ -1132,17 +1224,17 @@ class Bm25Store:
             ),
             start=cast_(0.0, Float),
         )
-        stmt: Select = select(RetrievalChunk).where(RetrievalChunk.tsv.op("@@")(ts_query))
+        stmt: Select = select(of).where(of.tsv.op("@@")(ts_query))
         # Ties at either cut break on a stable key, so every index of the same
         # corpus yields the same candidates (spec J §2.4.1). Never a random id:
         # chunk and source ids are minted per ingest.
         stable_key = (
-            RetrievalChunk.path,
-            RetrievalChunk.start_line,
-            RetrievalChunk.content_hash,
+            of.path,
+            of.start_line,
+            of.content_hash,
         )
         stmt = (
-            _scope_filter(stmt, scope)
+            _scope_filter(stmt, scope, of)
             .order_by(idf_held.desc(), rank.desc(), *stable_key)
             .limit(_BM25_CANDIDATE_LIMIT)
         )
@@ -1151,14 +1243,15 @@ class Bm25Store:
             # A definition names its symbol once, so ``ts_rank_cd`` cuts it
             # below its users; add the chunks defining a queried symbol so the
             # rescore boosts them here as SQLite does (#267). Capped like the pool.
-            symbol = func.lower(RetrievalChunk.chunk_metadata["symbol"].as_string())
+            symbol = func.lower(of.chunk_metadata["symbol"].as_string())
             defining = (
                 _scope_filter(
-                    select(RetrievalChunk).where(
-                        RetrievalChunk.tsv.op("@@")(ts_query),
+                    select(of).where(
+                        of.tsv.op("@@")(ts_query),
                         symbol.in_(sorted(identifiers)),
                     ),
                     scope,
+                    of,
                 )
                 .order_by(*stable_key)
                 .limit(_BM25_CANDIDATE_LIMIT)
@@ -1232,7 +1325,7 @@ class Bm25Store:
 
     @staticmethod
     def _derive_stats(
-        corpus: list[RetrievalChunk], query_terms: list[str]
+        corpus: Sequence[Passage], query_terms: list[str]
     ) -> tuple[dict[str, int], int, float]:
         """Corpus statistics computed in Python (no maintained stats present)."""
         if not corpus:
