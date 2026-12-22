@@ -1256,7 +1256,9 @@ switch and daily limit are those of §11.5: off at first.
    needs write access. An agent without it makes suggestions instead.
 5. **`world_remember`** takes a sentence. It is checked, stored as a short document marked as said by
    that agent, read by one model call without tools, and turned into `fact` suggestions that quote it.
-   Nothing is recorded as a fact. It counts towards `upkeep`; over the limit it says so.
+   Nothing is recorded as a fact. It counts towards the `upkeep` limit
+   (§11.4). That limit starts at 0, and then the tool answers that it is off. The setting isn't built yet:
+   #777 adds it, unless an H2 step came first.
 
 **API.** `POST /knowledge/documents` (file or JSON), `GET /knowledge/documents/{id}` for its state, and
 `POST /knowledge/documents/{id}/statements`. `GET /world/documents` gains `source`, `kind`, `state`,
