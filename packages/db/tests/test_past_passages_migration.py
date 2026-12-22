@@ -24,7 +24,7 @@ def test_past_passages_upgrade_and_downgrade(tmp_path: Path) -> None:
         )
 
     try:
-        command.upgrade(cfg, "0109_past_passages")
+        command.upgrade(cfg, "0113_past_passages")
         assert there() == (True, True)
         command.downgrade(cfg, "0096_repair_items")
         assert there() == (False, False)
@@ -37,7 +37,7 @@ def test_past_passages_upgrade_and_downgrade(tmp_path: Path) -> None:
                 ),
                 {"id": uuid.uuid4().hex},
             )
-        command.upgrade(cfg, "0109_past_passages")
+        command.upgrade(cfg, "0113_past_passages")
         assert there() == (True, True)
         with engine.connect() as conn:
             began = conn.scalar(text("SELECT history_from FROM knowledge_source"))

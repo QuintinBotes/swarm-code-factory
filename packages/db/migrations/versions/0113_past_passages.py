@@ -5,7 +5,7 @@ searched from this moment on.
 
 Idempotent like 0093: creates only what is missing.
 
-Revision ID: 0109_past_passages
+Revision ID: 0113_past_passages
 Revises: 0096_repair_items
 Create Date: 2026-12-22
 """
@@ -21,7 +21,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0109_past_passages"
+revision: str = "0113_past_passages"
 down_revision: str | None = "0096_repair_items"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
