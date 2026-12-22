@@ -42,7 +42,6 @@ module "control_plane" {
   admin_ssh_cidrs = var.admin_ssh_cidrs
 
   postgres_volume_size = var.postgres_volume_size
-  minio_volume_size    = var.minio_volume_size
 
   enable_floating_ip = var.enable_floating_ip
 

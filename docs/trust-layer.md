@@ -973,6 +973,12 @@ unset, the API and the worker use the deployment's **stored key**
 The `keyid` is the sha256 of the raw public key bytes: a content-derived id that
 a verifier looks up, rather than trusting one the signer asserts.
 
+**The key also signs the A2A Agent Card (#212).** When the installation has a key
+that outlives a restart, set or stored, its public Agent Card carries a signature by
+it, and `GET /a2a/jwks.json` serves the public half with the same `keyid`. A
+development key never signs the card
+([how a client verifies it](integrations/a2a.md#the-cards-signature)).
+
 **Rotating the key.** Set `SCF_ATTEST_SIGNING_KEY` to a new seed on every
 process: it takes precedence over the stored key, which is kept. Verification
 uses the current key, so keep the old public key for the attestations it signed

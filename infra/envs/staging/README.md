@@ -12,7 +12,6 @@ only covers what's specific to `staging`.
 | `server_count`               | `1`                    | Single node — mirrors dev's topology, bigger box |
 | `server_type`                | `cpx41` (8 vCPU/16GB)  | Realistic headroom for pre-prod load/perf testing |
 | `postgres_volume_size`       | `50` GB                | Room for representative data volumes         |
-| `minio_volume_size`          | `100` GB               | Room for representative object data          |
 | `enable_delete_protection`   | `true`                 | Staging data is worth protecting              |
 | `enable_floating_ip`         | `false`                | Set `true` to rehearse zero-downtime node replacement |
 | `enable_tunnel` (Cloudflare) | `true`                 | No public 80/443 listener                     |
