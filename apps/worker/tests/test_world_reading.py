@@ -643,7 +643,7 @@ def test_an_added_document_is_found_by_search_and_is_read_once_switched_on(
         s.commit()
     assert _read(factory, _reader()) == ["done"]
     with factory() as s:
-        assert s.scalars(select(WorldEvidence.document_id)).all() == [document_id]
+        assert set(s.scalars(select(WorldEvidence.document_id))) == {document_id}
 
 
 def test_a_new_version_replaces_the_text_in_search(

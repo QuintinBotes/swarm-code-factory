@@ -20,11 +20,11 @@ def test_added_document_columns_upgrade_and_downgrade(tmp_path: Path) -> None:
         return {c["name"] for c in inspect(engine).get_columns("world_document")}
 
     try:
-        command.upgrade(cfg, "0100_added_documents")
+        command.upgrade(cfg, "0111_added_documents")
         assert names <= columns()
         command.downgrade(cfg, "0096_repair_items")
         assert not names & columns()
-        command.upgrade(cfg, "0100_added_documents")
+        command.upgrade(cfg, "0111_added_documents")
         assert names <= columns()
     finally:
         engine.dispose()
