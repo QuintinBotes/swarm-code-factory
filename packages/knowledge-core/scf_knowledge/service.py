@@ -32,6 +32,7 @@ reported as :attr:`rerank_status` ``"off"`` (weighted-RRF order).
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Collection, Iterable, Mapping
 
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
@@ -39,6 +40,7 @@ from scf_contracts.protocols import EmbeddingClient, RerankerClient
 from scf_knowledge.removed import RemovalKey
 from scf_knowledge.retriever import HybridRetriever
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SessionFactory
+from scf_obs.metrics import get_metrics
 
 __all__ = ["KnowledgeService", "asks_about_tests", "is_test_path"]
 
@@ -266,13 +268,16 @@ class KnowledgeService:
         In BM25-only mode (no embedder) only the keyword leg runs; callers
         surface that via :attr:`legs` / :attr:`vector_leg` (ADR-0018).
         """
-        keyword = self._retriever.keyword(query, scope, self._candidate_k)
-        rankings = [keyword]
+        began = time.perf_counter()
+        stages: dict[str, float] = {}
+        legs = self._retriever
+        rankings = [_timed(stages, "keyword", legs.keyword, query, scope, self._candidate_k)]
         if self._vector_configured:
             # Semantic first: RRF ties break by leg order, and the eval
             # "fused" ablation (corpus_eval) fuses [semantic, keyword].
-            rankings.insert(0, self._retriever.semantic(query, scope, self._candidate_k))
-        fused = self._retriever.fuse(rankings)
+            semantic = _timed(stages, "semantic", legs.semantic, query, scope, self._candidate_k)
+            rankings.insert(0, semantic)
+        fused = _timed(stages, "fusion", legs.fuse, rankings)
         if not asks_about_tests(query):
             fused = _demote_tests(fused)
         by_file: dict[object, list[Ranked]] = {}
@@ -286,7 +291,11 @@ class KnowledgeService:
         # One result per file, its best passage after the rerank; the file's
         # other hits are listed under ``related`` (#676).
         results: list[RetrievedChunk] = []
-        for chunk in self._retriever.rerank(query, candidates, len(candidates)):
+        reranked = _timed(stages, "rerank", legs.rerank, query, candidates, len(candidates))
+        # shortcut: a search at the same moment may have replaced it; return it from
+        # rerank() once more than a metric needs it.
+        rerank = legs.last_rerank
+        for chunk in reranked:
             key = _file_key(chunk, chunk.id)
             if key not in by_file:  # the file's best passage is already a result
                 continue
@@ -303,7 +312,29 @@ class KnowledgeService:
             results.append(chunk)
             if len(results) == k:
                 break
+        get_metrics().record_retrieval(
+            hit=bool(results),
+            total_latency_seconds=time.perf_counter() - began,
+            stage_latencies=stages,
+            reranker_delta=(
+                rerank.rank_delta_mean if rerank is not None and not rerank.fallback_used else None
+            ),
+        )
         return results
+
+
+def _timed[**P, T](
+    stages: dict[str, float],
+    stage: str,
+    call: Callable[P, T],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> T:
+    """``call``'s result, its seconds noted as ``stage``'s."""
+    began = time.perf_counter()
+    result = call(*args, **kwargs)
+    stages[stage] = time.perf_counter() - began
+    return result
 
 
 def _file_key(chunk: RetrievedChunk | None, chunk_id: object) -> object:

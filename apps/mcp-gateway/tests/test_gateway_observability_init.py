@@ -44,7 +44,10 @@ def test_record_tool_call_increments_facade() -> None:
     set_metrics(metrics)
     record_tool_call(connection="github", status="ok", latency_seconds=0.25)
     assert metrics.counter_value("scf_mcp_calls_total", connection="github", status="ok") == 1
-    assert metrics.histogram_values("scf_mcp_call_latency_seconds", connection="github") == [0.25]
+    assert metrics.histogram_totals("scf_mcp_call_latency_seconds", connection="github") == (
+        1,
+        0.25,
+    )
 
 
 def test_record_tool_call_never_raises_on_bad_facade() -> None:

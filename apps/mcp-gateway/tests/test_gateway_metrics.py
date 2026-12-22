@@ -39,7 +39,7 @@ def test_tool_call_records_mcp_metrics(registered: TestClient, metrics: Recordin
     assert resp.status_code == 200
     name = sample_connection().name
     assert metrics.counter_value("scf_mcp_calls_total", connection=name, status="ok") == 1
-    assert len(metrics.histogram_values("scf_mcp_call_latency_seconds", connection=name)) == 1
+    assert metrics.histogram_totals("scf_mcp_call_latency_seconds", connection=name)[0] == 1
 
 
 def test_failed_tool_call_records_error_status(
