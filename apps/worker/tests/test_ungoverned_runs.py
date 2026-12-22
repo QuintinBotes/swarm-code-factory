@@ -99,7 +99,14 @@ def test_a_supervised_run_is_labelled_ungoverned(monkeypatch: pytest.MonkeyPatch
         {"objective": "Implement it", "execution_mode": "supervised_multi_agent"}
     )
 
-    assert result.artifacts["governance"] == "none"
+    assert result.artifacts == {"governance": "none"}
+
+    changed = multi_agent.run_supervised_objective(
+        {**REPO_OBJECTIVE, "execution_mode": "supervised_multi_agent"},
+        resolve_repository=lambda objective: objective,
+    )
+
+    assert "were not run" in changed.artifacts["checks_not_run"]  # #928
 
 
 def test_a_supervised_runs_label_reaches_the_record_the_api_reads() -> None:
@@ -125,12 +132,15 @@ def test_a_supervised_runs_label_reaches_the_record_the_api_reads() -> None:
         s.add(AgentRun(id=run_id, workspace_id=workspace_id, inputs={}, status=DbRunStatus.PENDING))
         s.commit()
     result = AgentRunResult(
-        run_id=run_id, status=RunStatus.SUCCEEDED, artifacts={"governance": "none"}
+        run_id=run_id,
+        status=RunStatus.SUCCEEDED,
+        artifacts={"governance": "none", "checks_not_run": "why"},
     )
 
     multi_agent._finalize_parent_agent_run(factory, result=result)
 
     with factory() as s:
         read = AgentRunStore(s).get(run_id, workspace_id=workspace_id)
-    assert read is not None and read.artifacts["governance"] == "none"
+    assert read is not None
+    assert (read.artifacts["governance"], read.artifacts["checks_not_run"]) == ("none", "why")
     engine.dispose()

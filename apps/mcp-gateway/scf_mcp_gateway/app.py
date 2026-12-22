@@ -6,7 +6,7 @@ the redacted audit trail. Security errors map to precise HTTP status codes:
 
 * write tool on a read-only connection / out-of-scope read / policy denial -> 403
 * unknown connection -> 404
-* invalid tool inputs -> 422
+* invalid tool inputs, or a connection without a usable token or endpoint -> 422
 * no live transport configured -> 503
 """
 
@@ -34,6 +34,7 @@ from scf_mcp.exceptions import (
     MCPConnectionNotFoundError,
     MCPInputError,
     MCPNamespaceError,
+    MCPSecurityError,
     MCPTransportUnavailableError,
 )
 from scf_mcp_gateway import __version__
@@ -75,7 +76,8 @@ def _error_handlers(app: FastAPI) -> None:
         return _json(status.HTTP_403_FORBIDDEN, exc)
 
     @app.exception_handler(MCPInputError)
-    async def _input(_: Request, exc: MCPInputError) -> JSONResponse:
+    @app.exception_handler(MCPSecurityError)
+    async def _input(_: Request, exc: MCPInputError | MCPSecurityError) -> JSONResponse:
         return _json(status.HTTP_422_UNPROCESSABLE_ENTITY, exc)
 
     @app.exception_handler(MCPTransportUnavailableError)
@@ -98,20 +100,9 @@ def _default_manager() -> MCPConnectionManager:
     if not _env_true("MCP_LIVE_TRANSPORT"):
         return MCPConnectionManager()
 
-    from scf_contracts import MCPAuthType
-    from scf_mcp import live_transport_factory
+    from scf_api.services.mcp_transport import connection_transport_factory
 
-    def _token_resolver(conn: Any) -> str | None:
-        if conn.auth.type is MCPAuthType.NONE:
-            return None
-        return os.environ.get("MCP_TOKEN")
-
-    factory = live_transport_factory(
-        token_resolver=_token_resolver,
-        timeout_s=float(os.environ.get("MCP_HTTP_TIMEOUT_S", "30")),
-        protocol_version=os.environ.get("MCP_PROTOCOL_VERSION", "2025-06-18"),
-    )
-    return MCPConnectionManager(transport_factory=factory)
+    return MCPConnectionManager(transport_factory=connection_transport_factory())
 
 
 def create_gateway_app(manager: MCPConnectionManager | None = None) -> FastAPI:
