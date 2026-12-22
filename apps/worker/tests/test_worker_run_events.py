@@ -134,11 +134,13 @@ def _run_out_of_time_writing(monkeypatch: pytest.MonkeyPatch, *, nth: int) -> No
     """Celery's soft time limit fires while the run's ``nth`` event is written."""
     real, writes = RunEventSink._write, []
 
-    def write(self: RunEventSink, draft: RunEventDraft, event_id: uuid.UUID | None) -> bool:
+    def write(
+        self: RunEventSink, draft: RunEventDraft, event_id: uuid.UUID | None, gated: bool
+    ) -> bool:
         writes.append(draft)
         if len(writes) == nth:
             raise SoftTimeLimitExceeded
-        return real(self, draft, event_id)
+        return real(self, draft, event_id, gated)
 
     monkeypatch.setattr(RunEventSink, "_write", write)
 
