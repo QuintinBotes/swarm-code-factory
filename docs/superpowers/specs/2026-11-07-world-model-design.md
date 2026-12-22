@@ -1,8 +1,7 @@
 # H — World model (utopia++)
 
 **Date:** 2026-11-07
-**Status:** H1 approved. H2 approved (§11, 2026-12-10). H3 and H4 proposed, awaiting the
-owner's approval (§12).
+**Status:** H1 approved. H2 approved (§11, 2026-12-10). H3 and H4 Approved (§12, 2026-12-22). (§12).
 **Depends on:** nothing (uses `forge_contracts.ModelClient`, `forge_db`, existing RBAC and audit)
 **Blocks:** I (MCP server), J (context and memory)
 **Decisions:** ADR-0003 (rebuild, not embed), ADR-0004 (bitemporal ledger on Postgres), ADR-0005
@@ -236,8 +235,8 @@ Utopia lists decision replay as "in development" and has no code for it. Forge s
 |---|---|---|
 | **H1** | Everything in §3 and §5–§10 | Implementation-ready |
 | **H2** | Reading in the background, linking to the vocabulary, dates, duplicates, typed values, business rules, removal and measured opinions: **§11 is the design** (#759–#771). Importing standard vocabularies moved to #787 | Approved |
-| **H3** | Actions with typed params, grants, preview and an execution gate wired to forge policy + approvals (utopia ADR 0034 proposed, unbuilt); scenarios (what-if on a forked `as_of`); chat with `[n]` citations and the two-axis system prompt; RDF + PROV-O export; ask-the-data (one SELECT, read-only session, 10 s timeout). **§12 is the design**, without the actions (§12.18) | Proposed, awaiting the owner's approval |
-| **H4** | Incremental reasoning and versioned proofs; parallel extraction with per-task model routing through forge's cost router; bitemporal full text and `at`-aware retrieval; connectors via existing PM adapters. **§12 is the design**, for past search and connectors (§12.18) | Proposed, awaiting the owner's approval |
+| **H3** | Actions with typed params, grants, preview and an execution gate wired to forge policy + approvals (utopia ADR 0034 proposed, unbuilt); scenarios (what-if on a forked `as_of`); chat with `[n]` citations and the two-axis system prompt; RDF + PROV-O export; ask-the-data (one SELECT, read-only session, 10 s timeout). **§12 is the design**, without the actions (§12.18) | Approved 2026-12-22 |
+| **H4** | Incremental reasoning and versioned proofs; parallel extraction with per-task model routing through forge's cost router; bitemporal full text and `at`-aware retrieval; connectors via existing PM adapters. **§12 is the design**, for past search and connectors (§12.18) | Approved 2026-12-22 |
 
 ## 5. Components (H1)
 
@@ -1018,20 +1017,20 @@ from where it is recorded, so a second record would have to be kept in step. ADR
 - Read code, commits, scans, recordings, or dates in any language but English.
 - Accept a merge, a vocabulary change or a withdrawal without a person, ever.
 - Convert currencies.
-- Scenarios, chat and export: H3 and H4, proposed in §12.
+- Scenarios, chat and export: H3 and H4, in §12.
 
 ## 12. H3 and H4 design
 
-**Status:** H3 and H4 proposed, awaiting the owner's approval. Nothing in this section may be built
-before that.
+**Status:** H3 and H4 Approved, 2026-12-22, with every recommendation in §12.1.
 
 Covers #773 to #778, #780, #781 and #783 to #788. It follows §11: the same rules (R1 to R8), the same
 queue, the same tables. Each part says what is stored, which API and screens change, what happens on
 failure and how it is tested. Statements about existing code were checked on `main` at `1460552a9`.
 
-### 12.1 Decisions the owner has to make
+### 12.1 Decisions the owner made
 
-Approving the recommendations as they stand is enough to start building.
+The owner approved every recommendation below on 2026-12-22. For D11 the owner names a person later:
+#788 can be built, and stays open until that person has checked the text.
 
 | # | Decision | Options | Recommended | What follows from it |
 |---|---|---|---|---|
