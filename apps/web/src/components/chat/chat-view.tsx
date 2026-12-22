@@ -31,7 +31,6 @@ const UNTITLED = "New conversation";
 interface Turn {
   key: string;
   question: string;
-  moment: Moment;
   answers: AnswerShown[];
 }
 
@@ -43,7 +42,6 @@ function turnsOf(messages: ChatMessage[], live: Live | null): Turn[] {
       turns.push({
         key: message.id,
         question: message.text,
-        moment: { at: message.at ?? undefined, asOf: message.as_of ?? undefined },
         answers: [],
       });
       continue;
@@ -64,7 +62,6 @@ function turnsOf(messages: ChatMessage[], live: Live | null): Turn[] {
       turns.push({
         key: "live",
         question: live.question,
-        moment: { at: answer.at ?? undefined, asOf: answer.as_of ?? undefined },
         answers: [answer],
       });
     }
@@ -304,13 +301,8 @@ function TurnView({
           busy={busy}
           onOpen={onOpen}
           onRetry={() =>
-            onAsk(
-              answer,
-              // Again as it was asked: about the moment that was fixed for it, if one was.
-              answer.retry_of
-                ? { at: answer.at ?? undefined, asOf: answer.as_of ?? undefined }
-                : turn.moment,
-            )
+            // Again as it was asked: about the moment the person set for it, if they set one.
+            onAsk(answer, { at: answer.set_at ?? undefined, asOf: answer.set_as_of ?? undefined })
           }
           onMove={(moment) => onAsk(answer, moment)}
         />

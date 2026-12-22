@@ -25,7 +25,13 @@ from scf_api.schemas.world_chat import (
 )
 from scf_api.services.world_chat import Answer
 from scf_api.services.world_service import make_world_service
-from scf_db.models.world import REMOVED_TEXT, WorldConversation, WorldFact, WorldMessage
+from scf_db.models.world import (
+    REMOVED_TEXT,
+    WorldConversation,
+    WorldFact,
+    WorldMessage,
+    WorldRemoval,
+)
 from scf_knowledge.redaction import redact_secrets
 from scf_world import ConflictError, NotFoundError
 from scf_world.time import ensure_utc
@@ -143,6 +149,8 @@ def begin(session: Session, principal: Principal, asked: ChatIn) -> tuple[ChatIn
         status="running",
         at=asked.at,
         as_of=asked.as_of,
+        set_at=asked.at,
+        set_as_of=asked.as_of,
         retry_of=first.id if first is not None else None,
         created_at=now + timedelta(microseconds=1),  # after its question
     )
@@ -202,13 +210,22 @@ def keep(
     # A removal for good (#759) and this go one after the other, so neither misses the other.
     repository.lock_names(workspace_id)
     sources = [source.model_dump(mode="json") for source in answer.sources]
+    # What was removed while this was written may be in it in other words than a quote's.
+    since = select(WorldMessage.created_at).where(WorldMessage.id == message_id).scalar_subquery()
+    meanwhile = session.scalar(
+        select(WorldRemoval.id)
+        .where(WorldRemoval.workspace_id == workspace_id, WorldRemoval.created_at >= since)
+        .limit(1)
+    )
     cited = [uuid.UUID(source.id) for source in answer.sources if source.kind == "fact"]
     removed = session.scalar(
         select(func.count())
         .select_from(WorldFact)
         .where(WorldFact.id.in_(cited), WorldFact.removed_at.is_not(None))
     )
-    gone = bool(removed) or repository.removals(workspace_id).found_in((answer.text, sources))
+    gone = bool(meanwhile or removed) or repository.removals(workspace_id).found_in(
+        (answer.text, sources)
+    )
     session.execute(
         update(WorldMessage)
         .where(WorldMessage.id == message_id)

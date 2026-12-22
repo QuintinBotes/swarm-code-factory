@@ -341,6 +341,9 @@ export interface ChatMessage {
   /** World time, and what was known by when; null is now. */
   at: string | null;
   as_of: string | null;
+  /** What the person set of that moment; null is what the model chose. */
+  set_at: string | null;
+  set_as_of: string | null;
   status: "running" | "done" | "stopped" | "failed";
   error: string | null;
   /** The first answer to the same question. */
