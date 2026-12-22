@@ -31,7 +31,12 @@ from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
 from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
 from scf_api.services.held_out import record_result, scenarios_for_run
-from scf_api.services.projection_service import read_spec, spec_criteria
+from scf_api.services.projection_service import (
+    criteria_without_task,
+    own_criteria,
+    read_spec,
+    spec_criteria,
+)
 from scf_api.services.repairs import proposal_for
 from scf_api.services.run_plan import PlanChanged, approved_plan
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
@@ -601,6 +606,11 @@ def _person_approved(session: Session, run: WorkflowRun) -> bool:
     return approved is not None
 
 
+def _words(text: Any) -> str:
+    """``text`` without its line breaks and spacing, which a tracker may change."""
+    return " ".join(str(text or "").split())
+
+
 def _verdict(source: str, problems: dict[str, list[str]]) -> tuple[bool, str]:
     """``(validated, reason)``: the reason names each criterion not validated, by why."""
     named = "; ".join(f"{why}: {', '.join(ids)}" for why, ids in problems.items() if ids)
@@ -640,9 +650,10 @@ def _spec_validated(
 ) -> tuple[bool, str]:
     """Whether every criterion of the task is validated by a gate proof on ``head`` (#392).
 
-    With a spec, the spec must be approved, and each criterion of its current version
-    must be ``validated`` by a proof on ``head``. The spec is read from the spec engine
-    (#820) and the proof from what its tasks' runs recorded. With no spec, the run's own
+    With a spec, the spec must be approved, and the run must have proven on ``head`` each
+    criterion its task carries (#828), worded as in the spec's current version. A
+    criterion of the spec that no task carries does not hold the change, and the reason
+    names it. The spec is read from the spec engine (#820). With no spec, the run's own
     proof on ``head`` decides for the task's criteria (``task_criteria``); a task with
     neither is ``no_spec``. A ``person`` criterion counts once a person approved the
     run's ``pr`` gate. Anything else, a store error included, is not validated.
@@ -650,38 +661,52 @@ def _spec_validated(
     proof = _head_proof(run.context, head) if head else None
     if task.spec_id is None:
         return _task_criteria_validated(session, task, run, proof)
-    waiting = {  # for a person, with the spec version each was recorded at
-        cid: c["spec_version"]
-        for cid, c in (proof or {}).items()
-        if c.get("verdict") == "waiting_for_person"
-    }
     try:
         manifest, current = read_spec(session, task.workspace_id, task.spec_id)
         cells = spec_criteria(factory, task.workspace_id, task.spec_id, manifest, current)
-        person_ok = bool(waiting) and _person_approved(session, run)
+        builder = _latest_agent_run(session, run.id, run.workspace_id)
+        person_ok = _person_approved(session, run)
+        unowned = criteria_without_task(session, task, [c.criterion_id for c in cells])
     except Exception as exc:  # fail closed: an unreadable spec or store validates nothing
         logger.warning("the spec of workflow run %s could not be read", run.id)
         return False, f"spec_unreadable: {type(exc).__name__}"
     approved = manifest.status in IMPLEMENTABLE_STATUSES
+    spec_text = {c.id: _words(c.text) for c in manifest.acceptance_criteria}
+    given = (builder.inputs or {}).get("acceptance_criteria") or [] if builder else []
+    reworded = {  # the task's or the builder's wording is not the approved spec's
+        str(c.get("id"))
+        for c in [*task.acceptance_criteria, *given]
+        if isinstance(c, dict)
+        and "text" in c
+        and _words(c["text"]) != spec_text.get(str(c.get("id")))
+    }
+    status = {c.criterion_id: c.status for c in cells}
     problems: dict[str, list[str]] = {
         "not approved": [] if approved else [f"the spec is {manifest.status.value}"],
         "no criteria": [] if cells else ["the spec has none"],
+        "not in the approved spec": [],
         "stale": [],
         "not validated": [],
         "proven on another commit": [],
         "waiting for a person": [],
     }
-    for cell in cells:
-        cid = cell.criterion_id
-        if cell.status is CellStatus.STALE or waiting.get(cid, current) != current:
+    for cid in own_criteria(task, list(status)):
+        own = (proof or {}).get(cid)
+        verdict = own.get("verdict") if own else None
+        if cid not in status or cid in reworded:
+            problems["not in the approved spec"].append(cid)
+        elif own["spec_version"] != current if own else status[cid] is CellStatus.STALE:
             problems["stale"].append(cid)  # the spec changed after the proof
-        elif cid in waiting:
+        elif verdict == "waiting_for_person":
             problems["waiting for a person"] += [] if person_ok else [cid]
-        elif cell.status is not CellStatus.VALIDATED:
-            problems["not validated"].append(cid)
-        elif head is None or head not in cell.diff_refs:
+        elif own is None and status[cid] is CellStatus.VALIDATED:
             problems["proven on another commit"].append(cid)
-    return _verdict("spec_rollup", problems)
+        elif verdict != "proven":
+            problems["not validated"].append(cid)
+    validated, source = _verdict("spec_rollup", problems)
+    if unowned:  # reported, never skipped in silence; the spec dashboard shows it uncovered
+        source += f"; carried by no task: {', '.join(unowned)}"
+    return validated, source
 
 
 def _merge_guard(factory: sessionmaker[Session], req: GuardInputsRequest) -> GuardInputs:

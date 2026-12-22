@@ -18,12 +18,14 @@ repository's import is deferred so the default path never opens a connection.
 
 For the worker's merge guard (#392), :func:`read_spec` reads a task's spec from the
 spec engine (#820), and :func:`spec_criteria` the status of each of its criteria from
-the gate's proof, which its tasks' workflow runs recorded (#384).
+the gate's proof, which its tasks' workflow runs recorded (#384). :func:`own_criteria`
+says which of them one task's run must prove (#828).
 """
 
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -31,6 +33,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_contracts import SpecManifest
 from scf_contracts.run_context import CHECKS_KEY, CRITERIA_KEY
 from scf_db.models import SpecVersion, Task, WorkflowRun
+from scf_db.models.enums import TaskStatus
 from scf_spec import (
     InMemoryProjectionRepository,
     ProjectionRepository,
@@ -43,6 +46,8 @@ from scf_spec.dashboard_schemas import CriterionProof, EvidenceIndex
 __all__ = [
     "RecordedProofEvidence",
     "build_projection_repository",
+    "criteria_without_task",
+    "own_criteria",
     "read_spec",
     "spec_criteria",
 ]
@@ -79,6 +84,33 @@ def read_spec(
         )
     )
     return manifest, version or 0
+
+
+def _criterion_id(raw: Any) -> str:
+    """A stored criterion's id; older tasks keep a bare string."""
+    return str(raw.get("id") if isinstance(raw, dict) else raw)
+
+
+def own_criteria(task: Task, spec_ids: list[str]) -> list[str]:
+    """The criteria a run of ``task`` must prove (#828): the ones the task carries.
+
+    A task that carries none answers for its whole spec, so no run is let off.
+    """
+    return list(dict.fromkeys(_criterion_id(c) for c in task.acceptance_criteria or [])) or spec_ids
+
+
+def criteria_without_task(session: Session, task: Task, spec_ids: list[str]) -> list[str]:
+    """The criteria of ``task``'s spec that no task will prove; a cancelled one will not."""
+    carried = set(own_criteria(task, spec_ids))
+    for criteria in session.scalars(
+        select(Task.acceptance_criteria).where(
+            Task.workspace_id == task.workspace_id,
+            Task.spec_id == task.spec_id,
+            Task.status != TaskStatus.CANCELLED,
+        )
+    ):
+        carried.update(_criterion_id(c) for c in criteria or [])
+    return [cid for cid in spec_ids if cid not in carried]
 
 
 class RecordedProofEvidence:

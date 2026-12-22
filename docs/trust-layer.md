@@ -252,10 +252,15 @@ binds every activity except `scf.resume_agent`:
   own criterion proof (#384, #392):
   - **A task with a spec:** the spec is read from the workspace's spec engine
     (#820), and each run records the spec version its proof was made against.
-    `spec_validated` is true only when the spec is approved and every one of its
-    criteria has a passing proof, at the spec's current version, on the run's head
-    commit (reason `spec_rollup`); the reason names the others (`not approved`,
+    `spec_validated` is true only when the spec is approved and the run has a passing
+    proof, at the spec's current version and on its head commit, of every criterion
+    its own task carries (#828; reason `spec_rollup`). A task that carries none must
+    prove the whole spec. The reason names the others (`not approved`, `not in the
+    approved spec` for a criterion the spec no longer has or words differently,
     `not validated`, `stale`, `proven on another commit`, `waiting for a person`).
+    A criterion of the spec that no open task carries does not hold the change: the
+    reason ends in `carried by no task: <ids>`, the run's gates show a warning that
+    names it, and the spec dashboard keeps it uncovered.
     A spec that cannot be read also fails the run's checks, as `spec_readable`.
   - **A task with no spec but with acceptance criteria:** the run's own proof on
     its head commit decides (reason `task_criteria`). Only a task with neither is
