@@ -1142,6 +1142,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     ),
     "MCPIndexedResource": ("GET /mcp/connections/{connection_id}/index",),
     "RetrievalChunk": ("POST /knowledge/search", "GET /knowledge/document"),
+    "RetrievalChunkPast": ("POST /knowledge/search", "GET /knowledge/document"),
     "RetrievalTermStat": ("POST /knowledge/search",),
     "RetrievalWorkspaceStat": ("POST /knowledge/search",),
     "PMTaskLink": ("GET /integrations/pm/connections/{connection_id}/links",),
