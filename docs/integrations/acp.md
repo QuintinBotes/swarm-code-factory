@@ -36,7 +36,9 @@ With `--repo` the server applies what it applies to any run that changes a repos
 connected to your workspace, your token must allow starting runs, a spent spend cap refuses the run, and the
 repository's policy decides each tool call. The single-user profile refuses such a run. Where a workflow governs
 it, the session says so and shows the run's events once its agent starts. Decide the workflow's own approvals,
-such as the spec and the plan, in SCF.
+such as the spec and the plan, in SCF. If the workflow ends before an agent starts, because it was cancelled, its
+plan was rejected or it failed, the turn ends and says how. A rejected spec does not end it: SCF opens the spec
+approval again, and the turn goes on until you cancel it.
 
 A token is never accepted as an argument and never printed. With no server or no token the command
 exits with code 2 and says on standard error which variable is missing. Standard output carries

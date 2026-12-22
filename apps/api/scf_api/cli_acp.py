@@ -46,6 +46,13 @@ STREAM_READ_SECONDS = 60.0
 
 _TERMINAL = {"thread.completed": "succeeded", "thread.failed": "failed"}
 _FINISHED = frozenset({"succeeded", "failed", "escalated", "cancelled"})
+#: The states a workflow ends in, as the run's status and in words. A rejected plan
+#: cancels the run; a rejected spec does not end it, because SCF asks about the spec again.
+_WORKFLOW_ENDED = {
+    "cancelled": ("cancelled", "was cancelled"),
+    "failed": ("failed", "failed"),
+    "needs_human_input": ("escalated", "stopped and needs a person"),
+}
 
 _PARSE_ERROR, _INVALID_REQUEST, _NO_METHOD, _INVALID_PARAMS = -32700, -32600, -32601, -32602
 _INTERNAL = -32603
@@ -290,15 +297,23 @@ class _Shim:
             # look after the run reads as finished sees everything there is.
             if finished is not None:
                 return finished
-            finished = await self._finished(run_id)
+            finished = await self._finished(session, run_id)
             if finished is None:
                 await asyncio.sleep(RECONNECT_SECONDS)
 
-    async def _finished(self, run_id: str) -> str | None:
+    async def _finished(self, session: _Session, run_id: str) -> str | None:
         with contextlib.suppress(httpx.TransportError, ValueError):
             resp = await self._client.get(f"/agent/runs/{run_id}")
             if resp.status_code == 200:
-                status = str(resp.json().get("status"))
+                run = resp.json()
+                # Only a run whose agent has not started names its workflow's state (#724).
+                state = (run.get("artifacts") or {}).get("workflow_state")
+                if state in _WORKFLOW_ENDED:
+                    status, how = _WORKFLOW_ENDED[state]
+                    text = f"The run's workflow {how} before an agent started. See the run in SCF."
+                    self._say(session, text)
+                    return status
+                status = str(run.get("status"))
                 return status if status in _FINISHED else None
         return None
 
