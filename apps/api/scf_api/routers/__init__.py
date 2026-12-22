@@ -33,6 +33,7 @@ from scf_api.routers import (
     flags,
     health,
     held_out,
+    help,
     inbox,
     incidents,
     integration,
@@ -73,6 +74,7 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
     knowledge.router,
     # Before ``world``, whose ``/proposals/{proposal_id}`` routes would catch its own.
     world_work.router,
+    help.router,
     world.router,
     context.router,
     workflow.router,
@@ -142,6 +144,7 @@ __all__ = [
     "flags",
     "health",
     "held_out",
+    "help",
     "inbox",
     "incidents",
     "integration",

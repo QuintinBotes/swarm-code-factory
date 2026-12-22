@@ -77,6 +77,8 @@ import type {
   InstallPlan,
   InstallRequest,
   InstallResult,
+  HelpGuide,
+  HelpSearchResponse,
   KnowledgeDocumentResponse,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
@@ -606,10 +608,21 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
+    cursor?: string,
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path },
+      query: { source, path, cursor },
     });
+  }
+
+  // --- Help: the guides shipped with the running version ------------------- //
+
+  searchHelp(q: string): Promise<HelpSearchResponse> {
+    return this.request<HelpSearchResponse>("/help/search", { query: { q } });
+  }
+
+  getHelpGuide(page: string): Promise<HelpGuide> {
+    return this.request<HelpGuide>("/help/guide", { query: { page } });
   }
 
   // --- Approvals (F36 unified /approvals router) -------------------------- //
