@@ -69,7 +69,7 @@ def app(
 ) -> FastAPI:
     application = create_app()
     authenticate_app(application)  # admin in WORKSPACE_ID
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     application.dependency_overrides[get_mcp_manager] = lambda: manager
     application.dependency_overrides[get_mcp_session_factory] = lambda: session_factory
     return application

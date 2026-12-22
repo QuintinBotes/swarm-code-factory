@@ -29,7 +29,7 @@ from scf_db.models import (
     WorkflowRun,
     Workspace,
 )
-from scf_db.models.enums import ApprovalGate, ApprovalStatus, RunStatus
+from scf_db.models.enums import ApprovalGate, ApprovalStatus, RunStatus, TaskStatus
 from scf_integrations.code_hosts.github import check_runs_verdict
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.payloads import GuardInputsRequest, RunChecksInput
@@ -223,6 +223,107 @@ async def test_another_workspaces_proof_for_the_same_spec_key_proves_nothing_her
     _prove(factory, other_run, {"AC-1": "proven", "AC-2": "proven"}, workspace=other)
 
     assert await _merge(factory, run_id) == (False, "spec_rollup: not validated: AC-1, AC-2")
+
+
+# #828: a run proves the criteria its own task carries, from the approved spec.
+
+AC1, AC2 = {"id": "AC-1", "text": "AC-1"}, {"id": "AC-2", "text": "AC-2"}
+
+
+def _sibling(factory: sessionmaker[Session], run_id: uuid.UUID, **task: Any) -> uuid.UUID:
+    """Another task of the same spec, with a run of its own."""
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        first = s.get(Task, run.task_id)
+        assert first is not None
+        other = Task(
+            workspace_id=WS,
+            project_id=first.project_id,
+            key="CORE-393",
+            title="Version",
+            spec_id=first.spec_id,
+            **task,
+        )
+        s.add(other)
+        s.flush()
+        other_run = WorkflowRun(workspace_id=WS, task_id=other.id, engine_backend="temporal")
+        s.add(other_run)
+        s.commit()
+        return other_run.id
+
+
+async def test_a_task_merges_on_its_own_criteria_while_the_dashboard_shows_the_rest(
+    factory: sessionmaker[Session], spec_id: uuid.UUID
+) -> None:
+    run_id = _seed(factory, spec_id, criteria=[AC1])
+    _sibling(factory, run_id, acceptance_criteria=[AC2])
+    _prove(factory, run_id, {"AC-1": "proven"})
+
+    assert await _merge(factory, run_id) == (True, "spec_rollup")
+    assert _cells(factory, spec_id) == {"AC-1": "validated", "AC-2": "uncovered"}
+
+
+async def test_a_criterion_two_tasks_share_is_each_runs_own_to_prove(
+    factory: sessionmaker[Session], spec_id: uuid.UUID
+) -> None:
+    run_id = _seed(factory, spec_id, criteria=[AC1])
+    other = _sibling(factory, run_id, acceptance_criteria=[AC1, AC2])
+    _prove(factory, other, {"AC-1": "proven", "AC-2": "proven"}, head=OTHER)
+
+    assert await _merge(factory, run_id) == (False, "spec_rollup: proven on another commit: AC-1")
+
+    _prove(factory, run_id, {"AC-1": "proven"})
+
+    assert await _merge(factory, run_id) == (True, "spec_rollup")
+
+
+async def test_a_criterion_no_open_task_carries_is_reported_and_holds_nothing(
+    factory: sessionmaker[Session], spec_id: uuid.UUID
+) -> None:
+    run_id = _seed(factory, spec_id, criteria=[AC1])
+    _sibling(factory, run_id, acceptance_criteria=[AC2], status=TaskStatus.CANCELLED)
+    _prove(factory, run_id, {"AC-1": "unproven"})
+    assert await _merge(factory, run_id) == (
+        False,
+        "spec_rollup: not validated: AC-1; carried by no task: AC-2",
+    )
+
+    _prove(factory, run_id, {"AC-1": "proven"}, attempt=1)
+    assert await _merge(factory, run_id) == (True, "spec_rollup; carried by no task: AC-2")
+
+
+@pytest.mark.parametrize(
+    "criterion",
+    [{"id": "AC-9", "text": "AC-9"}, {"id": "AC-1", "text": "anything goes"}],
+)
+async def test_a_criterion_that_is_not_the_approved_specs_refuses_the_merge(
+    factory: sessionmaker[Session], spec_id: uuid.UUID, criterion: dict[str, str]
+) -> None:
+    run_id = _seed(factory, spec_id, criteria=[criterion])
+    _sibling(factory, run_id, acceptance_criteria=[AC1, AC2])
+    _prove(factory, run_id, {criterion["id"]: "proven"})
+
+    assert await _merge(factory, run_id) == (
+        False,
+        f"spec_rollup: not in the approved spec: {criterion['id']}",
+    )
+
+
+async def test_a_run_started_with_other_wording_does_not_prove_the_specs_criterion(
+    factory: sessionmaker[Session], spec_id: uuid.UUID
+) -> None:
+    run_id = _seed(factory, spec_id, criteria=[AC1, AC2])
+    with factory() as s:
+        builder = s.query(AgentRun).one()
+        builder.inputs = {"acceptance_criteria": [AC1, {"id": "AC-2", "text": "anything goes"}]}
+        s.commit()
+    _prove(factory, run_id, {"AC-1": "proven", "AC-2": "proven"})
+
+    assert await _merge(factory, run_id) == (
+        False,
+        "spec_rollup: not in the approved spec: AC-2",
+    )
 
 
 # #820: a spec that is unapproved, missing or unreadable never validates.
