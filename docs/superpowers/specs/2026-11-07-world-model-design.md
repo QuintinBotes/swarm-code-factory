@@ -1,7 +1,7 @@
 # H — World model (utopia++)
 
 **Date:** 2026-11-07
-**Status:** H1 approved. H2 approved (§11, 2026-12-10). H3 and H4 Approved (§12, 2026-12-22). (§12).
+**Status:** H1 approved. H2 approved (§11, 2026-12-10). H3 and H4 Approved (§12, 2026-12-22).
 **Depends on:** nothing (uses `forge_contracts.ModelClient`, `forge_db`, existing RBAC and audit)
 **Blocks:** I (MCP server), J (context and memory)
 **Decisions:** ADR-0003 (rebuild, not embed), ADR-0004 (bitemporal ledger on Postgres), ADR-0005
