@@ -464,8 +464,8 @@ class KubernetesSandboxProvider:
         if not host or not port.isdigit():
             raise SandboxStartupError(
                 "cannot check that the sandbox's network policy is in effect: set "
-                "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS to a host:port that this worker can "
-                "reach and a sandbox may not"
+                "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS to a host:port that any pod without a "
+                "network policy can reach"
             )
         return self._reach(host.strip("[]"), int(port))
 

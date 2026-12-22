@@ -172,7 +172,7 @@ class SandboxSettings(BaseModel):
     k8s_gvisor_runtime_class: str = "scf-gvisor"
     k8s_microvm_runtime_class: str = "scf-kata-fc"
     k8s_pod_start_timeout_seconds: int = 120
-    # host:port the worker can reach and a sandbox may not; empty: the API server's.
+    # host:port any pod without a network policy can reach; empty: the API server's.
     k8s_policy_check_address: str = ""
 
     def resolved_allowed_images(self) -> tuple[str, ...]:

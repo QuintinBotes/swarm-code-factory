@@ -710,7 +710,7 @@ backend.
 | `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `scf-gvisor` | the `runtimeClassName` of the `gvisor` tier |
 | `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `scf-kata-fc` | the `runtimeClassName` of the `microvm` tier |
 | `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
-| `SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS` | the API server's address | a `host:port` that the worker can reach and no sandbox may, used to see that a pod's network policy is in effect |
+| `SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS` | the API server's address | a `host:port` that any pod without a network policy can reach, used to see that a sandbox's policy is in effect |
 | `SCF_SANDBOX_WORKTREE_VOLUME` | `scf_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
 
 The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
@@ -725,7 +725,9 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   egress and a network plugin that applies it, for `none` and `egress` alike; no policy may
   allow the check address. The default address is the API server's. A few plugins apply no
   policy to addresses on the pod's own node (kind's does not), so a one-node cluster with
-  such a plugin needs another address, such as an in-cluster service's `host:port`. The
+  such a plugin needs another address. Choose one that any pod without a policy can reach:
+  a service whose own policy admits the worker alone would look blocked from every sandbox,
+  policy or not. The
   check adds about three seconds where the plugin drops packets, and a sandbox image needs
   `bash` and `timeout`, which SCF's images have. It tries one address, so it does not show
   that a second IP family is blocked.
