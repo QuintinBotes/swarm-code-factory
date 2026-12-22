@@ -598,7 +598,7 @@ class EntryRef(BaseModel):
 class VocabularyFileIn(BaseModel):
     """A file a person chose. Its text goes to the file reader, and isn't kept."""
 
-    name: str = Field(min_length=1, max_length=255)
+    name: str = Field(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]*$")
     format: Literal["turtle", "xml", "json-ld"]
     content: str = Field(min_length=1, max_length=MAX_BYTES)
 

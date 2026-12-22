@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tracemalloc
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -24,7 +25,7 @@ from scf_world import (
     WorldValidationError,
     types_compatible,
 )
-from scf_world.vocabulary import check_vocabulary
+from scf_world.vocabulary import _loops, check_vocabulary
 
 
 def _say(service: WorldModelService, subject: str, relation: str, **rest: Any) -> AssertResult:
@@ -228,6 +229,18 @@ def _found(problem: str, *entries: ClassDef | RelationDef) -> list[str]:
     items = check_vocabulary(classes, relations, used_classes=classes, used_relations=relations)
     assert {item.problem for item in items} <= {problem}
     return [item.key for item in items]
+
+
+def test_loops_in_a_long_chain_are_found_without_every_pair() -> None:
+    tracemalloc.start()
+    chain = {f"k{n}": (f"k{n + 1}",) for n in range(5000)}
+    assert list(_loops(chain)) == []
+    [loop] = _loops({**chain, "k4999": ("k0",)})
+    assert len(loop) == 5000
+    assert list(_loops({"a": ("b", "a"), "b": ("c",), "c": ("b", "gone")})) == [("a",), ("b", "c")]
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 20_000_000
 
 
 def test_check_finds_loops() -> None:

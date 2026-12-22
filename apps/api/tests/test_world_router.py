@@ -1659,6 +1659,11 @@ def test_taking_an_unused_import_out_leaves_the_vocabulary_as_it_was(factory, cl
     assert client.delete(f"{IMPORTS}/{row['id']}").status_code == 204
     assert _vocabulary(client) == before
     assert client.get(IMPORTS).json()["items"] == []
+    with factory() as session:
+        removed = AuditLog.action == "world.vocabulary_import_removed"
+        details = session.scalars(select(AuditLog.details).where(removed)).one()
+    assert details["removed"] == len(details["entries"]) > 0
+    assert {"key", "label"} <= details["entries"][0].keys()
 
 
 def test_an_import_is_refused_when_the_vocabulary_changed_since_the_preview(factory, clock) -> None:

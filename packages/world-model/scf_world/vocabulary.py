@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations
 from typing import Literal
 
 from scf_world.identity import ancestors, classes_disjoint
@@ -58,22 +57,45 @@ def _named_classes(
 
 def _loops(above: Mapping[str, Sequence[str]]) -> Iterator[tuple[str, ...]]:
     """Each set of keys that are all above one another."""
-    reach: dict[str, set[str]] = {}
-    for key in above:
-        seen: set[str] = set()
-        left = list(above[key])
+    # Kosaraju: once upwards for an order, once downwards, so the time and the memory grow with
+    # the file and not with its square. graphlib finds one loop and stops.
+    below: dict[str, list[str]] = {}
+    for key, others in above.items():
+        for other in others:
+            below.setdefault(other, []).append(key)
+    order: list[str] = []
+    seen: set[str] = set()
+    for start in above:
+        if start in seen:
+            continue
+        seen.add(start)
+        path = [(start, iter(above[start]))]
+        while path:
+            key, others_left = path[-1]
+            for other in others_left:
+                if other in above and other not in seen:
+                    seen.add(other)
+                    path.append((other, iter(above[other])))
+                    break
+            else:
+                order.append(key)
+                path.pop()
+    found = []
+    placed: set[str] = set()
+    for start in reversed(order):
+        if start in placed:
+            continue
+        placed.add(start)
+        loop, left = [start], [start]
         while left:
-            current = left.pop()
-            if current not in seen:
-                seen.add(current)
-                left.extend(above.get(current, ()))
-        reach[key] = seen
-    found = {
-        frozenset(other for other in reach[key] if key in reach.get(other, ()))
-        for key in above
-        if key in reach[key]
-    }
-    yield from sorted(tuple(sorted(loop)) for loop in found)
+            for key in below.get(left.pop(), ()):
+                if key not in placed:
+                    placed.add(key)
+                    loop.append(key)
+                    left.append(key)
+        if len(loop) > 1 or start in above[start]:
+            found.append(tuple(sorted(loop)))
+    yield from sorted(found)
 
 
 def _class_problems(
@@ -88,24 +110,23 @@ def _class_problems(
         for other in dict.fromkeys((*entry.parent_keys, *entry.disjoint_with)):
             if other not in classes:
                 yield VocabularyProblem("missing", "class", key, f"There is no kind {other!r}.")
-        for one, other in combinations(sorted(ancestors(key, classes)), 2):
-            if _declared_disjoint(one, other, classes):
-                yield VocabularyProblem(
-                    "contradiction",
-                    "class",
-                    key,
-                    f"Nothing can be one: it is both {one!r} and {other!r}, which nothing is.",
-                )
+        kinds = ancestors(key, classes)
+        excluded = {
+            (min(one, other), max(one, other))
+            for one in kinds
+            if one in classes
+            for other in classes[one].disjoint_with
+            if other in kinds and other != one
+        }
+        for one, other in sorted(excluded):
+            yield VocabularyProblem(
+                "contradiction",
+                "class",
+                key,
+                f"Nothing can be one: it is both {one!r} and {other!r}, which nothing is.",
+            )
         if key not in used and key not in named:
             yield VocabularyProblem("unused", "class", key, "Nothing is of this kind.")
-
-
-def _declared_disjoint(one: str, other: str, classes: Mapping[str, ClassDef]) -> bool:
-    return any(
-        there in classes[here].disjoint_with
-        for here, there in ((one, other), (other, one))
-        if here in classes
-    )
 
 
 def _relation_problems(
