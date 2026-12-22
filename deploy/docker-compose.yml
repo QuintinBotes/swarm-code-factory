@@ -536,8 +536,8 @@ services:
     networks:
       # `edge` is load-bearing: the Caddy edge proxy (and the drop-in nginx
       # alternative, deploy/nginx/swarm-code-factory.conf) sits ONLY on `edge` and routes
-      # /mcp/* -> mcp-gateway:8001. Without membership here the proxy and the
-      # gateway share no network, so /mcp/* resolves nowhere and 502s. `mcp`
+      # /mcp/health -> mcp-gateway:8001. Without membership here the proxy and the
+      # gateway share no network, so /mcp/health resolves nowhere and 502s. `mcp`
       # keeps the api/worker <-> gateway path; `backend` its other peers.
       - edge
       - backend
