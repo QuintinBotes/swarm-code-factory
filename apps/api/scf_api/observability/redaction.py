@@ -59,6 +59,8 @@ _SECRET_VALUE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(PLATFORM_KEY_PATTERN),
     # A run token (#256), such as one an agent read from its environment.
     re.compile(r"\bscf_run_[A-Za-z0-9_\-]{8,}"),
+    # An external runner's lease token (#208).
+    re.compile(r"\bscf_runner_[A-Za-z0-9_\-]{8,}"),
     # A token in a logged URL's query, such as the access-log line of a sign-in link.
     re.compile(r"(?<=[?&]token=)[^&\s\"']+"),
 )

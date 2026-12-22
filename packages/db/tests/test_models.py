@@ -252,6 +252,9 @@ EXPECTED_MODELS = [
     "FactoryStop",
     # #624: a repository's autonomy level and its history.
     "RepositoryAutonomy",
+    # #208: external runners, and the runs parked for one of them.
+    "ExternalRunner",
+    "ExternalRun",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.
