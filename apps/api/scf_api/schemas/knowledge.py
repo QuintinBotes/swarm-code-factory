@@ -110,7 +110,8 @@ class KnowledgeSourceSummary(BaseModel):
     from its id alone (a GitHub tracker or a local checkout source). ``embedded_chunk_count`` of
     ``chunk_count`` is the embedding coverage (ADR-0018: chunks without vectors
     are shown, not hidden); ``file_count`` is their distinct paths. The counts
-    are those of the end of the source's last sync.
+    are those of the end of the source's last sync. ``sync_status`` and ``sync_error``
+    are those of its newest sync run: ``failed`` says why.
     """
 
     id: str
@@ -120,6 +121,15 @@ class KnowledgeSourceSummary(BaseModel):
     tracker: str | None = None
     syncable: bool = False
     sync_mode: str
+    sync_status: str | None = None
+    sync_error: str | None = None
+    #: ``page``, ``feed`` or ``json_feed`` for what is read from the web.
+    web_format: str | None = None
+    #: How often it is read again, null for only by hand; when next; and how many syncs in a
+    #: row have failed, each of which doubles the wait.
+    refresh_minutes: int | None = None
+    next_refresh_at: datetime | None = None
+    failures: int = 0
     last_synced_at: datetime | None = None
     freshness_sla_minutes: int | None = None
     stale: bool = False

@@ -123,6 +123,12 @@ def _index(world: WorldModelService, document: WorldDocument, text: str) -> None
                 uri=uri, content=text, connection_slug=slug, mime_type="text/markdown"
             )
         )
+    elif document.path.startswith(("http://", "https://", "entry:")):  # read from the web
+        chunks = McpResourceChunker().chunk(
+            McpResourceSnapshot(
+                uri=document.path, content=text, connection_slug="", mime_type="text/markdown"
+            )
+        )
     else:
         chunks = chunk_file(document.path, text)
         if document.path.startswith("issues/"):  # what a tracker's items are known by

@@ -3,8 +3,9 @@
 * ``scf.knowledge.mcp_full_sync`` — full enumerate + reconcile.
 * ``scf.knowledge.mcp_incremental_sync`` — skip unchanged by change-token/hash,
   still tombstone-sweep on a complete enumeration.
-* ``scf.knowledge.refresh_stale_mcp_sources`` — beat: enqueue an incremental
-  sync for every ``sync_and_index`` source older than its ``freshness_sla_minutes``.
+
+A web page or a feed (#778) is synced the same way, by another fetcher. When a source is
+read again is :mod:`~scf_worker.tasks.knowledge_refresh`'s business.
 
 The heavy lifting is :class:`~scf_knowledge.mcp_indexer.McpSyncIndexer`; the
 tasks are thin and delegate to :func:`run_sync`, which is pure-ish (all I/O
@@ -22,11 +23,10 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
-
+from scf_api.security.ssrf import SsrfPinnedTransport
 from scf_contracts import MCPCapabilities, MCPConnection
 from scf_db.models import KnowledgeSource
-from scf_db.models.enums import KnowledgeSourceKind, SyncMode
+from scf_db.models.enums import KnowledgeSourceKind
 from scf_knowledge import (
     McpResourceChunker,
     McpSyncIndexer,
@@ -34,9 +34,16 @@ from scf_knowledge import (
     SqlSyncRunRecorder,
     SyncDirection,
 )
+from scf_knowledge.fetch import WebClient
 from scf_knowledge.mcp_chunking import McpResourceSnapshot
-from scf_knowledge.mcp_indexer import McpResourceFetcher, ResourceRef, SyncReport
-from scf_knowledge.sync import is_stale
+from scf_knowledge.mcp_indexer import (
+    McpResourceFetcher,
+    ResourceRef,
+    SyncReport,
+    server_token,
+)
+from scf_knowledge.schedule import OpenRunError
+from scf_knowledge.web_sources import web_fetcher, web_format
 from scf_worker.adapters.gateway_fetcher import GatewayMcpResourceFetcher
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -47,8 +54,6 @@ __all__ = [
     "mcp_full_sync_task",
     "mcp_incremental_sync",
     "mcp_incremental_sync_task",
-    "refresh_stale_mcp_sources",
-    "refresh_stale_mcp_sources_task",
     "run_sync",
 ]
 
@@ -58,10 +63,6 @@ def _int_env(name: str, default: int) -> int:
         return int(os.environ.get(name, str(default)))
     except ValueError:
         return default
-
-
-def poll_seconds() -> float:
-    return float(os.environ.get("MCP_INDEX_POLL_SECONDS", "300"))
 
 
 def build_mcp_fetcher(descriptor: dict[str, Any]) -> McpResourceFetcher:
@@ -117,17 +118,31 @@ def _source_descriptor(session_factory: Callable[[], Any], source_id: UUID) -> d
             "slug": config.get("mcp_connection_id") or source.name,
             "allowed_namespaces": list(config.get("allowed_namespaces") or []),
             "connection": config.get("connection") or {},
+            "web": source if web_format(source) else None,
         }
 
 
-def _finalize_source(session_factory: Callable[[], Any], source_id: UUID, *, error: bool) -> None:
+def _finalize_source(
+    session_factory: Callable[[], Any], source_id: UUID, *, error: bool, feed_state: str | None
+) -> None:
     with session_factory() as session:
-        source = session.get(KnowledgeSource, source_id)
+        source = session.get(KnowledgeSource, source_id, with_for_update=True)
         if source is None:
             return
-        source.config = {**(source.config or {}), "index_status": "error" if error else "ready"}
-        source.last_synced_at = datetime.now(UTC)
+        config = dict(source.config or {})
+        if source.kind == KnowledgeSourceKind.MCP:
+            config["index_status"] = "error" if error else "ready"
+        elif not error:
+            config["feed_state"] = feed_state
+        source.config = config
+        if not error:
+            source.last_synced_at = datetime.now(UTC)
         session.commit()
+
+
+def _web_client() -> WebClient:
+    """For pages and feeds: public addresses only, whatever the operator allows elsewhere."""
+    return WebClient(lambda inner: SsrfPinnedTransport(inner=inner))
 
 
 def run_sync(
@@ -138,15 +153,30 @@ def run_sync(
     store: Any | None = None,
     fetcher: McpResourceFetcher | None = None,
     chunker: McpResourceChunker | None = None,
+    run_id: str | None = None,
 ) -> SyncReport:
-    """Execute one MCP sync for ``source_id`` and persist its run + ledger rows."""
+    """Execute one sync for ``source_id`` and persist its run + ledger rows.
+
+    ``run_id`` is a run that is already running; without one it opens its own, or raises
+    ``OpenRunError`` when the source has one.
+    """
     from scf_db import create_session_factory
 
     factory = session_factory or create_session_factory()
     source_uuid = UUID(str(source_id))
     descriptor = _source_descriptor(factory, source_uuid)
 
-    if fetcher is None:
+    ledger = SqlResourceLedger(factory)
+    web = descriptor["web"]
+    client = _web_client() if web is not None and fetcher is None else None
+
+    def known(uri: str) -> str | None:
+        row = ledger.get(source_uuid, uri)
+        return server_token(row.change_token) if row and row.deleted_at is None else None
+
+    if client is not None:
+        fetcher = web_fetcher(web, client, known)
+    elif fetcher is None:
         try:
             fetcher = build_mcp_fetcher(descriptor)
         except Exception as exc:  # e.g. no endpoint: a failed sync, with its reason
@@ -157,19 +187,29 @@ def run_sync(
         fetcher=fetcher,
         chunker=chunker or McpResourceChunker(),
         indexer=store,
-        ledger=SqlResourceLedger(factory),
+        ledger=ledger,
         runs=SqlSyncRunRecorder(factory),
         page_size=_int_env("MCP_INDEX_PAGE_SIZE", 100),
         max_resources=_int_env("MCP_INDEX_MAX_RESOURCES", 5000),
     )
-    report = indexer.sync(
-        source_id=source_uuid,
-        workspace_id=descriptor["workspace_id"],
-        connection_slug=descriptor["slug"],
-        allowed_namespaces=descriptor["allowed_namespaces"] or None,
-        mode=mode,
+    try:
+        report = indexer.sync(
+            source_id=source_uuid,
+            workspace_id=descriptor["workspace_id"],
+            connection_slug="" if web is not None else descriptor["slug"],
+            allowed_namespaces=descriptor["allowed_namespaces"] or None,
+            mode=mode,
+            run_id=UUID(run_id) if run_id else None,
+        )
+    finally:
+        if client is not None:
+            client.close()
+    _finalize_source(
+        factory,
+        source_uuid,
+        error=report.error is not None,
+        feed_state=getattr(fetcher, "state", None),
     )
-    _finalize_source(factory, source_uuid, error=report.error is not None)
     return report
 
 
@@ -182,68 +222,22 @@ def mcp_incremental_sync(source_id: str, **kwargs: Any) -> SyncReport:
 
 
 # --------------------------------------------------------------------------- #
-# Freshness beat                                                              #
-# --------------------------------------------------------------------------- #
-
-
-def _enqueue_incremental(source_id: str) -> None:
-    mcp_incremental_sync_task.delay(source_id)
-
-
-def refresh_stale_mcp_sources(
-    *,
-    session_factory: Callable[[], Any] | None = None,
-    enqueue: Callable[[str], None] | None = None,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Enqueue an incremental sync for each stale ``sync_and_index`` source that has synced.
-
-    One whose last sync failed is tried again: its server may be back.
-    """
-    from scf_db import create_session_factory
-
-    factory = session_factory or create_session_factory()
-    do_enqueue = enqueue or _enqueue_incremental
-    moment = now or datetime.now(UTC)
-
-    enqueued: list[str] = []
-    with factory() as session:
-        sources = list(
-            session.scalars(
-                select(KnowledgeSource).where(
-                    KnowledgeSource.kind == KnowledgeSourceKind.MCP,
-                    KnowledgeSource.sync_mode == SyncMode.SYNC_AND_INDEX,
-                )
-            )
-        )
-
-    for source in sources:
-        try:
-            if (source.config or {}).get("index_status") not in ("ready", "error"):
-                continue
-            if is_stale(source, moment):
-                do_enqueue(str(source.id))
-                enqueued.append(str(source.id))
-        except Exception:  # isolate per-source failures; never abort the batch
-            continue
-    return {"enqueued": enqueued, "scanned": len(sources)}
-
-
-# --------------------------------------------------------------------------- #
 # Celery task wrappers                                                        #
 # --------------------------------------------------------------------------- #
 
 
+def _task(source_id: str, mode: SyncDirection) -> dict[str, Any]:
+    try:
+        return run_sync(source_id, mode).model_dump(mode="json")
+    except OpenRunError as exc:  # it is being read right now
+        return {"refused": True, "running_sync_run_id": str(exc.run_id)}
+
+
 @celery_app.task(name="scf.knowledge.mcp_full_sync")
 def mcp_full_sync_task(source_id: str) -> dict[str, Any]:
-    return mcp_full_sync(source_id).model_dump(mode="json")
+    return _task(source_id, SyncDirection.full)
 
 
 @celery_app.task(name="scf.knowledge.mcp_incremental_sync")
 def mcp_incremental_sync_task(source_id: str) -> dict[str, Any]:
-    return mcp_incremental_sync(source_id).model_dump(mode="json")
-
-
-@celery_app.task(name="scf.knowledge.refresh_stale_mcp_sources")
-def refresh_stale_mcp_sources_task() -> dict[str, Any]:
-    return refresh_stale_mcp_sources()
+    return _task(source_id, SyncDirection.incremental)

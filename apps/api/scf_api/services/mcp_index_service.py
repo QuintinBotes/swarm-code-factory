@@ -27,6 +27,7 @@ from scf_contracts.enums import MCPIndexStrategy
 from scf_db.models import KnowledgeSource
 from scf_db.models.enums import KnowledgeSourceKind, SyncMode
 from scf_knowledge import PgVectorStore, index_status_counts, latest_run, purge_index
+from scf_knowledge.schedule import schedule
 from scf_knowledge.sync import (
     DEFAULT_MCP_FRESHNESS_SLA_MINUTES,
     freshness_sla_minutes,
@@ -65,6 +66,11 @@ def find_indexed_source(
         )
 
 
+def _refresh_as_connection_says(source: KnowledgeSource) -> None:
+    source.refresh_minutes = freshness_sla_minutes(source)
+    schedule(source, now=datetime.now(UTC))
+
+
 def ensure_indexed_source(
     factory: SessionFactory, connection: MCPConnection, *, workspace_id: uuid.UUID
 ) -> uuid.UUID:
@@ -98,13 +104,17 @@ def ensure_indexed_source(
                 freshness_sla_minutes=connection.freshness_sla_minutes,
                 config={**config, "index_status": "pending"},
             )
+            _refresh_as_connection_says(source)
             session.add(source)
         else:
             existing_status = (source.config or {}).get("index_status")
             status = "pending" if existing_status in (None, "disabled") else existing_status
+            changed = source.freshness_sla_minutes != connection.freshness_sla_minutes
             source.sync_mode = SyncMode.SYNC_AND_INDEX
             source.freshness_sla_minutes = connection.freshness_sla_minutes
-            source.config = {**config, "index_status": status}
+            source.config = {**(source.config or {}), **config, "index_status": status}
+            if changed or existing_status == "disabled":  # else what a person chose stays
+                _refresh_as_connection_says(source)
         session.flush()
         source_id = source.id
         session.commit()
@@ -129,6 +139,7 @@ def teardown_indexed_source(
         live = session.get(KnowledgeSource, source_id)
         if live is not None:
             live.config = {**(live.config or {}), "index_status": "disabled"}
+            live.refresh_minutes = live.next_refresh_at = None
             session.commit()
 
 

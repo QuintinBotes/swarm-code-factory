@@ -292,6 +292,62 @@ source again.
 
 The knowledge page offers it to admins as **Delete** on the source's row.
 
+## Web pages and feeds
+
+A source can be a public web address instead: one page, an RSS or Atom feed, or
+a [custom feed](../integrations/custom-feed.md) in JSON. It needs none of the
+settings above. An admin adds one on the Knowledge page under **Add a web page
+or feed**; through the API any role that may write can:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"url": "https://docs.example.com/guide", "format": "page", "refresh_minutes": 1440}'
+```
+
+`format` is `page` (the default), `feed` or `json_feed`. The first sync starts
+at once. An address that is already a source is refused with `409`, and one that
+is not public with `422`.
+
+- **A page is one document.** SCF reads the text of the page and leaves out its
+  menus, scripts and forms. It follows no links, and a page that shows its text
+  with a script cannot be read.
+- **A feed has one document for each entry.** An entry that the feed no longer
+  lists is kept. Where a feed has only summaries, SCF reads the linked pages, 50
+  in one sync.
+- **Limits**: 1 MB for a page, 10 MB for a feed, 30 seconds and 5 redirects for
+  each address. `robots.txt` is respected for the user agent `scf-knowledge`.
+- **Every address is checked before it is read**, redirects included: one on a
+  private or local network is refused.
+- **Everyone in the workspace** can find what was read. Do not add a page whose
+  address holds a secret key: the address of a page is shown with its passages.
+
+## Refresh times
+
+Every source that SCF can read by itself can be read again **hourly**,
+**daily** or **weekly**, or only by hand, which is how a new repository source
+starts. An admin chooses it with **Read again** on the source's row, or:
+
+```bash
+curl -fsS -X PATCH "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"refresh_minutes": 1440}'
+```
+
+`refresh_minutes` is `60`, `1440`, `10080` or `null`.
+
+- A repository source must have been synced once from a `root`. Later refreshes,
+  and **Sync now**, read that same directory. SCF does not pull it: whatever
+  updates the checkout stays yours.
+- A connected MCP server that is synced keeps the interval of its freshness SLA,
+  30 minutes without one.
+- The worker looks for sources that are due every 5 minutes
+  (`MCP_INDEX_POLL_SECONDS`). One source has one sync at a time.
+- After a failed sync the wait doubles with each failure, up to a week. The row
+  shows the reason and the next try. A sync that succeeds resets it.
+- A source that suddenly lists nothing keeps its documents, and its sync fails
+  with the reason.
+
 ## Time limit
 
 A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The

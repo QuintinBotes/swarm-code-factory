@@ -208,13 +208,24 @@ export interface KnowledgeSourceSummary {
   /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker or a local checkout). */
   syncable: boolean;
   sync_mode: string;
+  /** Status of its newest sync run, and why it failed; null before any. */
+  sync_status: string | null;
+  sync_error: string | null;
   last_synced_at: string | null;
   freshness_sla_minutes: number | null;
   stale: boolean;
   chunk_count: number;
   embedded_chunk_count: number;
   newest_chunk_at: string | null;
+  /** How often it is read again, null for only by hand; and when next. */
+  refresh_minutes: number | null;
+  next_refresh_at: string | null;
+  /** Failed syncs in a row; each doubles the wait. */
+  failures: number;
 }
+
+/** What is at the address of a web source. */
+export type WebFormat = "page" | "feed" | "json_feed";
 
 /** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
 export interface KnowledgeReading {

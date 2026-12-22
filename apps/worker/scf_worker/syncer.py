@@ -46,6 +46,7 @@ from scf_db.session import create_session_factory
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
 from scf_knowledge.interrupts import SyncStopped
+from scf_knowledge.schedule import settle
 from scf_knowledge.sync import (
     PageClient,
     SyncProgress,
@@ -217,6 +218,15 @@ def _record_sync(store: KnowledgeService, source_id: str) -> None:
         source = session.get(KnowledgeSource, uuid.UUID(source_id))
         if source is not None:
             source.last_synced_at = datetime.now(UTC)
+            session.commit()
+
+
+def _settle(store: KnowledgeService, source_id: str, *, ok: bool) -> None:
+    """Note how a sync ended, which sets when the source is next read (#778)."""
+    with store.session_factory() as session:
+        source = session.get(KnowledgeSource, uuid.UUID(source_id), with_for_update=True)
+        if source is not None:
+            settle(source, ok=ok, now=datetime.now(UTC))
             session.commit()
 
 
@@ -392,8 +402,12 @@ def sync_source_task(
             finished_at=datetime.now(UTC),
             **_counts(result),
         )
+        _settle(service, source_id, ok=not result.errors)
     except Exception as exc:  # the soft time limit too: no exception leaves the run running
         _fail_run(service, sync_run_id, exc)
+        if not _raised(_WorkerStopping, exc):  # a restart is not the source's failure
+            with contextlib.suppress(Exception):  # the run's error is what matters
+                _settle(service, source_id, ok=False)
         raise
     finally:
         signal.signal(signal.SIGUSR2, previous)

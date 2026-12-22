@@ -35,6 +35,7 @@ import type {
 const SOURCE_KINDS = ["repo", "url", "document", "mcp"] as const;
 
 const TRACKER_ITEM = /^(issues|pulls)\/\d+$/;
+const WEB_ADDRESS = /^https?:\/\//i;
 const COMMIT = /^commits\/[0-9a-f]+$/;
 
 /** What kind of external (untrusted) content a passage is, else null. */
@@ -46,6 +47,9 @@ export function externalContent(passage: KnowledgePassage): string | null {
   }
   if (kind === "url" && TRACKER_ITEM.test(path)) {
     return "tracker item";
+  }
+  if (kind === "url" && WEB_ADDRESS.test(path)) {
+    return "web page";
   }
   if (kind === "repo" && COMMIT.test(path)) {
     return "commit message";
@@ -92,6 +96,22 @@ function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
 export interface KnowledgeSearchProps {
   client: ScfApiClient;
   sources?: KnowledgeSourceSummary[];
+}
+
+/** Where a page, a feed entry or an MCP resource opens. Its address is untrusted: only http(s). */
+function OriginalLink({ passage }: { passage: KnowledgePassage }) {
+  const url = passage.metadata?.url;
+  if (typeof url !== "string" || !WEB_ADDRESS.test(url)) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      Open original <span className="sr-only">{passage.path}</span>
+    </a>
+  );
 }
 
 export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
@@ -193,6 +213,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                       {passage.path ?? "(no path)"}
                     </span>
                   )}
+                  <OriginalLink passage={passage} />
                   <span>{sourceName(passage)}</span>
                   <span>{passage.chunk_type ?? "chunk"}</span>
                   <span>score {passage.score.toFixed(3)}</span>

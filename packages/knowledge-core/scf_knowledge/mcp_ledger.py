@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun, MCPIndexedResource
 from scf_db.models.enums import RunStatus, SyncMode
 from scf_knowledge.mcp_indexer import LedgerRow, SyncDirection, SyncReport
+from scf_knowledge.schedule import open_run, settle
 
 __all__ = [
     "SqlResourceLedger",
@@ -154,6 +155,9 @@ class SqlResourceLedger:
             session.commit()
             return uris
 
+    def live_count(self, source_id: uuid.UUID) -> int:
+        return index_status_counts(self._session_factory, source_id)[0]
+
     def purge_source(self, source_id: uuid.UUID) -> int:
         with self._session_factory() as session:
             result = cast(
@@ -177,17 +181,22 @@ class SqlSyncRunRecorder:
     def open(
         self, *, source_id: uuid.UUID, workspace_id: uuid.UUID, mode: SyncDirection
     ) -> uuid.UUID:
+        """A run of its own, already running; raises :class:`OpenRunError` when there is one."""
         with self._session_factory() as session:
-            run = KnowledgeSyncRun(
-                workspace_id=workspace_id,
-                knowledge_source_id=source_id,
-                mode=_DIRECTION_TO_MODE[mode],
-                status=RunStatus.RUNNING,
-                started_at=_now(),
-            )
-            session.add(run)
+            run = open_run(session, source_id, _DIRECTION_TO_MODE[mode])
+            run.status, run.started_at = RunStatus.RUNNING, _now()
             session.commit()
             return run.id
+
+    def progress(self, report: SyncReport) -> None:
+        with self._session_factory() as session:
+            run = session.get(KnowledgeSyncRun, report.sync_run_id)
+            if run is not None:
+                run.resources_seen = report.resources_seen
+                run.chunks_indexed = report.chunks_indexed
+                run.chunks_skipped = report.chunks_skipped
+                run.chunks_deleted = report.chunks_deleted
+                session.commit()
 
     def close(self, report: SyncReport) -> None:
         with self._session_factory() as session:
@@ -204,8 +213,13 @@ class SqlSyncRunRecorder:
             run.chunks_skipped = report.chunks_skipped
             run.sweep_skipped = report.sweep_skipped
             run.cap_hit = report.cap_hit
+            run.files_skipped = report.files_skipped or None
+            run.files_skipped_sample = report.files_skipped_sample or None
             run.error = report.error
             run.finished_at = report.finished_at or _now()
+            source = session.get(KnowledgeSource, report.knowledge_source_id)
+            if source is not None:
+                settle(source, ok=report.error is None, now=_now())
             session.commit()
 
 

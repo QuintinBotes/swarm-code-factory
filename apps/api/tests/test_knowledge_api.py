@@ -640,7 +640,9 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     from scf_api.routers import knowledge as knowledge_router
 
     enqueued: list[str] = []
-    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", enqueued.append)
+    monkeypatch.setattr(
+        knowledge_router, "enqueue_source_sync", lambda sid, sync_run_id: enqueued.append(sid)
+    )
     tracker = _add_source(
         session_factory,
         WORKSPACE_ID,
@@ -652,7 +654,13 @@ def test_sync_of_a_tracker_source_enqueues_the_worker_sync(
     resp = client.post("/knowledge/sync", json={"source_id": str(tracker), "mode": "full"})
 
     assert resp.status_code == 202, resp.text
-    assert resp.json() == {"status": "enqueued", "source_id": str(tracker), "sync_run_id": None}
+    run = client.get(f"/knowledge/sources/{tracker}/sync").json()
+    assert (run["status"], run["mode"]) == ("pending", "full")
+    assert resp.json() == {
+        "status": "enqueued",
+        "source_id": str(tracker),
+        "sync_run_id": run["id"],
+    }
     assert enqueued == [str(tracker)]
     assert knowledge_router.SYNC_SOURCE_TASK == "scf.knowledge.sync_source"
 
@@ -1018,7 +1026,13 @@ def test_sources_never_return_config_or_uri_credentials(
         "uri",
         "tracker",
         "syncable",
+        "sync_error",
         "sync_mode",
+        "sync_status",
+        "web_format",
+        "refresh_minutes",
+        "next_refresh_at",
+        "failures",
         "last_synced_at",
         "freshness_sla_minutes",
         "stale",
@@ -1117,7 +1131,7 @@ def test_a_successful_sync_records_freshness_and_a_failed_one_never_does(
     )
     assert bad_ref.status_code == 422, bad_ref.text
     # A tracker sync is only enqueued here; the worker records it when it runs.
-    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", lambda _id: None)
+    monkeypatch.setattr(knowledge_router, "enqueue_source_sync", lambda _id, **_kw: None)
     tracker = _add_source(
         session_factory,
         WORKSPACE_ID,

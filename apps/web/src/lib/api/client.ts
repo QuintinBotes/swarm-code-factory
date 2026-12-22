@@ -157,6 +157,7 @@ import type {
   TaskDTO,
   TaskStatus,
   ValidationReport,
+  WebFormat,
   WorldChangeQuery,
   WorldClassEditIn,
   WorldClassIn,
@@ -502,6 +503,29 @@ export class ScfApiClient {
       method: "POST",
       body: name ? { root, name } : { root },
     });
+  }
+
+  /** Create a source for a public web page or feed; its first sync starts at once. */
+  createWebKnowledgeSource(
+    url: string,
+    format: WebFormat,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { url, format, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Choose how often a source is read again; null is only by hand. */
+  updateKnowledgeSource(
+    sourceId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}`,
+      { method: "PATCH", body: { refresh_minutes: refreshMinutes } },
+    );
   }
 
   /** Sync one source now (a tracker source is enqueued for the worker). */

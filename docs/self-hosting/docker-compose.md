@@ -132,7 +132,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Reconcile runs launched to a non-inline executor | 60s | `SCF_RUN_RECONCILE_INTERVAL_SECONDS` |
 | Dispatch due scheduled (cron) automation rules | every minute | none |
 | Reap orphaned sandbox containers | 300s | `SCF_SANDBOX_REAP_INTERVAL_SECONDS` |
-| Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Read knowledge sources again when their [refresh time](knowledge-sync.md#refresh-times) has come | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
 | Send due pages to Slack ([details](../integrations/slack-digest.md#pages)) | 60s | fixed |

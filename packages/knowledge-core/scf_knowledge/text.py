@@ -341,7 +341,7 @@ def tsquery_literal(terms: list[str]) -> str:
 
 def is_instruction_path(path: str | None) -> bool:
     """True for repo instruction files: AGENTS.md, CLAUDE.md, .cursor/rules/*."""
-    if not path:
+    if not path or path.startswith(("http://", "https://")):  # a web page is not the repository's
         return False
     normalised = path.replace("\\", "/")
     basename = normalised.rsplit("/", 1)[-1]

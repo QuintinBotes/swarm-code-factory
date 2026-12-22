@@ -24,6 +24,7 @@ import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
+import { SourceRefresh, WebSourceForm } from "./web-source";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -35,6 +36,8 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
   const sources = useQuery({
     queryKey: SOURCES_KEY,
     queryFn: () => client.listKnowledgeSources(),
+    // A sync runs in the worker: read the list until its outcome is known.
+    refetchInterval: (query) => (query.state.data?.some(isSyncing) ? WORKER_POLL_MS : false),
   });
 
   return (
@@ -79,6 +82,7 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           <SourcesTable sources={sources.data} client={client} />
         )}
         <LocalSourceForm client={client} />
+        <WebSourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
@@ -185,7 +189,7 @@ function SourcesTable({
           <tr>
             <th scope="col" className="px-3 py-2 font-medium">Source</th>
             <th scope="col" className="px-3 py-2 font-medium">Last synced</th>
-            <th scope="col" className="px-3 py-2 font-medium">Newest chunk</th>
+            <th scope="col" className="px-3 py-2 font-medium">Newest chunk, next read</th>
             <th scope="col" className="px-3 py-2 font-medium">Embedded</th>
             <th scope="col" className="px-3 py-2 font-medium">Facts</th>
             {isAdmin ? (
@@ -205,8 +209,12 @@ function SourcesTable({
   );
 }
 
-/** How often the list is read again while the worker deletes a source. */
-const DELETING_POLL_MS = 3000;
+/** How often the list is read again while the worker syncs or deletes a source. */
+const WORKER_POLL_MS = 3000;
+
+function isSyncing(source: KnowledgeSourceSummary): boolean {
+  return source.sync_status === "pending" || source.sync_status === "running";
+}
 
 /** One source; its own mutations, so a sync on one row never touches another. */
 function SourceRow({
@@ -231,7 +239,7 @@ function SourceRow({
     queryKey: SOURCES_KEY,
     queryFn: () => client.listKnowledgeSources(),
     enabled: remove.isSuccess,
-    refetchInterval: DELETING_POLL_MS,
+    refetchInterval: WORKER_POLL_MS,
   });
   const pct =
     source.chunk_count === 0
@@ -262,9 +270,17 @@ function SourceRow({
             ? "No freshness SLA"
             : `SLA ${source.freshness_sla_minutes} min`}
         </div>
+        {source.sync_status === "failed" ? (
+          <p className="mt-1 max-w-xs break-words text-xs text-danger">
+            Last sync failed: {source.sync_error ?? "no reason was recorded"}
+          </p>
+        ) : isSyncing(source) ? (
+          <p className="mt-1 text-xs text-muted-foreground">Sync {source.sync_status}…</p>
+        ) : null}
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-foreground">
         {source.newest_chunk_at ? formatTimestamp(source.newest_chunk_at) : "—"}
+        <SourceRefresh source={source} client={client} isAdmin={isAdmin} />
       </td>
       <td className="min-w-40 px-3 py-2">
         <div

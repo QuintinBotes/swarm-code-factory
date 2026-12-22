@@ -48,11 +48,16 @@ __all__ = [
     "SyncDirection",
     "SyncReport",
     "SyncRunRecorder",
+    "server_token",
 ]
 
 #: Default safety / throughput knobs (overridable via env in the worker).
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MAX_RESOURCES = 5000
+#: How many resources a running sync reads between two reports of its progress.
+PROGRESS_EVERY = 25
+#: The most left-out documents a report names.
+SKIPPED_SAMPLE = 20
 
 
 def _now() -> datetime:
@@ -110,6 +115,9 @@ class SyncReport(BaseModel):
     chunks_embedded: int = 0
     sweep_skipped: bool = False
     cap_hit: bool = False
+    #: What was left out: how many for each reason, and a sample as ``"<uri> (<reason>)"``.
+    files_skipped: dict[str, int] = Field(default_factory=dict)
+    files_skipped_sample: list[str] = Field(default_factory=list)
     started_at: datetime = Field(default_factory=_now)
     finished_at: datetime | None = None
     error: str | None = None
@@ -121,7 +129,12 @@ class SyncReport(BaseModel):
 
 
 class McpResourceFetcher(Protocol):
-    """Read-only adapter over the F09 MCP gateway (namespace-scoped + audited)."""
+    """Read-only adapter over the F09 MCP gateway (namespace-scoped + audited).
+
+    Other places are read through the same two methods (#778). Such a fetcher can also have
+    ``partial``, true when its list is not everything the source has, so that what it leaves
+    out is not taken as gone; and ``skipped``, the documents it left out, each with a reason.
+    """
 
     def list_resources(
         self, *, namespaces: list[str] | None, cursor: str | None
@@ -151,11 +164,15 @@ class ResourceLedger(Protocol):
 
     def tombstone_unseen(self, source_id: UUID, *, sync_run_id: UUID) -> list[str]: ...
 
+    def live_count(self, source_id: UUID) -> int: ...
+
     def purge_source(self, source_id: UUID) -> int: ...
 
 
 class SyncRunRecorder(Protocol):
     def open(self, *, source_id: UUID, workspace_id: UUID, mode: SyncDirection) -> UUID: ...
+
+    def progress(self, report: SyncReport) -> None: ...
 
     def close(self, report: SyncReport) -> None: ...
 
@@ -196,8 +213,11 @@ class McpSyncIndexer:
         allowed_namespaces: list[str] | None,
         mode: SyncDirection,
         mcp_connection_id: UUID | None = None,
+        run_id: UUID | None = None,
     ) -> SyncReport:
-        run_id = self._runs.open(source_id=source_id, workspace_id=workspace_id, mode=mode)
+        """One sync. ``run_id`` is the run it reports to; without one it opens its own."""
+        if run_id is None:
+            run_id = self._runs.open(source_id=source_id, workspace_id=workspace_id, mode=mode)
         report = SyncReport(knowledge_source_id=source_id, sync_run_id=run_id, mode=mode)
         source_id_str = str(source_id)
 
@@ -230,11 +250,20 @@ class McpSyncIndexer:
                         run_id=run_id,
                         report=report,
                     )
+                    if report.resources_seen % PROGRESS_EVERY == 0:
+                        self._runs.progress(report)
 
                 if hit_cap or not cursor:
                     break
 
-            if complete:
+            if getattr(self._fetcher, "partial", False):
+                report.sweep_skipped = True
+            elif complete:
+                had = 0 if report.resources_seen else self._ledger.live_count(source_id)
+                if had:  # a server that lists nothing at all is not to be trusted
+                    raise ValueError(
+                        f"nothing was listed where there were {had} documents; they are kept"
+                    )
                 self._sweep(source_id, source_id_str, connection_slug, run_id, report)
             else:
                 report.sweep_skipped = True
@@ -250,6 +279,10 @@ class McpSyncIndexer:
             report.error = redact_secrets(str(exc)) or type(exc).__name__
             report.sweep_skipped = True
 
+        for uri, reason in getattr(self._fetcher, "skipped", ()):
+            report.files_skipped[reason] = report.files_skipped.get(reason, 0) + 1
+            if len(report.files_skipped_sample) < SKIPPED_SAMPLE:
+                report.files_skipped_sample.append(f"{uri} ({reason})")
         refresh_counts(self._indexer, source_id_str)
         report.finished_at = _now()
         self._runs.close(report)
@@ -285,7 +318,11 @@ class McpSyncIndexer:
         content_hash = _content_hash(connection_slug, ref.uri, redacted)
 
         # Fallback change detection: unchanged content -> no re-chunk / re-embed.
-        if live and ref.change_token is None and live.content_hash == content_hash:
+        if live and live.content_hash == content_hash:
+            if live.change_token != token:
+                self._ledger.upsert(
+                    live.model_copy(update={"change_token": token}), sync_run_id=run_id
+                )
             report.resources_skipped += 1
             report.chunks_skipped += live.chunk_count
             self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
@@ -342,8 +379,7 @@ class McpSyncIndexer:
         purged_uris = self._ledger.tombstone_unseen(source_id, sync_run_id=run_id)
         for uri in purged_uris:
             full_path = provenance_uri(connection_slug, uri)
-            if report.resources_seen:  # a server that lists nothing at all is not to be trusted
-                documents_gone(self._indexer, source_id_str, [full_path])
+            documents_gone(self._indexer, source_id_str, [full_path])
             report.chunks_deleted += self._indexer.delete_source_paths(source_id_str, [full_path])
             report.resources_deleted += 1
 
@@ -358,4 +394,15 @@ def _content_hash(connection_slug: str, resource_uri: str, redacted_content: str
 
 def _ledger_token(change_token: str | None) -> str | None:
     """A server change-token as the ledger keeps it: tied to the chunker version."""
-    return None if change_token is None else f"{change_token}#chunker-{CHUNKER_VERSION}"
+    return None if change_token is None else f"{change_token}{_chunker_mark()}"
+
+
+def server_token(ledger_token: str | None) -> str | None:
+    """The server's change-token back from the ledger's; none if another chunker made it."""
+    if ledger_token is None or not ledger_token.endswith(_chunker_mark()):
+        return None
+    return ledger_token.removesuffix(_chunker_mark())
+
+
+def _chunker_mark() -> str:
+    return f"#chunker-{CHUNKER_VERSION}"

@@ -25,12 +25,17 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     tracker: null,
     syncable: false,
     sync_mode: "full",
+    sync_status: null,
+    sync_error: null,
     last_synced_at: "2026-11-01T00:00:00Z",
     freshness_sla_minutes: 60,
     stale: true,
     chunk_count: 340,
     embedded_chunk_count: 12,
     newest_chunk_at: "2026-11-01T00:00:00Z",
+    refresh_minutes: null,
+    next_refresh_at: null,
+    failures: 0,
     ...over,
   };
 }
@@ -343,6 +348,77 @@ describe("KnowledgeView", () => {
     renderView(member, <RoleProbe client={member} />);
     await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
     expect(screen.queryByLabelText("Checkout path")).toBeNull();
+  });
+
+  it("lets an admin add a feed and choose how often it is read", async () => {
+    const feed = source({ id: "s7", name: "example.com/news.xml", kind: "url", syncable: true });
+    const client = makeClient({
+      me: asAdmin(),
+      createWebKnowledgeSource: vi.fn(() => Promise.resolve(feed)),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText("Web address"), "https://example.com/news.xml");
+    await user.selectOptions(screen.getByLabelText("What is there"), "Feed (RSS or Atom)");
+    await user.selectOptions(screen.getByLabelText("Read again"), "Hourly");
+    await user.click(screen.getByRole("button", { name: "Add address" }));
+
+    expect(client.createWebKnowledgeSource).toHaveBeenCalledWith(
+      "https://example.com/news.xml",
+      "feed",
+      60,
+    );
+    expect(await screen.findByText(/Added example\.com\/news\.xml\./)).toBeInTheDocument();
+  });
+
+  it("shows why a source failed and when it is tried again, and changes how often", async () => {
+    const failing = source({
+      id: "s8",
+      name: "example.com/guide",
+      kind: "url",
+      syncable: true,
+      sync_status: "failed",
+      sync_error: "the server said 503",
+      refresh_minutes: 60,
+      next_refresh_at: "2026-11-01T04:00:00Z",
+      failures: 2,
+    });
+    const client = makeClient({
+      me: asAdmin(),
+      listKnowledgeSources: vi.fn(() => Promise.resolve([failing])),
+      updateKnowledgeSource: vi.fn(() =>
+        Promise.reject(new ApiError(422, "PATCH failed", { detail: "sync it once first" })),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Last sync failed: the server said 503")).toBeInTheDocument();
+    expect(screen.getByText(/Failed 2 times in a row\. Next try/)).toBeInTheDocument();
+    const often = await screen.findByLabelText("Read again example.com/guide");
+    expect(often).toHaveValue("60");
+    await user.selectOptions(often, "By hand");
+    expect(client.updateKnowledgeSource).toHaveBeenCalledWith("s8", null);
+    expect(await screen.findByRole("alert")).toHaveTextContent("sync it once first");
+  });
+
+  it("shows a member when a source is read next, without the choice", async () => {
+    const client = makeClient({
+      listKnowledgeSources: vi.fn(() =>
+        Promise.resolve([
+          source({
+            syncable: true,
+            refresh_minutes: 1440,
+            next_refresh_at: "2026-11-01T04:00:00Z",
+          }),
+        ]),
+      ),
+    });
+    renderView(client);
+    expect(await screen.findByText(/^Next/, { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Read again/)).toBeNull();
+    expect(screen.queryByLabelText("Web address")).toBeNull();
   });
 
   it("shows a sync refusal on its row", async () => {
@@ -665,6 +741,35 @@ describe("KnowledgeView", () => {
       "listitem",
     );
     expect(within(item).getByText("External content (MCP resource)")).toBeInTheDocument();
+  });
+
+  it("links a web passage to its page, and only to a web address", async () => {
+    const web = (id: string, url: string) =>
+      passage({
+        id,
+        path: "https://example.com/guide",
+        metadata: { source_kind: "url", url },
+      });
+    renderView(
+      makeClient({
+        searchKnowledge: vi.fn(() =>
+          Promise.resolve({
+            ...searchResponse,
+            results: [web("w1", "https://example.com/guide"), web("w2", "javascript:alert(1)")],
+          }),
+        ),
+      }),
+    );
+    await searchFor("rotation");
+    const [page, script] = within(
+      screen.getByRole("list", { name: "Search results" }),
+    ).getAllByRole("listitem");
+    expect(within(page).getByText("External content (web page)")).toBeInTheDocument();
+    expect(within(page).getByRole("link", { name: /Open original/ })).toHaveAttribute(
+      "href",
+      "https://example.com/guide",
+    );
+    expect(within(script).queryByRole("link")).toBeNull();
   });
 
   it("renders document text literally (no HTML from the document view)", async () => {

@@ -16,7 +16,8 @@ from scf_contracts.env import getenv
 from scf_worker.celery_app import celery_app
 
 SANDBOX_REAP_TASK = "sandbox.reap_orphans"
-MCP_REFRESH_TASK = "scf.knowledge.refresh_stale_mcp_sources"
+# #778: start a sync of every knowledge source whose refresh time has come.
+SOURCE_REFRESH_TASK = "scf.knowledge.refresh_sources"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
 AUTOMATION_SCHEDULED_TASK = "scf.automations.dispatch_due_scheduled"
 # F26: daily burndown snapshot for every active sprint (workspace-naive UTC).
@@ -93,7 +94,7 @@ def auth_purge_keys_seconds() -> float:
 
 
 def mcp_index_poll_seconds() -> float:
-    """Beat cadence for the F20 stale-MCP-source refresh (``MCP_INDEX_POLL_SECONDS``)."""
+    """Beat cadence for the source refresh (``MCP_INDEX_POLL_SECONDS``, from when it was F20's)."""
     return float(os.environ.get("MCP_INDEX_POLL_SECONDS", "300"))
 
 
@@ -154,9 +155,8 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SANDBOX_REAP_TASK,
             "schedule": reap_interval_seconds(),
         },
-        # F20: periodically refresh stale sync-and-index MCP sources.
-        "mcp-refresh-stale-sources": {
-            "task": MCP_REFRESH_TASK,
+        "knowledge-refresh-sources": {
+            "task": SOURCE_REFRESH_TASK,
             "schedule": mcp_index_poll_seconds(),
         },
         # F40: dispatch SCHEDULED (cron) automation rules due this minute.
@@ -300,7 +300,6 @@ __all__ = [
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
-    "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
     "OUTCOME_SWEEP_TASK",
     "PAGING_TASK",
@@ -309,6 +308,7 @@ __all__ = [
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
     "SLACK_DIGEST_TASK",
+    "SOURCE_REFRESH_TASK",
     "SPRINT_SNAPSHOT_TASK",
     "SSO_METADATA_REFRESH_TASK",
     "SSO_REPLAY_CLEANUP_TASK",

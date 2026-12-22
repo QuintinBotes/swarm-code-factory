@@ -157,6 +157,11 @@ class FakeLedger:
                 purged.append(uri)
         return purged
 
+    def live_count(self, source_id: uuid.UUID) -> int:
+        return sum(
+            sid == source_id and row.deleted_at is None for (sid, _), row in self.rows.items()
+        )
+
     def purge_source(self, source_id: uuid.UUID) -> int:
         keys = [k for k in self.rows if k[0] == source_id]
         for key in keys:
@@ -174,6 +179,9 @@ class FakeRunRecorder:
         self, *, source_id: uuid.UUID, workspace_id: uuid.UUID, mode: SyncDirection
     ) -> uuid.UUID:
         return uuid.uuid4()
+
+    def progress(self, report: SyncReport) -> None:
+        pass
 
     def close(self, report: SyncReport) -> None:
         self.reports.append(report)

@@ -93,6 +93,13 @@ class KnowledgeSource(WorkspaceScopedModel):
         Integer, default=0, server_default=text("0"), nullable=False
     )
     newest_chunk_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # How often it is read again (#778), null for only by hand; when that next is; and how
+    # many syncs in a row have failed, each of which doubles the wait.
+    refresh_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_refresh_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    failures: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
 
     workspace: Mapped[Workspace] = relationship(back_populates="knowledge_sources")
     chunks: Mapped[list[RetrievalChunk]] = relationship(
