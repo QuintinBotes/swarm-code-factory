@@ -390,6 +390,7 @@ class SqlAlchemyBoardService:
                 branch=branch,
             )
             for task, run_id, workflow_run_id, status, branch in session.execute(query)
+            if task is not None
         }
 
     def _task_to_dto(

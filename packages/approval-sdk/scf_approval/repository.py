@@ -75,6 +75,7 @@ class ApprovalRepository(Protocol):
         status: GateStatus | None = None,
         gate_type: GateType | None = None,
         project_id: uuid.UUID | None = None,
+        agent_run_id: uuid.UUID | None = None,
     ) -> list[ApprovalRequest]: ...
 
     async def update(
@@ -176,6 +177,7 @@ class InMemoryApprovalRepository:
         status: GateStatus | None = None,
         gate_type: GateType | None = None,
         project_id: uuid.UUID | None = None,
+        agent_run_id: uuid.UUID | None = None,
     ) -> list[ApprovalRequest]:
         rows = [i for i in self._items.values() if i.workspace_id == workspace_id]
         if status is not None:
@@ -184,6 +186,8 @@ class InMemoryApprovalRepository:
             rows = [i for i in rows if i.gate_type is gate_type]
         if project_id is not None:
             rows = [i for i in rows if i.project_id == project_id]
+        if agent_run_id is not None:
+            rows = [i for i in rows if i.agent_run_id == agent_run_id]
         return [i.model_copy(deep=True) for i in rows]
 
     async def update(

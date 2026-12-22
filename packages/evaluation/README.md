@@ -39,7 +39,7 @@ SCF_EVAL_RERANKER=jina uv run python -m scf_eval.corpus_eval
 
 ### 2. Deterministic wiring check (NOT a quality headline) — `scf_eval.retrieval_eval`
 
-A synthetic 20-file corpus + 22-case golden set scored with a deterministic
+A synthetic 25-file corpus + 27-case golden set scored with a deterministic
 feature-hashing embedder and a fixture reranker. It scores a perfect
 `recall@5 = 1.000` **by construction** and exists only to prove the pipeline
 wiring and ranking logic end-to-end with **no network and no model** — it is a

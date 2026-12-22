@@ -243,8 +243,10 @@ binds every activity except `scf.resume_agent`:
     `survived` lets the pull request open.
   - **Without a usable adversary**, the run moves to `needs_human_input` with
     the reason, and the record reads `not_run`: `red_team_not_configured`,
-    `red_team_same_family`, or `red_team_failed` (an unknown model family, an
-    adversary run that did not finish, or a sandbox fault).
+    `red_team_same_family`, `red_team_failed` (an unknown model family, an
+    adversary run that did not finish, or a sandbox fault), or `could_not_verify`
+    (its test could not start, for example because the test runner is not
+    installed in the sandbox).
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.
@@ -272,10 +274,15 @@ binds every activity except `scf.resume_agent`:
   own criterion proof (#384, #392):
   - **A task with a spec:** the spec is read from the workspace's spec engine
     (#820), and each run records the spec version its proof was made against.
-    `spec_validated` is true only when the spec is approved and every one of its
-    criteria has a passing proof, at the spec's current version, on the run's head
-    commit (reason `spec_rollup`); the reason names the others (`not approved`,
+    `spec_validated` is true only when the spec is approved and the run has a passing
+    proof, at the spec's current version and on its head commit, of every criterion
+    its own task carries (#828; reason `spec_rollup`). A task that carries none must
+    prove the whole spec. The reason names the others (`not approved`, `not in the
+    approved spec` for a criterion the spec no longer has or words differently,
     `not validated`, `stale`, `proven on another commit`, `waiting for a person`).
+    A criterion of the spec that no open task carries does not hold the change: the
+    reason ends in `carried by no task: <ids>`, the run's gates show a warning that
+    names it, and the spec dashboard keeps it uncovered.
     A spec that cannot be read also fails the run's checks, as `spec_readable`.
   - **A task with no spec but with acceptance criteria:** the run's own proof on
     its head commit decides (reason `task_criteria`). Only a task with neither is
@@ -333,7 +340,10 @@ binds every activity except `scf.resume_agent`:
     with no workflow run gets `pull_request: {"status": "ungoverned_refused"}`.
   - In development without the durable engine, the direct path runs as before.
     Its pull request body says the run was ungoverned, and every run with no
-    workflow run records `governance: none` in its artifacts.
+    workflow run records `governance: none` in its artifacts. The repository's
+    declared checks run there only to judge acceptance criteria the agent claims;
+    a change none of them judged says so in `artifacts.checks_not_run`, its summary
+    and its pull request (#928).
   - Deployment: the production compose file passes `WORKFLOW_ENGINE_BACKEND`
     (default `temporal`) and the `TEMPORAL_*` settings to the API and the
     Celery worker, and starts the Temporal server and worker without a profile;
