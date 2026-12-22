@@ -36,6 +36,7 @@ from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.services.agent_dispatch import STRIPPED_CONTEXT
 from scf_api.services.external_runs import (
+    RUNNER_REPORT_KEY,
     RunnerCaller,
     claim_end,
     end_external_run,
@@ -306,11 +307,34 @@ def append_events(body: RunnerEvents, caller: LeaseDep, session: DbSession) -> N
             )
 
 
+ReportedName = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+class RunnerReportBody(_Body):
+    """What the runner says about its own run, stored and attested as its claim (#262)."""
+
+    model: ReportedName | None = None
+    #: The tools it invoked, in order: names only, never arguments.
+    tool_calls: list[ReportedName] = Field(default_factory=list, max_length=1_000)
+    isolation: ReportedName | None = None
+
+    @field_validator("model", "isolation")
+    @classmethod
+    def _text(cls, value: str | None) -> str | None:
+        return None if value is None else redact_text(_storable(value))
+
+    @field_validator("tool_calls")
+    @classmethod
+    def _names(cls, value: list[str]) -> list[str]:
+        return [redact_text(_storable(name)) for name in value]
+
+
 class RunnerResult(_Body):
     status: Literal["succeeded", "failed", "escalated", "cancelled"]
     summary: str | None = Field(default=None, max_length=20_000)
     #: ``git bundle create <file> <base_commit>..<branch>``, in base64 (#261).
     bundle: str | None = None
+    attestation: RunnerReportBody | None = None
 
     @field_validator("summary")
     @classmethod
@@ -379,6 +403,7 @@ def submit_result(
     summary = redact_text(body.summary) if body.summary else None
     failed = body.status != "succeeded"
     detail = (summary or f"the external runner reported {body.status}") if failed else None
+    report = body.attestation.model_dump(exclude_defaults=True) if body.attestation else {}
     result = AgentRunResult(
         run_id=caller.run_id,
         status=RunStatus(body.status),
@@ -386,7 +411,7 @@ def submit_result(
         error=detail,
         stop_reason=RunStopReason.ERROR if failed else None,
         stop_detail=detail,
-        artifacts={"executed_by": observer},
+        artifacts={"executed_by": observer, **({RUNNER_REPORT_KEY: report} if report else {})},
     )
     if not claim_end(session, caller, result, bundle):
         raise _over()

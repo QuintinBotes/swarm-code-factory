@@ -6,8 +6,8 @@ run. SCF parks the run, a registered runner leases it, reports what happens and 
 named as the observer of what it reports.
 
 A change the runner hands in with its result is delivered by SCF as a pull request
-([Delivery](#delivery), #261). It cannot be attested yet: see
-[What is still needed](#what-is-still-needed).
+([Delivery](#delivery), #261), and an attestation says that a runner made it
+([Attestation](#attestation), #262). [What is still needed](#what-is-still-needed) lists the rest.
 
 ## The switch
 
@@ -44,7 +44,7 @@ model provider configured on the server, as every run does.
 | `POST /runner/leases` `{runner_id, run_id?}` | The same person's | `200` with the run's text, its repository target, the lease token and its expiry; `204` when no run is parked; `409` when `run_id` cannot be leased |
 | `POST /runner/runs/{run_id}/renew` | The lease token | `200` with the new expiry |
 | `POST /runner/runs/{run_id}/events` `{events}` | The lease token | `204`; up to 100 events |
-| `POST /runner/runs/{run_id}/result` `{status, summary?, bundle?}` | The lease token | `204`; ends the run, or hands its bundle to the close-out |
+| `POST /runner/runs/{run_id}/result` `{status, summary?, bundle?, attestation?}` | The lease token | `204`; ends the run, or hands its bundle to the close-out |
 
 Lease rules:
 
@@ -97,6 +97,25 @@ or what wrote the commits. The commits' author names and dates are the runner's 
 cannot say which test proves which acceptance criterion, a run that has acceptance criteria ends
 `escalated` and is not delivered.
 
+## Attestation
+
+A result may say how the change was made, as `attestation`:
+
+| Field | Value |
+|---|---|
+| `model` | The model id, up to 200 characters |
+| `tool_calls` | The names of the tools the runner invoked, in order: up to 1,000, of up to 200 characters, never their arguments |
+| `isolation` | The isolation the runner declares, in its own words, up to 200 characters |
+
+An unknown field or one over its limit is refused with `422` and the run stays leased. SCF redacts the
+values and stores them as `artifacts.runner_reported`.
+
+[The attestation of the change](../trust-layer.md#a-change-an-external-runner-made) names the runner
+and repeats those values only as reported by it. It proves which commit SCF delivered, under which
+policy, what SCF's own checks found and who approved it. It does not prove which model or tools made
+the change or how the runner contained them. SCF signs an attestation only for a workflow run, so a run
+started without one has none, as when SCF's worker executes it.
+
 ## What a runner may claim
 
 Everything a runner sends is untrusted input (ADR-0014). SCF numbers, times, redacts and truncates its
@@ -122,8 +141,6 @@ a workflow applied to it.
 
 ## What is still needed
 
-- **Attestation.** A result carries nothing to attest: the model, the tools used in order, and the
-  isolation the runner declares. They must be marked as reported by the runner (#262).
 - **Acceptance criteria.** A result has no way to name the tests that prove a criterion.
 - **When the runner goes away.** The run fails and its work is lost with the machine. There is no
   partial result and no second attempt; a person starts a new run.

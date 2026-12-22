@@ -141,7 +141,7 @@ class Settings(BaseSettings):
     # wall-clock limit plus the reconciler's grace; a value is used only when shorter.
     run_token_ttl_seconds: int | None = Field(default=None, gt=0)
     # #208: the routes an external runner executes parked runs through. Off by default and
-    # refused in production: a runner's change has no attestation yet.
+    # refused in production until a workspace can opt in (#263).
     runner_protocol_enabled: bool = False
     # How long a lease lasts without a renewal; its run then ends failed.
     runner_lease_seconds: int = Field(default=300, ge=30, le=3_600)
@@ -542,8 +542,8 @@ class Settings(BaseSettings):
     def _production_refuses_external_runners(self) -> Settings:
         if self.environment == "production" and self.runner_protocol_enabled:
             raise ValueError(
-                "SCF_RUNNER_PROTOCOL_ENABLED is refused in production: an external runner's "
-                "change cannot be attested yet"
+                "SCF_RUNNER_PROTOCOL_ENABLED is refused in production: no workspace can opt "
+                "in to external runners yet"
             )
         return self
 

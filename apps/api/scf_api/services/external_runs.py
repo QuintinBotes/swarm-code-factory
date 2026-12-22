@@ -33,6 +33,7 @@ from scf_db.task_board import agent_run_ended, agent_run_started
 
 __all__ = [
     "LEASE_EXPIRED",
+    "RUNNER_REPORT_KEY",
     "RUNNER_RESULT_PATH",
     "RUNNER_TOKEN_PREFIX",
     "Lease",
@@ -53,6 +54,8 @@ RUNNER_TOKEN_PREFIX = "scf_runner_"
 #: The result route's path, for its own body bound: the bundle comes with the result.
 RUNNER_RESULT_PATH = r"/runner/runs/[^/]+/result"
 LEASE_EXPIRED = "runner lease expired"
+#: The artifact that holds what the runner said about its own run (#262).
+RUNNER_REPORT_KEY = "runner_reported"
 
 SessionFactory = Callable[[], Session]
 

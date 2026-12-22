@@ -579,6 +579,40 @@ def test_a_refused_bundle_leaves_the_run_leased(
     assert api.post(run, "renew", token).status_code == 200
 
 
+def test_what_a_runner_says_of_its_run_is_stored_as_its_report(api: Api, db: Any) -> None:
+    run, _, token = api.leased()
+    report = {
+        "model": "m-1",
+        "tool_calls": ["edit_file", "ghp_" + "c" * 36, "edit_file"],
+        "isolation": "vm",
+    }
+    body = {"status": "succeeded", "attestation": report}
+    assert api.post(run, "result", token, body).status_code == 204
+    stored = _run(db, run).output["artifacts"]["runner_reported"]
+    assert (stored["model"], stored["isolation"]) == ("m-1", "vm")
+    assert [stored["tool_calls"][0], stored["tool_calls"][2]] == ["edit_file"] * 2
+    assert "ghp_" not in json.dumps(stored)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"sandbox_tier": "gvisor"},
+        {"provided": True},
+        {"model": "m" * 201},
+        {"model": ""},
+        {"isolation": "a\x00b"},
+        {"tool_calls": ["t"] * 1_001},
+        {"tool_calls": [{"tool": "edit_file", "arguments": {}}]},
+    ],
+)
+def test_a_report_scf_does_not_know_is_refused(api: Api, db: Any, report: dict[str, Any]) -> None:
+    run, _, token = api.leased()
+    body = {"status": "succeeded", "attestation": report}
+    assert api.post(run, "result", token, body).status_code == 422
+    assert _run(db, run).status is RunStatus.RUNNING
+
+
 def test_a_bundle_needs_a_repository_target(api: Api, db: Any) -> None:
     run, _, token = api.leased()
     body = {"status": "succeeded", "bundle": _encoded(b"PACK")}
