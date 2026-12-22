@@ -259,6 +259,11 @@ def _go_releases(text: str) -> list[Release]:
     return found
 
 
+#: How Cargo names crates.io as a package's source: its git index and its sparse one.
+_CRATES_IO = (
+    "registry+https://github.com/rust-lang/crates.io-index",
+    "sparse+https://index.crates.io/",
+)
 _NUGET_ITEMS = ("PackageReference", "PackageVersion", "GlobalPackageReference", "package")
 _NUGET_EXACT = re.compile(
     r"\[?\s*(\d+(?:\.\d+){0,3}(?:-[0-9A-Za-z.-]+)?)(?:\+[0-9A-Za-z.-]+)?\s*\]?"
@@ -301,7 +306,7 @@ def _advised_releases(kind: str, text: str) -> list[Release]:
     if kind == "Cargo.lock":
         packages = tomllib.loads(text).get("package", [])
         # one with no source is the workspace's own, and git is not crates.io
-        crates = [p for p in packages if "crates.io" in p.get("source", "")]
+        crates = [p for p in packages if p.get("source") in _CRATES_IO]
         return [("crates", p["name"], p["version"]) for p in crates]
     if kind == "packages.lock.json":
         frameworks = (json.loads(text).get("dependencies") or {}).values()

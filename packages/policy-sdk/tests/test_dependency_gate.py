@@ -967,6 +967,11 @@ version = "0.1.0"
 name = "time"
 version = "0.1.43"
 source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "in-house"
+version = "1.0.0"
+source = "sparse+https://crates.io.example.com/index/"
 """
 CSPROJ = """<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><JsonVersion>12.0.1</JsonVersion></PropertyGroup>
