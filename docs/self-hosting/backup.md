@@ -88,8 +88,8 @@ helm upgrade scf <chart> --reuse-values --set backup.enabled=true \
 ```
 
 A CronJob (`backup.schedule`, 02:00 by default) backs up the database, the spec store and
-the keys in the chart's Secret to that claim. `backup.keepDays` and `backup.dueHours` are the settings above.
-To make one now:
+the keys in the chart's Secret to that claim. `backup.keepDays` and `backup.dueHours` are
+the settings above. To make one now:
 
 ```bash
 kubectl -n scf create job backup-now --from=cronjob/scf-backup
