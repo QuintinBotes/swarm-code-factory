@@ -196,6 +196,14 @@ its `message` names which one it checked. With no App it answers
 `not_configured`, and says so when `SCF_GITHUB_APP_ID` is set outside
 development, where runs do not use it.
 
+**One GitHub server per deployment.** `SCF_GITHUB_API_URL` on the API and every
+worker names it: `https://api.github.com` (the default) or, for a GitHub Enterprise
+Server, `https://<host>/api/v3`. Runs mint tokens and open pull requests there, and
+clone and push at `https://<host>`, with a workspace's own App too. Only the operator
+sets it; nothing a workspace stores changes it. The outbound guard checks the address,
+so a server on a private network also needs `SCF_OUTBOUND_ALLOWLIST` (below) on the
+API and the workers.
+
 **Upgrade in this order**, so delivery never fails in between:
 
 1. Upgrade the API, which adds the route.

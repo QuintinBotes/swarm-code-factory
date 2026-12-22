@@ -10,9 +10,11 @@ import functools
 import json
 import logging
 import subprocess
+import threading
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -652,3 +654,138 @@ def test_minting_and_pushing_leave_no_token_in_the_process_environment(
     assert any("GIT_CONFIG_VALUE_0" in env for env in seen_env), "the push got its header"
     process = json.dumps(dict(os.environ))
     assert mint.token not in process and "GIT_CONFIG_VALUE_0" not in os.environ
+
+
+# --------------------------------------------------------------------------- #
+# The deployment's GitHub server (SCF_GITHUB_API_URL)                          #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def github_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[str, list[str]]]:
+    """A GitHub Enterprise Server stand-in: its address and the requests it got."""
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            seen.append(f"{self.command} {self.path}")
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            body: dict[str, Any] = {}
+            if self.path.endswith("/access_tokens"):
+                body = {"token": "ghs_stub", "expires_at": "2099-01-01T00:00:00Z"}
+            elif self.path.endswith("/pulls"):
+                body = {
+                    "number": 1,
+                    "html_url": "http://stub/pull/1",
+                    "state": "open",
+                    "head": {"ref": "b", "sha": "abc"},
+                    "base": {"ref": "main"},
+                    "title": "t",
+                }
+            data = json.dumps(body).encode()
+            self.send_response(201 if body else 404)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *_: Any) -> None: ...
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setenv("SCF_GITHUB_API_URL", f"{host}/api/v3")
+    monkeypatch.setenv("SCF_OUTBOUND_ALLOWLIST", '["127.0.0.1"]')
+    get_settings.cache_clear()
+    yield host, seen
+    get_settings.cache_clear()
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_workspace_app_clones_pushes_and_opens_its_pr_on_the_deployments_server(
+    monkeypatch: pytest.MonkeyPatch,
+    github_server: tuple[str, list[str]],
+    vault: SecretVault,
+    factory: sessionmaker[Session],
+    keys: dict[str, str],
+    repo: Path,
+    tmp_path: Path,
+) -> None:
+    """Every request goes to SCF_GITHUB_API_URL's host, whatever the vault entry names."""
+    host, seen = github_server
+    stored = {"app_id": "11", "installation_id": "111", "private_key_pem": keys["a"]}
+    elsewhere = {"api_base_url": "http://192.0.2.1", "git_base_url": "http://192.0.2.1"}
+    vault.put_secret(
+        workspace_id=WS_A,
+        name=WORKSPACE_SECRET_NAME,
+        secret=json.dumps({**stored, **elsewhere}),
+        kind=APIKeyKind.INTEGRATION_TOKEN,
+    )
+    monkeypatch.setattr(finalizer_module, "create_session_factory", lambda: factory)
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    creds = workspace_credentials(WS_A, REPO)
+    assert creds is not None
+    assert (creds.api_base_url, creds.git_base_url) == (f"{host}/api/v3", host)
+    delivery: dict[str, Any] = {
+        "repo_path": repo,
+        "branch": "scf/run-1",
+        "repo_full_name": REPO,
+        "workspace_id": WS_A,
+        "credentials": creds,
+    }
+
+    # The stand-in serves no git repository: reaching it is what counts.
+    with pytest.raises(Exception, match="not found"):
+        _fetch(WS_A, uuid.uuid4())
+    with pytest.raises(subprocess.CalledProcessError):
+        finalizer_module.push_branch(**delivery)
+    pr = push_and_open_pr(**delivery, base_branch="main", title="t", body="b", push=lambda *_: None)
+
+    assert pr.number == 1
+    mint = "POST /api/v3/app/installations/111/access_tokens"
+    assert seen.count(mint) == 3
+    assert f"GET /{REPO}.git/info/refs?service=git-upload-pack" in seen
+    assert f"GET /{REPO}.git/info/refs?service=git-receive-pack" in seen
+    assert f"POST /api/v3/repos/{REPO}/pulls" in seen
+
+
+@pytest.mark.parametrize(
+    ("api", "git"),
+    [
+        ("https://api.github.com/", "https://github.com"),
+        ("https://git.example.test/api/v3/", "https://git.example.test"),
+        ("https://api.example.test/api/v3", "https://api.example.test"),
+        ("https://api.octo.example.test", "https://octo.example.test"),
+    ],
+)
+def test_the_git_host_follows_the_api_address(
+    monkeypatch: pytest.MonkeyPatch,
+    env_app: None,
+    vault: SecretVault,
+    environment: Any,
+    api: str,
+    git: str,
+) -> None:
+    """The development fallback App uses the same server."""
+    monkeypatch.setenv("SCF_GITHUB_API_URL", api)
+    hosts = ["git.example.test", "api.example.test", "api.octo.example.test"]
+    monkeypatch.setenv("SCF_OUTBOUND_ALLOWLIST", json.dumps(hosts))
+    environment("development")
+
+    creds = workspace_credentials(WS_A)
+
+    assert creds is not None
+    assert (creds.api_base_url, creds.git_base_url) == (api.rstrip("/"), git)
+
+
+def test_an_address_the_outbound_guard_refuses_is_not_used(
+    monkeypatch: pytest.MonkeyPatch, env_app: None, vault: SecretVault, environment: Any
+) -> None:
+    monkeypatch.setenv("SCF_GITHUB_API_URL", "http://169.254.169.254/api/v3")
+    environment("development")
+
+    with pytest.raises(GitHubError, match="SCF_GITHUB_API_URL cannot be used"):
+        workspace_credentials(WS_A)
