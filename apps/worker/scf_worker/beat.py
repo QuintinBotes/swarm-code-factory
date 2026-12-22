@@ -20,6 +20,8 @@ SANDBOX_REAP_TASK = "sandbox.reap_orphans"
 SOURCE_REFRESH_TASK = "scf.knowledge.refresh_sources"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
 AUTOMATION_SCHEDULED_TASK = "scf.automations.dispatch_due_scheduled"
+# #415: dispatch stored triggers whose message was lost; drop old processed ones (every 5m).
+AUTOMATION_SWEEP_TASK = "scf.automations.sweep_unprocessed_triggers"
 # F26: daily burndown snapshot for every active sprint (workspace-naive UTC).
 SPRINT_SNAPSHOT_TASK = "sprint.snapshot_burndown"
 # F30: purge expired role grants every 5m (hygiene + audit; expiry is
@@ -164,6 +166,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTOMATION_SCHEDULED_TASK,
             "schedule": crontab(minute="*"),
         },
+        "automation-sweep-unprocessed-triggers": {
+            "task": AUTOMATION_SWEEP_TASK,
+            "schedule": 300.0,
+        },
         # F26: snapshot every active sprint's burndown daily at 23:55 UTC.
         "sprint-snapshot-burndown": {
             "task": SPRINT_SNAPSHOT_TASK,
@@ -291,6 +297,7 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTOMATION_SWEEP_TASK",
     "AUTONOMY_FUSE_TASK",
     "AUTONOMY_JUDGE_TASK",
     "AUTONOMY_PROPOSE_TASK",

@@ -4,7 +4,7 @@
 # ${CADDY_PORT:-8080}). No TLS / ACME for local use. Routes:
 #   - /api/*  -> FastAPI backend       (api:8000)
 #   - /ws, /ws/* -> FastAPI realtime WS (api:8000)
-#   - /mcp/*  -> MCP gateway service    (mcp-gateway:8001)
+#   - /mcp/health -> MCP gateway health (mcp-gateway:8001); any other /mcp path -> 404
 #   - /*      -> Next.js dev frontend   (web:3000)
 
 {
@@ -31,8 +31,15 @@
 		reverse_proxy api:8000
 	}
 
-	handle_path /mcp/* {
+	# MCP gateway: only its health route is published. Services inside the
+	# stack reach the rest on the internal network.
+	handle /mcp/health {
+		rewrite * /health
 		reverse_proxy mcp-gateway:8001
+	}
+	@mcp path /mcp /mcp/*
+	handle @mcp {
+		respond 404
 	}
 
 	handle {

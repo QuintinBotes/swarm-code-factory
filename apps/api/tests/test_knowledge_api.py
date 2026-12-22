@@ -1034,6 +1034,7 @@ def test_sources_never_return_config_or_uri_credentials(
         "next_refresh_at",
         "failures",
         "last_synced_at",
+        "last_synced_commit",
         "freshness_sla_minutes",
         "stale",
         "chunk_count",

@@ -218,11 +218,13 @@ class FeedFetcher:
         if answer.not_modified:
             self.state = self._last
             return [], None
-        entries, following = (
+        entries, following, wrong = (
             parse_json_feed(answer.body, answer.url)
             if self._custom
-            else (parse_feed(answer.body, answer.url), None)
+            else (parse_feed(answer.body, answer.url), None, [])
         )
+        for item, reason in wrong:  # one bad item stops no other
+            self._skip(item, reason)
         refs = []
         for entry in entries:
             if entry.uri in self._entries:
@@ -398,8 +400,9 @@ def _atom(item: etree._Element, base: str) -> Entry | None:
     )
 
 
-def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None]:
-    """The entries of one page of a custom feed, and the address of the next one."""
+def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None, list[tuple[str, str]]]:
+    """The entries of one page of a custom feed, the address of the next one, and the items
+    that are left out, each with the reason."""
     try:
         feed = json.loads(body)
     except (ValueError, RecursionError) as exc:
@@ -407,10 +410,12 @@ def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None]:
     items = feed.get("items") if isinstance(feed, dict) else None
     if not isinstance(items, list):
         raise FetchError("this is not a JSON feed: it has no list of 'items'")
-    entries = []
+    entries: list[Entry] = []
+    wrong: list[tuple[str, str]] = []
     for number, item in enumerate(items):
         if not isinstance(item, dict):
-            raise FetchError(f"items[{number}] is not an object")
+            wrong.append((f"items[{number}]", "not an object"))
+            continue
         fields = {
             name: storable(item[name]) if isinstance(item.get(name), str) else ""
             for name in ("id", "title", "url", "updated", "text", "markdown", "html")
@@ -418,7 +423,8 @@ def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None]:
         if isinstance(item.get("id"), int):
             fields["id"] = str(item["id"])
         if not fields["id"]:
-            raise FetchError(f"items[{number}] has no 'id'")
+            wrong.append((f"items[{number}]", "no 'id'"))
+            continue
         text = fields["markdown"] or html_to_markdown(fields["html"]) or fields["text"]
         entry = _entry(
             fields["id"],
@@ -429,12 +435,13 @@ def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None]:
             bool(text.strip()),
         )
         if entry is None:
-            raise FetchError(f"items[{number}] has neither text nor a 'url'")
+            wrong.append((f"items[{number}]", "neither text nor a 'url'"))
+            continue
         entries.append(entry)
     following = feed.get("next")
     if following is None or following == "":
-        return entries, None
+        return entries, None, wrong
     link = _link(url, following) if isinstance(following, str) else None
     if link is None or urlsplit(link)[:2] != urlsplit(url)[:2]:
         raise FetchError("'next' must be an address on the feed's own host")
-    return entries, link
+    return entries, link, wrong

@@ -145,3 +145,18 @@ def test_render_prometheus_exposition() -> None:
     assert "# TYPE scf_task_completions_total counter" in text
     assert 'scf_task_completions_total{status="completed"} 1.0' in text
     assert "scf_task_duration_seconds_count" in text
+
+
+def test_a_histogram_is_rendered_with_cumulative_buckets() -> None:
+    """Without them no ``histogram_quantile`` over a scraped histogram has a value."""
+    m = RecordingMetrics()
+    for delay in (0.5, 3, 119, 10**7):
+        m.record_run_start(delay_seconds=delay)
+    page = render_prometheus(m).splitlines()
+    name = "scf_run_start_delay_seconds"
+    assert f'{name}_bucket{{le="0.5"}} 1' in page
+    assert f'{name}_bucket{{le="5"}} 2' in page
+    assert f'{name}_bucket{{le="120"}} 3' in page
+    assert f'{name}_bucket{{le="604800"}} 3' in page
+    assert f'{name}_bucket{{le="+Inf"}} 4' in page
+    assert f"{name}_count 4" in page

@@ -503,9 +503,6 @@ def test_what_is_no_feed_or_names_entities_is_refused(body) -> None:
     [
         (b"[]", "no list of 'items'"),
         (b"nope", "not a JSON feed"),
-        (b'{"items": ["a"]}', "not an object"),
-        (b'{"items": [{"text": "a"}]}', "has no 'id'"),
-        (b'{"items": [{"id": "a"}]}', "neither text nor"),
         (b'{"items": [], "next": "https://other.example/2"}', "own host"),
         (b'{"items": [], "next": 7}', "own host"),
     ],
@@ -515,8 +512,22 @@ def test_a_custom_feed_that_is_wrong_says_how(body, reason) -> None:
         parse_json_feed(body, "https://example.com/feed")
 
 
+def test_an_item_that_is_wrong_is_left_out_and_named_and_stops_no_other(site, client) -> None:
+    items = ["a", {"text": "a"}, {"id": "a"}, {"id": "good", "text": "Fits."}]
+    site.answers["/feed"] = (200, {}, json.dumps({"items": items}).encode())
+    index = Index(client, f"{site.url}/feed", "json_feed")
+    report = index.sync()
+    assert report.error is None
+    assert set(index.text()) == {"good"}
+    assert report.files_skipped_sample == [
+        "items[0] (not an object)",
+        "items[1] (no 'id')",
+        "items[2] (neither text nor a 'url')",
+    ]
+
+
 def test_links_that_run_something_are_no_links() -> None:
-    [entry], _ = parse_json_feed(
+    [entry], _, _ = parse_json_feed(
         b'{"items": [{"id": "1", "url": "javascript:alert(1)", "text": "a"}]}', "https://e.com/"
     )
     assert entry.url is None
