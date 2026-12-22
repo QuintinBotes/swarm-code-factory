@@ -93,7 +93,6 @@ UNGUARDED: dict[str, str] = {
         [
             "POST /integration/github/webhooks",
             "POST /integration/slack/commands",
-            "POST /integration/slack/interactions",
             "POST /integrations/alerts/{provider}/webhook",
             "POST /integrations/pm/webhooks/{provider}/{connection_id}",
         ],
@@ -293,7 +292,6 @@ DECLARED: dict[str, Permission] = {
             "POST /integration/github/repos/{connection_id}/sync",
             "POST /integration/github/pull-requests",
             "POST /integration/slack/notify",
-            "POST /integration/slack/approvals/{approval_id}/notify",
             "POST /approvals",
             "POST /tasks/{task_id}/held-out-scenarios",
             "GET /tasks/{task_id}/held-out-scenarios",
