@@ -126,6 +126,9 @@ class MessageOut(BaseModel):
     sources: list[ChatSource]
     at: datetime | None
     as_of: datetime | None
+    #: What the person set of that moment; null is what the model chose.
+    set_at: datetime | None
+    set_as_of: datetime | None
     status: Literal["running", "done", "stopped", "failed"]
     error: str | None
     retry_of: uuid.UUID | None

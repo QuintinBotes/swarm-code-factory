@@ -716,8 +716,15 @@ def test_a_retry_keeps_the_first_answer_and_can_move_the_moment(factory) -> None
     second = messages[-1]
     assert messages[1] == first
     assert (second["retry_of"], second["text"]) == (first["id"], "Still Ana [1].")
-    assert second["at"].startswith("2026-03-14")
+    assert second["at"].startswith("2026-03-14") and second["set_at"] == second["at"]
     assert [m.content for m in again.requests[0].messages] == ["Who?"]  # nothing said later
+    # A moment the model chose is shown, and is not one that a person set.
+    dated = ScriptedModel(
+        [call("world_facts", at="2026-03-14T00:00:00Z")], text="Ana again [[Ana]]."
+    )
+    retry(first["id"], dated)
+    chosen = opened(factory, chat_id)["messages"][-1]
+    assert chosen["at"].startswith("2026-03-14") and chosen["set_at"] is None
     # A retry of a retry is one more answer to the same question.
     retry(second["id"], ScriptedModel(FACTS, text="Ana, once more [[Ana]]."))
     assert opened(factory, chat_id)["messages"][-1]["retry_of"] == first["id"]
@@ -779,7 +786,8 @@ def test_an_answer_whose_server_went_away_is_not_running_for_ever(factory) -> No
     assert [answer["status"] for answer in answers] == ["failed"]
 
 
-def test_a_fact_removed_while_it_is_answered_is_not_saved(factory) -> None:
+@pytest.mark.parametrize("text", ["Ana [[Ana]].", "I think it is Ana."])
+def test_a_fact_removed_while_it_is_answered_is_not_saved(factory, text: str) -> None:
     fact = say(factory, "is led by", "Ana", quote="Ana leads Apollo")
     chat_id = conversation(factory)
 
@@ -799,7 +807,7 @@ def test_a_fact_removed_while_it_is_answered_is_not_saved(factory) -> None:
                 session.commit()
             yield from super().stream(request)
 
-    ask(factory, Removing(FACTS, text="Ana [[Ana]]."), "Who leads it?", conversation_id=chat_id)
+    ask(factory, Removing(FACTS, text=text), "Who leads it?", conversation_id=chat_id)
 
     answer = opened(factory, chat_id)["messages"][1]
     assert (answer["status"], answer["text"], answer["sources"]) == ("done", "[removed]", [])

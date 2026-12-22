@@ -61,6 +61,8 @@ function message(over: Partial<ChatMessage>): ChatMessage {
     as_of: null,
     status: "done",
     error: null,
+    set_at: null,
+    set_as_of: null,
     retry_of: null,
     cost_usd: "0",
     created_at: "2026-12-22T10:00:00Z",
@@ -263,6 +265,26 @@ describe("ChatView", () => {
     await userEvent.click(screen.getByRole("button", { name: "Answer 2" }));
     expect(screen.getByText("It is Bo.", ANSWER)).toBeVisible();
     expect(screen.getAllByText("Who leads Apollo?")).toHaveLength(1);
+  });
+
+  it("retries a retry about the moment a person set, not one the model chose", async () => {
+    address.params = new URLSearchParams("c=c1");
+    const retried = { role: "assistant", retry_of: "a1", at: "2026-03-14T12:00:00Z" } as const;
+    const api = server([...saved, message({ ...retried, id: "a2", text: "It is Bo." })]);
+    const { unmount } = show(api.client);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(api.asked).toEqual([{ conversation_id: "c1", retry_of: "a1" }]));
+    unmount();
+
+    const set = { ...retried, id: "a2", text: "It is Bo.", set_at: "2026-03-14T12:00:00Z" };
+    const other = server([...saved, message(set)]);
+    show(other.client);
+    await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(other.asked).toEqual([
+        { conversation_id: "c1", retry_of: "a1", at: "2026-03-14T12:00:00Z" },
+      ]),
+    );
   });
 
   it("keeps the text when the connection drops, and says so", async () => {
