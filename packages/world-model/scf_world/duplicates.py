@@ -235,7 +235,10 @@ def _own(facts: Iterable[FactData]) -> list[FactData]:
 def describe(
     world: WorldModelService, workspace_id: uuid.UUID, ids: Sequence[uuid.UUID] | None = None
 ) -> dict[uuid.UUID, Thing]:
-    """The things of ``ids``, or all: named, not merged into another."""
+    """The things of ``ids``, or all, that are not merged into another and have a name.
+
+    One that was only described has a name once a named one is merged into it.
+    """
     repo, now = world.repository, world._now()
     if ids is None:
         entities = {entity.id: entity for entity in repo.list_entities(workspace_id)}
@@ -262,6 +265,7 @@ def describe(
     for merged_id, became in now_is.items():
         if merged_id != became:
             names.setdefault(became, []).append(entities[merged_id].label)
+    named = {now_is[thing_id] for thing_id, thing in entities.items() if not thing.described}
     return {
         thing_id: Thing(
             id=thing_id,
@@ -276,7 +280,7 @@ def describe(
             fact_ids=tuple(about.get(thing_id, {})),
         )
         for thing_id in dict.fromkeys(now_is.values())
-        if not entities[thing_id].described
+        if thing_id in named
     }
 
 
@@ -367,9 +371,10 @@ def nearest(
         WorldEntityVector.embedding.is_not(None),
     )
     if session.get_bind().dialect.name == "postgresql":
-        # The index holds every workspace: look on until ten of this one are found.
+        # The index holds every workspace: look on until ten of this one are found. A strict
+        # order would drop those found late, so they are put in order here.
         session.execute(
-            select(func.set_config("hnsw.iterative_scan", "strict_order", True))
+            select(func.set_config("hnsw.iterative_scan", "relaxed_order", True))
             .select_from(text("pg_extension"))
             .where(text("extname = 'vector' AND extversion >= '0.8'"))
         )
@@ -380,7 +385,8 @@ def nearest(
             .order_by(distance)
             .limit(NEAREST)
         )
-        return [entity_id for entity_id, far in found if 1 - float(far) >= _ALIKE]
+        near = sorted(found, key=lambda row: float(row[1]))
+        return [entity_id for entity_id, far in near if 1 - float(far) >= _ALIKE]
     scored = [
         (_cosine(vector, other), entity_id)
         for entity_id, other in session.execute(
@@ -422,7 +428,7 @@ def pairs_to_ask(
             for other in {other for ids in alike for other in ids} - {thing.id}:
                 found[_ends(thing.id, other)] = "names"
         for other in nearest(world, workspace_id, thing.id):
-            if other in entities and now_is[other] != thing.id:
+            if now_is.get(other, thing.id) != thing.id:
                 found.setdefault(_ends(thing.id, now_is[other]), "facts")
     settled = _settled(world, workspace_id, found)
     merge_map = world._merge_map(workspace_id, as_of=world._now())

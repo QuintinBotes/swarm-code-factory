@@ -70,7 +70,14 @@ from scf_world import (
     rules,
 )
 from scf_world.documents import claim_document, document_ref, prune_versions, reserve
-from scf_world.duplicates import changed_things, nearest, save_vectors
+from scf_world.duplicates import (
+    Answer,
+    changed_things,
+    nearest,
+    pairs_to_ask,
+    record_answers,
+    save_vectors,
+)
 from scf_world.reading import Reading
 from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
 from scf_world.rules import RuleDefinition, RuleThen
@@ -898,6 +905,35 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     assert fact_id not in {fact.id for fact in world.query_facts(WS)}
     with pytest.raises(ConflictError, match="already removed"):
         plan_removal(world, WS, fact_id)
+
+
+def test_removing_a_fact_blanks_what_a_model_said_of_it_to_suggest_a_merge(
+    removal: tuple[Session, WorldModelService, FakeClock],
+) -> None:
+    """The reason is in the model's words, and names no fact."""
+    session, world, _ = removal
+
+    def said(subject: str, value: str) -> uuid.UUID:
+        given = StatementInput(phrase="is in", subject_name=subject, value=value)
+        return world.assert_input(WS, given, source_kind=SourceKind.PERSON, actor="user:a").fact.id
+
+    gone = said("Northwind Health", "Zanzibar")
+    for subject in ("NH", "Globex Lab", "GL"):
+        said(subject, "Oslo")
+    pairs = pairs_to_ask(world, WS, changed_things(world, WS, embedded=False))
+    assert len(pairs) == 2
+    why = "Both have their office in Zanzibar."
+    record_answers(world, WS, [Answer(pair, "same", why) for pair in pairs], embedded=False)
+
+    digest = plan_removal(world, WS, gone).digest
+    remove_fact(world, WS, gone, digest=digest, reason_kind="other", actor="user:admin")
+    session.commit()
+    about = {
+        (proposal.rationale, proposal.status.value, bool(proposal.payload))
+        for proposal in world.list_proposals(WS, kinds=["merge"])
+    }
+    # The other pair is of other things, so what is said there is not of this fact.
+    assert about == {("[removed]", "rejected", False), (why, "proposed", True)}
 
 
 def test_what_was_removed_does_not_come_back(
