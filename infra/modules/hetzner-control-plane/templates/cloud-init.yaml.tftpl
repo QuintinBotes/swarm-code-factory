@@ -39,7 +39,7 @@ runcmd:
   # Volumes are formatted (${volume_format}) at attach time by Hetzner.
   # by-id names are of the form scsi-0HC_Volume_<id>; we mount whatever
   # data volumes are present under /mnt/scf-data-*.
-  - mkdir -p /mnt/scf/postgres /mnt/scf/minio
+  - mkdir -p /mnt/scf/postgres
 %{ for name, dev in volume_mounts ~}
   - |
     if [ -e "${dev}" ]; then

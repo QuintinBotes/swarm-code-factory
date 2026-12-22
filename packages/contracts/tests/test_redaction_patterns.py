@@ -397,6 +397,16 @@ def test_one_key_before_a_long_run_costs_linear_time() -> None:
             assert time.process_time() - started < 2.0, (head, run)
 
 
+def test_a_cut_off_key_block_costs_linear_time() -> None:
+    for line in ("\n", "\\n"):
+        for run in ("/", "#", "a", "/a", "//\n", "//\\n"):
+            body = run * (200_000 // len(run))
+            text = "-----BEGIN PRIVATE KEY-----" + line + body + "-----END X"
+            started = time.process_time()
+            redact_secrets(text)
+            assert time.process_time() - started < 2.0, (line, run)
+
+
 def _source_corpus() -> list[str]:
     """About 1 MB of made-up code and configuration in 40-line files, few secrets in it."""
     words = [

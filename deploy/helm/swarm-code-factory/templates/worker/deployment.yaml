@@ -27,7 +27,10 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      serviceAccountName: {{ include "swarm-code-factory.serviceAccountName" . }}
+      serviceAccountName: {{ include "swarm-code-factory.workerServiceAccountName" . }}
+      {{- if .Values.sandbox.kubernetes.enabled }}
+      automountServiceAccountToken: true
+      {{- end }}
       {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
       # Celery finishes the run it has after SIGTERM: a generous grace lets it (best
       # effort; durable survival across evictions is F25/Temporal).
@@ -102,8 +105,7 @@ spec:
         # - name: knowledge-sync
         #   persistentVolumeClaim:
         #     claimName: knowledge-sync
-        - name: worktrees
-          emptyDir: {}
+        {{- include "swarm-code-factory.worktreesVolume" . | nindent 8 }}
         - name: github-app-key
           secret:
             secretName: {{ include "swarm-code-factory.secretName" . }}
