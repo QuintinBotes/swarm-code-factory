@@ -41,16 +41,18 @@ section 3a, decisions 1, 2 and 15) and of 2026-12-22 (#202, #204).
    | `runner:<uuid>` | An external runner. The id is that of its registration in the run's workspace, as a lower-case hyphenated UUID |
 
    SCF writes the observer from the authenticated runner and never copies it from what a runner
-   sent. An event with an observer other than `forge` always has `enforceable: false`. Its payload
-   names the gating authority in `gated_by`: the same `runner:<uuid>` when the runner reports that
-   its own rules decided or performed the action (`enforcement: gated`), or `none` when nobody did
-   (`enforcement: observed`). A runner may report `gated` only for the types that ADR-0013 marks
-   gated. It can never name SCF or another runner. A new form needs a change to this ADR.
+   sent. An event with an observer other than `forge` always has `enforcement: observed` and
+   `enforceable: false`: `gated` keeps the one meaning ADR-0013 gives it, that SCF's control plane
+   acted, so a reader that knows only that flag is never misled. The event's payload names the
+   gating authority in `gated_by`: the same `runner:<uuid>` when the runner reports that its own
+   rules decided or performed the action, or `none`. A runner may name itself only on the types that
+   ADR-0013 marks gated. It can never name SCF or another runner. A new form needs a change to this
+   ADR.
 
 | Earlier ADR | Now |
 |---|---|
 | ADR-0002 | Stands |
-| ADR-0013 | Amended: its table covers the events SCF observes. Point 5 above covers the rest, which its point 4 announced |
+| ADR-0013 | Amended: its table covers the events SCF observes. Point 5 above covers the rest and replaces its point 4: who gated a runner's action is in `gated_by`, not in `enforcement` |
 | ADR-0015 | Amended: the ACP shim is built before the runner protocol, and seam 1 needs HTTP MCP support in tervin |
 
 ADR-0012 stays Proposed. This ADR does not decide it.
