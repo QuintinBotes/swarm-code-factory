@@ -12,6 +12,8 @@ from celery import Celery
 from celery.exceptions import SoftTimeLimitExceeded
 
 import scf_worker.reliability as reliability
+from scf_agent.providers.base import _within_task_limit
+from scf_agent.providers.config import ModelClientConfig, ProviderName
 from scf_contracts import env as scf_env
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.indexer import index_source_task
@@ -140,22 +142,30 @@ def test_the_agent_run_limits_can_be_set(no_provider_env: pytest.MonkeyPatch) ->
     assert (cfg.agent_run_soft_time_limit, cfg.agent_run_time_limit) == (5000, 5400)
 
 
-def test_a_model_call_as_long_as_the_run_is_warned_about(
-    no_provider_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(
+    ("provider", "timeout_s", "expected"),
+    [
+        ("anthropic", 600.0, 90.0),  # three attempts inside 90% of 300 s
+        ("anthropic", 20.0, 20.0),  # a shorter one stays
+        ("local_cli", 600.0, 270.0),  # never retried
+    ],
+)
+def test_a_model_call_times_out_before_its_task_does(
+    provider: str, timeout_s: float, expected: float
 ) -> None:
-    """One allowed bridge call must not outlast the whole run (#635)."""
-    no_provider_env.setenv("SCF_MODEL_PROVIDER", "local_cli")
-    no_provider_env.setenv("SCF_CLI_BRIDGE_URL", "http://bridge:8099")
-    no_provider_env.setenv("SCF_LOCAL_CLI_TIMEOUT_S", "900")
-    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "300")
-    with caplog.at_level("WARNING", logger="scf_worker.reliability"):
-        WorkerReliabilitySettings.from_env()
-    assert "SCF_AGENT_RUN_SOFT_TIME_LIMIT" in caplog.text
-    caplog.clear()
-    no_provider_env.setenv("SCF_AGENT_RUN_SOFT_TIME_LIMIT", "3000")
-    with caplog.at_level("WARNING", logger="scf_worker.reliability"):
-        WorkerReliabilitySettings.from_env()
-    assert caplog.text == ""
+    config = ModelClientConfig(
+        provider=ProviderName(provider), model="m", timeout_s=timeout_s, cli_name="claude"
+    )
+    app = Celery("model-timeout", broker="memory://", backend="cache+memory://")
+
+    @app.task(soft_time_limit=300)
+    def timeout_in_task() -> float:
+        return _within_task_limit(config).timeout_s
+
+    assert timeout_in_task.apply().get() == pytest.approx(expected)
+    # Outside a task nothing stops a slow call: the API and the Temporal worker.
+    assert timeout_in_task() == timeout_s
+    assert _within_task_limit(config).timeout_s == timeout_s
 
 
 def test_the_visibility_timeout_stays_above_the_agent_run_hard_limit() -> None:

@@ -56,8 +56,7 @@ spec:
           {{- end }}
           containers:
             - name: backup
-              {{- /* A third-party image: never under image.registry, only a mirror's global.imageRegistry. */}}
-              image: {{ with .Values.global.imageRegistry }}{{ . }}/{{ end }}{{ $b.image.repository }}{{ if $b.image.digest }}@{{ $b.image.digest }}{{ else }}:{{ $b.image.tag }}{{ end }}
+              image: {{ include "swarm-code-factory.datastoreImage" (dict "ctx" . "image" $b.image) }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/bash", "/etc/scf/backup/scf-backup.sh"]
               args: ["once"]

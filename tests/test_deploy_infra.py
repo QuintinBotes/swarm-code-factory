@@ -3,7 +3,7 @@
 These pin the production-grade guarantees the plan requires of the deploy
 substrate so later phases (and self-hosters) can rely on them:
 
-- a complete ``docker-compose.yml`` (db+pgvector, redis, minio, api, worker,
+- a complete ``docker-compose.yml`` (db+pgvector, redis, api, worker,
   mcp-gateway, web, caddy, autoheal) with pinned images, healthchecks, resource
   limits, named volumes, segmented networks, non-root users, and capped logs;
 - a self-contained ``docker-compose.dev.yml`` for local development;
@@ -47,7 +47,6 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 PROD_SERVICES = {
     "db",
     "redis",
-    "minio",
     "api",
     "worker",
     "mcp-gateway",
@@ -57,7 +56,7 @@ PROD_SERVICES = {
 }
 # Long-running services that must expose a healthcheck (autoheal is the watcher;
 # worker has no inbound port so it is exempted from an HTTP-style probe).
-HEALTHCHECKED = {"db", "redis", "minio", "api", "mcp-gateway", "web", "caddy"}
+HEALTHCHECKED = {"db", "redis", "api", "mcp-gateway", "web", "caddy"}
 # App services we build from source and must run as a non-root user.
 APP_SERVICES = {"api", "worker", "mcp-gateway", "web"}
 
@@ -135,7 +134,7 @@ def test_prod_named_volumes_for_stateful_services() -> None:
     volumes = set(data.get("volumes", {}))
     # Named (not bind) volumes must back the stateful services.
     assert volumes, "no named volumes declared"
-    for name in ("db", "redis", "minio"):
+    for name in ("db", "redis"):
         svc_volumes = data["services"][name].get("volumes", [])
         names = {v.split(":")[0] for v in svc_volumes if not v.startswith((".", "/"))}
         assert names & volumes, f"{name} is not backed by a named volume"
@@ -431,17 +430,23 @@ def test_images_that_run_git_install_it(image: str) -> None:
     )
 
 
-def _worker_sync_flags() -> list[str]:
-    dockerfile = (DEPLOY / "docker" / "worker.Dockerfile").read_text()
+def _sync_flags(image: str) -> list[str]:
+    dockerfile = (DEPLOY / "docker" / f"{image}.Dockerfile").read_text()
     syncs = re.findall(r"^RUN uv sync (.*)$", dockerfile, re.MULTILINE)
-    assert len(syncs) == 1, f"worker.Dockerfile must run exactly one `uv sync`: {syncs}"
+    assert len(syncs) == 1, f"{image}.Dockerfile must run exactly one `uv sync`: {syncs}"
     return syncs[0].split()
+
+
+@pytest.mark.parametrize("image", ["worker", "api"])
+def test_images_that_call_a_model_ship_the_provider_sdks(image: str) -> None:
+    """Without them a configured provider is refused: POST /agent/runs answers 503."""
+    assert "--group providers" in " ".join(_sync_flags(image))
 
 
 def test_worker_image_ships_bandit_at_the_locked_version() -> None:
     """The SAST gate runs bandit in the worker; without it every governed run that
     changes a Python file stops at `sast: could_not_verify` (#311)."""
-    flags = _worker_sync_flags()
+    flags = _sync_flags("worker")
     assert "--frozen" in flags, "the worker must install the versions in uv.lock"
     assert "--group sast" in " ".join(flags), "the worker must sync the `sast` group"
     groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["dependency-groups"]
@@ -450,11 +455,11 @@ def test_worker_image_ships_bandit_at_the_locked_version() -> None:
 
 
 def test_worker_image_ships_no_other_dev_dependency() -> None:
-    """Only bandit joins the image: no pytest or other dev tooling (#311)."""
-    flags = _worker_sync_flags()
+    """Only bandit and the model SDKs join the image: no pytest or other dev tooling (#311)."""
+    flags = _sync_flags("worker")
     assert "--no-dev" in flags
     assert "--all-groups" not in flags and "--dev" not in flags
-    assert [flags[i + 1] for i, f in enumerate(flags) if f == "--group"] == ["sast"]
+    assert [flags[i + 1] for i, f in enumerate(flags) if f == "--group"] == ["sast", "providers"]
     groups = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["dependency-groups"]
     assert [dep.split("[")[0] for dep in groups["sast"]] == ["bandit"]
 

@@ -35,6 +35,10 @@ fi
 PROJECT="${UPGRADE_PROJECT:-forge-upgrade}"
 export CADDY_HTTP_PORT="${CADDY_HTTP_PORT:-18080}" CADDY_HTTPS_PORT="${CADDY_HTTPS_PORT:-18443}"
 export DOMAIN=localhost
+# These two have one name for every stack on the machine: `down -v` must not remove another's.
+export SCF_WORKTREE_VOLUME="${PROJECT}_repos" SCF_SANDBOX_EGRESS_NETWORK="${PROJECT}_sandbox_egress"
+# The names that a release from before the rename reads.
+export FORGE_WORKTREE_VOLUME="$SCF_WORKTREE_VOLUME" FORGE_SANDBOX_EGRESS_NETWORK="$SCF_SANDBOX_EGRESS_NETWORK"
 # One key for the whole run: the restore must decrypt the vault with it.
 SCF_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export SCF_SECRET_KEY
@@ -67,7 +71,7 @@ cleanup() {
 trap cleanup EXIT
 
 bring_up() {
-  dc up -d --wait db redis minio
+  dc up -d --wait db redis
   dc run --rm --no-deps api alembic -c packages/db/alembic.ini upgrade head
   dc up -d --wait
 }

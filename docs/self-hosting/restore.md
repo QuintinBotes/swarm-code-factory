@@ -37,8 +37,8 @@ a newer one.
    deploy/scripts/restore.sh ./backups/<UTC time>
    ```
 
-   It also takes a backup from before scheduled backups existed. Of that one you upload
-   `minio/` yourself, and you need your own copy of the keys.
+   It also takes a backup from before scheduled backups existed. For that one you need your
+   own copy of the keys, and a `minio/` in it is ignored.
 
 4. **Start the stack.** The `migrate` service first brings an older backup up to the
    schema of this version:

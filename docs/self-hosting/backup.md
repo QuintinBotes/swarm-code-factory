@@ -1,6 +1,6 @@
 # Backups
 
-Swarm Code Factory keeps durable state in five places. A backup must hold all of them,
+Swarm Code Factory keeps durable state in four places. A backup must hold all of them,
 taken together:
 
 | State | Where it lives | What you lose without it |
@@ -8,7 +8,6 @@ taken together:
 | Relational data | Postgres (`db` service): `scf`, and Temporal's `temporal` and `temporal_visibility` | Boards, runs, audit log, users, spec version history, workflows in progress |
 | Spec documents | The `scf-specs` volume | Every live spec |
 | Repositories | The `scf_repos` volume | The branches of runs that have no pull request yet, and checkouts in use |
-| Object store | The `minio-data` volume | What you keep in MinIO |
 | Encryption keys | `SCF_SECRET_KEY` and `TEMPORAL_CODEC_KEY` in `.env`, and `deploy/secrets/` | Every stored credential, and the workflow history: both are encrypted with them |
 
 **Spec documents are a separate store, not a copy of the database.** Postgres holds each
@@ -101,14 +100,13 @@ It does not hold:
   outlive a pod either.
 - **Temporal's databases.** The chart uses your Temporal server: back that up where it
   runs.
-- **MinIO.** Its claim belongs to the MinIO pod, and SCF does not write to it yet.
 
 ## What is in a backup
 
 | File | |
 |---|---|
 | `postgres.dump`, `temporal.dump`, `temporal_visibility.dump` | `pg_dump` in the custom format |
-| `specs.tar.gz`, `repositories.tar.gz`, `minio.tar.gz` | The volumes, with owners and modes |
+| `specs.tar.gz`, `repositories.tar.gz` | The volumes, with owners and modes |
 | `keys.cms` | The keys and `deploy/secrets/`, encrypted to your certificate |
 | `SHA256SUMS` | Checked before a restore |
 
