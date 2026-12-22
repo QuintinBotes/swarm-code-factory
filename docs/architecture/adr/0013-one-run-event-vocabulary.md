@@ -38,6 +38,10 @@ cannot tell an action forge enforced from one it merely recorded.
    forge recorded something it did not control (model text, usage, an outcome). The mapping above is
    the only place the flag is set, so an event cannot claim enforcement forge did not have.
 
+   The table covers the events SCF observes (`observed_by: "forge"`). An event that an external
+   runner reported (`observed_by: "runner:<uuid>"`, ADR-0022) is `observed` whatever its type and
+   never `enforceable`. Its payload's `gated_by` names that runner or `none`.
+
 2. **Envelope.** Every event carries `run_id`, a per-run monotonically increasing `seq`, `type`,
    `ts`, a one-line human `summary`, `enforcement`, a small `payload`, and the provenance fields of
    ADR-0015 (`observed_by: "forge"`, `recorded_at`, `enforceable` = `enforcement == "gated"`).
@@ -54,7 +58,7 @@ cannot tell an action forge enforced from one it merely recorded.
    fails the run; a write failure is logged.
 
 4. Later seams reuse the vocabulary: the runner protocol (spec L seam 5) streams these events from a
-   remote runner, with `enforcement` set by whichever side actually gated each action.
+   remote runner. Replaced by ADR-0022: who gated the action is in `gated_by`, not in `enforcement`.
 
 ## Consequences
 

@@ -22,7 +22,7 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_obs.analytics.factory import PRIMARY_ROLE
 
-__all__ = ["list_workflow_runs", "parse_cursor"]
+__all__ = ["cursor_after", "list_runs_by_update", "list_workflow_runs", "parse_cursor"]
 
 _FINISHED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
 #: The station of each feature state; a state a run stops in has none of its own.
@@ -227,3 +227,55 @@ def list_workflow_runs(
         ],
         next_cursor=f"{_utc(last.created_at).isoformat()}|{last.id}" if last else None,
     )
+
+
+def cursor_after(run: WorkflowRun) -> str:
+    """The cursor of the page that follows ``run`` in :func:`list_runs_by_update`."""
+    return f"{_utc(run.updated_at).isoformat()}|{run.id}"
+
+
+def list_runs_by_update(
+    session: Session,
+    *,
+    workspace_id: uuid.UUID,
+    statuses: Sequence[RunStatus] | None,
+    context_path: tuple[str, ...],
+    context_id: str | None,
+    updated_since: datetime | None,
+    limit: int,
+    after: tuple[datetime, uuid.UUID] | None,
+) -> tuple[list[WorkflowRun], int, bool]:
+    """A page of the workspace's runs, last updated first, for A2A's ListTasks (#211).
+
+    Returns the page, how many runs match in all, and whether more follow.
+    ``context_id`` matches what a run keeps at ``context_path``, or the board task of a
+    run that keeps nothing there.
+    """
+    where = [WorkflowRun.workspace_id == workspace_id]
+    if statuses is not None:
+        where.append(WorkflowRun.status.in_(statuses))
+    if updated_since is not None:
+        where.append(WorkflowRun.updated_at >= _utc(updated_since))
+    if context_id is not None:
+        kept = WorkflowRun.context[context_path].as_string()
+        try:
+            task_id = uuid.UUID(context_id)
+        except ValueError:
+            where.append(kept == context_id)
+        else:
+            where.append(
+                or_(kept == context_id, and_(kept.is_(None), WorkflowRun.task_id == task_id))
+            )
+    total = session.scalar(select(func.count(WorkflowRun.id)).where(*where)) or 0
+    stmt = select(WorkflowRun).where(*where)
+    if after is not None:
+        updated, run_id = after
+        stmt = stmt.where(
+            or_(
+                WorkflowRun.updated_at < updated,
+                and_(WorkflowRun.updated_at == updated, WorkflowRun.id < run_id),
+            )
+        )
+    newest = (WorkflowRun.updated_at.desc(), WorkflowRun.id.desc())
+    found = list(session.scalars(stmt.order_by(*newest).limit(limit + 1)))
+    return found[:limit], total, len(found) > limit

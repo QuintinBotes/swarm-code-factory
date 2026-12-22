@@ -290,7 +290,7 @@ class TimelineOut(BaseModel):
 class IngestIn(BaseModel):
     source_ref: str = Field(min_length=1)
     title: str = ""
-    #: Bounded (422 past it): ingest runs in the request, one model call per batch.
+    #: Bounded (422 past it): one model call per page.
     text: str = Field(max_length=MAX_INGEST_CHARS)
     doc_time: datetime | None = None
 
@@ -306,6 +306,18 @@ class IngestOut(BaseModel):
     fact_ids: list[uuid.UUID]
     #: Facts that only the version of the document before this one stated.
     facts_withdrawn: int
+
+
+class IngestQueuedOut(BaseModel):
+    """A document of more than one page is read in the background (#932).
+
+    Poll ``GET /world/documents/{document_id}`` until ``status`` is ``done`` or ``failed``.
+    """
+
+    source_ref: str
+    document_id: uuid.UUID
+    status: str
+    pages: int
 
 
 class DocumentOut(BaseModel):
@@ -772,6 +784,7 @@ __all__ = [
     "FactWriteOut",
     "IngestIn",
     "IngestOut",
+    "IngestQueuedOut",
     "MergeIn",
     "MergeOut",
     "ProposalDecisionIn",

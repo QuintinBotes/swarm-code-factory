@@ -17,6 +17,7 @@ from collections.abc import Iterator
 import pytest
 from fastapi.testclient import TestClient
 
+from scf_api.settings import get_settings
 from scf_contracts import MCPConnection, MCPTransport
 from scf_mcp.reference_server import PLANTED_SECRET, start_http_server
 from scf_mcp_gateway.app import create_gateway_app
@@ -46,9 +47,12 @@ def server() -> Iterator[object]:
 
 
 @pytest.fixture
-def client(server: object) -> TestClient:
+def client(server: object, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     # create_gateway_app() reads MCP_LIVE_TRANSPORT and wires the live factory.
+    monkeypatch.setenv("SCF_OUTBOUND_ALLOWLIST", '["127.0.0.1"]')
+    get_settings.cache_clear()
     app = create_gateway_app()
+    get_settings.cache_clear()
     tc = TestClient(app)
     conn = MCPConnection(
         id="reference",

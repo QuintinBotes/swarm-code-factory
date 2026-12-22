@@ -13,7 +13,7 @@ live in `docs/self-hosting/` (Task 1.17); this is the operator quick reference.
 | `docker/*.Dockerfile` | Build definitions for api / worker / mcp-gateway / web |
 | `build-manifest.json` | Digest + SBOM record of every image a release ships |
 | `sbom/<image>.cdx.json` | Per-image CycloneDX SBOM (feeds the HARD-09 evidence pack) |
-| `scripts/backup.sh` | Postgres + MinIO backup |
+| `scripts/backup.sh` | Postgres + spec documents backup |
 | `scripts/restore.sh` | Restore from a backup directory |
 | `scripts/pin-digests.sh` | Resolve + rewrite `@sha256` pins; `--check` = offline lint |
 | `scripts/sbom.sh` | Generate CycloneDX SBOMs for the built images (syft) |

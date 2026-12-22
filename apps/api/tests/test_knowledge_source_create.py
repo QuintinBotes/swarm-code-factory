@@ -53,14 +53,20 @@ def factory() -> sessionmaker[Session]:
 
 
 def _connection(
-    factory: sessionmaker[Session], workspace_id: uuid.UUID, *, active: bool = True
+    factory: sessionmaker[Session],
+    workspace_id: uuid.UUID,
+    *,
+    active: bool = True,
+    host: str = "git.example.test",
+    provider: str = "github",
 ) -> uuid.UUID:
     with factory() as session:
         row = RepositoryConnection(
             workspace_id=workspace_id,
             repo_id=str(uuid.uuid4()),
             name=f"example-org/repo-{uuid.uuid4().hex[:6]}",
-            host="git.example.test",
+            host=host,
+            provider=provider,
             is_active=active,
         )
         session.add(row)
@@ -120,6 +126,21 @@ def test_creates_a_repo_source_bound_to_the_connection(
     assert [s["id"] for s in client.get("/knowledge/sources").json()] == [body["id"]]
 
 
+def test_a_repository_on_another_github_server_is_still_indexed(
+    client: TestClient, factory: sessionmaker[Session]
+) -> None:
+    """Runs refuse it, but indexing its files reaches no GitHub server."""
+    connection = _connection(factory, WORKSPACE_ID, host="git.example.test")
+    made = client.post("/knowledge/sources", json={"repository_connection_id": str(connection)})
+    files = {"a.py": "def a():\n    return 1\n"}
+
+    synced = client.post("/knowledge/sync", json={"source_id": made.json()["id"], "files": files})
+
+    assert synced.status_code == 200, synced.text
+    [source] = client.get("/knowledge/sources").json()
+    assert source["chunk_count"] > 0
+
+
 def test_name_overrides_the_connection_name_and_a_second_source_conflicts(
     client: TestClient, factory: sessionmaker[Session]
 ) -> None:
@@ -144,6 +165,66 @@ def test_a_foreign_inactive_or_missing_connection_is_not_found(
     }[which]()
     resp = client.post("/knowledge/sources", json={"repository_connection_id": str(connection)})
     assert resp.status_code == 404
+    with factory() as session:
+        assert session.scalars(select(KnowledgeSource)).all() == []
+
+
+def test_issues_of_a_connected_github_repository_become_a_tracker_source(
+    client: TestClient, factory: sessionmaker[Session], enqueued: list[tuple[str, dict[str, Any]]]
+) -> None:
+    connection = _connection(factory, WORKSPACE_ID, host="github.com")
+    body = {"repository_connection_id": str(connection)}
+    files = client.post("/knowledge/sources", json=body)
+    assert files.status_code == 201, files.text
+
+    made = client.post("/knowledge/sources", json={**body, "content": "issues"})
+
+    assert made.status_code == 201, made.text
+    source = made.json()
+    with factory() as session:
+        repo = session.get_one(RepositoryConnection, connection).name
+        assert session.get_one(KnowledgeSource, uuid.UUID(source["id"])).workspace_id == (
+            WORKSPACE_ID
+        )
+    assert (source["kind"], source["tracker"], source["syncable"]) == ("url", "github", True)
+    assert (source["uri"], source["name"]) == (f"https://github.com/{repo}", f"{repo} issues")
+    assert client.post("/knowledge/sources", json={**body, "content": "issues"}).status_code == 409
+
+    # Its sync is a run, so the source shows how it ended: failed, and why.
+    sync = client.post("/knowledge/sync", json={"source_id": source["id"]}).json()
+    assert enqueued == [(source["id"], {"sync_run_id": sync["sync_run_id"]})]
+    with factory() as session:
+        run = session.get_one(KnowledgeSyncRun, uuid.UUID(sync["sync_run_id"]))
+        assert run.status == RunStatus.PENDING
+        run.status, run.error = RunStatus.FAILED, "tracker_not_connected: no connection"
+        session.commit()
+    listed = {s["id"]: s for s in client.get("/knowledge/sources").json()}
+    assert listed[source["id"]]["sync_status"] == "failed"
+    assert listed[source["id"]]["sync_error"] == "tracker_not_connected: no connection"
+    assert listed[source["id"]]["last_synced_at"] is None
+    assert listed[files.json()["id"]]["sync_status"] is None
+
+
+@pytest.mark.parametrize(
+    ("where", "status"),
+    [
+        ({"host": "git.example.test"}, 422),
+        ({"host": "github.com", "provider": "gitlab"}, 422),
+        ({"host": "github.com", "active": False}, 404),
+        ({"host": "github.com", "workspace_id": OTHER_ID}, 404),
+    ],
+)
+def test_issues_of_any_other_repository_are_refused(
+    client: TestClient, factory: sessionmaker[Session], where: dict[str, Any], status: int
+) -> None:
+    connection = _connection(factory, **{"workspace_id": WORKSPACE_ID, **where})
+    resp = client.post(
+        "/knowledge/sources",
+        json={"repository_connection_id": str(connection), "content": "issues"},
+    )
+    assert resp.status_code == status, resp.text
+    local = client.post("/knowledge/sources", json={"root": "a", "content": "issues"})
+    assert local.status_code == 422
     with factory() as session:
         assert session.scalars(select(KnowledgeSource)).all() == []
 

@@ -13,7 +13,7 @@ from scf_obs.metrics import RecordingMetrics, reset_metrics, set_metrics
 
 @pytest.fixture
 def registered() -> TestClient:
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     client = TestClient(create_gateway_app(manager=manager))
     resp = client.post("/connections", json=sample_connection().model_dump(mode="json"))
     assert resp.status_code == 201, resp.text
@@ -39,7 +39,7 @@ def test_tool_call_records_mcp_metrics(registered: TestClient, metrics: Recordin
     assert resp.status_code == 200
     name = sample_connection().name
     assert metrics.counter_value("scf_mcp_calls_total", connection=name, status="ok") == 1
-    assert len(metrics.histogram_values("scf_mcp_call_latency_seconds", connection=name)) == 1
+    assert metrics.histogram_totals("scf_mcp_call_latency_seconds", connection=name)[0] == 1
 
 
 def test_failed_tool_call_records_error_status(

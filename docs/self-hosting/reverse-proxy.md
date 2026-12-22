@@ -38,9 +38,11 @@ from `docker-compose.yml`.
 | `/api/integrations/pm/webhooks/{provider}/{connection_id}` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; HMAC'd raw body) |
 | `/api/integration/github/webhooks` | `handle_path` (via `/api/*`) | `api:8000` | Yes (`/api` stripped; see below) |
 | `/public/*` | `handle` | `api:8000` | No |
+| `/.well-known/agent-card.json` | `handle` | `api:8000` | No |
 | `/ws`, `/ws/spec/*` | `handle` | `api:8000` | No |
 | `/api/*` | `handle_path` | `api:8000` | Yes (`/api` stripped) |
-| `/mcp/*` | `handle_path` | `mcp-gateway:8001` | Yes (`/mcp` stripped) |
+| `/mcp/health` | `handle` + `rewrite` | `mcp-gateway:8001` | Yes (sent as `/health`) |
+| any other `/mcp` path | `handle` + `respond` | none, answers 404 | |
 | `/_temporal*` | `handle` + `basic_auth` | `temporal-ui:8080` | No |
 | `/grafana/*` | `handle` + `basic_auth` | `grafana:3000` | No |
 | everything else | `handle` (catch-all) | `web:3000` | No |
@@ -58,6 +60,12 @@ tracker (`jira`, `linear`, `github_issues`) posts to
 The bare, un-prefixed paths are not externally reachable behind either proxy.
 Caddy streams the body unchanged; nginx gets dedicated alert and tracker
 locations that turn request buffering off.
+
+**`/mcp/health`** is the MCP gateway's only published route, for checks from outside
+such as `deploy/scripts/verify_stack.py`. Services inside the stack can reach the
+rest of the gateway on the internal network; clients use the API's own MCP routes under
+`/api/mcp`. If you run your own proxy in front of SCF, publish the same route and no
+other `/mcp` path.
 
 **`/ws` and `/ws/spec/{spec_id}`** (the board-push and CRDT spec-co-editing
 websocket channels, `scf_api.routers.realtime`) mount at the API app **root**,
@@ -96,7 +104,7 @@ origin.
   automatically on every route (including Grafana Live's `/grafana/api/live/ws`),
   nginx does not, so each location that might carry a websocket needs it
   spelled out explicitly. The remaining locations (`/public/`, the two webhook
-  routes, `/api/`, `/mcp/`, the catch-all) also set `proxy_http_version 1.1`
+  routes, `/api/`, `/mcp/health`, the catch-all) also set `proxy_http_version 1.1`
   for consistency, even though none of them carry an upgradeable connection
   today.
 - **Timeouts.** nginx's default `proxy_read_timeout`/`proxy_send_timeout` is
@@ -153,12 +161,12 @@ origin.
   ```
 
 - **Network reachability:** the edge proxy reaches `mcp-gateway:8001` for the
-  `/mcp/*` route because `docker-compose.yml`'s `mcp-gateway` service is on the
+  `/mcp/health` route because `docker-compose.yml`'s `mcp-gateway` service is on the
   `edge` network alongside the `caddy` service (and any drop-in nginx
   replacement, which is also on `edge`). It keeps its `backend` + `mcp`
   membership for the in-cluster api/worker paths. If you swap in your own edge
   network topology, make sure the proxy container and `mcp-gateway` still share
-  a network, or `/mcp/*` will 502 (the gateway resolves nowhere from the
+  a network, or `/mcp/health` will 502 (the gateway resolves nowhere from the
   proxy's networks).
 
 ### Health checks

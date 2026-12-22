@@ -120,14 +120,6 @@ class WorkerReliabilitySettings:
         local_cli = model is not None and model.provider is ProviderName.local_cli
         run_default = LOCAL_CLI_AGENT_RUN_SOFT_TIME_LIMIT if local_cli else soft
         run_soft = _env_int(AGENT_RUN_SOFT_TIME_LIMIT_ENV, run_default)
-        if model is not None and model.timeout_s >= run_soft:
-            logger.warning(
-                "one model call may take %.0f s, as long as the agent run's whole soft time "
-                "limit of %d s; raise %s",
-                model.timeout_s,
-                run_soft,
-                AGENT_RUN_SOFT_TIME_LIMIT_ENV,
-            )
         return cls(
             prefetch_multiplier=_env_int("SCF_WORKER_PREFETCH_MULTIPLIER", 1),
             max_tasks_per_child=_env_int("SCF_WORKER_MAX_TASKS_PER_CHILD", 200),

@@ -111,7 +111,7 @@ class GitLabClient:
         resp = await self._request(
             "POST",
             f"/projects/{project_id}/hooks",
-            json={"url": url, "issues_events": True, "token": token},
+            json={"url": url, "issues_events": True, "push_events": True, "token": token},
         )
         body = resp.json_body or {}
         return dict(body) if isinstance(body, dict) else {}

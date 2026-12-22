@@ -19,6 +19,8 @@ SANDBOX_REAP_TASK = "sandbox.reap_orphans"
 MCP_REFRESH_TASK = "scf.knowledge.refresh_stale_mcp_sources"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
 AUTOMATION_SCHEDULED_TASK = "scf.automations.dispatch_due_scheduled"
+# #415: dispatch stored triggers whose message was lost; drop old processed ones (every 5m).
+AUTOMATION_SWEEP_TASK = "scf.automations.sweep_unprocessed_triggers"
 # F26: daily burndown snapshot for every active sprint (workspace-naive UTC).
 SPRINT_SNAPSHOT_TASK = "sprint.snapshot_burndown"
 # F30: purge expired role grants every 5m (hygiene + audit; expiry is
@@ -55,6 +57,8 @@ PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
 PM_POLL_TASK = "scf.pm.poll_connections"
 # #514: fail inline runs left open past a staleness timeout (every 5m).
 STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
+# #208: fail runs whose external runner did not renew its lease (every minute).
+EXTERNAL_RUN_SWEEP_TASK = "agent.expire_external_run_leases"
 # #195: resume every automatic integration queue with an active entry (default 5m).
 INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
@@ -164,6 +168,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTOMATION_SCHEDULED_TASK,
             "schedule": crontab(minute="*"),
         },
+        "automation-sweep-unprocessed-triggers": {
+            "task": AUTOMATION_SWEEP_TASK,
+            "schedule": 300.0,
+        },
         # F26: snapshot every active sprint's burndown daily at 23:55 UTC.
         "sprint-snapshot-burndown": {
             "task": SPRINT_SNAPSHOT_TASK,
@@ -240,6 +248,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": STALE_INLINE_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "agent-expire-external-run-leases": {
+            "task": EXTERNAL_RUN_SWEEP_TASK,
+            "schedule": 60.0,
+        },
         "integration-sweep-queues": {
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
@@ -291,12 +303,14 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTOMATION_SWEEP_TASK",
     "AUTONOMY_FUSE_TASK",
     "AUTONOMY_JUDGE_TASK",
     "AUTONOMY_PROPOSE_TASK",
     "BEAT_SCHEDULE",
     "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
+    "EXTERNAL_RUN_SWEEP_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",

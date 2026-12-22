@@ -6,6 +6,7 @@ embedding, fixture reranker. No network, no live Redis/Celery broker.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import uuid
 from collections.abc import Callable, Iterator, Mapping
@@ -14,9 +15,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
 from celery.app.trace import get_log_policy, log_policy_expected, log_policy_unexpected
-from celery.exceptions import SoftTimeLimitExceeded
+from celery.exceptions import Retry, SoftTimeLimitExceeded
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -25,18 +27,22 @@ from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
 from scf_api.observability.audit import AuditLog
 from scf_api.services.pm_service import PMConnectionService
+from scf_contracts import KnowledgeScope
 from scf_contracts.enums import APIKeyKind, SyncMode
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
     KnowledgeSyncRun,
     Project,
+    RepositoryConnection,
     RetrievalChunk,
     Workspace,
 )
 from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.models.pm import PMConnection
 from scf_db.session import create_session_factory
+from scf_integrations.code_hosts.github import GitHubAppCredentials
+from scf_integrations.errors import GitHubError
 from scf_integrations.github import RetryPolicy
 from scf_knowledge import (
     DeterministicEmbeddingClient,
@@ -57,6 +63,7 @@ from scf_worker.syncer import (
     sync_files,
     sync_repo,
     sync_source_task,
+    workspace_tracker_client,
 )
 
 WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -828,6 +835,126 @@ def test_github_tracker_client_is_built_from_the_workspace_connection(
     client.close()
 
 
+@pytest.fixture
+def issues_source(
+    session_factory: sessionmaker[Session],
+    tracker_id: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """The tracker source bound to a connected repository, and a pending run of it."""
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    with session_factory() as session:
+        source = session.get_one(KnowledgeSource, tracker_id)
+        repository = RepositoryConnection(
+            workspace_id=source.workspace_id, repo_id="1", name="org/api", host="github.com"
+        )
+        session.add(repository)
+        session.flush()
+        source.repository_connection_id = repository.id
+        run = KnowledgeSyncRun(
+            workspace_id=source.workspace_id,
+            knowledge_source_id=tracker_id,
+            mode=SyncMode.FULL,
+            status=RunStatus.PENDING,
+        )
+        session.add(run)
+        session.commit()
+        return tracker_id, run.id
+
+
+def _github_app(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    answer: Callable[[httpx.Request], httpx.Response],
+) -> None:
+    """The workspace has a GitHub App and no GitHub Issues connection; GitHub is ``answer``."""
+    monkeypatch.setattr(
+        "scf_worker.finalizer.workspace_credentials",
+        lambda *_a, **_kw: GitHubAppCredentials("1", "2", "key").at_server(
+            "https://git.example.test/api/v3"  # the runs' server; issues stay on github.com
+        ),
+    )
+    monkeypatch.setattr("scf_integrations.github_auth.build_app_jwt", lambda *_a, **_kw: "jwt")
+    connections = _connections(session_factory, _vault())
+    monkeypatch.setattr(
+        "scf_worker.syncer.tracker_client_factory",
+        lambda source: workspace_tracker_client(
+            source, connections, session_factory, transport=httpx.MockTransport(answer)
+        ),
+    )
+
+
+def test_an_issue_read_with_the_repositorys_github_app_is_found_by_its_text_with_a_link(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    issues_source: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    from scf_api.schemas.knowledge import KnowledgePassage
+
+    source_id, run_id = issues_source
+    minted: list[Any] = []
+
+    def github(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.github.com"
+        if request.url.path.endswith("/access_tokens"):
+            minted.append(json.loads(request.content))
+            return httpx.Response(
+                201, json={"token": "ghs_one_repo", "expires_at": "2099-01-01T00:00:00Z"}
+            )
+        assert request.headers["authorization"] == "Bearer ghs_one_repo"
+        path = request.url.path.removeprefix("/repos/org/api/")
+        return httpx.Response(200, json=list(_FakeGitHub().iter_pages("org/api", path)))
+
+    _github_app(monkeypatch, session_factory, github)
+
+    sync_source_task(str(source_id), sync_run_id=str(run_id))
+
+    assert minted == [
+        {"repositories": ["api"], "permissions": {"issues": "read", "pull_requests": "read"}}
+    ]
+    assert _run(session_factory, str(run_id)).status == RunStatus.SUCCEEDED
+    workspace_id = _tracker(session_factory, source_id).workspace_id
+    [hit] = service.search("drops hits", KnowledgeScope(workspace_id=workspace_id))
+    passage = KnowledgePassage(**hit.model_dump(), source="")
+    assert (passage.path, passage.url) == ("issues/7", "https://github.com/org/api/issues/7")
+
+
+def test_a_missing_or_refused_connection_fails_the_run_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    issues_source: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    source_id, run_id = issues_source
+    _github_app(
+        monkeypatch,
+        session_factory,
+        lambda _r: httpx.Response(401, json={"message": "Bad credentials"}),
+    )
+    with pytest.raises(GitHubError):
+        sync_source_task(str(source_id), sync_run_id=str(run_id))
+    refused = _run(session_factory, str(run_id))
+    assert (refused.status, refused.error) == (
+        RunStatus.FAILED,
+        "GitHub API error 401: Bad credentials",
+    )
+
+    # The App of a workspace is not used for a repository that is no longer connected.
+    with session_factory() as session:
+        for repository in session.scalars(select(RepositoryConnection)):
+            repository.is_active = False
+        run = session.get_one(KnowledgeSyncRun, run_id)
+        run.status, run.error = RunStatus.PENDING, None
+        session.commit()
+    with pytest.raises(TrackerNotConnectedError):
+        sync_source_task(str(source_id), sync_run_id=str(run_id))
+    missing = _run(session_factory, str(run_id))
+    assert missing.status == RunStatus.FAILED
+    assert (missing.error or "").startswith("tracker_not_connected: ")
+    assert _last_synced(session_factory, source_id) is None
+
+
 @pytest.mark.parametrize(
     ("config", "commit_paths"),
     [({}, 0), ({"commits": {"enabled": True, "max_count": 1}}, 1)],
@@ -949,3 +1076,199 @@ def test_a_tree_sync_of_a_missing_or_empty_root_fails_its_run_and_keeps_the_inde
     assert _run(session_factory, empty).status == RunStatus.FAILED
     assert "read no files" in (_run(session_factory, empty).error or "")
     assert indexed and service.source_paths(str(source_id)) == indexed
+
+
+# --------------------------------------------------------------------------- #
+# Pushes: the connected repository, from the last synced commit (#948)         #
+# --------------------------------------------------------------------------- #
+
+
+def _git(repo: Path, *args: str) -> str:
+    argv = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(repo), *args]
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _commit(repo: Path, **files: str | None) -> str:
+    """Commit ``files`` (``None`` deletes); ``__`` in a name is a ``/``, ``_md`` its suffix."""
+    for key, content in files.items():
+        path = repo / key.replace("__", "/").replace("_md", ".md").replace("_yaml", ".yaml")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink() if content is None else path.write_text(content)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "change")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+@pytest.fixture
+def origin(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    """The repository ``source_id`` is connected to; the worker mirrors it from here."""
+    from scf_worker import dispatch
+
+    repo = tmp_path_factory.mktemp("origin")
+    _git(repo, "init", "-q", "-b", "trunk")
+    with session_factory() as session:
+        connection = RepositoryConnection(
+            workspace_id=WORKSPACE_ID, repo_id="1", name="org/api", default_branch="trunk"
+        )
+        session.add(connection)
+        session.flush()
+        session.get_one(KnowledgeSource, source_id).repository_connection_id = connection.id
+        session.commit()
+    host = SimpleNamespace(
+        token=lambda *_a: "t", git_remote=lambda _repo: str(repo), git_env=lambda _t: {}
+    )
+    monkeypatch.setattr(dispatch, "run_code_host", lambda *_a, **_k: host)
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path_factory.mktemp("mirrors")))
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    return repo
+
+
+def _pushed(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> KnowledgeSyncRun:
+    run_id = _pending_run(session_factory, source_id)
+    sync_source_task(str(source_id), pushed=True, sync_run_id=run_id)
+    return _run(session_factory, run_id)
+
+
+def _synced_commit(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> str | None:
+    with session_factory() as session:
+        return session.get_one(KnowledgeSource, source_id).last_synced_commit
+
+
+def _paths(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> set[str | None]:
+    with session_factory() as session:
+        return set(
+            session.scalars(
+                select(RetrievalChunk.path).where(RetrievalChunk.knowledge_source_id == source_id)
+            )
+        )
+
+
+def test_a_push_reads_only_what_changed_since_the_last_synced_commit(
+    session_factory: sessionmaker[Session], source_id: uuid.UUID, origin: Path
+) -> None:
+    first = _commit(origin, a_md="# A\n\none\n", b_md="# B\n\none\n", c_md="# C\n\none\n")
+    run = _pushed(session_factory, source_id)
+    assert (run.status, run.mode, run.resources_seen) == (RunStatus.SUCCEEDED, SyncMode.FULL, 3)
+    assert _synced_commit(session_factory, source_id) == first
+
+    _commit(origin, a_md="# A\n\ntwo\n")  # its push never arrived
+    last = _commit(origin, b_md=None)
+    run = _pushed(session_factory, source_id)
+
+    assert (run.status, run.mode) == (RunStatus.SUCCEEDED, SyncMode.INCREMENTAL)
+    assert run.resources_seen < 3  # c.md was not read again
+    assert _paths(session_factory, source_id) == {"a.md", "c.md"}
+    assert _synced_commit(session_factory, source_id) == last
+
+    again = _pushed(session_factory, source_id)
+    assert (again.status, again.resources_seen) == (RunStatus.SUCCEEDED, 0)
+
+
+def test_a_push_reads_everything_when_the_last_commit_is_gone_or_the_policy_changed(
+    session_factory: sessionmaker[Session], source_id: uuid.UUID, origin: Path
+) -> None:
+    _commit(origin, a_md="# A\n\none\n", old__b_md="# B\n\none\n")
+    _pushed(session_factory, source_id)
+
+    policy = "knowledge_rules:\n  exclude_paths: [old/**]\n"
+    (origin / ".scf").mkdir()
+    (origin / ".scf/policy.yaml").write_text(policy)
+    _commit(origin)
+    assert _pushed(session_factory, source_id).mode == SyncMode.FULL
+    assert "old/b.md" not in _paths(session_factory, source_id)
+
+    with session_factory() as session:
+        session.get_one(KnowledgeSource, source_id).last_synced_commit = "f" * 40
+        session.commit()
+    _commit(origin, a_md="# A\n\ntwo\n")
+    assert _pushed(session_factory, source_id).mode == SyncMode.FULL
+
+
+def test_a_pushed_sync_that_stops_halfway_leaves_no_commit_to_continue_from(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    origin: Path,
+) -> None:
+    _commit(origin, a_md="# A\n\none\n")
+    _pushed(session_factory, source_id)
+    _commit(origin, a_md="# A\n\ntwo\n")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(syncer, "sync_repo", lambda *_a, **_k: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            _pushed(session_factory, source_id)
+    assert _synced_commit(session_factory, source_id) is None
+
+    assert _pushed(session_factory, source_id).mode == SyncMode.FULL
+
+
+def test_a_repository_that_cannot_be_fetched_fails_the_run_and_keeps_the_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    origin: Path,
+) -> None:
+    from scf_worker import dispatch
+
+    with session_factory() as session:
+        session.get_one(KnowledgeSource, source_id).last_synced_commit = "a" * 40
+        session.commit()
+    monkeypatch.setattr(dispatch, "run_code_host", lambda *_a, **_k: None)
+    run_id = _pending_run(session_factory, source_id)
+    with pytest.raises(ValueError, match="no GitHub App credentials"):
+        sync_source_task(str(source_id), pushed=True, sync_run_id=run_id)
+    assert "no mirror of org/api" in (_run(session_factory, run_id).error or "")
+    assert _synced_commit(session_factory, source_id) == "a" * 40
+
+
+def test_a_pushed_sync_waits_for_the_sync_that_runs(
+    session_factory: sessionmaker[Session], source_id: uuid.UUID, origin: Path
+) -> None:
+    _commit(origin, a_md="# A\n\none\n")
+    running = _pending_run(session_factory, source_id)
+    with session_factory() as session:
+        session.get_one(KnowledgeSyncRun, uuid.UUID(running)).status = RunStatus.RUNNING
+        session.commit()
+    run_id = _pending_run(session_factory, source_id)
+
+    with pytest.raises(Retry):  # however often it has tried
+        sync_source_task.apply(
+            args=[str(source_id)],
+            kwargs={"pushed": True, "sync_run_id": run_id},
+            retries=100,
+            throw=True,
+        )
+    assert _run(session_factory, run_id).status == RunStatus.PENDING
+
+
+def test_a_checkout_sync_records_its_commit_only_when_the_index_matches_it(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    _git(tmp_path, "init", "-q")
+    first = _commit(tmp_path, a_md="# A\n\none\n")
+
+    def after(**kwargs: Any) -> str | None:
+        sync_source_task(str(source_id), root=str(tmp_path), **kwargs)
+        return _synced_commit(session_factory, source_id)
+
+    assert after() == first
+    second = _commit(tmp_path, a_md="# A\n\ntwo\n")
+    assert after(mode="incremental", base_ref=first) == second
+    third = _commit(tmp_path, a_md="# A\n\nthree\n")
+    # From a commit the index never matched, something between the two may be missing.
+    assert after(mode="incremental", base_ref=first) is None
+    assert after() == third
+    (tmp_path / "a.md").write_text("# A\n\nnot committed\n")
+    assert after() is None

@@ -30,6 +30,7 @@ from scf_api.middleware.shutdown import (
     current_state,
     lifespan,
 )
+from scf_api.observability.health import RequestMetricsMiddleware
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -53,8 +54,9 @@ def install_middleware(app: FastAPI, settings: Settings) -> None:
     """Install the reliability middleware layer, outside-in.
 
     ``add_middleware`` wraps outermost-last, so adding in-flight tracking →
-    idempotency yields the runtime order: idempotency outermost (a replay
-    short-circuits before anything else), then in-flight counting, then the
+    idempotency → request metrics yields the runtime order: request metrics
+    outermost, then idempotency (a replay short-circuits before anything else),
+    then in-flight counting, then the
     existing HARD-09 security stack (rate limit / body limit / headers) mounted
     by ``create_app``. Each layer is default-on but no-ops when disabled or when
     its trigger (an ``Idempotency-Key`` header) is absent.
@@ -71,3 +73,4 @@ def install_middleware(app: FastAPI, settings: Settings) -> None:
             ttl_s=settings.idempotency_ttl_seconds,
             enabled=True,
         )
+    app.add_middleware(RequestMetricsMiddleware)  # outermost: it counts replays too

@@ -18,6 +18,7 @@ from scf_api.auth.vault import SecretExpiredError
 from scf_api.middleware import install_middleware, lifespan
 from scf_api.observability.redaction import install_log_redaction
 from scf_api.routers import FEATURE_ROUTERS, HEALTH_ROUTER
+from scf_api.routers.a2a import card_router as a2a_card_router
 from scf_api.routers.run_record import HANDOFF_PATH
 from scf_api.routers.world_vocabulary import VOCABULARY_IMPORT_PATH
 from scf_api.security import (
@@ -25,6 +26,7 @@ from scf_api.security import (
     RateLimitMiddleware,
     SecurityHeadersMiddleware,
 )
+from scf_api.services.external_runs import RUNNER_RESULT_PATH
 from scf_api.settings import Settings, get_settings
 from scf_api.sso.errors import ScimApiError
 from scf_contracts.sso import ScimError
@@ -95,6 +97,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             HANDOFF_PATH: cfg.run_handoff_max_body_bytes,
             # A file of the largest size, and what JSON adds to it.
             VOCABULARY_IMPORT_PATH: max(cfg.max_body_bytes, 2 * MAX_BYTES),
+            # The bundle in base64, and what the result carries besides.
+            RUNNER_RESULT_PATH: cfg.runner_bundle_max_bytes * 4 // 3 + cfg.max_body_bytes,
         },
     )
 
@@ -157,6 +161,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from scf_api.routers.realtime import router as realtime_router
 
     app.include_router(realtime_router)
+    # A2A clients look for the Agent Card at the root, whatever the API prefix (#211).
+    app.include_router(a2a_card_router)
     prefix = cfg.api_prefix.rstrip("/")
     for router in FEATURE_ROUTERS:
         app.include_router(router, prefix=prefix)
@@ -168,6 +174,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         from scf_api.routers.public_leaderboard import router as public_leaderboard_router
 
         app.include_router(public_leaderboard_router)
+
+    # #208: the external runner protocol, off by default.
+    if cfg.runner_protocol_enabled:
+        from scf_api.routers.runner import router as runner_router
+
+        app.include_router(runner_router, prefix=prefix)
 
     @app.get("/", response_model=ServiceInfo, tags=["health"], summary="Service info")
     def root() -> ServiceInfo:
