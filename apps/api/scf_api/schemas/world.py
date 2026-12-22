@@ -637,7 +637,7 @@ class VocabularyPreviewOut(BaseModel):
     source: str | None
     licence: str | None
     version: str
-    #: Whether this same file was imported before; then there is nothing to do.
+    #: Whether this same file was imported before. What is missing since is in ``new``.
     already_imported: bool
     new: list[NewEntryOut]
     different: list[DifferentEntryOut]

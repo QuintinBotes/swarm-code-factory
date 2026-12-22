@@ -179,7 +179,8 @@ def import_vocabulary(
 ) -> VocabularyImportOut:
     """Import a pack or a file as previewed, all of it or nothing.
 
-    ``409`` when the vocabulary changed since the preview. The same file again changes nothing.
+    ``409`` when the vocabulary changed since the preview. The same file again only
+    puts back what is missing.
     """
     with _world_errors():
         file, hash_, name = _opened(body, reader)
@@ -193,7 +194,7 @@ def import_vocabulary(
             use_theirs={Entry(ref.entry, ref.key) for ref in body.use_theirs},
             actor_id=principal.user_id,
         )
-    if result.created:
+    if result.created or result.added or result.changes:
         for change in result.changes:
             word = "class" if isinstance(change.new, ClassDef) else "relation"
             _audit(

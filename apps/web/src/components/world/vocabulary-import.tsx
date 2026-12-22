@@ -10,11 +10,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogTrigger,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { ErrorState } from "@/components/ui/error-state";
 import type { ScfApiClient } from "@/lib/api/client";
 import type {
@@ -66,7 +62,10 @@ const FIELDS: Partial<
   iri: "IRI",
 };
 
-type Preview = { source: WorldVocabularySource; found: WorldVocabularyPreviewOut };
+type Preview = {
+  source: WorldVocabularySource;
+  found: WorldVocabularyPreviewOut;
+};
 
 export function VocabularyImports({
   client,
@@ -235,7 +234,9 @@ function ImportSteps({
         value={key}
         options={[
           ...items.map((item): [string, string] => [item.key, item.name]),
-          ...(files ? [[OWN_FILE, "A file of your own"] as [string, string]] : []),
+          ...(files
+            ? [[OWN_FILE, "A file of your own"] as [string, string]]
+            : []),
         ]}
         onChange={setChosen}
       />
@@ -321,7 +322,9 @@ function PreviewStep({
         className="text-sm text-foreground focus:outline-none"
       >
         {found.already_imported
-          ? "This was imported already."
+          ? nothing
+            ? "This was imported already."
+            : "This was imported before. What is missing or different now is listed below."
           : nothing
             ? "There is nothing to import."
             : "Nothing has changed yet."}
@@ -411,7 +414,13 @@ function PreviewList({
   );
 }
 
-function entryId({ entry, theirs }: { entry: string; theirs: { key: string } }) {
+function entryId({
+  entry,
+  theirs,
+}: {
+  entry: string;
+  theirs: { key: string };
+}) {
   return `${entry}:${theirs.key}`;
 }
 
