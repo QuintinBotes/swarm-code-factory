@@ -68,7 +68,7 @@ A security reviewer reads a run's events and its approval audit entries. Each ev
 **Acceptance Scenarios**:
 
 1. **Given** an approval decided through the ACP shim, **When** the audit entry is read, **Then** it names the deciding surface and the authenticated principal, and the audit chain still verifies.
-2. **Given** a decision that names no surface, **When** it is recorded, **Then** the surface is recorded as the API, never as a desktop client.
+2. **Given** a decision made with a credential that names no surface, **When** it is recorded, **Then** the surface is recorded as the API, never as a desktop client.
 3. **Given** an approval opened by any producer, **When** it is created and when it is decided, **Then** one event for each reaches every `/ws` connection of that workspace and no connection of another workspace.
 4. **Given** an event whose gate was not SCF, **When** it is stored or streamed, **Then** `observed_by` names that gate and SCF does not mark the event as enforced by SCF.
 5. **Given** an event that claims an observer SCF does not know, **When** it is validated, **Then** it is rejected.
@@ -144,7 +144,7 @@ A tester runs SCF's single-user profile and a build of tervin's v3 line on one m
 
 ### Functional Requirements
 
-**Decision record (R28)**
+**Decision record (R28)**: ADR-0022 (`docs/architecture/adr/0022-how-scf-and-tervin-fit-together.md`)
 
 - **FR-001**: An ADR MUST list the integration options (SCF as an ACP agent that the desktop client gates; the desktop client as a reader of SCF's record through seams 1 to 4; the desktop client as SCF's local runner; each project keeping its own core), state for each what it needs from SCF and from tervin and its main risk, and record roadmap decision D1 as decided on 2026-11-15: the ACP shape first, then the desktop client as SCF's local runner, built as real roadmap work.
 - **FR-002**: The ADR MUST state, for ADR-0002, ADR-0013 and ADR-0015, whether each stands, is amended or is superseded, and MUST state that the bridge targets tervin's unreleased v3 line (D2, decided 2026-11-15).
@@ -165,10 +165,10 @@ A tester runs SCF's single-user profile and a build of tervin's v3 line on one m
 
 **Provenance and approval record (R30, seam 4)**
 
-- **FR-014**: `RunEvent.observed_by` MUST be able to name an observer other than SCF, from a closed, validated set of forms defined by the R28 ADR. An event not observed by SCF MUST NOT be marked as enforced by SCF.
+- **FR-014**: `RunEvent.observed_by` MUST be able to name an observer other than SCF, from the closed, validated set of forms that ADR-0022 defines. An event not observed by SCF MUST NOT be marked as enforced by SCF.
 - **FR-015**: Events that SCF emits itself MUST keep the ADR-0013 mapping unchanged.
 - **FR-016**: Every approval creation and every approval decision MUST produce one event on `/ws` for the approval's workspace, whichever producer opened the gate.
-- **FR-017**: An approval decision MUST record its deciding surface in the audit chain together with the authenticated principal. An undeclared surface MUST be recorded as the API. [NEEDS CLARIFICATION: whether the surface is taken from the credential (a token registered for a named client) or declared by the client and recorded as a declaration. A declared value can be forged by any client holding a valid token. The owner decides in R28.]
+- **FR-017**: An approval decision MUST record its deciding surface in the audit chain together with the authenticated principal. The surface MUST be taken from the credential and MUST NOT be declared by the client, because any client holding a valid token could make one up (decided 2026-12-22, ADR-0022). A credential that names no surface MUST be recorded as the API.
 - **FR-018**: The `/ws` approval events MUST carry the provenance fields of ADR-0015.
 
 **Local profile and auth (R31)**

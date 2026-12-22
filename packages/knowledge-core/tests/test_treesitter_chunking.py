@@ -97,11 +97,12 @@ def _assert_reconstructs(src: str, chunks: list) -> None:
 
 def test_tree_sitter_languages_registered() -> None:
     assert {"python", "javascript", "typescript", "tsx", "go"} <= TREE_SITTER_LANGUAGES
+    assert {"csharp", "java", "rust"} <= TREE_SITTER_LANGUAGES
 
 
 def test_grammars_available_in_this_environment() -> None:
     # Task H2 ships these grammars as hard deps — they must be importable.
-    for language in ("python", "javascript", "typescript", "go"):
+    for language in ("python", "javascript", "typescript", "go", "csharp", "java", "rust"):
         assert treesitter_available(language), language
 
 
@@ -112,6 +113,9 @@ def test_language_for_path_maps_extensions() -> None:
     assert language_for_path("src/index.ts") == "typescript"
     assert language_for_path("src/App.tsx") == "tsx"
     assert language_for_path("cmd/main.go") == "go"
+    assert language_for_path("src/Foo.cs") == "csharp"
+    assert language_for_path("src/Foo.java") == "java"
+    assert language_for_path("src/lib.rs") == "rust"
     assert language_for_path("docs/guide.md") is None
     assert language_for_path("Makefile") is None
     assert language_for_path(None) is None
@@ -200,6 +204,176 @@ def test_go_module_preamble_captures_package_and_imports() -> None:
 
 def test_go_spans_reconstruct() -> None:
     _assert_reconstructs(GO_SRC, chunk_code("cmd/main.go", GO_SRC, language="go"))
+
+
+# --------------------------------------------------------------------------- #
+# C#, Java and Rust: code sits inside namespaces, types and impl blocks (#947)  #
+# --------------------------------------------------------------------------- #
+
+CS_SRC = """using System;
+
+namespace Acme.Billing
+{
+    /// <summary>Prices invoices.</summary>
+    [Service]
+    public sealed class Pricing<T> : IPricing where T : class
+    {
+        private readonly IStore _store;
+        public int Limit { get; set; }
+
+        public Pricing(IStore store) { _store = store; }
+
+        #region tax
+        /// <summary>Adds the tax.</summary>
+        [Pure]
+        public decimal AddTax(decimal net)
+        {
+            var rate = _store.Rate;
+
+            return net * rate;
+        }
+        #endregion
+
+        public static Pricing<T> operator +(Pricing<T> a, int b) => a;
+
+        public enum Mode { Net, Gross }
+    }
+
+    public record Money(decimal Amount);
+}
+"""
+
+JAVA_SRC = """package acme;
+
+import java.util.List;
+
+/** The sizes. */
+public enum Size {
+    SMALL, LARGE;
+
+    private int stock;
+
+    /** Takes one from stock. */
+    @Override
+    public void take() {
+        stock -= 1;
+
+        log(stock);
+    }
+
+    // a helper
+    static void log(int left) { }
+}
+
+record Point(int x, int y) { }
+"""
+
+RUST_SRC = """use std::fmt;
+
+/// One row.
+#[derive(Debug)]
+pub struct Row<T> {
+    value: T,
+}
+
+impl<T: fmt::Debug> fmt::Display for Row<T> {
+    /// Writes the value.
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:?}", self.value)
+    }
+}
+
+mod helpers {
+    pub fn double(x: i32) -> i32 { x * 2 }
+}
+
+macro_rules! row { ($x:expr) => { Row { value: $x } } }
+"""
+
+
+def _pieces(path: str, src: str, max_chars: int) -> list[tuple[str | None, str, str]]:
+    """Each chunk's symbol, first line and last line."""
+    chunks = chunk_file(path, src, max_chars=max_chars)
+    _assert_reconstructs(src, chunks)
+    return [
+        (c.symbol, *(line.strip() for line in (c.content.splitlines()[i] for i in (0, -1))))
+        for c in chunks
+    ]
+
+
+def test_csharp_types_inside_a_namespace_are_symbols() -> None:
+    pieces = _pieces("a.cs", CS_SRC, 5000)
+    assert pieces == [
+        ("<module>", "using System;", "{"),
+        ("Pricing", "/// <summary>Prices invoices.</summary>", "}"),
+        ("Money", *("public record Money(decimal Amount);",) * 2),
+    ]
+
+
+def test_a_long_csharp_class_is_cut_at_its_members() -> None:
+    assert _pieces("a.cs", CS_SRC, 400) == [
+        ("<module>", "using System;", "{"),
+        ("Pricing", "/// <summary>Prices invoices.</summary>", "public int Limit { get; set; }"),
+        ("Pricing", *("public Pricing(IStore store) { _store = store; }",) * 2),
+        (None, "#region tax", "#region tax"),
+        ("AddTax", "/// <summary>Adds the tax.</summary>", "}"),
+        (None, *("public static Pricing<T> operator +(Pricing<T> a, int b) => a;",) * 2),
+        ("Mode", *("public enum Mode { Net, Gross }",) * 2),
+        ("Money", *("public record Money(decimal Amount);",) * 2),
+    ]
+
+
+def test_a_file_scoped_csharp_namespace_is_looked_through() -> None:
+    src = "namespace A.B;\n\npublic class Foo { }\npublic interface IBar { }\n"
+    assert _pieces("a.cs", src, 5000) == [
+        ("<module>", "namespace A.B;", "namespace A.B;"),
+        ("Foo", *("public class Foo { }",) * 2),
+        ("IBar", *("public interface IBar { }",) * 2),
+    ]
+
+
+def test_types_that_share_one_long_line_are_kept() -> None:
+    src = "class A { } class B { " + "int x; " * 60 + "}\n"
+    chunks = chunk_file("a.cs", src, max_chars=100)
+    assert {c.symbol for c in chunks} == {"A"}
+    assert "".join(c.content for c in chunks) == src.rstrip("\n")
+
+
+def test_java_types_and_the_members_of_a_long_one_are_symbols() -> None:
+    head = ("<module>", "package acme;", "import java.util.List;")
+    point = ("Point", *("record Point(int x, int y) { }",) * 2)
+    assert _pieces("Size.java", JAVA_SRC, 5000) == [
+        head,
+        ("Size", "/** The sizes. */", "}"),
+        point,
+    ]
+    assert _pieces("Size.java", JAVA_SRC, 150) == [
+        head,
+        ("Size", "/** The sizes. */", "private int stock;"),
+        ("take", "/** Takes one from stock. */", "}"),
+        ("log", "// a helper", "static void log(int left) { }"),
+        point,
+    ]
+
+
+def test_rust_impl_blocks_are_named_after_their_type() -> None:
+    around = [
+        ("<module>", "use std::fmt;", "use std::fmt;"),
+        ("Row", "/// One row.", "}"),
+    ]
+    after = [
+        ("<module>", "mod helpers {", "mod helpers {"),
+        ("double", *("pub fn double(x: i32) -> i32 { x * 2 }",) * 2),
+        ("row", *("macro_rules! row { ($x:expr) => { Row { value: $x } } }",) * 2),
+    ]
+    header = "impl<T: fmt::Debug> fmt::Display for Row<T> {"
+    assert _pieces("row.rs", RUST_SRC, 5000) == [*around, ("Row", header, "}"), *after]
+    assert _pieces("row.rs", RUST_SRC, 160) == [
+        *around,
+        ("Row", header, header),
+        ("fmt", "/// Writes the value.", "}"),
+        *after,
+    ]
 
 
 # --------------------------------------------------------------------------- #

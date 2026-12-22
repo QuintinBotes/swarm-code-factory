@@ -641,12 +641,18 @@ def assemble_context(
     entities: Sequence[str] | None = None,
     spec_ids: Sequence[str] | None = None,
     repos: Sequence[str] | None = None,
+    only_repo: str | None = None,
 ) -> AssembleOut:
     """Build the bundle; with ``agent_run_id``, record ``context_refs`` on it.
 
     ``repos`` scopes instruction files to those repositories; left out, a
     run's own ``repo_targets`` scope them, and with neither every repository
     in the workspace contributes.
+
+    ``only_repo`` is for a run that publishes to one repository from a task a stranger
+    may have written: only that repository's own passages, facts and lessons are used,
+    whatever else the task names. Its instruction files are not items of their own,
+    because the agent reads them from its checkout.
 
     Workspace-scoped throughout: a foreign run raises
     :class:`AgentRunNotFoundError`; foreign entities, facts and chunks
@@ -667,7 +673,14 @@ def assemble_context(
                 f"run_finished: agent run {agent_run_id} is {run.status}; context_refs are frozen"
             )
 
-    resolved_entities, labels = _resolve_entities(world, workspace_id, task=task, entities=entities)
+    resolved_entities, labels = _resolve_entities(
+        world, workspace_id, task=only_repo or task, entities=entities
+    )
+    if only_repo is not None:
+        repos = []
+        resolved_entities = [
+            e for e in resolved_entities if e.label.casefold() == only_repo.casefold()
+        ]
     fact_items, memory_items = _fact_candidates(world, workspace_id, resolved_entities, labels)
 
     # Instructions come only from repo sources (found by path, labelled
@@ -678,7 +691,7 @@ def assemble_context(
         repos = _run_repos(run)
     instructions = _instruction_candidates(session, workspace_id, repos=repos, seen_ids=set())
     instruction_by_id = {candidate.id: candidate for candidate in instructions}
-    scope = KnowledgeScope(workspace_id=workspace_id)
+    scope = KnowledgeScope(workspace_id=workspace_id, repos=[only_repo] if only_repo else [])
     retrieved = knowledge.search(task[:MAX_QUERY_CHARS], scope, k=KNOWLEDGE_K)
     hits = [(chunk, _chunk_id(chunk)) for chunk in retrieved]
     hit_ids = list(dict.fromkeys(cid for _, cid in hits if cid in instruction_by_id))

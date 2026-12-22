@@ -8,7 +8,7 @@
  * labelled as external content (ADR-0014): they are untrusted text.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, type UseInfiniteQueryResult } from "@tanstack/react-query";
 import { SearchX } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 
@@ -27,6 +27,7 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import type { ScfApiClient } from "@/lib/api/client";
 import type {
   KnowledgePassage,
+  KnowledgeScope,
   KnowledgeSearchResponse,
   KnowledgeSourceSummary,
 } from "@/lib/api/types";
@@ -73,6 +74,41 @@ function PlainText({ text }: { text: string }) {
   );
 }
 
+/** Loads the next page or part, and says so when it fails; nothing after the last. */
+function NextPage({
+  query,
+  label,
+}: {
+  query: Pick<
+    UseInfiniteQueryResult,
+    "hasNextPage" | "isFetchingNextPage" | "isFetchNextPageError" | "error" | "fetchNextPage"
+  >;
+  label: string;
+}) {
+  if (!query.hasNextPage) {
+    return null;
+  }
+  return (
+    <div className="flex flex-col items-start gap-1">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={query.isFetchingNextPage}
+        aria-busy={query.isFetchingNextPage}
+        onClick={() => void query.fetchNextPage()}
+      >
+        {query.isFetchingNextPage ? "Loading…" : label}
+      </Button>
+      {query.isFetchNextPageError ? (
+        <span role="alert" className="text-xs text-danger">
+          {errorDetail(query.error)}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
   return (
     <p data-testid="knowledge-legs" className="text-sm text-muted-foreground">
@@ -87,6 +123,27 @@ function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
       {data.rerank === "fallback" ? " (the reranker failed on this call: fused order shown)" : ""}
     </p>
   );
+}
+
+const FIELD =
+  "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+/** The search form's filters; an empty one narrows nothing. */
+const NO_FILTERS = { kind: "", source: "", path: "", from: "", to: "" };
+
+/** The filters as the API's scope. A date is a whole day in the reader's own time zone. */
+function toScope({ kind, source, path, from, to }: typeof NO_FILTERS): KnowledgeScope | undefined {
+  const scope: KnowledgeScope = {};
+  if (kind) scope.source_types = [kind];
+  if (source) scope.source_ids = [source];
+  if (path.trim()) scope.path_globs = [path.trim()];
+  if (from) scope.indexed_after = new Date(`${from}T00:00`).toISOString();
+  if (to) {
+    const next = new Date(`${to}T00:00`);
+    next.setDate(next.getDate() + 1);
+    scope.indexed_before = next.toISOString();
+  }
+  return Object.keys(scope).length > 0 ? scope : undefined;
 }
 
 export interface KnowledgeSearchProps {
@@ -108,10 +165,11 @@ function Place({ passage }: { passage: KnowledgePassage }) {
 
 export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const [text, setText] = useState("");
-  const [kind, setKind] = useState("");
-  const [submitted, setSubmitted] = useState<{ query: string; kind: string } | null>(
-    null,
-  );
+  const [filters, setFilters] = useState(NO_FILTERS);
+  const [submitted, setSubmitted] = useState<{
+    query: string;
+    scope?: KnowledgeScope;
+  } | null>(null);
   const [open, setOpen] = useState<KnowledgePassage | null>(null);
   const opener = useRef<HTMLElement | null>(null);
 
@@ -122,28 +180,38 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const sourceName = (passage: KnowledgePassage) =>
     names.get(passage.source_id ?? "") ?? passage.source_uri ?? passage.source;
 
-  const search = useQuery({
+  const search = useInfiniteQuery({
     queryKey: ["knowledge", "search", submitted],
-    queryFn: () =>
+    queryFn: ({ pageParam }) =>
       client.searchKnowledge({
         query: submitted?.query ?? "",
-        scope: submitted?.kind ? { source_types: [submitted.kind] } : undefined,
+        scope: submitted?.scope,
+        offset: pageParam,
       }),
+    initialPageParam: undefined as number | undefined,
+    getNextPageParam: (page) => page.next_offset ?? undefined,
     enabled: submitted !== null,
   });
+  const found = search.data?.pages.flatMap((page) => page.results) ?? [];
 
-  const doc = useQuery({
+  const doc = useInfiniteQuery({
     queryKey: ["knowledge", "document", open?.source_id, open?.path],
-    queryFn: () =>
-      client.getKnowledgeDocument(open?.source_id ?? "", open?.path ?? ""),
+    queryFn: ({ pageParam }) =>
+      client.getKnowledgeDocument(open?.source_id ?? "", open?.path ?? "", pageParam),
+    initialPageParam: undefined as string | undefined,
+    // A part without passages would be asked for again and again.
+    getNextPageParam: (part) =>
+      part.passages.length > 0 ? (part.next_cursor ?? undefined) : undefined,
     enabled: Boolean(open?.source_id && open.path),
   });
+  const read = doc.data?.pages.flatMap((part) => part.passages) ?? [];
+  const lastPart = doc.data?.pages.at(-1);
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     const query = text.trim();
     if (query !== "") {
-      setSubmitted({ query, kind });
+      setSubmitted({ query, scope: toScope(filters) });
     }
   };
 
@@ -163,7 +231,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
         </div>
       </Loading>
     );
-  } else if (search.isError) {
+  } else if (search.isError && !search.data) {
     results = (
       <ErrorState
         title="Search failed"
@@ -174,16 +242,16 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   } else if (search.data) {
     results = (
       <div className="flex flex-col gap-3">
-        <LegsLine data={search.data} />
-        {search.data.results.length === 0 ? (
+        <LegsLine data={search.data.pages[0]} />
+        {found.length === 0 ? (
           <EmptyState
             icon={<SearchX aria-hidden />}
             title="No passages match"
-            description="Try other words, or another source kind."
+            description="Try other words, or fewer filters."
           />
         ) : (
           <ol className="flex flex-col gap-3" aria-label="Search results">
-            {search.data.results.map((passage, index) => (
+            {found.map((passage, index) => (
               <li
                 key={passage.id ?? `${passage.source}:${index}`}
                 className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3"
@@ -213,12 +281,23 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                     <span>rerank {passage.rerank_score.toFixed(3)}</span>
                   ) : null}
                   <ExternalBadge passage={passage} />
+                  {passage.url ? (
+                    <a
+                      href={passage.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      Open on GitHub <span className="sr-only">{passage.path}</span>
+                    </a>
+                  ) : null}
                 </div>
                 <PlainText text={passage.content} />
               </li>
             ))}
           </ol>
         )}
+        <NextPage query={search} label="Show more results" />
       </div>
     );
   }
@@ -243,7 +322,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             value={text}
             onChange={(event) => setText(event.target.value)}
             placeholder="e.g. token rotation policy"
-            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={FIELD}
           />
         </div>
         <div className="flex flex-col gap-1">
@@ -252,9 +331,9 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
           </label>
           <select
             id="knowledge-kind"
-            value={kind}
-            onChange={(event) => setKind(event.target.value)}
-            className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            value={filters.kind}
+            onChange={(event) => setFilters({ ...filters, kind: event.target.value })}
+            className={FIELD}
           >
             <option value="">All kinds</option>
             {SOURCE_KINDS.map((value) => (
@@ -264,6 +343,53 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             ))}
           </select>
         </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <label htmlFor="knowledge-source" className="text-sm font-medium text-foreground">
+            Source
+          </label>
+          <select
+            id="knowledge-source"
+            value={filters.source}
+            onChange={(event) => setFilters({ ...filters, source: event.target.value })}
+            className={FIELD}
+          >
+            <option value="">All sources</option>
+            {(sources ?? []).map((source) => (
+              <option key={source.id} value={source.id}>
+                {source.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex min-w-0 basis-40 flex-col gap-1">
+          <label htmlFor="knowledge-path" className="text-sm font-medium text-foreground">
+            File path
+          </label>
+          <input
+            id="knowledge-path"
+            value={filters.path}
+            onChange={(event) => setFilters({ ...filters, path: event.target.value })}
+            placeholder="e.g. docs/ or *.py"
+            className={FIELD}
+          />
+        </div>
+        {(["from", "to"] as const).map((end) => (
+          <div key={end} className="flex flex-col gap-1">
+            <label
+              htmlFor={`knowledge-indexed-${end}`}
+              className="text-sm font-medium text-foreground"
+            >
+              {end === "from" ? "Indexed from" : "Indexed until"}
+            </label>
+            <input
+              id={`knowledge-indexed-${end}`}
+              type="date"
+              value={filters[end]}
+              onChange={(event) => setFilters({ ...filters, [end]: event.target.value })}
+              className={FIELD}
+            />
+          </div>
+        ))}
         <Button type="submit">Search</Button>
       </form>
       {results}
@@ -288,26 +414,26 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             <Loading label="Loading document…">
               <Skeleton className="h-40 w-full" />
             </Loading>
-          ) : doc.isError ? (
+          ) : doc.isError && !doc.data ? (
             <ErrorState
               title="Document didn't load"
               description={errorDetail(doc.error)}
               onRetry={() => void doc.refetch()}
             />
-          ) : doc.data ? (
+          ) : lastPart ? (
             <div className="flex min-w-0 flex-col gap-2">
-              {doc.data.truncated ? (
+              {lastPart.truncated ? (
                 <p className="text-sm text-warning">
-                  Truncated: showing {doc.data.passages.length} of{" "}
-                  {doc.data.total_chunks} chunks ({doc.data.tokens} tokens).
+                  Showing {read.length} of {lastPart.total_chunks} chunks.
                 </p>
               ) : null}
-              {doc.data.passages.map((passage, index) => (
+              {read.map((passage, index) => (
                 <div key={passage.id ?? index} className="flex flex-col gap-1 text-xs">
                   <Place passage={passage} />
                   <PlainText text={passage.content} />
                 </div>
               ))}
+              <NextPage query={doc} label="Read on" />
             </div>
           ) : null}
         </DialogContent>

@@ -7,8 +7,8 @@ table:
 
 * :func:`chunk_code` — function/class-level code chunking. The primary backend
   is :mod:`scf_knowledge.treesitter_chunking` (multi-language: Python,
-  JavaScript/JSX, TypeScript/TSX, Go); the stdlib ``ast`` chunker is the Python
-  fallback when tree-sitter is unavailable. Either way, each top-level
+  JavaScript/JSX, TypeScript/TSX, Go, C#, Java, Rust); the stdlib ``ast``
+  chunker is the Python fallback when tree-sitter is unavailable. Either way, each top-level
   ``def``/``class``/func/type becomes one chunk (decorators / ``export``
   included in the span); the remaining top-level statements (module docstring,
   imports, constants, ``__main__`` guard) are grouped into contiguous
@@ -131,14 +131,11 @@ _CODE_EXTENSIONS: frozenset[str] = frozenset(
 
 #: Code with no tree-sitter grammar installed, chunked by blank-line blocks (#571, #586, #676).
 _BLOCK_LANGUAGES: dict[str, str] = {
-    ".rs": "rust",
-    ".java": "java",
     ".c": "c",
     ".h": "c",
     ".cc": "cpp",
     ".cpp": "cpp",
     ".hpp": "cpp",
-    ".cs": "csharp",
     ".rb": "ruby",
     ".php": "php",
     ".scala": "scala",
@@ -151,13 +148,6 @@ _BLOCK_LANGUAGES: dict[str, str] = {
     ".ps1": "powershell",
     ".psm1": "powershell",
 }
-#: A C# type declaration: at a line start or after ``{ } ; ]``, then modifiers.
-_CSHARP_TYPE_RE = re.compile(
-    r"(?:^|[{};\]])[ \t]*(?:(?:public|private|protected|internal|static|sealed|abstract"
-    r"|partial|readonly|ref|unsafe|new|file)\s+)*"
-    r"(?:record\s+(?:class|struct)|class|interface|struct|record|enum)\s+([A-Za-z_]\w*)",
-    re.MULTILINE,
-)
 
 # Basenames that always denote spec/plan/validation artifacts (boosted 1.4).
 _SPEC_BASENAMES: frozenset[str] = frozenset(
@@ -296,19 +286,13 @@ def _cap_code(chunks: list[Chunk], max_chars: int) -> list[Chunk]:
 
 
 def _chunk_blocks(path: str, src: str, language: str, max_chars: int) -> list[Chunk]:
-    """Code without a grammar: blank-line blocks packed up to ``max_chars``.
-
-    A C# chunk's symbol is the first type it declares, so a class still earns
-    the definition boost; methods and properties need a grammar (#571).
-    """
+    """Code without a grammar: blank-line blocks packed up to ``max_chars``."""
     lines = src.splitlines()
     budget = max_chars or len(src) + 1
     chunks = []
     for text, start, end in _pack(lines, _split_markdown_blocks(lines), budget):
         if text.strip():
-            match = _CSHARP_TYPE_RE.search(text) if language == "csharp" else None
-            symbol = match.group(1) if match else None
-            chunks.append(_code_chunk(path, text, start + 1, end + 1, symbol, language))
+            chunks.append(_code_chunk(path, text, start + 1, end + 1, None, language))
     return chunks
 
 
@@ -317,12 +301,16 @@ def _chunk_blocks(path: str, src: str, language: str, max_chars: int) -> list[Ch
 # --------------------------------------------------------------------------- #
 
 
-def chunk_code(path: str, src: str, *, language: str = "python") -> list[Chunk]:
+def chunk_code(
+    path: str, src: str, *, language: str = "python", max_chars: int = DEFAULT_MAX_CHARS
+) -> list[Chunk]:
     """Chunk source into one chunk per top-level definition.
+
+    A C#, Java or Rust type over ``max_chars`` is cut into its methods (#947).
 
     The tree-sitter backend (:mod:`scf_knowledge.treesitter_chunking`) is tried
     first for any supported ``language`` (Python, JavaScript/JSX, TypeScript/TSX,
-    Go). A parse error falls back only around the error (#587). When
+    Go, C#, Java, Rust). A parse error falls back only around the error (#587). When
     tree-sitter or the grammar is unavailable, or nothing parsed, Python falls
     back to the stdlib ``ast`` chunker and other languages to a single
     whole-file chunk.
@@ -339,7 +327,9 @@ def chunk_code(path: str, src: str, *, language: str = "python") -> list[Chunk]:
     if not src.strip():
         return []
 
-    ts_chunks = chunk_with_treesitter(path, src, language, weight=weight_for(ChunkType.CODE))
+    ts_chunks = chunk_with_treesitter(
+        path, src, language, weight=weight_for(ChunkType.CODE), max_chars=max_chars
+    )
     if ts_chunks is not None:
         return ts_chunks
 
@@ -910,15 +900,16 @@ def chunk_file(path: str, src: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> li
 
     Python files always go through :func:`chunk_code` (tree-sitter primary, stdlib
     ``ast`` fallback). Other code files with a tree-sitter grammar available
-    (JavaScript/JSX, TypeScript/TSX, Go) also go through :func:`chunk_code`.
-    Code with no grammar available (C#, SQL, shell, …) is split into
+    (JavaScript/JSX, TypeScript/TSX, Go, C#, Java, Rust) also go through
+    :func:`chunk_code`. Code with no grammar available (SQL, shell, …) is split into
     blank-line blocks labelled with its language. Code chunks over
     ``max_chars`` are cut into parts that keep their symbol. Everything else —
     markdown, docs, policy/spec YAML, JSON — goes through the section chunker.
     """
     language = language_for_path(path)
     if language == "python" or (language is not None and treesitter_available(language)):
-        return _cap_code(chunk_code(path, src, language=language), max_chars)
+        chunks = chunk_code(path, src, language=language, max_chars=max_chars)
+        return _cap_code(chunks, max_chars)
     block_language = language or _BLOCK_LANGUAGES.get(os.path.splitext(path)[1].lower())
     if block_language is not None:
         return _cap_code(_chunk_blocks(path, src, block_language, max_chars), max_chars)

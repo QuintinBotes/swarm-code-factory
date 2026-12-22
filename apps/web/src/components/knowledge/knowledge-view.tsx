@@ -36,6 +36,8 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
   const sources = useQuery({
     queryKey: SOURCES_KEY,
     queryFn: () => client.listKnowledgeSources(),
+    // A sync runs in the worker: read the list until its outcome is known.
+    refetchInterval: (query) => (query.state.data?.some(isSyncing) ? WORKER_POLL_MS : false),
   });
 
   return (
@@ -79,7 +81,7 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
         ) : (
           <SourcesTable sources={sources.data} client={client} />
         )}
-        <LocalSourceForm client={client} />
+        <SourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
@@ -97,19 +99,34 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
 }
 
 /**
- * Admin only: a source for a checkout under the workspace's sync directory,
- * with no repository connection (#592). The server checks the path; once
- * made, the row's Sync now reads it.
+ * Admin only: a source for the files of a checkout under the workspace's sync
+ * directory, with no repository connection (#592), or for the issues and pull
+ * requests of a connected GitHub repository (#757). The server checks both;
+ * once made, the row's Sync now reads it.
  */
-function LocalSourceForm({ client }: { client: ScfApiClient }) {
+function SourceForm({ client }: { client: ScfApiClient }) {
   const isAdmin = useCurrentUser(client).data?.role === "admin";
   const queryClient = useQueryClient();
+  const [content, setContent] = useState<"files" | "issues">("files");
   const [root, setRoot] = useState("");
+  const [repository, setRepository] = useState("");
   const [name, setName] = useState("");
+  const repositories = useQuery({
+    queryKey: ["repositories"],
+    queryFn: () => client.listRepositories(),
+    enabled: isAdmin && content === "issues",
+  });
+  const readable = (repositories.data ?? []).filter(
+    (repo) => repo.is_active && repo.provider === "github" && repo.host === "github.com",
+  );
   const create = useMutation({
-    mutationFn: () => client.createLocalKnowledgeSource(root.trim(), name.trim() || undefined),
+    mutationFn: () =>
+      content === "issues"
+        ? client.createIssuesKnowledgeSource(repository, name.trim() || undefined)
+        : client.createLocalKnowledgeSource(root.trim(), name.trim() || undefined),
     onSuccess: () => {
       setRoot("");
+      setRepository("");
       setName("");
       return queryClient.invalidateQueries({ queryKey: SOURCES_KEY });
     },
@@ -118,35 +135,84 @@ function LocalSourceForm({ client }: { client: ScfApiClient }) {
 
   return (
     <form
-      aria-labelledby="knowledge-local-source"
+      aria-labelledby="knowledge-add-source"
       onSubmit={(event) => {
         event.preventDefault();
-        if (root.trim()) create.mutate();
+        if (content === "issues" ? repository : root.trim()) create.mutate();
       }}
       className="flex flex-wrap items-end gap-3 rounded-lg border border-border bg-card px-4 py-3"
     >
       <div className="flex w-full flex-col gap-1">
-        <h3 id="knowledge-local-source" className="text-sm font-medium text-foreground">
-          Add a local checkout
+        <h3 id="knowledge-add-source" className="text-sm font-medium text-foreground">
+          Add a source
         </h3>
         <p className="text-xs text-muted-foreground">
-          A directory in this workspace&apos;s knowledge sync directory on the server. No
-          repository connection or GitHub App is needed.
+          {content === "issues"
+            ? "The issues and pull requests of a repository connected to this workspace, read through its GitHub connection."
+            : "A directory in this workspace's knowledge sync directory on the server. No repository connection or GitHub App is needed."}
         </p>
       </div>
-      <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
-        <label htmlFor="knowledge-root" className="text-sm font-medium text-foreground">
-          Checkout path
+      <div className="flex flex-col gap-1">
+        <label htmlFor="knowledge-content" className="text-sm font-medium text-foreground">
+          What to read
         </label>
-        <input
-          id="knowledge-root"
-          value={root}
-          onChange={(event) => setRoot(event.target.value)}
-          placeholder="e.g. example-app"
-          required
+        <select
+          id="knowledge-content"
+          value={content}
+          onChange={(event) => {
+            setContent(event.target.value === "issues" ? "issues" : "files");
+            create.reset();
+          }}
           className={FIELD}
-        />
+        >
+          <option value="files">Files</option>
+          <option value="issues">Issues and pull requests</option>
+        </select>
       </div>
+      {content === "issues" ? (
+        <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
+          <label htmlFor="knowledge-repository" className="text-sm font-medium text-foreground">
+            Repository
+          </label>
+          <select
+            id="knowledge-repository"
+            value={repository}
+            onChange={(event) => setRepository(event.target.value)}
+            required
+            className={FIELD}
+          >
+            <option value="">Choose a repository</option>
+            {readable.map((repo) => (
+              <option key={repo.id} value={repo.id}>
+                {repo.path}
+              </option>
+            ))}
+          </select>
+          {repositories.isError ? (
+            <p role="alert" className="text-xs text-danger">
+              {errorDetail(repositories.error)}
+            </p>
+          ) : repositories.isSuccess && readable.length === 0 ? (
+            <p className="text-xs text-muted-foreground">
+              No GitHub repository is connected to this workspace yet.
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
+          <label htmlFor="knowledge-root" className="text-sm font-medium text-foreground">
+            Checkout path
+          </label>
+          <input
+            id="knowledge-root"
+            value={root}
+            onChange={(event) => setRoot(event.target.value)}
+            placeholder="e.g. example-app"
+            required
+            className={FIELD}
+          />
+        </div>
+      )}
       <div className="flex min-w-0 basis-40 flex-col gap-1">
         <label htmlFor="knowledge-root-name" className="text-sm font-medium text-foreground">
           Name (optional)
@@ -212,8 +278,12 @@ function SourcesTable({
   );
 }
 
-/** How often the list is read again while the worker deletes a source. */
-const DELETING_POLL_MS = 3000;
+/** How often the list is read again while the worker syncs or deletes a source. */
+const WORKER_POLL_MS = 3000;
+
+function isSyncing(source: KnowledgeSourceSummary): boolean {
+  return source.sync_status === "pending" || source.sync_status === "running";
+}
 
 /** One source; its own mutations, so a sync on one row never touches another. */
 function SourceRow({
@@ -238,7 +308,7 @@ function SourceRow({
     queryKey: SOURCES_KEY,
     queryFn: () => client.listKnowledgeSources(),
     enabled: remove.isSuccess,
-    refetchInterval: DELETING_POLL_MS,
+    refetchInterval: WORKER_POLL_MS,
   });
   const pct =
     source.chunk_count === 0
@@ -269,6 +339,13 @@ function SourceRow({
             ? "No freshness SLA"
             : `SLA ${source.freshness_sla_minutes} min`}
         </div>
+        {source.sync_status === "failed" ? (
+          <p className="mt-1 max-w-xs break-words text-xs text-danger">
+            Last sync failed: {source.sync_error ?? "no reason was recorded"}
+          </p>
+        ) : isSyncing(source) ? (
+          <p className="mt-1 text-xs text-muted-foreground">Sync {source.sync_status}…</p>
+        ) : null}
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-foreground">
         {source.newest_chunk_at ? formatTimestamp(source.newest_chunk_at) : "—"}

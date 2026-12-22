@@ -82,6 +82,7 @@ fmt: ## Auto-format and auto-fix python sources with ruff
 
 typecheck: ## Static type-check python packages and apps with mypy
 	uv run mypy $(addprefix -p ,$(MYPY_PACKAGES))
+	uv run mypy conformance/software_factory
 
 migrate: ## Apply database migrations (alembic upgrade head)
 	uv run alembic -c packages/db/alembic.ini upgrade head
