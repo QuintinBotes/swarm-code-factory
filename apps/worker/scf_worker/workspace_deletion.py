@@ -3,16 +3,22 @@
 ``POST /workspace/deletion`` queues ``scf.workspace.delete`` once an admin has typed the
 workspace's name. The rows go in one transaction, which commits only after the files are
 gone: a deletion that fails leaves the workspace listed, to be deleted again.
+
+Other workers may keep copies on disks of their own (in Helm, each worker pod has its own
+mirrors and dependency caches), so every worker process sweeps its disk as well.
 """
 
 from __future__ import annotations
 
 import logging
 import shutil
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from celery.signals import worker_ready
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -22,30 +28,99 @@ from scf_api.settings import get_settings
 from scf_contracts.audit import AuditEvent, AuditSeverity
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.base import AUDIT_TABLES, allow_erasing
-from scf_db.models import Workspace
+from scf_db.models import AuditLog, Workspace
 from scf_db.session import create_session_factory
 from scf_db.workspace_tables import owned_by, owned_tables
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import mirrors_dir
 from scf_worker.syncer import knowledge_sync_root
 
-__all__ = ["delete_workspace", "delete_workspace_task", "workspace_dirs"]
+__all__ = [
+    "delete_workspace",
+    "delete_workspace_task",
+    "start_sweeping",
+    "sweep_deleted",
+    "workspace_dirs",
+]
 
 logger = logging.getLogger("scf.workspace_deletion")
 
 #: A large index takes a while; the workspace is locked meanwhile, no other one is.
 TIME_LIMIT = 4 * 3600
+SWEEP_SECONDS = 3600
+DELETED = "workspace.deleted"
 
 
-def workspace_dirs(workspace_id: uuid.UUID) -> list[Path]:
-    """The workspace's own directory in each place SCF keeps files."""
-    name = str(workspace_id)
+def _parents() -> list[Path]:
+    """The places SCF keeps files, each with one directory per workspace, named by its id."""
     parents = [Path(get_settings().spec_root), mirrors_dir()]
     if sync_root := knowledge_sync_root():
         parents.append(Path(sync_root))
     if worktree_root := SandboxSettings.from_env().worktree_root:
         parents.append(Path(worktree_root) / "deps-cache")
-    return [parent / name for parent in parents]
+    return parents
+
+
+def workspace_dirs(workspace_id: uuid.UUID) -> list[Path]:
+    """The workspace's own directory in each place SCF keeps files."""
+    return [parent / str(workspace_id) for parent in _parents()]
+
+
+def sweep_deleted(factory: sessionmaker[Session], parents: list[Path]) -> list[Path]:
+    """Remove this disk's directories of workspaces that were deleted; the ones removed.
+
+    Only on proof: the audit log records the deletion, and the workspace is not there. An
+    empty or another deployment's database has no such record, so nothing goes.
+    """
+    found: dict[uuid.UUID, list[Path]] = {}
+    for parent in parents:
+        for path in parent.iterdir() if parent.is_dir() else ():
+            try:
+                workspace_id = uuid.UUID(path.name)
+            except ValueError:
+                continue
+            if str(workspace_id) == path.name:
+                found.setdefault(workspace_id, []).append(path)
+    if not found:
+        return []
+    with factory() as session:
+        deleted = session.scalars(
+            select(AuditLog.workspace_id)
+            .where(
+                AuditLog.workspace_id.in_(found),
+                AuditLog.action == DELETED,
+                ~select(Workspace.id).where(Workspace.id == AuditLog.workspace_id).exists(),
+            )
+            .distinct()
+        ).all()
+    removed = []
+    for workspace_id in deleted:
+        for path in found[workspace_id]:
+            try:
+                _remove(path, workspace_id)
+            except OSError:  # a read-only mount, or in use: the next sweep tries again
+                logger.warning("%s of a deleted workspace was not removed", path, exc_info=True)
+            else:
+                removed.append(path)
+    return removed
+
+
+def start_sweeping(**_kwargs: object) -> None:
+    """Sweep this worker's disk now and every hour, on a thread of its own."""
+
+    def sweep() -> None:
+        while True:
+            try:
+                if removed := sweep_deleted(create_session_factory(), _parents()):
+                    logger.warning("removed %d directories of deleted workspaces", len(removed))
+            except Exception:  # such as a database that is away: the next sweep tries again
+                logger.exception("the directories of deleted workspaces were not swept")
+            time.sleep(SWEEP_SECONDS)
+
+    threading.Thread(target=sweep, name="scf-deleted-workspaces", daemon=True).start()
+
+
+worker_ready.connect(start_sweeping, weak=False)
 
 
 def delete_workspace(
@@ -101,7 +176,7 @@ def delete_workspace(
         for table in reversed(tables):
             session.connection().execute(delete(table).where(owned_by(table, workspace_id)))
         session.connection().execute(delete(Workspace).where(Workspace.id == workspace_id))
-        audit("workspace.deleted", "success", {"rows": counts})
+        audit(DELETED, "success", {"rows": counts})
         session.flush()
         for path in dirs:
             _remove(path, workspace_id)

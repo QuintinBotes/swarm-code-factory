@@ -37,7 +37,7 @@ from scf_db.models.enums import RunStatus, UserRole
 from scf_db.testing import seed_workspace
 from scf_db.workspace_tables import owned_by, owned_tables
 from scf_worker import workspace_deletion
-from scf_worker.workspace_deletion import delete_workspace, workspace_dirs
+from scf_worker.workspace_deletion import delete_workspace, sweep_deleted, workspace_dirs
 
 pytestmark = pytest.mark.usefixtures("pg_engine")
 
@@ -233,6 +233,41 @@ def test_its_directories_go_and_a_failure_there_keeps_the_rows(
     _delete(db, gone, dirs)
     assert not any(path.exists() or path.is_symlink() for path in dirs)
     assert (outside / "file").exists() and (tmp_path / "specs" / str(kept) / "a.md").exists()
+
+
+def test_another_worker_removes_its_own_copies_only_on_proof(
+    db: Engine, two: list[Seeded], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In Helm each worker pod has its own disk, which the deletion itself cannot reach."""
+    (gone, _), (kept, _) = two
+    factory = sessionmaker(bind=db, class_=Session)
+    disk = [tmp_path / "mirrors", tmp_path / "deps-cache", tmp_path / "never-made"]
+    others = [str(kept), str(uuid.uuid4()), gone.hex, f"{gone}.old", "mirror"]
+    for parent in disk[:2]:
+        for name in (str(gone), *others):
+            (parent / name).mkdir(parents=True)
+
+    assert sweep_deleted(factory, disk) == []  # it is still there
+    _delete(db, gone)
+
+    def busy(*_: Any) -> None:
+        raise OSError("busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_deletion.shutil, "rmtree", busy)
+        assert sweep_deleted(factory, disk) == []
+    assert sorted(sweep_deleted(factory, disk)) == sorted(p / str(gone) for p in disk[:2])
+    for parent in disk[:2]:
+        assert sorted(path.name for path in parent.iterdir()) == sorted(others)
+
+
+def test_a_database_that_is_empty_or_away_removes_nothing(db: Engine, tmp_path: Path) -> None:
+    (tmp_path / str(uuid.uuid4())).mkdir()
+    assert sweep_deleted(sessionmaker(bind=db, class_=Session), [tmp_path]) == []
+    away = create_engine("postgresql+psycopg://x:x@127.0.0.1:1/x")
+    with pytest.raises(DBAPIError):
+        sweep_deleted(sessionmaker(bind=away, class_=Session), [tmp_path])
+    assert len(list(tmp_path.iterdir())) == 1
 
 
 def test_only_a_directory_named_after_the_workspace_is_removed(

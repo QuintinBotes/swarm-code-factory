@@ -24,11 +24,18 @@ worker deletes (`202`):
 The rows go in one transaction that ends only after the files are gone. If the
 deletion fails, the workspace is still there: ask for it again.
 
+A worker with a disk of its own, as each worker pod has in Kubernetes, holds its own
+mirrors and dependency caches. Every worker removes those of deleted workspaces when it
+starts and then **every hour**, so copies can remain for up to an hour after the
+deletion. A failed removal is logged and tried again an hour later.
+
 What stays:
 
 - **The audit log.** Who asked for the deletion, when, and how many rows of each
   table went are its last entries. Nobody can sign in to the workspace any more, so
   read them in the `audit_log` table.
+- The checkout of a run whose worker crashed, on the worktrees volume (`scf-wt-*`). In
+  Kubernetes it goes with the pod; elsewhere remove it by hand while no run is active.
 - Workflow histories in Temporal, until its retention ends (30 days by default), and
   responses cached for repeated requests, which hold no workspace id.
 - Whatever is outside SCF: backups, branches and pull requests, the GitHub App's
