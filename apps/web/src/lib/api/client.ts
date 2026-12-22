@@ -517,6 +517,17 @@ export class ScfApiClient {
     });
   }
 
+  /** Admin: read the issues of a connected GitLab or Jira board; its first sync starts at once. */
+  createBoardKnowledgeSource(
+    connectionId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { pm_connection_id: connectionId, refresh_minutes: refreshMinutes },
+    });
+  }
+
   /** Choose how often a source is read again; null is only by hand. */
   updateKnowledgeSource(
     sourceId: string,

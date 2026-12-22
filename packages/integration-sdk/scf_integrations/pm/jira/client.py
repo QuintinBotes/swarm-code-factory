@@ -78,6 +78,34 @@ class JiraClient:
         )
         return dict(resp.json_body or {})
 
+    async def search_page(
+        self, jql: str, fields: str, page_token: str | None, *, max_results: int = 100
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page of what ``jql`` finds, and the token of the next page if there is one."""
+        params: dict[str, Any] = {"jql": jql, "fields": fields, "maxResults": max_results}
+        if page_token:
+            params["nextPageToken"] = page_token
+        resp = await self._request("GET", f"{API}/search/jql", params=params)
+        body = resp.json_body if isinstance(resp.json_body, dict) else {}
+        return list(body.get("issues") or []), body.get("nextPageToken") or None
+
+    async def list_comments(
+        self, issue_id_or_key: str, *, max_results: int = 100
+    ) -> list[dict[str, Any]]:
+        """Every comment of an issue, oldest first."""
+        comments: list[dict[str, Any]] = []
+        while True:
+            resp = await self._request(
+                "GET",
+                f"{API}/issue/{issue_id_or_key}/comment",
+                params={"startAt": len(comments), "maxResults": max_results, "orderBy": "created"},
+            )
+            body = resp.json_body if isinstance(resp.json_body, dict) else {}
+            found = body.get("comments") or []
+            comments += found
+            if not found or len(comments) >= int(body.get("total") or 0):
+                return comments
+
     async def get_transitions(self, issue_id_or_key: str) -> list[dict[str, Any]]:
         resp = await self._request("GET", f"{API}/issue/{issue_id_or_key}/transitions")
         return list((resp.json_body or {}).get("transitions", []))  # type: ignore[union-attr]

@@ -27,18 +27,24 @@ from scf_knowledge.mcp_chunking import McpResourceSnapshot
 from scf_knowledge.mcp_indexer import ResourceRef
 
 __all__ = [
+    "BOARD_TRACKERS",
     "WEB_FORMATS",
     "Entry",
     "FeedFetcher",
     "PageFetcher",
+    "board_tracker",
     "parse_feed",
     "parse_json_feed",
+    "read_by_fetcher",
     "web_fetcher",
     "web_format",
 ]
 
 #: What ``config.format`` of a ``url`` source can be.
 WEB_FORMATS = ("page", "feed", "json_feed")
+
+#: The boards read with the key they were connected with; GitHub's is ``sync.sync_tracker``.
+BOARD_TRACKERS = ("gitlab", "jira")
 
 #: The most text one page or entry may be, as for a synced file.
 MAX_PAGE_BYTES = 1_000_000
@@ -60,6 +66,17 @@ def web_format(source: KnowledgeSource) -> str | None:
     """Which kind of web source ``source`` is, if it is one."""
     found = (source.config or {}).get("format")
     return found if source.kind == KnowledgeSourceKind.URL and found in WEB_FORMATS else None
+
+
+def board_tracker(source: KnowledgeSource) -> str | None:
+    """The kind of connected board whose issues ``source`` is, if it is one (#780)."""
+    found = (source.config or {}).get("tracker")
+    return found if source.kind == KnowledgeSourceKind.URL and found in BOARD_TRACKERS else None
+
+
+def read_by_fetcher(source: KnowledgeSource) -> bool:
+    """Whether the worker reads ``source`` from its id alone, by a fetcher of its own."""
+    return web_format(source) is not None or board_tracker(source) is not None
 
 
 def _short(text: str) -> str:

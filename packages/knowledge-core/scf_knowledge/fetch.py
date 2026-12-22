@@ -38,8 +38,12 @@ Guard = Callable[[httpx.BaseTransport], httpx.BaseTransport]
 class FetchError(ValueError):
     """An address that could not be read; the message is for a person."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self, message: str, *, status: int | None = None, retry_after: float | None = None
+    ) -> None:
         super().__init__(message)
+        #: The seconds a server that is too busy asked to wait.
+        self.retry_after = retry_after
         #: The server's own answer, when it gave one.
         self.status = status
 
@@ -179,10 +183,13 @@ class WebClient:
         guard: Guard,
         *,
         any_port: Iterable[str] = (),
+        refused: str = "is not a public web address",
         connect_seconds: float = CONNECT_SECONDS,
         total_seconds: float = TOTAL_SECONDS,
     ) -> None:
-        """``any_port`` names the hosts that may be on a port that is not the usual one."""
+        """``any_port`` names the hosts that may be on a port that is not the usual one.
+        ``refused`` is what is said of an address that the guard doesn't let through."""
+        self._refused = refused
         self._clock = _Clock()
         self._any_port = {host.strip().lower() for host in any_port}
         self._total = total_seconds
@@ -248,7 +255,7 @@ class WebClient:
             except FetchError:
                 raise
             except ValueError as exc:  # the guard's; what a name resolved to stays here
-                raise FetchError(f"{_host(url)} is not a public web address") from exc
+                raise FetchError(f"{_host(url)} {self._refused}") from exc
         raise FetchError(f"{_host(url)} redirects more than {MAX_REDIRECTS} times")
 
     def _refuse(self, url: str) -> None:
@@ -283,7 +290,12 @@ def _answer(url: str, response: httpx.Response, max_bytes: int) -> Fetched:
     if response.status_code == httpx.codes.NOT_MODIFIED:
         return Fetched(url, b"", headers, not_modified=True)
     if not response.is_success:
-        raise FetchError(f"The server said {response.status_code}", status=response.status_code)
+        after = headers.get("retry-after", "")
+        raise FetchError(
+            f"The server said {response.status_code}",
+            status=response.status_code,
+            retry_after=float(after) if after.isascii() and after.isdigit() else None,
+        )
     encoding = headers.get("content-encoding", "").strip().lower()
     if encoding not in ("", "identity", "gzip", "x-gzip", "deflate"):
         raise FetchError(f"{_host(url)} sent its answer packed as {encoding[:20]!r}")

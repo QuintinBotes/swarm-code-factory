@@ -163,6 +163,32 @@ def test_jira_adf_roundtrip_basic() -> None:
     assert "Second para" in md
 
 
+def test_jira_text_keeps_the_words_of_a_list_apart() -> None:
+    def text(value: str) -> dict:
+        return {"type": "paragraph", "content": [{"type": "text", "text": value}]}
+
+    def item(value: str) -> dict:
+        return {"type": "listItem", "content": [text(value)]}
+
+    adf = {
+        "type": "doc",
+        "content": [
+            {"type": "bulletList", "content": [item("one"), item("two")]},
+            {
+                "type": "paragraph",
+                "content": [
+                    {"type": "text", "text": "ask "},
+                    {"type": "mention", "attrs": {"text": "@Ada"}},
+                    {"type": "hardBreak"},
+                    {"type": "text", "text": "today"},
+                ],
+            },
+            {"type": "rule"},
+        ],
+    }
+    assert jmap.adf_to_markdown(adf) == "one\ntwo\n\nask @Ada\ntoday"
+
+
 def test_linear_markdown_passthrough() -> None:
     from scf_integrations.pm.linear import mapping as lmap
 

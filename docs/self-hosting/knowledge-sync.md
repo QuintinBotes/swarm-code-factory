@@ -322,6 +322,33 @@ is not public with `422`.
 - **Everyone in the workspace** can find what was read. Do not add a page whose
   address holds a secret key: the address of a page is shown with its passages.
 
+## Issues of a GitLab or Jira board
+
+The issues and comments of a [connected](../integrations/byok-and-boards.md)
+GitLab or Jira board can be a source too. An admin adds it on the Knowledge page
+under **Add a board's issues**, or with the connection's id:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"pm_connection_id": "00000000-0000-0000-0000-0000000000c1", "refresh_minutes": 1440}'
+```
+
+- SCF reads with the key that the board was connected with, and only reads. The
+  key needs to see the issues and their comments: `read_api` on GitLab, browse
+  access to the project on Jira.
+- **Everyone in the workspace can find what that key can see**, also a
+  confidential issue, an internal note or a comment for one group. SCF does not
+  copy the board's own permissions. Connect the board with a key that sees less
+  if that is not what you want.
+- A sync lists every issue, up to the 5,000 that changed last
+  (`MCP_INDEX_MAX_RESOURCES`), and reads the comments of those that changed. An
+  issue that was deleted on the board goes from the index too.
+- A key that is refused, or a connection that is switched off, is a failed sync:
+  what was read stays.
+- Only Jira Cloud is read. A GitLab of your own on a private network needs its
+  host in `SCF_OUTBOUND_ALLOWLIST`.
+
 ## Refresh times
 
 Every source that SCF can read by itself can be read again **hourly**,

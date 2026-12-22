@@ -34,7 +34,8 @@ import type {
 /** Source kinds `scope.source_types` filters on. */
 const SOURCE_KINDS = ["repo", "url", "document", "mcp"] as const;
 
-const TRACKER_ITEM = /^(issues|pulls)\/\d+$/;
+/** A GitHub or GitLab number, or a Jira key. */
+const TRACKER_ITEM = /^(issues|pulls)\/(\d+|[A-Z][A-Z0-9_]*-\d+)$/;
 const WEB_ADDRESS = /^https?:\/\//i;
 const COMMIT = /^commits\/[0-9a-f]+$/;
 

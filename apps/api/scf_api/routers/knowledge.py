@@ -49,7 +49,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
-from scf_api.auth.rbac import Permission
+from scf_api.auth.rbac import Permission, PermissionDeniedError, ensure
 from scf_api.db import get_session_factory
 from scf_api.deps import (
     CurrentPrincipal,
@@ -100,7 +100,8 @@ from scf_db.models import (
     RetrievalChunk,
     Workspace,
 )
-from scf_db.models.enums import KnowledgeSourceKind
+from scf_db.models.enums import KnowledgeSourceKind, PMConnectionStatus
+from scf_db.models.pm import PMConnection
 from scf_knowledge import (
     KnowledgeService,
     SearchTimeoutError,
@@ -122,7 +123,7 @@ from scf_knowledge.sync import (
     resolve_sync_root,
 )
 from scf_knowledge.text import strip_uri_credentials
-from scf_knowledge.web_sources import web_format
+from scf_knowledge.web_sources import BOARD_TRACKERS, read_by_fetcher, web_format
 from scf_world.documents import (
     document_counts,
     pages_per_day,
@@ -441,7 +442,7 @@ def sync(
     worker (202); the run reports its progress and its failure at
     ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
     A local checkout source syncs its own ``root`` when the request names none, and a
-    repository's the one it was last synced from. A web page and a feed need only their id.
+    repository's the one it was last synced from. A web page, a feed and a board need only their id.
     """
     source = _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
     with factory() as session:
@@ -455,7 +456,7 @@ def sync(
         )
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
-    if web_format(source) is not None:
+    if read_by_fetcher(source):
         run_id = _sync_connector(factory, source)
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
@@ -626,7 +627,7 @@ def _summary(
         uri=strip_uri_credentials(source.uri),
         tracker=tracker if isinstance(tracker, str) else None,
         syncable=is_tracker_source(source)
-        or web_format(source) is not None
+        or read_by_fetcher(source)
         or _own_root(source) is not None,
         sync_mode=source.sync_mode.value,
         sync_status=run.status.value if run else None,
@@ -797,23 +798,30 @@ RefreshMinutes = Literal[60, 1440, 10080]
 class SourceCreateRequest(BaseModel):
     """Body for ``POST /knowledge/sources``: a repository source on a connection, or a
     local checkout source named by its ``root`` in the workspace's sync directory, or a
-    web page or feed by its ``url``."""
+    web page or feed by its ``url``, or the issues of a connected GitLab or Jira board."""
 
     repository_connection_id: uuid.UUID | None = None
     root: str | None = Field(default=None, min_length=1, max_length=1024)
     url: str | None = Field(default=None, min_length=1, max_length=1024)
     #: What is at ``url``: a page, an RSS or Atom feed, or SCF's own JSON feed.
     format: Literal["page", "feed", "json_feed"] = "page"
+    pm_connection_id: uuid.UUID | None = None
     refresh_minutes: RefreshMinutes | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     freshness_sla_minutes: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
-        if [self.repository_connection_id, self.root, self.url].count(None) != 2:
-            raise ValueError("give exactly one of 'repository_connection_id', 'root' or 'url'")
-        if self.refresh_minutes is not None and self.url is None:
-            raise ValueError("'refresh_minutes' is for a 'url'; set it after the first sync")
+        targets = [self.repository_connection_id, self.root, self.url, self.pm_connection_id]
+        if targets.count(None) != 3:
+            raise ValueError(
+                "give exactly one of 'repository_connection_id', 'root', 'url' "
+                "or 'pm_connection_id'"
+            )
+        if self.refresh_minutes is not None and not (self.url or self.pm_connection_id):
+            raise ValueError(
+                "'refresh_minutes' is for a 'url' or a board; set it after the first sync"
+            )
         return self
 
 
@@ -841,8 +849,15 @@ def create_source(
     On a ``url``: a web page, an RSS or Atom feed or a JSON feed, at a public address
     (422 otherwise), once in a workspace (409). Its first sync starts at once.
 
+    On a ``pm_connection_id``: the issues of a connected GitLab or Jira board (422 for
+    another kind), once (409), read with the key it was connected with. Everyone in the
+    workspace can then find what that key can see, so this one needs ADMIN. Its first sync
+    starts at once.
+
     Fill any other with ``POST /knowledge/sync``.
     """
+    if request.pm_connection_id is not None:
+        return _create_board_source(principal, request, factory, request.pm_connection_id)
     if request.url is not None:
         return _create_web_source(principal, request, factory, request.url)
     if request.root is not None:
@@ -964,11 +979,69 @@ def _create_web_source(
         schedule(source, now=datetime.now(UTC))
         session.add(source)
         session.commit()
+    return _first_sync(factory, source)
+
+
+def _first_sync(factory: sessionmaker[Session], source: KnowledgeSource) -> KnowledgeSourceSummary:
     try:
         _sync_connector(factory, source)
     except Exception:  # it is there; the button and the schedule start it later
         logger.warning("could not start the first sync of source %s", source.id, exc_info=True)
     return _summary(source, datetime.now(UTC))
+
+
+def _create_board_source(
+    principal: Principal,
+    request: SourceCreateRequest,
+    factory: sessionmaker[Session],
+    connection_id: uuid.UUID,
+) -> KnowledgeSourceSummary:
+    try:
+        ensure(principal.role, Permission.ADMIN)
+    except PermissionDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    with factory() as session:
+        # Locked, so two requests cannot both find that the board has no source yet.
+        board = session.get(PMConnection, connection_id, with_for_update=True)
+        if (
+            board is None
+            or board.workspace_id != principal.workspace_id
+            or board.status == PMConnectionStatus.DISABLED
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="board connection not found"
+            )
+        tracker = board.provider.value
+        if tracker not in BOARD_TRACKERS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="only the issues of a GitLab or a Jira board can be read",
+            )
+        for other in session.scalars(
+            select(KnowledgeSource).where(
+                KnowledgeSource.workspace_id == principal.workspace_id,
+                KnowledgeSource.kind == KnowledgeSourceKind.URL,
+            )
+        ):
+            if (other.config or {}).get("pm_connection_id") == str(board.id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"knowledge source {other.id} already reads this board",
+                )
+        site = (board.external_base_url or "https://gitlab.com").rstrip("/")
+        source = KnowledgeSource(
+            workspace_id=principal.workspace_id,
+            kind=KnowledgeSourceKind.URL,
+            name=request.name or f"{board.name} issues"[:255],
+            uri=f"{site.removesuffix('/api/v4')}/{board.external_project_key}"[:1024],
+            freshness_sla_minutes=request.freshness_sla_minutes,
+            refresh_minutes=request.refresh_minutes,
+            config={"tracker": tracker, "pm_connection_id": str(board.id)},
+        )
+        schedule(source, now=datetime.now(UTC))
+        session.add(source)
+        session.commit()
+    return _first_sync(factory, source)
 
 
 class SourceUpdateRequest(BaseModel):

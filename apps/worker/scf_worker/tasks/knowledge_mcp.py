@@ -4,8 +4,9 @@
 * ``scf.knowledge.mcp_incremental_sync`` — skip unchanged by change-token/hash,
   still tombstone-sweep on a complete enumeration.
 
-A web page or a feed (#778) is synced the same way, by another fetcher. When a source is
-read again is :mod:`~scf_worker.tasks.knowledge_refresh`'s business.
+A web page or a feed (#778) and a connected board (#780) are synced the same way, by
+another fetcher. When a source is read again is
+:mod:`~scf_worker.tasks.knowledge_refresh`'s business.
 
 The heavy lifting is :class:`~scf_knowledge.mcp_indexer.McpSyncIndexer`; the
 tasks are thin and delegate to :func:`run_sync`, which is pure-ish (all I/O
@@ -20,10 +21,16 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
+from sqlalchemy.orm import Session, sessionmaker
+
+from scf_api.auth.service import get_auth_service
+from scf_api.observability.audit import AuditLog
 from scf_api.security.ssrf import SsrfPinnedTransport
+from scf_api.services.pm_service import PMConnectionService
+from scf_api.settings import get_settings
 from scf_contracts import MCPCapabilities, MCPConnection
 from scf_db.models import KnowledgeSource
 from scf_db.models.enums import KnowledgeSourceKind
@@ -37,13 +44,16 @@ from scf_knowledge import (
 from scf_knowledge.fetch import WebClient
 from scf_knowledge.mcp_chunking import McpResourceSnapshot
 from scf_knowledge.mcp_indexer import (
+    McpResourceChunkerProto,
     McpResourceFetcher,
     ResourceRef,
     SyncReport,
     server_token,
 )
 from scf_knowledge.schedule import OpenRunError
-from scf_knowledge.web_sources import web_fetcher, web_format
+from scf_knowledge.sync import redactor
+from scf_knowledge.web_sources import read_by_fetcher, web_fetcher, web_format
+from scf_worker.adapters.boards import WebTransport, board_fetcher
 from scf_worker.adapters.gateway_fetcher import GatewayMcpResourceFetcher
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -118,7 +128,7 @@ def _source_descriptor(session_factory: Callable[[], Any], source_id: UUID) -> d
             "slug": config.get("mcp_connection_id") or source.name,
             "allowed_namespaces": list(config.get("allowed_namespaces") or []),
             "connection": config.get("connection") or {},
-            "web": source if web_format(source) else None,
+            "own": source if read_by_fetcher(source) else None,
         }
 
 
@@ -145,6 +155,34 @@ def _web_client() -> WebClient:
     return WebClient(lambda inner: SsrfPinnedTransport(inner=inner))
 
 
+def _service_client() -> WebClient:
+    """For a service someone connected: a private address only if the operator allows it."""
+    settings = get_settings()
+    return WebClient(
+        lambda inner: SsrfPinnedTransport(
+            inner=inner,
+            allow_private=settings.ssrf_allow_private,
+            allowlist=settings.outbound_allowlist,
+        ),
+        any_port=settings.outbound_allowlist,
+        refused=(
+            "is not a public address, which only the operator can allow "
+            "(SCF_OUTBOUND_ALLOWLIST or SCF_SSRF_ALLOW_PRIVATE)"
+        ),
+    )
+
+
+def _connections(
+    factory: Callable[[], Any], transport: WebTransport
+) -> PMConnectionService:  # pragma: no cover - prod seam
+    return PMConnectionService(
+        session_factory=cast("sessionmaker[Session]", factory),
+        vault=get_auth_service().vault,
+        audit=AuditLog(),
+        transport_factory=lambda _connection: transport,
+    )
+
+
 def run_sync(
     source_id: str,
     mode: SyncDirection,
@@ -152,7 +190,7 @@ def run_sync(
     session_factory: Callable[[], Any] | None = None,
     store: Any | None = None,
     fetcher: McpResourceFetcher | None = None,
-    chunker: McpResourceChunker | None = None,
+    chunker: McpResourceChunkerProto | None = None,
     run_id: str | None = None,
 ) -> SyncReport:
     """Execute one sync for ``source_id`` and persist its run + ledger rows.
@@ -167,21 +205,29 @@ def run_sync(
     descriptor = _source_descriptor(factory, source_uuid)
 
     ledger = SqlResourceLedger(factory)
-    web = descriptor["web"]
-    client = _web_client() if web is not None and fetcher is None else None
+    own = descriptor["own"]
+    client = None
+    if own is not None and fetcher is None:
+        client = _web_client() if web_format(own) else _service_client()
+    store = store if store is not None else build_knowledge_service()
 
     def known(uri: str) -> str | None:
         row = ledger.get(source_uuid, uri)
         return server_token(row.change_token) if row and row.deleted_at is None else None
 
-    if client is not None:
-        fetcher = web_fetcher(web, client, known)
+    if client is not None and web_format(own):
+        fetcher = web_fetcher(own, client, known)
+    elif client is not None:
+        connections = _connections(factory, WebTransport(client))
+        try:
+            fetcher = chunker = board_fetcher(own, connections, redactor(store, str(source_uuid)))
+        except ValueError as exc:
+            fetcher = _NoFetcher(exc)
     elif fetcher is None:
         try:
             fetcher = build_mcp_fetcher(descriptor)
         except Exception as exc:  # e.g. no endpoint: a failed sync, with its reason
             fetcher = _NoFetcher(exc)
-    store = store if store is not None else build_knowledge_service()
 
     indexer = McpSyncIndexer(
         fetcher=fetcher,
@@ -196,7 +242,7 @@ def run_sync(
         report = indexer.sync(
             source_id=source_uuid,
             workspace_id=descriptor["workspace_id"],
-            connection_slug="" if web is not None else descriptor["slug"],
+            connection_slug="" if own is not None else descriptor["slug"],
             allowed_namespaces=descriptor["allowed_namespaces"] or None,
             mode=mode,
             run_id=UUID(run_id) if run_id else None,

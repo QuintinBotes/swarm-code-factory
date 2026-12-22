@@ -17,7 +17,7 @@ from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_db.models.enums import SyncMode as DbSyncMode
 from scf_knowledge.schedule import open_run
 from scf_knowledge.sync import is_tracker_source, resolve_sync_root
-from scf_knowledge.web_sources import web_format
+from scf_knowledge.web_sources import read_by_fetcher
 
 #: The worker's ``scf_worker.syncer.sync_source_task``, by name: the API never imports it.
 SYNC_SOURCE_TASK = "scf.knowledge.sync_source"
@@ -49,7 +49,7 @@ def refresh_job(source: KnowledgeSource, sync_root: str | None) -> RefreshJob:
     source_id = str(source.id)
     if is_tracker_source(source):
         return RefreshJob(SYNC_SOURCE_TASK, {"source_id": source_id})
-    if web_format(source) is not None:
+    if read_by_fetcher(source):
         return RefreshJob(SYNC_CONNECTOR_TASK, {"source_id": source_id})
     if source.kind == KnowledgeSourceKind.MCP:
         if config.get("index_status") == "disabled":

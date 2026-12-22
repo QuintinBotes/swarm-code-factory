@@ -130,6 +130,7 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     searchKnowledge: vi.fn(() => Promise.resolve(searchResponse)),
     getKnowledgeDocument: vi.fn(() => Promise.resolve(documentResponse)),
     getSourceReading: vi.fn(() => Promise.resolve(reading())),
+    listPmConnections: vi.fn(() => Promise.resolve([])),
     ...over,
   } as unknown as ScfApiClient;
 }
@@ -370,6 +371,46 @@ describe("KnowledgeView", () => {
       60,
     );
     expect(await screen.findByText(/Added example\.com\/news\.xml\./)).toBeInTheDocument();
+  });
+
+  it("adds a board's issues only once the person agrees that everyone can read them", async () => {
+    const board = source({ id: "s9", name: "Platform issues", tracker: "jira", syncable: true });
+    const connection = {
+      id: "c1",
+      provider: "jira",
+      name: "Platform",
+      external_project_key: "ENG",
+      status: "connected",
+    };
+    const client = makeClient({
+      me: asAdmin(),
+      createBoardKnowledgeSource: vi.fn(() => Promise.resolve(board)),
+      listPmConnections: vi.fn(() =>
+        Promise.resolve([
+          connection,
+          { ...connection, id: "c2", provider: "trello", name: "Cards" },
+          { ...connection, id: "c3", name: "Old", status: "disabled" },
+        ]),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    const select = await screen.findByLabelText("Board");
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Choose a board",
+      "Platform (ENG)",
+    ]);
+    await user.selectOptions(select, "c1");
+    const add = screen.getByRole("button", { name: "Add board" });
+    expect(add).toBeDisabled();
+    await user.click(
+      screen.getByRole("checkbox", { name: /Everyone in this workspace will be able to read/ }),
+    );
+    await user.click(add);
+
+    expect(client.createBoardKnowledgeSource).toHaveBeenCalledWith("c1", 1440);
+    expect(await screen.findByText(/Added Platform issues\./)).toBeInTheDocument();
   });
 
   it("shows why a source failed and when it is tried again, and changes how often", async () => {

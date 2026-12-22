@@ -14,9 +14,9 @@ import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary, WebFormat } from "@/lib/api/types";
 
-const SOURCES_KEY = ["knowledge", "sources"] as const;
+export const SOURCES_KEY = ["knowledge", "sources"] as const;
 
-const FIELD =
+export const FIELD =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const FORMATS: { value: WebFormat; label: string }[] = [
@@ -25,7 +25,7 @@ const FORMATS: { value: WebFormat; label: string }[] = [
   { value: "json_feed", label: "Custom feed (JSON)" },
 ];
 
-function RefreshOptions({ current }: { current: number | null }) {
+export function RefreshOptions({ current }: { current: number | null }) {
   const choices = [
     { minutes: 60, label: "Hourly" },
     { minutes: 1440, label: "Daily" },

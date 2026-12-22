@@ -24,6 +24,7 @@ import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
+import { BoardSourceForm } from "./board-source";
 import { SourceRefresh, WebSourceForm } from "./web-source";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
@@ -83,6 +84,7 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
         )}
         <LocalSourceForm client={client} />
         <WebSourceForm client={client} />
+        <BoardSourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />

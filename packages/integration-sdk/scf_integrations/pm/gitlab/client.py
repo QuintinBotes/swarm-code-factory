@@ -85,15 +85,30 @@ class GitLabClient:
         page: int | None = None,
         per_page: int = 50,
         updated_after: str | None = None,
+        newest_first: bool = False,
     ) -> tuple[list[dict[str, Any]], str | None]:
         params: dict[str, Any] = {"page": page or 1, "per_page": per_page}
         if updated_after is not None:
             params |= {"updated_after": updated_after, "order_by": "updated_at", "sort": "asc"}
+        elif newest_first:
+            params |= {"order_by": "updated_at", "sort": "desc"}
         resp = await self._request("GET", f"/projects/{project_id}/issues", params=params)
         body = resp.json_body or []
         issues = list(body) if isinstance(body, list) else []
         next_page = resp.headers.get("x-next-page") or None
         return issues, next_page or None
+
+    async def list_notes(
+        self, project_id: str, issue_iid: str, *, page: int = 1, per_page: int = 100
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page of an issue's notes, oldest first, and the next page if there is one."""
+        resp = await self._request(
+            "GET",
+            f"/projects/{project_id}/issues/{issue_iid}/notes",
+            params={"page": page, "per_page": per_page, "order_by": "created_at", "sort": "asc"},
+        )
+        body = resp.json_body
+        return list(body) if isinstance(body, list) else [], resp.headers.get("x-next-page") or None
 
     async def create_note(self, project_id: str, issue_iid: str, body: str) -> dict[str, Any]:
         resp = await self._request(
