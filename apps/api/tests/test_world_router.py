@@ -51,6 +51,8 @@ from scf_db.models.world import WorldDocument
 from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
 from scf_world.documents import document_ref
+from scf_world.linking import suggest_links, words_to_ask
+from scf_world.links import LinkAnswer
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -366,6 +368,96 @@ def test_run_lessons_setting_is_off_admin_only_and_audited(factory, clock) -> No
         assert row.workspace_id == WS and row.details == {"enabled": True}
     other = _client(factory, clock, _principal(workspace_id=WS2))
     assert other.get("/world/settings/run-lessons").json() == {"enabled": False}
+
+
+# --- links between words and the vocabulary, and their upkeep (#762) ------------ #
+
+
+def test_upkeep_is_off_until_an_admin_sets_a_limit_and_audited(factory, clock) -> None:
+    member = _client(factory, clock, _principal())
+    assert member.get("/world/settings/upkeep").json() == {"calls_per_day": 0}
+    assert member.put("/world/settings/upkeep", json={"calls_per_day": 5}).status_code == 403
+
+    admin = _client(factory, clock, _principal(UserRole.ADMIN))
+    for wrong in ({"calls_per_day": -1}, {"bogus": 1}):
+        assert admin.put("/world/settings/upkeep", json=wrong).status_code == 422
+    resp = admin.put("/world/settings/upkeep", json={"calls_per_day": 5})
+    assert resp.status_code == 200, resp.text
+    assert member.get("/world/settings/upkeep").json() == {"calls_per_day": 5}
+    with factory() as session:
+        [row] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.upkeep_settings_updated")
+        )
+        assert (row.workspace_id, row.details) == (WS, {"calls_per_day": 5})
+    other = _client(factory, clock, _principal(workspace_id=WS2))
+    assert other.get("/world/settings/upkeep").json() == {"calls_per_day": 0}
+
+
+def test_a_link_is_accepted_as_something_else_listed_and_undone(factory, clock, auth) -> None:
+    client = _client(
+        factory,
+        clock,
+        _principal(),
+        model_client=FakeModelClient(
+            [
+                json.dumps(
+                    {
+                        "statements": [
+                            {
+                                "quote": "Acme sits in Berlin",
+                                "subject": "Acme",
+                                "phrase": "sits in",
+                                "value": "Berlin",
+                                "object_kind": "value",
+                            }
+                        ]
+                    }
+                )
+            ]
+        ),
+    )
+    _declare_based_in(client)
+    text = {"source_ref": "a.md", "title": "a.md", "text": "Acme sits in Berlin."}
+    assert client.post("/world/ingest", json=text).status_code == 200
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        [words] = words_to_ask(world, WS, limit=30)
+        suggest_links(world, WS, [LinkAnswer(words, "based_in", why="Same.")])
+        session.commit()
+
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    assert people.get("/world/proposals?kind=fact", headers=me).json()["items"] == []
+    [proposal] = people.get("/world/proposals?kind=link", headers=me).json()["items"]
+    decide = f"/world/proposals/{proposal['id']}/decision"
+    refused = people.post(decide, json={"accept": True, "target_key": "nope"}, headers=me)
+    assert refused.status_code == 422, refused.text
+    resp = people.post(decide, json={"accept": True, "target_key": "based_in"}, headers=me)
+    assert resp.status_code == 200, resp.text
+
+    [link] = people.get("/world/links", headers=me).json()["items"]
+    assert (link["phrase"], link["target_key"], link["decided_by"]) == (
+        "sits in",
+        "based_in",
+        str(MEMBER),
+    )
+    [fact] = people.get("/world/facts?predicate=based_in", headers=me).json()["items"]
+    assert (fact["phrase"], fact["words"]) == ("based in", ["sits in"])
+    assert [quote["quote"] for quote in fact["evidence"]] == ["Acme sits in Berlin"]
+
+    path = f"/world/links/{link['id']}"
+    assert people.delete(path, headers=_bearer(_key(auth, "person-bound"))).status_code == 403
+    undone = people.delete(path, headers=me)
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["facts_withdrawn"] == 1
+    assert people.delete(path, headers=me).status_code == 404
+    # Reading a document takes the time of day, not the test's clock.
+    after = people.get("/world/facts?as_of=2100-01-01T00:00:00Z", headers=me).json()["items"]
+    phrases = {fact["phrase"] for fact in after}
+    assert "sits in" in phrases and "based in" not in phrases
+    with factory() as session:
+        [row] = session.scalars(select(AuditLog).where(AuditLog.action == "world.link_undone"))
+        assert row.details == {"target_key": "based_in", "facts_withdrawn": 1}
 
 
 # --- proposals ---------------------------------------------------------------- #

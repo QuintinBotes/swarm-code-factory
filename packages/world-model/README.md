@@ -16,6 +16,13 @@ decided X*.
 - **Server-verified extraction.** A model proposes statements with verbatim
   quotes; the server checks quote, names and time words, computes offsets, and
   stores every rejection as a coded drop row.
+- **A document's words stay, and are linked to the vocabulary.** What a document
+  states is kept in its own words. Where a phrase, or a word for a kind, has a
+  link to a relation or class, the same fact is also held in the vocabulary's
+  words, and reads show that one. The vocabulary's own words are linked without
+  asking; for the rest a model only suggests, once per phrase and within a daily
+  limit that is 0 until an admin sets it, and a person decides. Undoing a link
+  withdraws what it gave (`scf_world.linking`).
 - **Reasoning and drift.** Symmetric/inverse/sub-property/transitive
   consequences are derived with proofs (asserted always beats derived), and a
   recorded decision can be checked for drift against the facts it rested on.

@@ -338,6 +338,20 @@ describe("WorldView", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a document's own words under the relation they were linked to", async () => {
+    const client = makeClient({
+      getWorldEntity: vi.fn((id: string) =>
+        Promise.resolve({
+          ...profileFor(id),
+          facts: [fact({ words: ["was busy with"] })],
+        }),
+      ),
+    });
+    await selectAda(client);
+    const words = screen.getByText("“was busy with”");
+    expect(words.closest("td")).toHaveTextContent(/^worked on/);
+  });
+
   it("marks worked-out and disputed facts, and leads to why", async () => {
     const client = makeClient({
       getWorldEntity: vi.fn((id: string) =>

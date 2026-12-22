@@ -3118,6 +3118,8 @@ export interface FactOut {
   removed_at?: string | null;
   removed_reason?: string | null;
   evidence: EvidenceOut[];
+  /** How documents put it, for a fact in the vocabulary's words. */
+  words?: string[];
   /** How it was worked out from other facts (null for one that was stated). */
   why: { rule: string | null; premises: WorldFactText[] } | null;
 }

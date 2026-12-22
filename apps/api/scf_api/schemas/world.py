@@ -125,6 +125,8 @@ class FactOut(BaseModel):
     removed_at: datetime | None = None
     removed_reason: str | None = None
     evidence: list[EvidenceOut] = Field(default_factory=list)
+    #: How documents put it, for a fact that a link gave (reads only).
+    words: list[str] = Field(default_factory=list)
     #: How it was worked out from other facts (reads only).
     why: WhyOut | None = None
 
@@ -413,11 +415,43 @@ class ProposalListOut(BaseModel):
 class ProposalDecisionIn(BaseModel):
     accept: bool
     reason: str | None = None
+    #: For a link: accept it, but to this relation or kind, or in this direction.
+    target_key: str | None = None
+    inverse: bool | None = None
 
 
 class ProposalDecisionOut(BaseModel):
     proposal: ProposalOut
     fact: FactOut | None = None
+
+
+class PhraseLinkOut(BaseModel):
+    """What a phrase, or a word for a kind, in documents means in the vocabulary."""
+
+    id: uuid.UUID
+    #: ``relation`` or ``class``.
+    kind: str
+    phrase: str
+    target_key: str
+    #: The phrase says the relation the other way round.
+    inverse: bool
+    state: str
+    #: Who decided it; ``scf:link`` for the vocabulary's own words.
+    decided_by: str
+    decided_by_name: str | None
+    created_at: datetime
+
+
+class PhraseLinksOut(BaseModel):
+    items: list[PhraseLinkOut]
+
+
+class PhraseLinkUndoneOut(BaseModel):
+    """A link taken back, and how many facts and kinds of things went with it."""
+
+    link: PhraseLinkOut
+    facts_withdrawn: int
+    things_changed: int
 
 
 class EntityEditIn(BaseModel):
@@ -642,6 +676,15 @@ class DriftOut(BaseModel):
 RUN_LESSONS_SETTING = "run_lessons"
 
 
+class UpkeepSettings(BaseModel):
+    """How many model calls a day may be spent on keeping the world model up (#762)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: 0, the default, is off.
+    calls_per_day: int = Field(default=0, ge=0, le=100_000)
+
+
 class RunLessonsSettings(BaseModel):
     """Whether finished runs that learned the hard way propose memory lessons (#400)."""
 
@@ -676,6 +719,9 @@ __all__ = [
     "IngestOut",
     "MergeIn",
     "MergeOut",
+    "PhraseLinkOut",
+    "PhraseLinkUndoneOut",
+    "PhraseLinksOut",
     "ProposalDecisionIn",
     "ProposalDecisionOut",
     "ProposalIn",
@@ -688,6 +734,7 @@ __all__ = [
     "RevertIn",
     "RunLessonsSettings",
     "StatementIn",
+    "UpkeepSettings",
     "ViolationOut",
     "VocabularyCheckOut",
     "VocabularyProblemOut",

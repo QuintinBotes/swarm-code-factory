@@ -69,6 +69,9 @@ from scf_api.schemas.world import (
     MergeListOut,
     MergeOut,
     NeighbourOut,
+    PhraseLinkOut,
+    PhraseLinksOut,
+    PhraseLinkUndoneOut,
     ProposalDecisionIn,
     ProposalDecisionOut,
     ProposalIn,
@@ -86,6 +89,7 @@ from scf_api.schemas.world import (
     RevertIn,
     RunLessonsSettings,
     StatementIn,
+    UpkeepSettings,
     ViolationOut,
     VocabularyCheckOut,
     VocabularyProblemOut,
@@ -99,7 +103,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
-from scf_db.models import User, Workspace, WorldDocument
+from scf_db.models import User, Workspace, WorldDocument, WorldPhraseLink
 from scf_world import (
     ChangeEvent,
     ClassDef,
@@ -123,6 +127,8 @@ from scf_world import (
     WorldValidationError,
 )
 from scf_world.documents import documents_of
+from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
+from scf_world.linking import undo_link, words_behind
 from scf_world.removal import (
     MAX_OPTIONAL,
     RemovalChangedError,
@@ -294,6 +300,7 @@ def _fact_out(
     *,
     effective_confidence: float,
     removed_reason: str | None = None,
+    words: Sequence[str] = (),
     why: WhyOut | None = None,
 ) -> FactOut:
     return FactOut(
@@ -326,6 +333,7 @@ def _fact_out(
         removed_at=fact.removed_at,
         removed_reason=removed_reason,
         evidence=[_evidence_out(item) for item in (evidence or {}).get(fact.id, [])],
+        words=list(words),
         why=why,
     )
 
@@ -367,6 +375,7 @@ def _facts_out(
     evidence = service.evidence_for(workspace_id, [fact.id for fact in facts])
     effective = _effective(service, workspace_id, facts)
     whys = _whys_out(service, workspace_id, facts)
+    words = words_behind(service, workspace_id, [fact.id for fact in facts])
     reasons = service.repository.removal_reasons(
         workspace_id, [fact.id for fact in facts if fact.removed_at is not None]
     )
@@ -376,6 +385,7 @@ def _facts_out(
             evidence,
             effective_confidence=effective[fact.id],
             removed_reason=reasons.get(fact.id),
+            words=list(dict.fromkeys(said.phrase for said in words.get(fact.id, ()))),
             why=whys.get(fact.id),
         )
         for fact in facts
@@ -1130,13 +1140,14 @@ def list_proposals(
     principal: ReaderDep,
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
+    kind: Annotated[str | None, Query(max_length=16)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
-    """The review queue, newest first, optionally filtered by status."""
+    """The review queue, newest first, optionally filtered by status and kind."""
     with _world_errors():
         proposals = service.list_proposals(
-            principal.workspace_id, status=status_filter, limit=limit, offset=offset
+            principal.workspace_id, status=status_filter, kind=kind, limit=limit, offset=offset
         )
     return ProposalListOut(items=_proposals_out(service, principal.workspace_id, proposals))
 
@@ -1188,6 +1199,8 @@ def decide_proposal(
             decider=_actor(principal),
             accept=body.accept,
             reason=body.reason,
+            target_key=body.target_key,
+            inverse=body.inverse,
         )
     _audit(
         service,
@@ -1217,6 +1230,11 @@ def decide_proposal(
                 else []
             ),
             "gate_decision": outcome.proposal.gate.get("decision"),
+            **(
+                {"link_id": str(outcome.link.id), "target_key": outcome.link.target_key}
+                if outcome.link is not None
+                else {}
+            ),
         },
     )
     service.session.commit()
@@ -1232,6 +1250,55 @@ def decide_proposal(
             if outcome.fact is not None
             else None
         ),
+    )
+
+
+@router.get("/links", response_model=PhraseLinksOut)
+def list_links(principal: ReaderDep, service: ServiceDep) -> PhraseLinksOut:
+    """What the words in documents mean in the vocabulary."""
+    rows = service.repository.phrase_links(principal.workspace_id)
+    names = _people(service, principal.workspace_id, [row.decided_by for row in rows])
+    return PhraseLinksOut(items=[_link_out(row, names) for row in rows])
+
+
+def _link_out(row: WorldPhraseLink, names: Mapping[str, str]) -> PhraseLinkOut:
+    return PhraseLinkOut(
+        id=row.id,
+        kind=row.kind,
+        phrase=row.phrase_norm,
+        target_key=row.target_key,
+        inverse=row.inverse,
+        state=row.state,
+        decided_by=row.decided_by,
+        decided_by_name=names.get(row.decided_by),
+        created_at=row.created_at,
+    )
+
+
+@router.delete("/links/{link_id}", response_model=PhraseLinkUndoneOut)
+def undo_a_link(
+    principal: PersonDep, service: ServiceDep, link_id: uuid.UUID
+) -> PhraseLinkUndoneOut:
+    """Undo a link (WRITE, signed in on the web): the facts it gave are withdrawn, and those
+    in the documents' own words show again."""
+    with _world_errors():
+        row, refreshed = undo_link(
+            service, principal.workspace_id, link_id, actor=_actor(principal)
+        )
+    link = _link_out(row, _people(service, principal.workspace_id, [row.decided_by]))
+    _audit(
+        service,
+        principal,
+        "link_undone",
+        target_type="world_phrase_link",
+        target_id=link_id,
+        details={"target_key": link.target_key, "facts_withdrawn": refreshed.withdrawn},
+    )
+    service.session.commit()
+    return PhraseLinkUndoneOut(
+        link=link,
+        facts_withdrawn=refreshed.withdrawn,
+        things_changed=refreshed.things_typed,
     )
 
 
@@ -1609,6 +1676,35 @@ def _workspace(session: DbSession, principal: Principal) -> Workspace:
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workspace not found")
     return workspace
+
+
+@router.get("/settings/upkeep", response_model=UpkeepSettings)
+def get_upkeep_settings(principal: ReaderDep, session: DbSession) -> UpkeepSettings:
+    """How many model calls a day upkeep may make; 0, the default, is off."""
+    return UpkeepSettings(calls_per_day=upkeep_limit(_workspace(session, principal).settings))
+
+
+@router.put("/settings/upkeep", response_model=UpkeepSettings)
+def put_upkeep_settings(
+    principal: AdminDep, session: DbSession, body: UpkeepSettings
+) -> UpkeepSettings:
+    """Set the daily limit of model calls for upkeep (admin, audited)."""
+    workspace = _workspace(session, principal)
+    set_upkeep_limit(workspace, body.calls_per_day)
+    mark_due(session, principal.workspace_id, now=datetime.now(UTC))
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="world.upkeep_settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            result="success",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
 
 
 @router.get("/settings/run-lessons", response_model=RunLessonsSettings)

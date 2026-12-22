@@ -191,6 +191,9 @@ Field rules:
   into "words" the exact words inside the quote that carry that timing.
   Leave a bound null when the quote does not state it. Relative wording
   such as "last year" goes in "words" only, with both bounds null.
+- When the text says what kind of thing something is ("Acme is a supplier"),
+  give "is a" as the phrase and the kind as the value, in the singular and
+  without an article ("supplier").
 - "mood" is null for plain claims. Use "plan" for intentions, "requirement"
   for obligations, and "condition" for hypotheticals.
 - "qualifiers" holds any extra detail that narrows the statement, as an
@@ -231,7 +234,7 @@ def build_request(
     )
 
 
-def _strip_fences(content: str) -> str:
+def strip_fences(content: str) -> str:
     text = content.strip()
     if text.startswith("```"):
         lines = text.splitlines()
@@ -304,7 +307,7 @@ def parse_reply(content: str) -> tuple[list[RawStatement], list[ExtractionDrop]]
     all drops the chunk as ``truncated_reply`` (it began like JSON) or
     ``malformed_item``.
     """
-    text = _strip_fences(content)
+    text = strip_fences(content)
     if not text:
         return [], [ExtractionDrop(DropReason.TRUNCATED_REPLY, {"text": ""})]
     try:

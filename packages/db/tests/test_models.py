@@ -240,6 +240,11 @@ EXPECTED_MODELS = [
     # #760: the documents read for facts, and what a daily limit has used.
     "WorldDocument",
     "WorldAllowance",
+    # #762: upkeep in the background, and what documents' words mean in the vocabulary.
+    "WorldJob",
+    "WorldPhraseLink",
+    "WorldFactLink",
+    "WorldCheck",
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",

@@ -208,7 +208,17 @@ function FactsTable({
                   tabIndex={-1}
                   className="border-b border-border align-top focus:bg-accent focus:outline-none"
                 >
-                  <td className="py-2 pr-3">{relation}</td>
+                  <td className="py-2 pr-3">
+                    {relation}
+                    {fact.words?.map((words) => (
+                      <span
+                        key={words}
+                        className="block text-xs text-muted-foreground"
+                      >
+                        “{words}”
+                      </span>
+                    ))}
+                  </td>
                   <td className="py-2 pr-3">
                     <FactValue
                       fact={fact}

@@ -610,7 +610,13 @@ def _load_migration() -> ModuleType:
 def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
     Base.metadata.create_all(pg_engine)
     # Later tables with FKs to 0041's must go before those can drop.
-    later = ["world_fact_feedback", "world_entity_past"]
+    later = [
+        "world_fact_feedback",
+        "world_entity_past",
+        "world_fact_link",
+        "world_phrase_link",
+        "world_check",
+    ]
     world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, *later]]
     Base.metadata.drop_all(bind=pg_engine, tables=world_tables)
     assert not (set(WORLD_TABLES) & set(inspect(pg_engine).get_table_names()))
@@ -855,7 +861,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 
     clock.tick(days=1)
     plan = plan_removal(world, WS, fact_id)
-    assert {fact.layer for fact in plan.facts} == {Layer.TYPED, Layer.MEMORY, Layer.DERIVED}
+    assert {fact.layer for fact in plan.facts} == set(Layer)
     request_id, _ = remove_fact(
         world, WS, fact_id, digest=plan.digest, reason_kind="personal_data", actor="user:admin"
     )

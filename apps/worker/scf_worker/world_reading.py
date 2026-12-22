@@ -65,7 +65,7 @@ PHASE = "world_read"
 MAX_READINGS = 2
 #: Seconds a reading may take; the lease on its document is five minutes longer.
 TIME_LIMIT = 1_800
-_MAX_TOKENS = 4_096
+MAX_TOKENS = 4_096
 
 #: A model client, its cheap tier model and its provider.
 Reader = tuple[ModelClient, str, str]
@@ -75,11 +75,11 @@ class _NoLongerHeldError(Exception):
     """The document was taken away from this reading while it read."""
 
 
-def _utc_now() -> datetime:
+def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-def _default_reader() -> Reader | None:  # pragma: no cover - prod seam
+def default_reader() -> Reader | None:  # pragma: no cover - prod seam
     config = ModelClientConfig.from_env()
     if config is None:
         return None
@@ -154,7 +154,7 @@ def read_document(
     reader: Reader,
     *,
     meter: UsageMeter | None = None,
-    clock: Callable[[], datetime] = _utc_now,
+    clock: Callable[[], datetime] = utc_now,
 ) -> str:
     """Read one document: ``not_due``, ``done``, ``failed`` or ``dropped``; never raises.
 
@@ -194,7 +194,7 @@ def _read(
     def complete(request: ModelRequest) -> ModelResponse:
         nonlocal calls
         calls += 1
-        response = client.complete(request.model_copy(update={"max_tokens": _MAX_TOKENS}))
+        response = client.complete(request.model_copy(update={"max_tokens": MAX_TOKENS}))
         usage = response.usage
         tokens_in = usage.input_tokens if usage else 0
         tokens_out = usage.output_tokens if usage else 0
@@ -289,22 +289,25 @@ def _prune(session: Session, claim: Claim) -> None:
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
     from scf_worker.tasks.pm_dispatch import _session_factory
+    from scf_worker.world_upkeep import RUN_JOB_TASK, sweep_jobs
 
-    return sweep(
-        _session_factory(),
-        # A worker too busy to start one in ten minutes is asked again by a later sweep.
-        lambda document_id: celery_app.send_task(
-            READ_DOCUMENT_TASK, args=[document_id], expires=600
-        ),
-        reader_configured=ModelClientConfig.from_env() is not None,
-        now=_utc_now(),
-    )
+    factory, now = _session_factory(), utc_now()
+    configured = ModelClientConfig.from_env() is not None
+
+    # A worker too busy to start one in ten minutes is asked again by a later sweep.
+    def start(task: str) -> Callable[[str], object]:
+        return lambda row_id: celery_app.send_task(task, args=[row_id], expires=600)
+
+    return [
+        *sweep(factory, start(READ_DOCUMENT_TASK), reader_configured=configured, now=now),
+        *sweep_jobs(factory, start(RUN_JOB_TASK), model_configured=configured, now=now),
+    ]
 
 
 def _read_document_task(document_id: str) -> str:  # pragma: no cover - prod seam
     from scf_worker.tasks.pm_dispatch import _session_factory
 
-    reader = _default_reader()
+    reader = default_reader()
     if reader is None:
         return "no_model"
     return read_document(_session_factory(), uuid.UUID(document_id), reader)
