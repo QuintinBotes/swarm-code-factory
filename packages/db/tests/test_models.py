@@ -261,6 +261,7 @@ EXPECTED_MODELS = [
     "RepositoryAutonomy",
     # #208: external runners, and the runs parked for one of them.
     "ExternalRunner",
+    "ExternalRunnerOptIn",
     "ExternalRun",
 ]
 
