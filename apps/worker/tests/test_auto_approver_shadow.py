@@ -820,3 +820,65 @@ async def test_the_merge_attestation_names_policy_only_for_the_approved_head(
         run.context = {**run.context, "pull_request": {"number": 7, "head": "b" * 40}}
         s.commit()
     assert not temporal_services._merge_guard(factory, guard).ci_status_green
+
+
+async def test_a_spec_gate_the_policy_answers_records_the_facts_behind_it(
+    factory: sessionmaker[Session],
+) -> None:
+    """#775: a policy's approval rests on facts too, and nobody had them on a screen."""
+    from scf_api.services.world_service import make_world_service
+    from scf_db.models import SpecVersion, WorldDecision, WorldDecisionDue
+    from scf_world import SourceKind, StatementInput
+
+    _promote(factory)
+    _sample(factory, "spec")
+    run_id = _built(factory, RiskClass.LOW)
+    spec_id = uuid.uuid4()
+    with factory() as s:
+        s.get_one(Task, s.get_one(WorkflowRun, run_id).task_id).spec_id = spec_id
+        s.add(
+            SpecVersion(
+                workspace_id=WS,
+                spec_id=spec_id,
+                version_number=1,
+                spec_key="SPEC-1",
+                name="Search",
+                status="draft",
+                manifest_yaml="",
+                spec_md="Search in Atlas",
+                manifest={"id": "SPEC-1"},
+            )
+        )
+        fact = make_world_service(s).assert_input(
+            WS,
+            StatementInput(phrase="runs on", subject_name="Atlas", value="Postgres 16"),
+            source_kind=SourceKind.PERSON,
+            actor="u1",
+        )
+        s.commit()
+
+    result = await _open_gate(factory, run_id)
+    assert await _open_gate(factory, run_id) == result
+
+    with factory() as s:
+        [decision] = s.scalars(select(WorldDecision))
+        assert decision.fact_ids == [str(fact.fact.id)]
+        assert decision.actor == result.decider
+        assert (decision.links["shown"], decision.links["version"]) == (False, 1)
+        assert list(s.scalars(select(WorldDecisionDue))) == []
+
+
+async def test_a_spec_gate_left_to_a_person_records_nothing_yet(
+    factory: sessionmaker[Session],
+) -> None:
+    from scf_db.models import WorldDecision, WorldDecisionDue
+
+    _promote(factory, "supervised")
+    run_id = _built(factory, RiskClass.LOW)
+    with factory() as s:
+        s.get_one(Task, s.get_one(WorkflowRun, run_id).task_id).spec_id = uuid.uuid4()
+        s.commit()
+    await _open_gate(factory, run_id)
+    with factory() as s:
+        assert list(s.scalars(select(WorldDecision))) == []
+        assert list(s.scalars(select(WorldDecisionDue))) == []

@@ -856,7 +856,10 @@ class WorldDecision(WorkspaceScopedModel):
     """A recorded decision and the facts it rested on (append-only)."""
 
     __tablename__ = "world_decision"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", name="uq_world_decision_key"),)
 
+    #: What the decision is about, such as ``spec:<id>:v<version>``: recorded once (#775).
+    key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     outcome: Mapped[str] = mapped_column(Text, default="", nullable=False)
     actor: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -864,6 +867,22 @@ class WorldDecision(WorkspaceScopedModel):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     fact_ids: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
     links: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+
+
+class WorldDecisionDue(WorkspaceScopedModel):
+    """A decision that was made and still has to be recorded; gone once it is (#775)."""
+
+    __tablename__ = "world_decision_due"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", name="uq_world_decision_due_key"),)
+
+    #: The :attr:`WorldDecision.key` it will have.
+    key: Mapped[str] = mapped_column(String(128), nullable=False)
+    spec_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    #: Ids, moments and who decided; never what a fact says.
+    payload: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WorldFactFeedback(WorkspaceScopedModel):

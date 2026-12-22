@@ -1544,12 +1544,15 @@ def test_facts_from_before_values_had_types_read_the_same(
     assert again.value_norm == {"type": "amount", "n": "5000", "unit": "g"}
     assert weigh("5000 g").id == again.id  # the index holds what it means, not its words
     assert not world.decision_drift(WS, decided.id).drifted, "it says what it said"
+    assert world.changes_behind(WS, [decided]) == {}
     # One that says something else has changed.
     six = StatementInput(phrase="weighs", predicate_key="weighs", subject_name="Orion", value="6 t")
     last = world.supersede(WS, again.id, six, source_kind=SourceKind.PERSON, actor="user:a").fact
     session.commit()
     [item] = world.decision_drift(WS, decided.id).items
     assert (item.status, item.superseded_by) == ("superseded", last.id)
+    [change] = world.changes_behind(WS, [decided])[decided.id]
+    assert change.now is not None and change.now.value == "6 t"
 
     # A removal blanks what it meant too.
     plan = plan_removal(world, WS, again.id)
@@ -2157,3 +2160,27 @@ def test_an_opinion_that_comes_while_a_person_decides_is_none(
     assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
     [decided] = library.world.list_proposals(WS)
     assert (decided.status, decided.gate) == (ProposalStatus.ACCEPTED, {})
+
+
+def test_two_approvals_at_once_record_one_decision(pg_factory: sessionmaker[Session]) -> None:
+    """#775: the unique key decides, not a look before the write."""
+    workspace = _workspace(pg_factory)
+    ready = threading.Barrier(2)
+
+    def approve(actor: str) -> uuid.UUID:
+        with pg_factory() as session:
+            world = WorldModelService(WorldRepository(session))
+            assert world.repository.decisions_about(workspace, "spec:") == []
+            ready.wait(timeout=30)
+            decision = world.record_decision(
+                workspace, title="approved", actor=actor, fact_ids=[], key="spec:1:v1"
+            )
+            session.commit()
+            return decision.id
+
+    with ThreadPoolExecutor(2) as pool:
+        ids = set(pool.map(approve, ("ana", "ben")))
+    assert len(ids) == 1
+    with pg_factory() as session:
+        [kept] = WorldRepository(session).decisions_about(workspace, "spec:")
+        assert kept.id in ids

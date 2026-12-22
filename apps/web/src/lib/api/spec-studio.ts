@@ -22,13 +22,26 @@ import {
 
 import { apiClient, type ScfApiClient } from "./client";
 import { specVersionKeys } from "./spec-versions";
-import type { SpecDraft, SpecImport, SpecManifest } from "./types";
+import type { SpecDraft, SpecFacts, SpecImport, SpecManifest } from "./types";
 
 export const specStudioKeys = {
   manifest: (specId: string) => ["spec-studio", "manifest", specId] as const,
   markdown: (specId: string) => ["spec-studio", "markdown", specId] as const,
   yaml: (specId: string) => ["spec-studio", "yaml", specId] as const,
+  facts: (specId: string) => ["spec-studio", "facts", specId] as const,
 };
+
+/** The world-model facts behind the spec (#775). */
+export function useSpecFacts(
+  specId: string,
+  client: ScfApiClient = apiClient,
+): UseQueryResult<SpecFacts> {
+  return useQuery({
+    queryKey: specStudioKeys.facts(specId),
+    queryFn: () => client.getSpecFacts(specId),
+    enabled: Boolean(specId),
+  });
+}
 
 export function useSpecStudioManifest(
   specId: string,

@@ -174,9 +174,8 @@ class _Planner:
         repeated = self._repeated(stated, names, match)
         rules = self._rules(repeated)
         given = self._given_with(repeated)
-        names |= self._names({fact.subject_id for fact in given.values()} - names.keys())
         names |= self._names(
-            {f.object_id for f in given.values() if f.object_id is not None} - names.keys()
+            {e for f in given.values() for e in (f.subject_id, f.object_id) if e is not None}
         )
         covered |= given
         proposals = self._proposals(covered, match)
@@ -501,8 +500,12 @@ class _Planner:
         return [
             row.id
             for row in rows
-            if match.holds(free := (row.title, row.outcome, row.links))
-            or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            # An approval of a spec holds ids and moments, and nothing that a fact says (#775).
+            if not (row.key or "").startswith("spec:")
+            and (
+                match.holds(free := (row.title, row.outcome, row.links))
+                or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            )
         ]
 
     def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:

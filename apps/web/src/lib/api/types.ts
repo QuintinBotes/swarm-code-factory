@@ -633,6 +633,8 @@ export interface ApprovalDecisionRecord {
 export interface ApprovalDecisionRequest {
   decision: ApprovalAction;
   note?: string | null;
+  /** On a run's spec gate: the facts that were on the screen (#775). */
+  fact_ids?: string[];
 }
 
 /** What the gate's resolution hook did (or could not yet do). */
@@ -667,6 +669,8 @@ export type InboxKind =
   | "factory_resumed"
   | "deploy_gate"
   | "spec_question"
+  | "spec_fact_changed"
+  | "spec_facts_unrecorded"
   | "incident"
   | "budget_over_cap"
   | "page"
@@ -687,6 +691,8 @@ export type ExceptionReason =
   | "approval_expired"
   | "changes_requested"
   | "spec_question"
+  | "spec_fact_changed"
+  | "spec_facts_unrecorded"
   | "needs_human_input"
   | "reviewer_unavailable"
   | "red_team_not_run"
@@ -1214,6 +1220,28 @@ export interface SpecDashboard {
   project_id: string;
   constitution?: Constitution | null;
   specs: SpecOverview[];
+}
+
+/** One fact a spec rests on, with what it says now when it changed (#775). */
+export interface SpecFact {
+  id: string;
+  text: string;
+  source: string | null;
+  changed: boolean;
+  /** Null when nothing stands in its place. */
+  now: string | null;
+  since: string | null;
+}
+
+/** GET /spec/specs/{id}/facts. */
+export interface SpecFacts {
+  version: number;
+  recorded: boolean;
+  waiting: boolean;
+  shown: boolean | null;
+  approved_at: string | null;
+  unavailable: boolean;
+  facts: SpecFact[];
 }
 
 // --- ss-versioning: spec version history + diff --------------------------- //

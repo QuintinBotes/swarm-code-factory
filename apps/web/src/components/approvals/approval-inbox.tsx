@@ -162,8 +162,20 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
       setDecisionError(null);
       setUndecided(null);
       setFollowLink(false);
+      const facts =
+        action === "approve" && selected.gate_type === "spec"
+          ? contextQuery.data?.knowledge_refs
+          : null;
       decide.mutate(
-        { approvalId: selected.id, body: { decision: action, note: reason ?? null } },
+        {
+          approvalId: selected.id,
+          body: {
+            decision: action,
+            note: reason ?? null,
+            // The facts this reviewer had on the screen (#775).
+            ...(facts ? { fact_ids: facts.map((fact) => String(fact.fact_id)) } : {}),
+          },
+        },
         {
           onError: (error) => {
             const scenarios = undecidedScenarios(error);
@@ -177,7 +189,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
         },
       );
     },
-    [decide, selected],
+    [contextQuery.data, decide, selected],
   );
 
   const triggerAction = useCallback(

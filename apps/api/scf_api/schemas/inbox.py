@@ -21,6 +21,8 @@ InboxKind = Literal[
     "factory_resumed",
     "deploy_gate",
     "spec_question",
+    "spec_fact_changed",
+    "spec_facts_unrecorded",
     "incident",
     "budget_over_cap",
     "page",

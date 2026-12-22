@@ -29,6 +29,7 @@ from temporalio.exceptions import ApplicationError
 from scf_agent.sandbox import checkout_git, worktree_git_dir
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.pm_service import PMConnectionService
+from scf_api.services.spec_facts import changed_since_approval
 from scf_contracts import AgentObjective
 from scf_contracts.lines import SERVICE_CATALOG, OpenPrParams
 from scf_db.default_branch import resolve_task_bases
@@ -318,6 +319,11 @@ def line_services(
         run = run_of(inp)
         if inp.inputs.get("task") != str(run.task_id):
             return _failed("task_mismatch", "the task input is not the run's task")
+        with factory() as session:
+            task = session.get(Task, run.task_id)
+            changed = changed_since_approval(
+                session, workspace_id=inp.workspace_id, spec_id=task.spec_id if task else None
+            )
         pr = push_and_open_pr(
             repo_path=run.mirror,
             branch=run.branch,
@@ -327,6 +333,7 @@ def line_services(
             body=(
                 f"Opened by SCF line run `{inp.workflow_run_id}` for task {run.task_id}. "
                 "It stays a draft until its checks and CI pass; a person decides the merge."
+                + (f"\n\n{changed[0]}" if changed is not None else "")
             ),
             credentials=required_creds(inp, run.repo),
             workspace_id=inp.workspace_id,
