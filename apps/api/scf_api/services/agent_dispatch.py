@@ -53,7 +53,7 @@ from scf_contracts import (
 from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.factory_pause import target_repos
-from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
+from scf_db.models import AgentRun, ExternalRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import TaskStatus as DbTaskStatus
@@ -132,6 +132,10 @@ class UngovernedRunRefused(GovernedRunRefused):
 
     def __init__(self, why: str) -> None:
         super().__init__(f"ungoverned_run_refused: {why}")
+
+
+class ExternalRunRefused(GovernedRunRefused):
+    """The run asks for an external runner and cannot have one (#208)."""
 
 
 class TaskBlocked(GovernedRunRefused):
@@ -315,8 +319,13 @@ def create_and_enqueue_run(
     server_context: dict | None = None,
     caps: ObservabilityAnalyticsService | None = None,
     audit: AuditLog | None = None,
+    park_for: uuid.UUID | None = None,
 ) -> AgentRunResult:
     """Persist an ``AgentRun`` for ``objective`` and enqueue it.
+
+    With ``park_for``, the person who starts it, the run is parked for an external runner
+    instead (#208): SCF's worker never sees it. A setting only the worker would apply is
+    then refused (``ExternalRunRefused``) rather than accepted and dropped.
 
     Trust boundary: paths, identities, roles and tracker provenance in the run
     context are the server's to set. A caller-supplied ``repo_path`` or
@@ -332,6 +341,8 @@ def create_and_enqueue_run(
     factory is paused for it (``FactoryPaused``, #610).
     """
     refuse_ungoverned(objective)
+    if park_for is not None and (unsupported := _unsupported_settings(objective, None)):
+        raise ExternalRunRefused(f"external_run_unsupported: {', '.join(unsupported)}")
     project_id = None
     if objective.task_id is not None:
         task = session.get(Task, objective.task_id)
@@ -373,8 +384,15 @@ def create_and_enqueue_run(
         status=DbRunStatus.PENDING,
     )
     session.add(row)
+    if park_for is not None:
+        session.flush()
+        session.add(
+            ExternalRun(workspace_id=workspace_id, agent_run_id=run_id, started_by=park_for)
+        )
     # A fast worker must see the row before it consumes the message.
     session.commit()
+    if park_for is not None:
+        return AgentRunResult(run_id=run_id, task_id=objective.task_id)
     try:
         enqueue(objective)
     except Exception as exc:

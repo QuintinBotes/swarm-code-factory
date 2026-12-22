@@ -108,7 +108,12 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     (
         "ApprovalRequest",
         "ApprovalRequest",
-        {"gate": "spec", "workflow_run_id": "{WorkflowRun}", "project_id": "{Project}"},
+        {
+            "gate": "spec",
+            "workflow_run_id": "{WorkflowRun}",
+            "project_id": "{Project}",
+            "agent_run_id": "{AgentRun}",
+        },
     ),
     ("ChangeAudit", "ChangeAudit", {"workflow_run_id": "{WorkflowRun}", "reason": "sampled"}),
     (
@@ -170,6 +175,9 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
+    ("ExternalRunner", "POST /runner/registrations", {"name": "a-runner"}),
+    ("AgentRunParked", "AgentRun", {"inputs": {"objective": "a"}}),
+    ("ExternalRun", "ExternalRun", {"agent_run_id": "{AgentRunParked}", "started_by": "{User}"}),
     (
         "RunRecording",
         "RunRecording",
@@ -782,6 +790,8 @@ NAMED: dict[str, str] = {
     # Before B makes a spec of its own (B's SPEC-1 has the same id as A's).
     "POST /context/assemble spec_ids": "Spec",
     "POST /context/assemble agent_run_id": "AgentRunLive",
+    "POST /runner/leases runner_id": "ExternalRunner",
+    "POST /runner/leases run_id": "AgentRunParked",
     "GET /board/tasks project_id": "Project",
     "GET /board/tasks epic_id": "Epic",
     "GET /board/tasks sprint_id": "Sprint",
@@ -860,6 +870,7 @@ NAMED: dict[str, str] = {
     "POST /approvals task_id": "Task",
     "POST /approvals agent_run_id": "AgentRun",
     "POST /approvals workflow_run_id": "WorkflowRun",
+    "GET /approvals agent_run_id": "AgentRun",
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
@@ -1008,6 +1019,7 @@ BODIES: dict[str, Any] = {
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
+    "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
     # The caller's own project, so the commander and repository are what decide the answer.
     "POST /incidents": {"title": "x", "project_id": "{Project}"},
@@ -1092,6 +1104,7 @@ QUERIES: dict[str, dict[str, Any]] = {
 #: The types workspace B makes too, so B's own calls name B's parents. Types a workspace
 #: names itself (spec key, definition name, connection id, slug) are left out.
 B_SEEDS = {
+    "ExternalRunner",
     "Project",
     "MarketplaceRegistry",
     "RegistrySlug",
@@ -1207,6 +1220,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
         "GET /observability/analytics/lead-time",
         "GET /observability/analytics/outcomes",
     ),
+    "ExternalRun": ("POST /runner/leases",),
     "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
@@ -1217,6 +1231,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
+    "AutomationTrigger": "Written by the producer of a trigger in its own workspace and read by "
+    "the worker's evaluation and sweep (#415); no route serves it",
     "HeldAutomationAction": "Read only by the release hook of its approval request, in that "
     "request's workspace (swept as ApprovalRequest); no route serves it",
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
@@ -1276,6 +1292,15 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "
         "test_run_token.py refuses another workspace's run token alike for any run id",
+    ),
+    **dict.fromkeys(
+        [
+            "POST /runner/runs/{run_id}/renew",
+            "POST /runner/runs/{run_id}/events",
+            "POST /runner/runs/{run_id}/result",
+        ],
+        "Lease token only (require_lease): every credential but the live lease token of the "
+        "run in the path gets the same 401 (test_runner_protocol.py)",
     ),
     "POST /integrations/pm/webhooks/{provider}/{connection_id}": (
         "Webhook (a non-goal of #189): authenticated by the connection's own shared secret"
@@ -1354,6 +1379,8 @@ NOT_NAMED: dict[str, str] = {
     "(test_the_handoff_is_stored_under_its_own_run_whatever_the_body_says)",
     "POST /agent/runs/{run_id}/record/handoff task_id": "Kept only in the run's own handoff; "
     "close-out acts on the task in the run's stored objective, never on this field",
+    "POST /runner/runs/{run_id}/events events[].event_id": "The runner's own idempotency key, "
+    "scoped to its leased run",
     "POST /agent/runs/{run_id}/record/usage request_id": "The call's own idempotency key, "
     "unique only inside the run token's workspace; the ledger keys are the token's run",
     "GET /observability/audit connection_id": "An MCP connection's id: a name its workspace "
@@ -1486,7 +1513,7 @@ def coverage() -> list[str]:
     from scf_api.main import create_app
     from scf_api.settings import Settings
 
-    app = create_app(Settings(public_leaderboard_enabled=True))
+    app = create_app(Settings(public_leaderboard_enabled=True, runner_protocol_enabled=True))
     spec = app.openapi()
     wrong: list[str] = []
     models = workspace_scoped_models()
@@ -1647,6 +1674,7 @@ def tenants() -> Iterator[Tenants]:
             "SCF_RATELIMIT_ENABLED": "false",
             "SCF_ALLOW_SCRIPTED_AGENT": "true",
             "SCF_DEV_INSECURE": "1",
+            "SCF_RUNNER_PROTOCOL_ENABLED": "true",
             **{f"SCF_{name}_BACKEND": "db" for name in _BACKENDS},
         }
         engine = create_engine(url)

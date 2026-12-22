@@ -31,6 +31,7 @@ from scf_world.decisions import DriftReport, drift
 from scf_world.documents import (
     VERSIONS_KEPT,
     content_hash,
+    document_date_columns,
     is_stated,
     latest_version,
     prune_versions,
@@ -77,7 +78,14 @@ from scf_world.ledger import (
     normalise_value,
     validate_key,
 )
-from scf_world.reading import INGEST_BATCH_CHARS, Reading, read_pages, split_pages
+from scf_world.reading import (
+    INGEST_BATCH_CHARS,
+    Reading,
+    find_document_date,
+    given_document_date,
+    read_pages,
+    split_pages,
+)
 from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import Link, WorldRepository
@@ -245,6 +253,8 @@ class EntityProfile:
     #: What each other thing named in the facts is, by the id the fact gives. A merged
     #: thing is given as the one it became.
     neighbours: Mapping[uuid.UUID, EntityData]
+    #: Facts about it, at either end, that SCF knows to hold only from a day after ``at``.
+    unknown: tuple[FactData, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -294,6 +304,11 @@ class Why:
     premises: tuple[FactData, ...]
 
 
+def _derived_key(statement: Statement) -> tuple[str, datetime | None]:
+    """What tells one worked-out fact from another: one known true from another day is new."""
+    return dedup_key(statement), statement.known_on.instant
+
+
 def _fact_state(fact: FactData, now: datetime) -> str:
     """Whether a fact still stands; if so its mood, or else where now is in its dates."""
     if fact.invalidated_at is not None:
@@ -303,7 +318,8 @@ def _fact_state(fact: FactData, now: datetime) -> str:
         return fact.mood.value
     if holds_at(fact, now):
         return "current"
-    return "upcoming" if fact.valid_from is not None and fact.valid_from > now else "ended"
+    since = fact.valid_from or fact.known_on
+    return "upcoming" if since is not None and since > now else "ended"
 
 
 @dataclass(frozen=True)
@@ -935,6 +951,7 @@ class WorldModelService:
                 valid_from=WorldBound.unknown(),
                 valid_to=WorldBound.unknown(),
                 end_derived=False,
+                known_on=WorldBound.unknown(),
             )
         return statement
 
@@ -1248,6 +1265,8 @@ class WorldModelService:
             proposal_id=None,
             now=now,
         )
+        # The document still says it on its day; only what it says is put right.
+        statement = statement.known_true_on(old.known_bound)
         adjusted, relation = self._validate_statement(workspace_id, statement)
         # Invalidate first, then insert (one transaction, in that order), so
         # the live-dedup index never sees both rows as live duplicates.
@@ -1699,6 +1718,10 @@ class WorldModelService:
         others = {fact.object_id for fact in facts if fact.object_id is not None} | {
             fact.subject_id for fact in object_of
         }
+        unknown = self._repo.facts_known_later(
+            workspace_id, closure, at=at_moment, as_of=as_of_moment
+        )
+        others |= {end for fact in unknown for end in (fact.subject_id, fact.object_id) if end}
         return EntityProfile(
             entity=entity,
             resolved_id=resolved_id,
@@ -1706,6 +1729,7 @@ class WorldModelService:
             facts=tuple(facts),
             object_of=tuple(object_of),
             neighbours=self._things(workspace_id, others, merge_map, as_of=as_of_moment),
+            unknown=tuple(unknown),
         )
 
     def _things(
@@ -2202,6 +2226,7 @@ class WorldModelService:
 
         # Masked whole, before any cut, so quotes are verbatim in the text as it is kept.
         text = self._repo.removals(workspace_id).mask(redact_secrets(text))
+        dated = given_document_date(doc_time) if doc_time else find_document_date(text)
         pages = split_pages(source_ref, text, batch_chars)
         reading = read_pages(
             pages,
@@ -2209,6 +2234,7 @@ class WorldModelService:
             doc_head=text[:1500],
             complete=complete,
             model=self._model,
+            document_date=dated,
         )
         # Only now, so that no other reader waits for this one's model calls.
         self._repo.lock_names(workspace_id)
@@ -2219,6 +2245,7 @@ class WorldModelService:
             version=latest_version(session, workspace_id, source_ref) + 1,
             content_hash=content_hash(text),
             text=text,
+            **document_date_columns(dated),
             status="done",
             attempts=1,
             pages=len(pages),
@@ -2236,7 +2263,6 @@ class WorldModelService:
             source_ref=source_ref,
             actor=actor,
             document_id=document.id,
-            doc_time=doc_time,
         )
         if DropReason.CHUNK_UNEXTRACTED.value not in result.drops_by_reason:
             result = self._withdraw_unstated(workspace_id, source_ref, result)
@@ -2361,12 +2387,12 @@ class WorldModelService:
         source_ref: str,
         actor: str,
         document_id: uuid.UUID,
-        doc_time: datetime | None = None,
     ) -> IngestResult:
         """Write a reading's drops and facts."""
         self._repo.lock_names(workspace_id)
         now = self._now()
-        doc_time_utc = ensure_utc(doc_time) if doc_time is not None else None
+        dated = reading.document_date
+        known_on = WorldBound(dated.instant, dated.precision) if dated else WorldBound.unknown()
 
         fact_ids: list[uuid.UUID] = []
         facts_created = 0
@@ -2469,7 +2495,7 @@ class WorldModelService:
                 "quote": verified.quote,
                 "start_offset": verified.start_offset,
                 "end_offset": verified.end_offset,
-                "doc_time": doc_time_utc,
+                "doc_time": dated.instant if dated else None,
                 "document_id": document_id,
             }
             if verified.subject_kind == "described":
@@ -2495,7 +2521,7 @@ class WorldModelService:
                 qualifiers=dict(verified.qualifiers),
                 valid_from=verified.valid_from,
                 valid_to=verified.valid_to,
-            )
+            ).known_true_on(known_on)
             try:
                 fact, created = self._repo.insert_fact(
                     workspace_id,
@@ -2507,6 +2533,8 @@ class WorldModelService:
             except RemovedError:  # under another of its things' names
                 drop_removed(index)
                 continue
+            if not created:
+                fact = self._known_since(workspace_id, fact, statement.known_on, now=now)
             self._repo.insert_evidence(workspace_id, fact_id=fact.id, now=now, **evidence)
             fact_ids.append(fact.id)
             if created:
@@ -2525,6 +2553,37 @@ class WorldModelService:
             document_id=document_id,
         )
 
+    def _known_since(
+        self, workspace_id: uuid.UUID, fact: FactData, day: WorldBound, *, now: datetime
+    ) -> FactData:
+        """``fact``, or its copy known true on ``day`` when a document of an earlier date
+        states it too."""
+        if fact.known_on is None or day.instant is None or fact.known_on <= day.instant:
+            return fact
+        return self._known_from(workspace_id, fact, day, now=now)
+
+    def _known_from(
+        self, workspace_id: uuid.UUID, fact: FactData, day: WorldBound, *, now: datetime
+    ) -> FactData:
+        """A copy of ``fact`` that is known true on ``day``, in its place."""
+        quotes = self._repo.evidence_for(workspace_id, [fact.id]).get(fact.id, [])
+        self._repo.invalidate_fact(
+            workspace_id, fact.id, reason=InvalidatedReason.SUPERSEDED, now=now
+        )
+        restated, _ = self._repo.insert_fact(
+            workspace_id,
+            replace(fact.to_statement(), known_on=day),
+            source_kind=fact.source_kind,
+            actor=fact.actor,
+            proposal_id=fact.proposal_id,
+            supersedes_id=fact.id,
+            now=now,
+            copied=True,
+        )
+        self._copy_evidence(workspace_id, quotes, restated, now=now)
+        self._repo.carry_fact_links(workspace_id, fact.id, restated.id, now=now)
+        return restated
+
     # --- reasoning and conflicts ---------------------------------------- #
 
     def _consequences(
@@ -2541,10 +2600,10 @@ class WorldModelService:
         self, workspace_id: uuid.UUID, derived: Sequence[DerivedFact], *, now: datetime
     ) -> int:
         """Invalidate the live derived facts that are not among ``derived``."""
-        wanted = {dedup_key(item.to_statement()) for item in derived}
+        wanted = {_derived_key(item.to_statement()) for item in derived}
         invalidated = 0
         for fact in self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED):
-            if fact.dedup_key not in wanted:
+            if (fact.dedup_key, fact.known_on) not in wanted:
                 self._repo.invalidate_fact(
                     workspace_id, fact.id, reason=InvalidatedReason.UNDERIVED, now=now
                 )
@@ -2562,8 +2621,8 @@ class WorldModelService:
         existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
         derived, violations, capped = self._consequences(workspace_id, now=now)
 
-        wanted = {dedup_key(item.to_statement()): item for item in derived}
-        existing_by_key = {fact.dedup_key: fact for fact in existing}
+        wanted = {_derived_key(item.to_statement()): item for item in derived}
+        existing_by_key = {(fact.dedup_key, fact.known_on): fact for fact in existing}
         real_ids: dict[uuid.UUID, uuid.UUID] = {}
         for key, item in wanted.items():
             live = existing_by_key.get(key)
@@ -2575,7 +2634,7 @@ class WorldModelService:
         created = 0
         refused: set[uuid.UUID] = set()
         for item in derived:  # depth order: premises precede consequences
-            key = dedup_key(item.to_statement())
+            key = _derived_key(item.to_statement())
             if key in existing_by_key:
                 continue
             try:

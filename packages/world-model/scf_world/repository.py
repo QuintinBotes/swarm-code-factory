@@ -138,6 +138,11 @@ def _holds_at_sql(at: datetime) -> ColumnElement[bool]:
     moment = ensure_utc(at)
     return and_(
         or_(WorldFact.valid_from.is_(None), WorldFact.valid_from <= moment),
+        or_(
+            WorldFact.valid_from.is_not(None),
+            WorldFact.known_on.is_(None),
+            WorldFact.known_on <= moment,
+        ),
         or_(WorldFact.valid_to.is_(None), WorldFact.valid_to > moment),
     )
 
@@ -167,6 +172,11 @@ def _shown_sql(as_of: datetime | None = None) -> ColumnElement[bool]:
         .join(typed, typed.id == WorldFactLink.typed_fact_id)
         .where(WorldFactLink.open_fact_id == WorldFact.id, *held)
     )
+
+
+def _known_after_sql(at: datetime) -> ColumnElement[bool]:
+    """Facts first known true after ``at``: whether they were at ``at``, nobody knows."""
+    return and_(WorldFact.valid_from.is_(None), WorldFact.known_on > ensure_utc(at))
 
 
 def _entity_as_of(
@@ -220,6 +230,8 @@ def _fact_data(row: WorldFact) -> FactData:
             InvalidatedReason(row.invalidated_reason) if row.invalidated_reason else None
         ),
         removed_at=ensure_utc(row.removed_at) if row.removed_at else None,
+        known_on=ensure_utc(row.known_on) if row.known_on else None,
+        known_on_precision=Precision(row.known_on_precision),
     )
 
 
@@ -828,6 +840,8 @@ class WorldRepository:
             valid_from_precision=statement.valid_from.precision.value,
             valid_to=statement.valid_to.instant,
             valid_to_precision=statement.valid_to.precision.value,
+            known_on=statement.known_on.instant,
+            known_on_precision=statement.known_on.precision.value,
             end_derived=statement.end_derived,
             end_after_period=statement.valid_to.end_after_period,
             source_kind=source_kind.value,
@@ -953,6 +967,28 @@ class WorldRepository:
             stmt = stmt.offset(offset)
         return [_fact_data(row) for row in self._session.scalars(stmt).all()]
 
+    def facts_known_later(
+        self,
+        workspace_id: uuid.UUID,
+        entity_ids: Sequence[uuid.UUID],
+        *,
+        at: datetime,
+        as_of: datetime,
+    ) -> list[FactData]:
+        """Facts about the things that SCF knows to hold only from some day after ``at``."""
+        rows = self._session.scalars(
+            select(WorldFact)
+            .where(
+                WorldFact.workspace_id == workspace_id,
+                _about(entity_ids),
+                _known_after_sql(at),
+                _held_at_sql(as_of),
+                _shown_sql(as_of),
+            )
+            .order_by(WorldFact.created_at, WorldFact.id)
+        )
+        return [_fact_data(row) for row in rows]
+
     def links(
         self,
         workspace_id: uuid.UUID,
@@ -1066,9 +1102,10 @@ class WorldRepository:
     ) -> list[FactData]:
         """Every fact (any status) with one of ``entity_ids`` at either end, in date order.
 
-        A fact with only an end goes by that; one with no date at all comes last.
+        A fact without a start goes by the day it was known true on, or else by its end; one
+        with no date at all comes last.
         """
-        date = func.coalesce(WorldFact.valid_from, WorldFact.valid_to)
+        date = func.coalesce(WorldFact.valid_from, WorldFact.known_on, WorldFact.valid_to)
         rows = self._session.scalars(
             select(WorldFact)
             .where(WorldFact.workspace_id == workspace_id, _about(entity_ids), _shown_sql())

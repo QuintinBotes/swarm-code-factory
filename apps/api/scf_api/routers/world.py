@@ -24,8 +24,8 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy import select, update
 
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import DbSession, Principal, get_current_principal
@@ -65,6 +65,7 @@ from scf_api.schemas.world import (
     FeedbackOut,
     IngestIn,
     IngestOut,
+    IngestQueuedOut,
     MergeIn,
     MergeListOut,
     MergeOut,
@@ -103,6 +104,7 @@ from scf_api.services.world_service import (
 )
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
+from scf_contracts.redaction import redact_secrets
 from scf_db.models import User, Workspace, WorldDocument, WorldPhraseLink
 from scf_world import (
     ChangeEvent,
@@ -126,9 +128,10 @@ from scf_world import (
     WorldModelService,
     WorldValidationError,
 )
-from scf_world.documents import documents_of
+from scf_world.documents import content_hash, documents_of, latest_version
 from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
 from scf_world.linking import most_used_first, undo_link, uses_of, words_behind
+from scf_world.reading import split_pages
 from scf_world.removal import (
     MAX_OPTIONAL,
     RemovalChangedError,
@@ -319,6 +322,8 @@ def _fact_out(
         valid_from_precision=fact.valid_from_precision.value,
         valid_to=fact.valid_to,
         valid_to_precision=fact.valid_to_precision.value,
+        known_on=fact.known_on,
+        known_on_precision=fact.known_on_precision.value,
         end_derived=fact.end_derived,
         end_after_period=fact.end_after_period,
         source_kind=fact.source_kind.value,
@@ -644,7 +649,9 @@ def get_entity(
     """One entity profile: resolved id, names, and facts on both clocks."""
     with _world_errors():
         profile = service.get_entity_profile(principal.workspace_id, entity_id, at=at, as_of=as_of)
-    facts = _facts_out(service, principal.workspace_id, [*profile.facts, *profile.object_of])
+    facts = _facts_out(
+        service, principal.workspace_id, [*profile.facts, *profile.object_of, *profile.unknown]
+    )
     return EntityProfileOut(
         entity=_entity_out(profile.entity),
         resolved_id=profile.resolved_id,
@@ -652,6 +659,7 @@ def get_entity(
         facts=[facts[fact.id] for fact in profile.facts],
         object_of=[facts[fact.id] for fact in profile.object_of],
         neighbours=_things_out(profile.neighbours),
+        unknown=[facts[fact.id] for fact in profile.unknown],
     )
 
 
@@ -940,15 +948,31 @@ def remove_fact_for_good(
     return RemovalOut(id=request_id, fact_ids=list(fact_ids), counts=plan.counts)
 
 
-@router.post("/ingest", response_model=IngestOut)
+#: Pages read in the request: a page is one model call, which can take a minute, about what a
+#: reverse proxy waits (#932).
+MAX_PAGES_IN_REQUEST = 1
+
+
+@router.post("/ingest", response_model=IngestOut | IngestQueuedOut)
 def ingest(
     principal: WriterDep,
     session: DbSession,
     client: ModelClientDep,
     body: IngestIn,
-) -> IngestOut:
-    """Extract facts from a document (503 when no model is configured)."""
+    response: Response,
+) -> IngestOut | IngestQueuedOut:
+    """Extract facts from a document (503 when no model is configured).
+
+    One of more than a page is queued for the worker (202), to be followed at
+    ``GET /world/documents/{document_id}``.
+    """
     service = make_world_service(session, model_client=client)
+    removals = service.repository.removals(principal.workspace_id)
+    text = removals.mask(redact_secrets(body.text))
+    pages = len(split_pages(body.source_ref, text))
+    if pages > MAX_PAGES_IN_REQUEST:
+        response.status_code = status.HTTP_202_ACCEPTED
+        return _queue_ingest(service, principal, body, text=text, pages=pages)
     with _world_errors():
         result = service.ingest(
             principal.workspace_id,
@@ -986,6 +1010,59 @@ def ingest(
         drops_by_reason=result.drops_by_reason,
         fact_ids=list(result.fact_ids),
         facts_withdrawn=result.facts_withdrawn,
+    )
+
+
+def _queue_ingest(
+    service: WorldModelService, principal: Principal, body: IngestIn, *, text: str, pages: int
+) -> IngestQueuedOut:
+    """Leave a document for the worker, whose sweep starts it within a minute."""
+    session, digest = service.session, content_hash(text)
+    service.repository.lock_names(principal.workspace_id)  # one version number at a time
+    of_document = (
+        WorldDocument.workspace_id == principal.workspace_id,
+        WorldDocument.source_ref == body.source_ref,
+        WorldDocument.handed.is_not(None),
+        WorldDocument.status.in_(("pending", "running")),
+    )
+    row = session.scalar(
+        select(WorldDocument).where(*of_document).order_by(WorldDocument.version.desc()).limit(1)
+    )
+    if row is None or row.content_hash != digest:  # else a client that asks again
+        session.execute(
+            update(WorldDocument)
+            .where(*of_document, WorldDocument.status == "pending")
+            .values(status="cancelled", error="a newer version was handed in", handed=None)
+        )
+        version = latest_version(session, principal.workspace_id, body.source_ref) + 1
+        row = WorldDocument(
+            workspace_id=principal.workspace_id,
+            source_ref=body.source_ref,
+            handed={
+                "title": redact_secrets(body.title),
+                "doc_time": body.doc_time.isoformat() if body.doc_time else None,
+                "actor": _actor(principal),
+            },
+            version=version,
+            content_hash=digest,
+            text=text,
+            status="pending",
+            pages=pages,
+            created_at=datetime.now(UTC),
+        )
+        session.add(row)
+        session.flush()
+        _audit(
+            service,
+            principal,
+            "document_queued",
+            target_type="world_document",
+            target_id=row.id,
+            details={"pages": pages},
+        )
+    session.commit()
+    return IngestQueuedOut(
+        source_ref=row.source_ref, document_id=row.id, status=row.status, pages=row.pages
     )
 
 
