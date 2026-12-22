@@ -51,6 +51,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 
 from scf_db.base import (
+    ERASING_SQL,
     WorkspaceScopedModel,
     attach_immutability_trigger,
     attach_truncate_trigger,
@@ -90,13 +91,14 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     "world_entity_past": {"label": REMOVED_TEXT},
 }
 
-#: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
-#: that a ``world_removal`` row names, once. Every other change raises.
+#: ``world_fact``: DELETE raises, unless its workspace is being deleted. An UPDATE may
+#: invalidate a live fact, once, or blank a fact that a ``world_removal`` row names, once.
+#: Every other change raises.
 FACT_GUARD_SQL = f"""
     CREATE OR REPLACE FUNCTION {_FACT_GUARD_FN}() RETURNS trigger AS $$
     DECLARE
         expected jsonb;
-    BEGIN
+    BEGIN{ERASING_SQL}
         IF TG_OP = 'DELETE' THEN
             RAISE EXCEPTION 'world_fact is append-only';
         END IF;
@@ -138,10 +140,10 @@ FACT_GUARD_SQL = f"""
     $$ LANGUAGE plpgsql;
 """
 
-#: The others: DELETE raises, and an UPDATE may only blank a row that is on record, once.
+#: The others: DELETE raises likewise, and an UPDATE may only blank a row that is on record, once.
 WORLD_GUARD_SQL = f"""
     CREATE OR REPLACE FUNCTION {_WORLD_GUARD_FN}() RETURNS trigger AS $$
-    BEGIN
+    BEGIN{ERASING_SQL}
         IF TG_OP = 'DELETE' THEN
             RAISE EXCEPTION 'table %% is append-only and cannot be modified', TG_TABLE_NAME;
         END IF;

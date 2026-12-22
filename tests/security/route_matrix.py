@@ -563,6 +563,7 @@ DECLARED: dict[str, Permission] = {
             "PUT /repositories/{connection_id}/autonomy/security-work",
             "PUT /integration/slack/digest",
             "PUT /integration/slack/paging",
+            "POST /workspace/deletion",
             "POST /observability/analytics/budgets",
             "PUT /observability/analytics/budgets/{budget_id}",
             "DELETE /observability/analytics/budgets/{budget_id}",
