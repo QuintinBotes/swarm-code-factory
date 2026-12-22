@@ -340,6 +340,7 @@ def test_a_stage_that_did_not_pass_is_never_attested_as_a_pass(
     assert verification["red_team"]["verdict"] == "not_run"
     assert verification["test_integrity"]["verdict"] == "not_run"
     assert verification["scope"] == {"verdict": "not_run", "instruction_files": 0}
+    assert verification["mutation"]["status"] == "not_run"
 
 
 def test_the_attestation_records_the_scope_and_the_instruction_files(factory, signer) -> None:
@@ -364,6 +365,32 @@ def test_the_attestation_records_the_scope_and_the_instruction_files(factory, si
         verification = decode_statement(row.envelope["payload"]).predicate["verification"]
 
     assert verification["scope"] == {"verdict": "undeclared", "instruction_files": 2}
+
+
+def test_the_attestation_names_the_mutants_no_test_caught(factory, signer) -> None:
+    """#401: counts, and each survivor by place and mutator, never its code."""
+    run_id = _seed_run(factory)
+    survivor = {"file": "a.py", "line": 3, "mutator": "Equality", "replacement": "x != 1"}
+    counts = {"status": "ran", "killed": 4, "survived": 1, "no_coverage": 0, "timed_out": 2}
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        attempt = {
+            "attempt": 0,
+            "head_commit": "a1" * 20,
+            "checks": [{"id": "lint", "passed": True}],
+            "mutation": {**counts, "survivors": [survivor]},
+        }
+        run.context = {**run.context, "checks": [attempt]}
+        s.commit()
+        row = AttestationService(s, signer=signer).attest_pull_request(
+            run_id, repository="acme/app", head_commit="a1" * 20
+        )
+        s.commit()
+        verification = decode_statement(row.envelope["payload"]).predicate["verification"]
+
+    assert verification["checks_verdict"] == "passed"
+    assert verification["mutation"] == {**counts, "reason": None, "survivors": ["a.py:3 Equality"]}
 
 
 def test_the_attestation_counts_each_kind_of_weakened_test(factory, signer) -> None:

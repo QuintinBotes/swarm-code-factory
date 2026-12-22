@@ -212,7 +212,7 @@ services:
       start_period: 20s
 
   # One origin for the web app and the API (/api, /ws). Plain HTTP, so it stays on
-  # loopback; the dev stack's Caddyfile is exactly that, and its /mcp route has no
+  # loopback; the dev stack's Caddyfile is exactly that, and its /mcp/health route has no
   # gateway behind it here.
   caddy:
     image: caddy:2.8-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17

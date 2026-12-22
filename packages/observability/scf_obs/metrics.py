@@ -22,6 +22,7 @@ The process singleton is owned by :func:`get_metrics` / :func:`set_metrics`;
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable, Mapping
 from typing import Protocol, runtime_checkable
@@ -29,7 +30,9 @@ from typing import Protocol, runtime_checkable
 __all__ = [
     "CARDINALITY_CAP",
     "FORBIDDEN_LABELS",
+    "HISTOGRAM_BUCKETS",
     "INSTRUMENT_CATALOG",
+    "RUN_OUTCOMES",
     "Instrument",
     "NoopMetrics",
     "RecordingMetrics",
@@ -90,6 +93,17 @@ INSTRUMENT_CATALOG: dict[str, Instrument] = {
         Instrument("scf_mcp_calls_total", "counter", ("connection", "status")),
         Instrument("scf_mcp_call_latency_seconds", "histogram", ("connection",)),
         Instrument("scf_mcp_freshness_lag_seconds", "gauge", ("connection",)),
+        # --- Service levels and platform health, sampled by the API (#941) ---
+        Instrument("scf_http_requests_total", "counter", ("code",)),
+        Instrument("scf_runs_ended_total", "counter", ("outcome",)),
+        Instrument("scf_run_start_delay_seconds", "histogram", ()),
+        Instrument("scf_runs_open", "gauge", ("state",)),
+        Instrument("scf_run_oldest_seconds", "gauge", ("state",)),
+        Instrument("scf_task_queue_depth", "gauge", ()),
+        Instrument("scf_workers", "gauge", ("kind",)),
+        Instrument("scf_dependency_up", "gauge", ("dependency",)),
+        Instrument("scf_database_connections_ratio", "gauge", ()),
+        Instrument("scf_health_sampled_at_seconds", "gauge", ()),
     )
 }
 
@@ -102,6 +116,15 @@ FORBIDDEN_LABELS: frozenset[str] = frozenset(
 
 #: Retrieval stages the catalog bounds ``stage`` to.
 RETRIEVAL_STAGES: frozenset[str] = frozenset({"semantic", "keyword", "fusion", "rerank", "total"})
+
+#: Upper bounds of every histogram's buckets: ratios, latencies and run times alike.
+HISTOGRAM_BUCKETS = (
+    0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1, 2, 5, 10, 30,
+    60, 120, 300, 600, 1800, 3600, 14400, 86400, 604800,
+)  # fmt: skip
+
+#: How a run may end; ``refused`` is a model's refusal, whatever status the run got.
+RUN_OUTCOMES = ("succeeded", "failed", "escalated", "cancelled", "refused")
 
 #: Hard per-label distinct-value cap: past this, new values bucket to "other".
 CARDINALITY_CAP = 100
@@ -169,6 +192,15 @@ class ScfMetrics(Protocol):
 
     def set_mcp_freshness_lag(self, *, connection: str, lag_seconds: float) -> None: ...
 
+    # --- Service levels and platform health ---
+    def record_http_request(self, *, code: str) -> None: ...
+
+    def record_run_start(self, *, delay_seconds: float) -> None: ...
+
+    def record_run_end(self, *, outcome: str) -> None: ...
+
+    def set_health_gauge(self, name: str, value: float, **labels: str) -> None: ...
+
 
 class NoopMetrics:
     """Degraded-mode facade: every recorder is a no-op (spec AC1/AC18).
@@ -178,7 +210,7 @@ class NoopMetrics:
     forward-compat with facade methods added later.
     """
 
-    def _noop(self, **_kwargs: object) -> None:
+    def _noop(self, *_args: object, **_kwargs: object) -> None:
         return None
 
     record_model_cost = _noop
@@ -194,6 +226,10 @@ class NoopMetrics:
     record_retrieval = _noop
     record_mcp_call = _noop
     set_mcp_freshness_lag = _noop
+    record_http_request = _noop
+    record_run_start = _noop
+    record_run_end = _noop
+    set_health_gauge = _noop
 
     def __getattr__(self, name: str) -> Callable[..., None]:
         # Uniform no-op surface for facade methods added later.
@@ -391,6 +427,25 @@ class RecordingMetrics:
     def set_mcp_freshness_lag(self, *, connection: str, lag_seconds: float) -> None:
         self._set("scf_mcp_freshness_lag_seconds", lag_seconds, connection=connection)
 
+    def record_http_request(self, *, code: str) -> None:
+        self._inc("scf_http_requests_total", 1, code=code)
+
+    def start_run_counters(self) -> None:
+        """Show the run counters at zero: Prometheus sees no increase in a first value."""
+        for outcome in RUN_OUTCOMES:
+            self._inc("scf_runs_ended_total", 0, outcome=outcome)
+        with self._lock:
+            self.histograms.setdefault("scf_run_start_delay_seconds", {}).setdefault((), [])
+
+    def record_run_start(self, *, delay_seconds: float) -> None:
+        self._observe("scf_run_start_delay_seconds", max(delay_seconds, 0.0))
+
+    def record_run_end(self, *, outcome: str) -> None:
+        self._inc("scf_runs_ended_total", 1, outcome=outcome)
+
+    def set_health_gauge(self, name: str, value: float, **labels: str) -> None:
+        self._set(name, value, **labels)
+
 
 # --------------------------------------------------------------------------- #
 # Prometheus text exposition (internal scrape endpoint)                        #
@@ -422,6 +477,9 @@ def render_prometheus(metrics: RecordingMetrics) -> str:
         for label_set, values in sorted(hseries.items()):
             base = dict(label_set)
             count_labels = tuple(sorted(base.items()))
+            for bound in (*HISTOGRAM_BUCKETS, math.inf):
+                le = (*count_labels, ("le", "+Inf" if bound == math.inf else f"{bound:g}"))
+                lines.append(f"{name}_bucket{_fmt_labels(le)} {sum(v <= bound for v in values)}")
             lines.append(f"{name}_count{_fmt_labels(count_labels)} {len(values)}")
             lines.append(f"{name}_sum{_fmt_labels(count_labels)} {sum(values)}")
     return "\n".join(lines) + "\n"
