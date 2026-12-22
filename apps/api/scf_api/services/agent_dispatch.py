@@ -455,6 +455,16 @@ def _unsupported_settings(objective: AgentObjective, task: Task | None) -> list[
     ]
 
 
+#: The key of a workflow run's trigger that says who executes its agent steps (#264).
+EXECUTION_TARGET_KEY = "execution_target"
+EXTERNAL_RUNNER = "external_runner"
+
+
+def runner_ignores(task: Task) -> list[str]:
+    """The task's settings that only SCF's own tool layer applies: a runner would ignore them."""
+    return [name for name in ("allowed_actions", "restricted_actions") if getattr(task, name)]
+
+
 def start_governed_run(
     session: Session,
     *,
@@ -462,6 +472,7 @@ def start_governed_run(
     objective: AgentObjective,
     started_by: str,
     server_context: dict | None = None,
+    external_runner: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     """Start the workflow run a repository-changing objective runs inside (#276).
 
@@ -471,7 +482,8 @@ def start_governed_run(
     every problem it has in the one refusal (#724).
     Returns the workflow run's id and the id its first agent step will take.
     Server-owned and tracker context keys are stripped: ``server_context`` is
-    SCF's own provenance for a tracker reference.
+    SCF's own provenance for a tracker reference. With ``external_runner`` each agent step
+    is parked for a runner instead of running on SCF's worker (#264); every gate stays.
     """
     from scf_api.services.workflow_engine import select_workflow_engine
     from scf_workflow.exceptions import DuplicateRunError
@@ -494,6 +506,8 @@ def start_governed_run(
         except TaskBlocked as exc:
             problems.append(exc.reason)
     unsupported = _unsupported_settings(objective, task)
+    if external_runner and task is not None and (ignored := runner_ignores(task)):
+        problems.append(f"external_run_unsupported: {', '.join(ignored)} (clear it on the task)")
     if unsupported:
         problems.append(f"governed_run_unsupported: {', '.join(unsupported)}")
     unconnected = [
@@ -529,6 +543,8 @@ def start_governed_run(
         # The agent renders the tracker item's text as untrusted data under this label.
         trigger["source_label"] = server_context.get("source")
         trigger["tracker"] = server_context.get("tracker")
+    if external_runner:
+        trigger[EXECUTION_TARGET_KEY] = EXTERNAL_RUNNER
     engine = select_workflow_engine(session=session, workspace_id=workspace_id)
     assert isinstance(engine, TemporalWorkflowEngine)  # the caller selected the durable engine
     try:

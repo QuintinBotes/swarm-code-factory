@@ -33,7 +33,7 @@ reason `runner opt-in revoked`. A change whose bundle SCF had already accepted i
 
 | State | `agent_run.status` | What moves it on |
 |---|---|---|
-| Parked | `pending` | A runner leases it. It waits without a limit |
+| Parked | `pending` | A runner leases it. It waits without a limit, unless a [workflow](#governed-runs) waits for it |
 | Leased | `running` | A result, or the end of the lease |
 | Closing out | `running` | SCF's worker, for a result with a bundle |
 | Ended | `succeeded`, `failed`, `escalated` or `cancelled` | Nothing |
@@ -46,7 +46,7 @@ stop reason `runner lease expired`; it is not retried and cannot be leased again
 A person starts the run with `POST /agent/runs` and `"execution_target": "external_runner"`. SCF's
 worker never executes it. A setting only the worker would apply (supervised execution, a report run, a
 skill profile, allowed or restricted actions, a model, more than one repository) is refused with `409`,
-and a `tracker_ref` with `422`, because its write-back runs in the worker. The route still needs a
+as are the allowed or restricted actions of a governed run's task, and a `tracker_ref` with `422`, because its write-back runs in the worker. The route still needs a
 model provider configured on the server, as every run does.
 
 | Route | Credential | Answer |
@@ -55,7 +55,7 @@ model provider configured on the server, as every run does.
 | `POST /runner/leases` `{runner_id, run_id?}` | A session or token with `run_agent` of the same person | `200` with the run's text, its repository target, the lease token and its expiry; `204` when no run is parked; `409` when `run_id` cannot be leased |
 | `POST /runner/runs/{run_id}/renew` | The lease token | `200` with the new expiry |
 | `POST /runner/runs/{run_id}/events` `{events}` | The lease token | `204`; up to 100 events |
-| `POST /runner/runs/{run_id}/result` `{status, summary?, bundle?, attestation?}` | The lease token | `204`; ends the run, or hands its bundle to the close-out |
+| `POST /runner/runs/{run_id}/result` `{status, summary?, bundle?, attestation?, criterion_proof?}` | The lease token | `204`; ends the run, or hands its bundle to the close-out |
 
 Lease rules:
 
@@ -71,6 +71,35 @@ Lease rules:
   run and nothing else, until the lease ends or its owner may no longer run agents. Every refusal is the
   same `401`.
 - `context` in the lease holds only what the caller of `POST /agent/runs` sent, never SCF's own keys.
+  `guidance` holds what SCF tells its own agent about a governed run, where there is any:
+  `approved_plan`, and of an earlier attempt `failing_checks`, `held_out_failed`, `clarifications` and
+  `requested_changes`.
+
+## Governed runs
+
+With the Temporal backend a run that names a repository runs inside a workflow, whoever executes it, and
+outside development it must (#277). `POST /agent/runs` then starts the workflow, with a `task_id`, and
+its gates come first. Its agent step parks the run and waits while a runner leases it and hands in its
+change (#264). Everything after the step is as for SCF's own agent: the declared checks, the diff gates,
+the proof of each criterion, the independent reviewer, the adversary, the attestation, one pull request
+and one `pr` gate. A person decides that gate. A failed check or a requested change parks a new run,
+which a runner leases like the first.
+
+The step never waits for ever. It ends as `failed`, and the workflow asks for a person, when:
+
+- the lease expires, or the opt-in is turned off;
+- the runner reports anything but `succeeded`, or hands in no change;
+- SCF refuses the bundle, or cannot provide the repository;
+- no runner finished the run in 110 minutes, renewals or not: `no external runner finished the run in
+  time`;
+- the Temporal worker stops while it waits, as for SCF's own agent.
+
+When the workflow stops waiting first, because a person cancelled it, SCF ends the run and its lease
+within about a minute, as `the workflow no longer waits for this run`.
+
+The reviewer and the adversary must be of another model family than the builder, and only the runner
+knows which model it used. SCF compares with the `model` in the result's `attestation`: a claim it
+cannot check, which the pull request names as one. Without it the workflow stops for a person.
 
 ## Delivery
 
@@ -96,7 +125,7 @@ ends as `failed` with `runner bundle refused: ...`, and nothing is delivered, un
 
 - it carries `refs/heads/<branch>` and no other ref;
 - git verifies it, and finds every new object well formed;
-- its commit descends from the leased `base_commit`;
+- its commit descends from the leased `base_commit`, and every new commit has a parent;
 - its new objects unpack to at most 128 MiB together and 32 MiB each;
 - it holds at most 200 commits, and none of them adds more than 20,000 paths or 128 MiB to what the
   files at `base_commit` hold.
@@ -104,7 +133,7 @@ ends as `failed` with `runner bundle refused: ...`, and nothing is delivered, un
 SCF checks nothing out, runs no hook and fetches no submodule, so nothing the bundle carries runs.
 
 A runner's commits never passed SCF's own tool rules, so before anything is pushed the close-out judges
-them with the diff gates of a governed run: `secret_scan` over every commit, `dependency_check`, `sast`,
+them with the diff gates of a governed run (which the workflow of a governed run applies itself): `secret_scan` over every commit, `dependency_check`, `sast`,
 `test_integrity` and `scope`. The policy is the one at `base_commit`, so the change cannot loosen it.
 When a gate does not pass or cannot verify the change, nothing is pushed: the run ends `failed`, or
 `escalated` where a governed run would pause for a person. `artifacts.diff_gates` holds the results.
@@ -116,13 +145,16 @@ whose worker stopped is taken up again, at most three times, and reuses the bran
 the earlier attempt made.
 
 Every change SCF delivers for a runner opens a `pr` gate for a person, whatever the repository's policy
-says, and is never eligible for automatic integration. Until runs governed by a workflow can reach a
-runner, SCF does not merge or close the pull request on that decision: it records it.
+says, and is never eligible for automatic integration. For a run outside a workflow SCF does not merge
+or close the pull request on that decision: it records it.
 
 What SCF does not verify: that the change does what the run asked, that the runner ran any test, or who
-or what wrote the commits. The commits' author names and dates are the runner's claim. Because a result
-cannot say which test proves which acceptance criterion, a run that has acceptance criteria ends
-`escalated` and is not delivered.
+or what wrote the commits. The commits' author names and dates are the runner's claim.
+
+`criterion_proof` in the result names the tests that prove each acceptance criterion, as
+`{"AC-1": {"tests": ["tests/test_a.py::test_b"]}}`: up to 10 tests for each of up to 100 criteria. SCF
+runs them itself, on the base and on the change. A criterion without one is not proven, and a run
+outside a workflow then ends `escalated` and is not delivered.
 
 ## Attestation
 
@@ -163,18 +195,13 @@ events as it does its own, and stores them with `observed_by: runner:<id>`, `enf
 - The result's terminal event carries the runner as its observer. The end of a lease, and of a run SCF
   closed out from a bundle, carries SCF.
 
-The run's `artifacts.executed_by` names the runner, and `artifacts.governance` reads `none`: no gate of
-a workflow applied to it.
+The run's `artifacts.executed_by` names the runner. For a run outside a workflow
+`artifacts.governance` reads `none`: no gate of a workflow applied to it.
 
 ## What is still needed
 
-- **Acceptance criteria.** A result has no way to name the tests that prove a criterion.
 - **When the runner goes away.** The run fails and its work is lost with the machine. There is no
   partial result and no second attempt; a person starts a new run.
 - **Registrations.** No route lists or removes a registered runner.
 - **Unattended execution.** Whether a desktop leases runs while nobody is there is the runner's concern.
   SCF does not see it, and has no rule for it.
-- **Governed runs.** With the Temporal backend a run that names a repository runs inside a workflow, and
-  its agent step cannot be parked for a runner. Such a run is refused with
-  `external_runner_unsupported`. Outside development a run that changes a repository must be governed
-  (#277), so it cannot reach a runner there.

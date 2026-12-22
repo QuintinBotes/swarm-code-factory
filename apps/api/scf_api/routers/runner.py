@@ -241,6 +241,19 @@ class LeasedRun(BaseModel):
     branch: str | None = None
     #: The context the caller of ``POST /agent/runs`` gave, without SCF's own keys.
     context: dict[str, Any] = Field(default_factory=dict)
+    #: What SCF tells its own agent about a governed run: the approved plan, and what the
+    #: checks, a reviewer or a clarifier said of an earlier attempt (#264).
+    guidance: dict[str, Any] = Field(default_factory=dict)
+
+
+#: The keys of the run's context that ``guidance`` holds; every other SCF key stays inside.
+_GUIDANCE = (
+    "approved_plan",
+    "failing_checks",
+    "held_out_failed",
+    "clarifications",
+    "requested_changes",
+)
 
 
 @router.post(
@@ -310,7 +323,10 @@ def lease(
         base_branch=leased.row.base_branch,
         base_commit=leased.row.base_commit,
         branch=leased.row.branch,
-        context={k: v for k, v in context.items() if k not in STRIPPED_CONTEXT},
+        context={
+            k: v for k, v in context.items() if k not in STRIPPED_CONTEXT and k != "policy_commit"
+        },
+        guidance={k: context[k] for k in _GUIDANCE if k in context},
     )
 
 
@@ -437,24 +453,54 @@ class RunnerReportBody(_Body):
         return [redact_text(_storable(name)) for name in value]
 
 
+class ProofBody(_Body):
+    """The tests that prove one criterion, as SCF's own agent names them (#384)."""
+
+    kind: Literal["change", "keep", "check", "person"] = "change"
+    #: At most what SCF runs for one criterion (``MAX_TESTS_PER_CRITERION``).
+    tests: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(
+        default_factory=list, max_length=10
+    )
+    check: ReportedName | None = None
+
+    @field_validator("tests", "check")
+    @classmethod
+    def _text(cls, value: list[str] | str | None) -> list[str] | str | None:
+        for text in [value] if isinstance(value, str) else value or []:
+            _storable(text)
+        return value
+
+
 class RunnerResult(_Body):
     status: Literal["succeeded", "failed", "escalated", "cancelled"]
     summary: str | None = Field(default=None, max_length=20_000)
     #: ``git bundle create <file> <base_commit>..<branch>``, in base64 (#261).
     bundle: str | None = None
     attestation: RunnerReportBody | None = None
+    #: Each acceptance criterion's id with its tests. A claim: SCF runs them itself (#264).
+    criterion_proof: dict[ReportedName, ProofBody] = Field(default_factory=dict, max_length=100)
 
     @field_validator("summary")
     @classmethod
     def _text(cls, summary: str | None) -> str | None:
         return None if summary is None else _storable(summary)
 
+    @field_validator("criterion_proof")
+    @classmethod
+    def _ids(cls, proof: dict[str, ProofBody]) -> dict[str, ProofBody]:
+        for criterion in proof:
+            _storable(criterion)
+        return proof
+
 
 def _result_schema() -> dict[str, Any]:
-    """The body's schema with its one nested model inline: ``$defs`` means nothing in OpenAPI."""
+    """The body's schema with its nested models inline: ``$defs`` means nothing in OpenAPI."""
     schema = RunnerResult.model_json_schema()
-    report = schema.pop("$defs")["RunnerReportBody"]
-    schema["properties"]["attestation"] = {"anyOf": [report, {"type": "null"}], "default": None}
+    nested = schema.pop("$defs")
+    properties = schema["properties"]
+    report = nested["RunnerReportBody"]
+    properties["attestation"] = {"anyOf": [report, {"type": "null"}], "default": None}
+    properties["criterion_proof"]["additionalProperties"] = nested["ProofBody"]
     return schema
 
 
@@ -520,6 +566,7 @@ def submit_result(
     failed = body.status != "succeeded"
     detail = (summary or f"the external runner reported {body.status}") if failed else None
     report = body.attestation.model_dump(exclude_defaults=True) if body.attestation else {}
+    proof = {k: v.model_dump(exclude_none=True) for k, v in body.criterion_proof.items()}
     result = AgentRunResult(
         run_id=caller.run_id,
         status=RunStatus(body.status),
@@ -527,7 +574,11 @@ def submit_result(
         error=detail,
         stop_reason=RunStopReason.ERROR if failed else None,
         stop_detail=detail,
-        artifacts={"executed_by": observer, **({RUNNER_REPORT_KEY: report} if report else {})},
+        artifacts={
+            "executed_by": observer,
+            **({RUNNER_REPORT_KEY: report} if report else {}),
+            **({"criterion_proof": proof} if proof else {}),
+        },
     )
     if not claim_end(session, caller, result, bundle):
         raise _over()

@@ -404,7 +404,7 @@ def test_a_weakened_test_asks_for_a_person(factory: Any, host: list[Any], handed
     assert run.output["error"].startswith("not delivered: tests_weakened: ")
 
 
-def test_a_change_no_gate_can_read_is_not_pushed(
+def test_a_change_with_an_unrelated_root_is_refused(
     factory: Any, host: list[Any], handed_in: Any
 ) -> None:
     def unrelated_root(work: Path, branch: str) -> bytes:  # a commit with no parent to diff
@@ -418,7 +418,21 @@ def test_a_change_no_gate_can_read_is_not_pushed(
     assert close_out_external_run(run_id)
     run = _run(factory, run_id)
     assert run.status is DbRunStatus.FAILED and host == []
-    assert run.output["error"].startswith("not delivered: could not verify the change (")
+    assert run.output["error"] == "runner bundle refused: it holds a commit with no parent"
+
+
+def test_a_change_no_gate_can_read_is_not_pushed(
+    factory: Any, host: list[Any], handed_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_: Any, **__: Any) -> Any:
+        raise RuntimeError("a detail that stays in the log")
+
+    monkeypatch.setattr(external_delivery, "diff_gate_checks", unreadable)
+    run_id = handed_in()
+    assert close_out_external_run(run_id)
+    run = _run(factory, run_id)
+    assert run.status is DbRunStatus.FAILED and host == []
+    assert run.output["error"] == "not delivered: could not verify the change (RuntimeError)"
 
 
 @pytest.mark.parametrize("limit", ["MAX_OBJECT_BYTES", "MAX_UNPACKED_BYTES"])

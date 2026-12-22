@@ -47,7 +47,6 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
-    ExternalRunRefused,
     FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
@@ -581,14 +580,13 @@ def run(
     )
     try:
         if governable and resolve_backend() == "temporal":
-            if external:  # no agent step of a workflow can be parked: no path around its gates
-                raise ExternalRunRefused("external_runner_unsupported: this run is governed")
             workflow_run_id, agent_run_id = start_governed_run(
                 store.session,
                 workspace_id=principal.workspace_id,
                 objective=objective,
                 started_by=f"user:{principal.user_id}",
                 server_context=server_context,
+                external_runner=external,
             )
             return CreateRunResponse(
                 run_id=agent_run_id, task_id=objective.task_id, workflow_run_id=workflow_run_id

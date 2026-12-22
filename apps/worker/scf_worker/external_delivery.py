@@ -45,7 +45,7 @@ from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.dispatch import resolve_run_repository
 from scf_worker.launched_runs import _close_out_lease
 from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch, policy_at
-from scf_worker.run_workspace import run_branch
+from scf_worker.run_workspace import REVISION_BRANCH_KEY, run_branch
 
 __all__ = [
     "MAX_ADDED_PATHS",
@@ -200,6 +200,8 @@ def import_bundle(mirror: Path, bundle: bytes, *, branch: str, base_commit: str)
             head = _git(fresh, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
             if _git(fresh, "merge-base", base_commit, head).strip() != base_commit:
                 raise BundleRefused(f"it does not descend from the leased commit {base_commit}")
+            if _git(fresh, "rev-list", "--max-parents=0", f"{base_commit}..{head}").strip():
+                raise BundleRefused("it holds a commit with no parent")  # no gate can diff one
             _refuse_oversized(fresh, base_commit, head)
             # This fetch checks every new object on any git version.
             _git(mirror, "fetch", "--quiet", "--no-tags", str(fresh), f"{ref}:{ref}")
@@ -243,6 +245,12 @@ def prepare_external_run(run_id: uuid.UUID) -> bool:
         prefix = (target.branch_prefix if target else None) or BRANCH_PREFIX
         row.base_branch, row.base_commit = base, commit
         row.branch = run_branch(prefix, run_id)
+        if run.workflow_run_id is not None:
+            # The policy is the base branch's, also when a revision (#387) starts elsewhere.
+            context = {**run.inputs["context"], POLICY_COMMIT_KEY: commit}
+            run.inputs = {**run.inputs, "context": context}
+            if revision := context.get(REVISION_BRANCH_KEY):
+                row.base_commit, row.branch = revision["head"], revision["branch"]
         session.commit()
     return True
 
@@ -324,12 +332,15 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
         "base_commit": base,
         "head_commit": head,
         # The policy the run was leased under, never the one its own commits carry.
-        POLICY_COMMIT_KEY: base,
+        POLICY_COMMIT_KEY: objective.context[POLICY_COMMIT_KEY],
     }
     if head == base:
         return
-    if result.status == RunStatus.SUCCEEDED and not _passes_gates(
-        mirror, objective, result, base=base, head=head
+    governed = objective.context.get("workflow_run_id") is not None  # its own checks judge it
+    if (
+        result.status == RunStatus.SUCCEEDED
+        and not governed
+        and not _passes_gates(mirror, objective, result, base=base, head=head)
     ):
         return  # its paths may hold what a gate refused
     changed = _git(mirror, "diff", "--name-only", "-z", "--no-renames", f"{base}..{head}")
@@ -391,6 +402,7 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         assert row is not None and run is not None
         ended = run.completed_at is not None
         inputs, workspace_id = run.inputs, run.workspace_id
+        governed = run.workflow_run_id is not None  # the workflow checks and delivers it (#264)
         session.expunge_all()
     if not ended:
         objective = AgentObjective.model_validate(inputs)
@@ -401,7 +413,8 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         else:
             # A failure here, such as an unreachable host, leaves the claim to expire.
             objective = resolve_run_repository(objective)
-            objective.context[POLICY_COMMIT_KEY] = row.base_commit
+            if not governed:
+                objective.context[POLICY_COMMIT_KEY] = row.base_commit
             try:
                 _imported(row, objective, result)
             except BundleRefused as exc:
@@ -410,7 +423,7 @@ def close_out_external_run(run_id: uuid.UUID) -> bool:
         events = _event_sink(run_id, workspace_id)
         try:
             prepared = PreparedRun(objective, run_id, workspace_id, True, events)
-            close_out_run(prepared, result, reuse_existing=True)
+            close_out_run(prepared, result, deliver=not governed, reuse_existing=True)
         except Exception:  # recorded as failed before raising, unless that write failed too
             logger.exception("close-out of external run %s failed", run_id)
     with create_session_factory()() as session:
