@@ -835,10 +835,11 @@ def add_file(
     if readable(name):
         return _add_upload(principal, session, name, body, client_ref)
     if suffix not in TEXT_FILES:
+        files = [*TEXT_FILES, *(end for end in KINDS if readable(f"a{end}"))]
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"{suffix or 'a file without an ending'} can't be added; "
-            f"these can: {', '.join((*TEXT_FILES, *filter(readable, KINDS)))}",
+            f"these can: {', '.join(files)}",
         )
     if len(body) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()

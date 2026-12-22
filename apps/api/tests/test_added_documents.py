@@ -224,6 +224,7 @@ def test_a_pdf_is_kept_for_the_reader_and_can_be_tried_again(factory, indexed, m
         ("a.pdf", b"%PDF-" + b"0" * 25_000_000, 413),
     ):
         assert _file(client, name, body).status_code == status
+    assert _file(client, "a.exe", b"MZ").json()["detail"].endswith(".pdf, .docx")
     assert _count(factory, WorldDocument) == 1
 
 
