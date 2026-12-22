@@ -101,7 +101,8 @@ Then, in the app:
 
 `deploy/scripts/restore-drill.sh` does all of this on a stack of its own, and CI runs it
 every night. Practise with one of your own backups every quarter, and write down how long
-it took: that is your real recovery time.
+it took: that is your real recovery time. [recovery.md](recovery.md) has the times to plan with,
+and how to go back to a chosen minute instead of the last backup.
 
 ## Troubleshooting
 
