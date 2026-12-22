@@ -1399,6 +1399,7 @@ def test_facts_from_before_values_had_types_read_the_same(
         return fact
 
     old = weigh("5 kg")
+    decided = world.record_decision(WS, title="Ship it", actor="user:a", fact_ids=[old.id])
     library.read("notes", "Orion costs 40.")
     before = world.query_facts(WS)
     relations = world.list_relations(WS)
@@ -1425,6 +1426,13 @@ def test_facts_from_before_values_had_types_read_the_same(
     assert (again.supersedes_id, again.value) == (old.id, "5 kg")
     assert again.value_norm == {"type": "amount", "n": "5000", "unit": "g"}
     assert weigh("5000 g").id == again.id  # the index holds what it means, not its words
+    assert not world.decision_drift(WS, decided.id).drifted, "it says what it said"
+    # One that says something else has changed.
+    six = StatementInput(phrase="weighs", predicate_key="weighs", subject_name="Orion", value="6 t")
+    last = world.supersede(WS, again.id, six, source_kind=SourceKind.PERSON, actor="user:a").fact
+    session.commit()
+    [item] = world.decision_drift(WS, decided.id).items
+    assert (item.status, item.superseded_by) == ("superseded", last.id)
 
     # A removal blanks what it meant too.
     plan = plan_removal(world, WS, again.id)
