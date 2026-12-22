@@ -520,9 +520,8 @@ services:
       MCP_LIVE_TRANSPORT: ${MCP_LIVE_TRANSPORT:-false}
       MCP_HTTP_TIMEOUT_S: ${MCP_HTTP_TIMEOUT_S:-30}
       MCP_PROTOCOL_VERSION: ${MCP_PROTOCOL_VERSION:-2025-06-18}
-      # Per-connection token is resolved from the vault (secret://mcp/<slug>);
-      # MCP_TOKEN is a dev/integration fallback only. Never commit a real value.
-      MCP_TOKEN: ${MCP_TOKEN:-}
+      # The gateway's connections belong to no workspace, so it only calls servers that
+      # need no token. Register the others through the API (docs/runbooks/live-mcp.md).
     volumes:
       # Spec-engine store, shared with api + worker (the gateway resolves the
       # same SCF_SPEC_ROOT, so give it the same documents rather than an

@@ -138,7 +138,7 @@ def mcp_app() -> Iterator[FastAPI]:
     from scf_mcp.testing import sample_transport
 
     app = create_app()
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     app.dependency_overrides[get_mcp_manager] = lambda: manager
     yield app
 

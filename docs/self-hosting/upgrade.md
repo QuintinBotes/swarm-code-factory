@@ -162,6 +162,15 @@ docker compose -f deploy/docker-compose.yml exec redis \
   redis-cli DEL knowledge auth marketplace
 ```
 
+## Tokens and private hosts of MCP servers
+
+Only if you set `MCP_LIVE_TRANSPORT=true`. In production `MCP_TOKEN` is no longer read, and
+a server on a private address is refused until you allow it. Follow
+[sections 4 and 5 of the live MCP runbook](../runbooks/live-mcp.md#4-credentials--token-binding-production):
+store each server's token in its workspace's vault and add private host names to
+`SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
+`auth.token_ref` through the API.
+
 ## Verify after upgrading
 
 - `GET /health` returns 200 on `api` and `mcp-gateway` (`https://$DOMAIN/api/health`
