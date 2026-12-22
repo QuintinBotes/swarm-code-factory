@@ -42,7 +42,12 @@ from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
-from scf_reader.client import FileRefusedError, ReaderUnavailableError, ask_reader
+from scf_reader.client import (
+    FileRefusedError,
+    ReaderLostError,
+    ReaderUnavailableError,
+    ask_reader,
+)
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -67,6 +72,7 @@ from scf_world.reading import find_document_date, given_document_date, read_page
 from scf_world.uploads import (
     forget_uploads,
     keep_text,
+    lost_with_upload,
     refuse_upload,
     take_upload,
     wait_with_upload,
@@ -433,16 +439,18 @@ def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
         session.commit()
     if taken is None:
         return True
-    there = True
+    there, wait = True, wait_with_upload
     try:
         text, refused, waits = str(ask_reader(*taken)["text"]), None, None
     except FileRefusedError as exc:
         text, refused, waits = "", str(exc), None
     except ReaderUnavailableError as exc:
         text, refused, waits, there = "", None, str(exc), False
+        if isinstance(exc, ReaderLostError):
+            wait = lost_with_upload
     with factory() as session:
         if waits is not None:
-            wait_with_upload(session, document_id, waits)
+            wait(session, document_id, waits)
         elif refused is not None:
             refuse_upload(session, document_id, refused)
         else:

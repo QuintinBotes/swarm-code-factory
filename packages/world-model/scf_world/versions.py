@@ -106,7 +106,8 @@ def restore_document(world: WorldModelService, document: WorldDocument) -> list[
     if text is not None:
         index_document(world, document, text)
         for row in rows:
-            row.index_state = row.index_state and "done"
+            if row.text is not None:  # a file may still wait to be read
+                row.index_state = row.index_state and "done"
     return world.assert_again(document.workspace_id, document.source_ref, since=since)
 
 
@@ -246,7 +247,10 @@ def forget_deleted(session: Session, *, now: datetime) -> None:
     )
     session.execute(
         update(WorldDocument)
-        .where(WorldDocument.deleted_at < now - UNDO_FOR, WorldDocument.text.is_not(None))
+        .where(
+            WorldDocument.deleted_at < now - UNDO_FOR,
+            or_(WorldDocument.text.is_not(None), WorldDocument.title.is_not(None)),
+        )
         .values(text=None, title=None)
         .execution_options(synchronize_session=False)
     )

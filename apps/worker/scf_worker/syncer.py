@@ -51,6 +51,7 @@ from scf_knowledge.history import forget_past
 from scf_knowledge.interrupts import SyncStopped
 from scf_knowledge.schedule import settle
 from scf_knowledge.sync import (
+    NO_FILE_READER,
     PageClient,
     SyncProgress,
     checkout_commit,
@@ -268,6 +269,12 @@ def knowledge_sync_root() -> str | None:
 def _load_source(store: KnowledgeService, source_id: str) -> KnowledgeSource | None:
     with store.session_factory() as session:
         return session.get(KnowledgeSource, uuid.UUID(source_id))
+
+
+def _commit_read(result: IndexResult, commit: str | None) -> str | None:
+    """``commit``, or none when files still wait for the file reader (#784): the next push has
+    to read everything, for their changes are not in its own."""
+    return None if result.files_skipped.get(NO_FILE_READER) else commit
 
 
 def _record_sync(store: KnowledgeService, source_id: str, commit: str | None) -> None:
@@ -564,7 +571,7 @@ def _sync(
     else:
         raise ValueError("sync_source_task requires either 'files' or 'root'")
     if not result.errors:  # a sync that raised or reported errors is not fresh
-        _record_sync(service, source_id, commit)
+        _record_sync(service, source_id, _commit_read(result, commit))
     return result
 
 
@@ -620,7 +627,7 @@ def _sync_pushed(service: KnowledgeService, source_id: str, sync_run_id: str) ->
                 ),
             )
     if not result.errors:
-        _record_sync(service, source_id, commit)
+        _record_sync(service, source_id, _commit_read(result, commit))
     return result
 
 

@@ -54,7 +54,7 @@ def read(data: bytes) -> dict[str, Any]:
             blocks.append(block)
         in_list = item
     blocks += _footnotes(document)
-    return {"text": "\n\n".join(blocks), "notes": []}
+    return {"text": "\n\n".join(blocks)}
 
 
 def _elements(parent: Any) -> Iterator[Any]:

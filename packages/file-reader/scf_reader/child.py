@@ -1,7 +1,7 @@
 """The process that reads one file, and nothing after it: ``python -I -m scf_reader.child``.
 
 The file comes in on standard input. Out goes one JSON object, with the ``result`` or the
-``reason`` why there is none.
+``reason`` why there is none, with the kind of ``error`` when a parser failed.
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import importlib
 import json
+import logging
 import os
 import resource
 import sys
@@ -45,14 +46,17 @@ def _read(handler: str, data: bytes) -> dict[str, object]:
     except MemoryError:
         return {"reason": "it needs too much memory to read"}
     except Exception as exc:  # a parser's own trouble with a file from anywhere
-        print(f"{module}: {type(exc).__name__}", file=sys.stderr)  # never its text
-        return {"reason": "it is broken: it could not be read"}
+        return {
+            "reason": "it is broken: it could not be read",
+            "error": f"{module}: {type(exc).__name__}",  # never its text
+        }
     return {"result": result}
 
 
 def main() -> None:
     handler, seconds = sys.argv[1], int(sys.argv[2])
     _limits(seconds)
+    logging.disable()  # nobody reads it, and making it takes time
     answer = json.dumps(_read(handler, sys.stdin.buffer.read())).encode()
     sys.stdout.buffer.write(answer)
     sys.stdout.buffer.flush()

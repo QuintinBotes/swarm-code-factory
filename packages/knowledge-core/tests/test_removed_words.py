@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import Engine
@@ -10,7 +11,8 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.dtos import KnowledgeScope
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace, WorldRemoval
-from scf_knowledge.removed import Removals, widened
+from scf_knowledge.chunking import chunk_markdown
+from scf_knowledge.removed import Removals, mask_passages, widened
 from scf_knowledge.stores import Bm25Store, PgVectorStore
 from scf_knowledge.sync import ChangeSet, full_sync, incremental_sync
 
@@ -40,6 +42,45 @@ def test_a_quote_that_runs_on_from_one_piece_to_the_next_is_masked_in_both() -> 
         "head\n[removed]",
         "head\n[removed] today",
     ]
+
+
+def _masked(source: str, quote: str) -> list[str]:
+    chunks = chunk_markdown("a.md", source, max_chars=300)
+    passages = [SimpleNamespace(content=c.content, chunk_metadata=c.metadata) for c in chunks]
+    assert not any(" ".join(quote.split()) in " ".join(c.content.split()) for c in chunks)
+    return mask_passages(_removals(quote), "a.md", passages)
+
+
+HEADS = {
+    "short": "| Name | What was said |\n| --- | --- |",
+    "shortened": f"| Name | {'What was said ' * 14} |\n| --- | --- |",
+}
+
+
+@pytest.mark.parametrize("head", HEADS.values(), ids=HEADS)
+def test_a_quote_over_the_cut_between_two_rows_is_masked(head: str) -> None:
+    rows = [f"| person {n:03} | note {n:03} |" for n in range(60)]
+    chunks = chunk_markdown("a.md", "\n".join([head, *rows]), max_chars=300)
+    last = int(chunks[1].content.splitlines()[-1][9:12])  # the row before a cut
+    texts = _masked("\n".join([head, *rows]), f"{rows[last]}\n{rows[last + 1]}")
+    joined = "\n".join(texts)
+    assert f"{last:03}" not in joined
+    assert f"{last + 1:03}" not in joined
+    assert f"{last - 1:03}" in joined
+    assert f"{last + 2:03}" in joined
+
+
+@pytest.mark.parametrize("space", [" ", ""])
+def test_a_quote_inside_a_cell_that_was_cut_is_masked(space: str) -> None:
+    said = [f"w{n:03}" for n in range(200)]
+    head = HEADS["short"]
+    # Without spaces it is one long word, cut inside: it goes as a whole.
+    source = f"{head}\n| Ann | {space.join(said)} | the end |\n| Bob | hello |"
+    quote = " ".join(said[40:120]) if space else "".join(said)
+    joined = "\n".join(_masked(source, quote))
+    assert not any(word in joined for word in said[40:120])
+    assert ("w039" in joined, "w120" in joined) == (bool(space), bool(space))
+    assert all(kept in joined for kept in ("Ann", "the end", "hello"))
 
 
 def test_without_the_key_the_hashes_say_nothing() -> None:

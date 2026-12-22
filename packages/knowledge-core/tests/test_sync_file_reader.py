@@ -14,10 +14,11 @@ from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
+from scf_knowledge.service import KnowledgeService
 from scf_knowledge.stores import PgVectorStore
-from scf_knowledge.sync import sync_source
+from scf_knowledge.sync import NO_FILE_READER, READER_STOPPED, FileReading, sync_source
 from scf_reader import server
-from scf_reader.client import READER_URL_ENV
+from scf_reader.client import READER_URL_ENV, ReaderLostError
 
 SOURCE = uuid.UUID(int=2)
 
@@ -110,6 +111,47 @@ def test_one_that_is_refused_has_its_reason_and_the_others_are_synced(
     assert result.errors == []
     assert result.files_skipped_sample == ["broken.pdf (it is broken: it could not be read)"]
     assert stored(factory) == {"ok.docx": "Fine."}
+
+
+def test_a_refused_file_is_asked_for_again_only_when_it_changes(
+    factory: sessionmaker[Session], asked: list[str], tmp_path: Path
+) -> None:
+    # As the worker does, through the service.
+    store = KnowledgeService.from_session_factory(factory, None, None)
+    broken = tmp_path / "broken.pdf"
+    broken.write_bytes(b"%PDF-1.7 and no more")
+    (tmp_path / "ok.docx").write_bytes(word("Fine."))
+    results = [sync_source(store, str(SOURCE), tmp_path) for _ in range(2)]
+    assert asked == ["broken.pdf", "ok.docx"]
+    assert results[0].files_skipped_sample == results[1].files_skipped_sample
+    broken.write_bytes(b"%PDF-1.7 and other bytes")
+    sync_source(store, str(SOURCE), tmp_path)
+    assert asked == ["broken.pdf", "ok.docx", "broken.pdf"]
+    broken.unlink()
+    sync_source(store, str(SOURCE), tmp_path)
+    assert store.files_refused(str(SOURCE)) == {}
+
+
+def test_a_file_that_stops_the_reader_is_left_out_after_three_times(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = []
+
+    def ask(name: str, data: bytes) -> dict[str, str]:
+        asked.append(name)
+        if name == "a.pdf":
+            raise ReaderLostError
+        return {"text": "Fine."}
+
+    monkeypatch.setitem(FileReading.__init__.__kwdefaults__, "ask", ask)
+    store = PgVectorStore(factory, None)
+    for name in ("a.pdf", "b.pdf"):
+        (tmp_path / name).write_bytes(b"%PDF-1.7")
+    skipped = [sync_source(store, str(SOURCE), tmp_path).files_skipped for _ in range(4)]
+    assert skipped[:2] == [{NO_FILE_READER: 2}] * 2
+    assert skipped[3] == {READER_STOPPED: 1}
+    assert asked == ["a.pdf"] * 3 + ["b.pdf"]
+    assert stored(factory) == {"b.pdf": "Fine."}
 
 
 def test_without_a_reader_what_was_read_stays(

@@ -620,7 +620,14 @@ after 7 days.
 | Memory to read one | 1 GB |
 | Files waiting to be read in a workspace | 100 |
 
-A file over a limit is refused, never cut short. So are files locked with a
+A file over a limit is refused, never cut short. When only some pages of a PDF have
+no text, the last line of its text names them.
+
+A sync asks for a refused file again only when the file changes. When the reader stops
+three times on the same file, that file counts as one that can't be read; until then it
+waits behind the others.
+
+Not read either: files locked with a
 password, files with macros, `.doc` files, and scans: a PDF without any text.
 
 These files can come from anyone, so they are opened only in the `file-reader`
@@ -723,6 +730,8 @@ It does not reach:
 - **Older backups.** They still hold the words. Restoring one brings them back,
   and the removal has to be repeated.
 - **The original document.** Whoever owns it has to change it.
+- **A file that waits to be read**, or could not be. It is kept for 7 days at most, and is
+  not opened to look for the words. They are taken out of its text once it is read.
 - **Records of past agent work** that used the fact: run transcripts, pull
   requests and logs, and what the model provider keeps under its own terms.
 - **Audit entries from before this release**, which hold up to 200 characters
