@@ -58,7 +58,12 @@ def test_a_rating_comes_from_the_advisory_or_the_one_it_is_an_alias_of() -> None
         {"id": "GHSA-1", "database_specific": {"severity": "MODERATE"}},
         {"id": "PYSEC-1", "aliases": ["CVE-1", "GHSA-1"]},
         {"id": "MAL-1"},
-        {"id": "GHSA-2", "withdrawn": "2026-01-01T00:00:00Z"},
+        {
+            "id": "GHSA-2",
+            "withdrawn": "2026-01-01T00:00:00Z",
+            "database_specific": {"severity": "HIGH"},
+        },
+        {"id": "PYSEC-2", "aliases": ["GHSA-2"]},  # not withdrawn with its alias
     ]
     source = OsvApi(
         transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"vulns": records}))
@@ -67,6 +72,7 @@ def test_a_rating_comes_from_the_advisory_or_the_one_it_is_an_alias_of() -> None
     assert source.known([release])[release] == [
         Advisory("GHSA-1", "medium"),
         Advisory("MAL-1", None),
+        Advisory("PYSEC-2", None),
     ]
 
 

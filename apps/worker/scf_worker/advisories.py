@@ -38,20 +38,22 @@ def advisory_source() -> AdvisorySource:
 def _advisories(records: list[dict[str, Any]]) -> list[Advisory]:
     """OSV ``records`` with their ratings. One without a rating takes it from the record
     it is an alias of, as PyPI's own advisories do from GitHub's; else it has none.
+    A withdrawn record counts for nothing, its rating included.
 
     shortcut: a record rated only by a CVSS vector counts as unrated, so it fails the
     gate at any severity; score the vector if that proves too strict.
     """
+    live = [record for record in records if not record.get("withdrawn")]
     ratings: dict[str, str] = {}
-    for record in records:
+    for record in live:
         label = str((record.get("database_specific") or {}).get("severity")).lower()
         label = "medium" if label == "moderate" else label
         if label in SEVERITIES:
             ratings[record["id"]] = label
     found = []
-    for record in records:
+    for record in live:
         rated_as = [a for a in record.get("aliases") or [] if a in ratings]
-        if not record.get("withdrawn") and (record["id"] in ratings or not rated_as):
+        if record["id"] in ratings or not rated_as:
             found.append(Advisory(record["id"], ratings.get(record["id"])))
     return found
 
