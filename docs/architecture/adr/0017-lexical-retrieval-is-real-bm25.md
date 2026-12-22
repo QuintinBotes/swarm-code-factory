@@ -35,4 +35,5 @@ workspace cannot lose increments.
 - `simple` splits identifiers at interior underscores, so `retry` also matches `retry_helper`
   chunks; the rescore scores them 0. Only a flood of more than 200 such chunks outranking an exact
   match on `ts_rank_cd` could evict it; the candidate cap is the same bound as above.
-- Operators can rebuild a workspace's statistics with `forge-cli knowledge rebuild-bm25-stats`.
+- Operators can rebuild a workspace's statistics with `scf-cli knowledge rebuild-bm25-stats`, while
+  the workspace is being searched and indexed.

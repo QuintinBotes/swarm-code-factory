@@ -371,14 +371,69 @@ def test_self_eval_sandbox_refuses_worktree_outside_development(
     monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     monkeypatch.setenv("SCF_ENVIRONMENT", "production")
     with pytest.raises(SandboxTierNotAllowed):
-        _sandbox_provider()
+        _sandbox_provider(uuid.uuid4())
 
 
-def test_self_eval_sandbox_uses_configured_tier(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The self-eval run gets the configured sandbox tier, not a host-process one."""
-    from scf_agent.sandbox import ContainerSandboxProvider
+def test_self_eval_without_a_worktree_root_stops_before_any_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scf_agent.sandbox import SandboxStartupError
     from scf_worker.tasks.self_eval_run import _sandbox_provider
 
     monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.delenv("SCF_SANDBOX_WORKTREE_ROOT", raising=False)
+    with pytest.raises(SandboxStartupError, match="SCF_SANDBOX_WORKTREE_ROOT is unset"):
+        _sandbox_provider(uuid.uuid4())
+
+
+@pytest.mark.asyncio
+async def test_self_eval_scores_the_checkout_a_container_sandbox_mounts(
+    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#925: the container tier mounts one directory of the worktree volume: this checkout."""
+    from scf_agent.sandbox import ContainerSandboxProvider
+    from scf_contracts import SandboxKind, SandboxSpec
+    from scf_contracts.sandbox import SandboxSession
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    root = tmp_path / "volume"
+    root.mkdir()
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_SANDBOX_WORKTREE_ROOT", str(root))
     monkeypatch.setenv("SCF_ENVIRONMENT", "production")
-    assert isinstance(_sandbox_provider(), ContainerSandboxProvider)
+    specs: list[SandboxSpec] = []
+
+    async def _ready(_self: ContainerSandboxProvider) -> None:
+        return None
+
+    async def _create(_self: ContainerSandboxProvider, spec: SandboxSpec) -> SandboxSession:
+        # No daemon: run on the host, in the directory the daemon would mount.
+        specs.append(spec)
+        mounted = root / spec.worktree_subpath
+        return await LocalSandboxProvider().create(
+            spec.model_copy(
+                update={"kind": SandboxKind.WORKTREE, "host_worktree_path": str(mounted)}
+            )
+        )
+
+    monkeypatch.setattr(ContainerSandboxProvider, "preflight", _ready)
+    monkeypatch.setattr(ContainerSandboxProvider, "create", _create)
+    base = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    version_dir = tmp_path / "suite"
+    _write_suite(version_dir, base)
+    handle = SelfEvalSuiteHandle(uuid.uuid4(), str(version_dir), str(repo))
+    workspace_id = uuid.uuid4()
+    card = await ProductionEvalRunner(
+        resolve_suite=lambda _ws: handle,
+        model_client_for=lambda _cfg: _scripted_writer("mymod.py", _FIXED),
+        sandbox_provider=_sandbox_provider(workspace_id),
+    )(workspace_id, {"model": "x"})
+
+    assert card is not None and (card.total, card.resolved) == (1, 1)
+    [spec] = specs
+    assert (spec.kind, spec.workspace_id) == (SandboxKind.CONTAINER, workspace_id)
+    assert spec.image and spec.worktree_volume
+    assert root / spec.worktree_subpath == Path(spec.host_worktree_path) != root
+    assert list(root.iterdir()) == []  # nothing is left on the volume

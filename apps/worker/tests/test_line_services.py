@@ -31,10 +31,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 
-import scf_worker.line_services as line_services_module
+import scf_worker.agent_runner as agent_runner_module
 import scf_worker.line_services as ls
+import scf_worker.run_workspace as run_workspace_module
 import scf_worker.temporal_main as tm
-from scf_contracts import RunStatus
+from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+from scf_contracts import ModelResponse, RunStatus
 from scf_contracts.lines import (
     AGENT_FORBIDDEN_TOOLS,
     SERVICE_CATALOG,
@@ -43,6 +45,7 @@ from scf_contracts.lines import (
 )
 from scf_db.line_claims import CLAIM_LEASE, active_claims, claim_paths, release_slot, take_slot
 from scf_db.models import (
+    AgentRun,
     Project,
     RepositoryConnection,
     Task,
@@ -369,14 +372,14 @@ def test_a_refused_worktree_leaves_no_empty_holder(
 ) -> None:
     """#533: when git refuses the worktree, its temp holder is removed too."""
     mirror, run_id, services = make_repo(), _seed(factory), bind()
-    real = line_services_module._git_out
+    real = run_workspace_module._git_out
 
     def refuse(repo: Path, *args: str, **kw: Any) -> str:
         if args[:2] == ("worktree", "add"):
             raise subprocess.CalledProcessError(128, ["git", *args], stderr="refused")
         return real(repo, *args, **kw)
 
-    monkeypatch.setattr(line_services_module, "_git_out", refuse)
+    monkeypatch.setattr(run_workspace_module, "_git_out", refuse)
     temp = tmp_path / "temp"
     temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
@@ -1219,3 +1222,87 @@ async def test_already_done_posts_one_tracker_comment_and_opens_no_pull_request(
     assert github.prs == []
     assert agents.entered == ["assess"]
     assert run_worktree(mirror, run_branch("scf", run_id)) is None
+
+
+# --------------------------------------------------------------------------- #
+# #327: the line with its real station agents, on a scripted model              #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def station_models(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> Callable[..., None]:
+    """The model scripts of the line's agent visits, in order."""
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.delenv("SCF_MODEL_PROVIDER", raising=False)
+    monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
+
+    def use(*scripts: list[ModelResponse]) -> None:
+        left = iter(scripts)
+        monkeypatch.setattr(
+            agent_runner_module, "_scripted_client", lambda: ScriptedModelClient(next(left))
+        )
+
+    return use
+
+
+def _changes(files: dict[str, str]) -> list[ModelResponse]:
+    return [
+        *(tool_response("write_file", {"path": p, "content": t}) for p, t in files.items()),
+        tool_response("git_commit", {"message": "Change"}),
+        finish_response("Done.\nDECISION: succeeded"),
+    ]
+
+
+async def test_the_line_runs_its_own_station_agents_to_ready_for_review(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    e2e: tuple[Path, Any],
+    github: FakeGitHub,
+    station_models: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mirror, services = e2e
+    github.ci = lambda _sha: [_run("tests")]
+    station_models(
+        [finish_response("Not on main.\nDECISION: needs_work", confidence=0.9)],
+        _changes(RED),
+        _changes(GREEN),
+    )
+    monkeypatch.setattr(tm, "line_services", services)
+    worker = build_temporal_worker(
+        time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
+    )
+    async with worker:
+        handle, run_id = await _start_line(time_skip_env, factory)
+        assert await handle.result() == "ready_for_review"
+
+    with factory() as s:
+        agents = s.scalars(select(AgentRun).where(AgentRun.workflow_run_id == run_id)).all()
+        assert sorted(a.role for a in agents) == ["implementer", "researcher", "tester"]
+    changed = _git(mirror, "diff", "--name-only", "main", run_branch("scf", run_id))
+    assert changed.split() == ["feature.txt", "tests/feature.t"]
+    [pr] = github.prs
+    assert pr["draft"] is False
+
+
+async def test_a_station_agent_without_a_decision_parks_the_line(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    e2e: tuple[Path, Any],
+    station_models: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, services = e2e
+    station_models([finish_response("Hard to say.", confidence=1.0)])
+    monkeypatch.setattr(tm, "line_services", services)
+    worker = build_temporal_worker(
+        time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
+    )
+    async with worker:
+        handle, run_id = await _start_line(time_skip_env, factory)
+        await _parked(handle)
+    row, path = _transitions(factory, run_id)
+    assert path[-1] == ("assess", "low_confidence")
+    assert row.context["parked"]["reason"] == "low_confidence"

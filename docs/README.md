@@ -21,6 +21,7 @@ Start here and follow the path that fits you.
 | Doc | What it covers |
 |-----|----------------|
 | **[BYOK & bring-your-own board](./integrations/byok-and-boards.md)** | Model-provider keys, reranker, and syncing to Jira / Linear / Asana / Monday / GitHub Projects / ClickUp / Trello / GitLab |
+| **[SCF as an ACP agent](./integrations/acp.md)** | Watch and approve a run from any Agent Client Protocol client with `scf-cli acp` |
 | **[Deploy providers and health checks](./integrations/deploy-providers.md)** | What a project deploys with, and what decides that the deploy worked |
 | **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack |
 | **[Examples](../examples/README.md)** | Copy-paste, schema-validated policies, skills, workflows, MCP connectors, and specs |
@@ -53,6 +54,7 @@ Start here and follow the path that fits you.
 |-----|----------------|
 | **[Platform specification](./SCF_SPEC.md)** | The full SCF spec |
 | **[Software Factory Specification v0.1](./software-factory-spec/v0.1/spec.md)** | The open "work item in, attested change out" contract: conformance levels, evidence bundle format, schemas and examples (draft for comment) |
+| **[Checking a bundle](./software-factory-spec/v0.1/conformance.md)** | Run the conformance suite on an evidence bundle and read its report |
 | **[Release readiness](../RELEASE_READINESS.md)** | Automated gate status at the beta bar |
 | **[Eval results](./EVAL_RESULTS.md)** | Real-corpus retrieval evaluation |
 | **[Factory benchmark](./benchmarks/forge-factory-bench.md)** | The end-to-end benchmark: what it measures, how to run it, its reference baseline |
