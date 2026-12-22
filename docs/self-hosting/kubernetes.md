@@ -382,7 +382,10 @@ What the chart adds when it is enabled:
   `sandbox.kubernetes.egressTo` selects, for example a forward proxy. It takes pod and
   namespace selectors only, never an address range, so it cannot open the API server or
   the cloud metadata address. Your cluster's network plugin has to enforce
-  NetworkPolicy; without one, a sandbox pod has the network of any other pod.
+  NetworkPolicy: a sandbox gets its first command only once its policy is in effect, and
+  a run fails when that takes over 30 seconds. SCF checks it against the API server's
+  address; `sandbox.kubernetes.policyCheckAddress` names another one
+  ([details](security.md#kubernetes-pod-backend-233)).
 
 What it isolates, and what it does not:
 

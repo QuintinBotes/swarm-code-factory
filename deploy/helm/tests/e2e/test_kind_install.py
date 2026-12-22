@@ -30,6 +30,7 @@ import sys
 import time
 import urllib.request
 import uuid
+import warnings
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -344,6 +345,8 @@ def pod_backend(cluster: str, tmp_path_factory: pytest.TempPathFactory) -> str:
         ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
         "--set", f"sandbox.kubernetes.enabled=true,sandbox.kubernetes.worktreeClaim={WORKTREES}",
         "--set", f"sandbox.kubernetes.namespace={SANDBOX_NAMESPACE}",
+        # The API server is on the pods' own node, where kind's plugin applies no policy.
+        "--set", "sandbox.kubernetes.policyCheckAddress=1.1.1.1:443",
         "--set", f"secrets.data.SCF_SANDBOX_IMAGE_PYTHON={SANDBOX_IMAGE}",
         "--set-string", "secrets.data.SCF_SANDBOX_CPUS=0.25",  # fits a 2-CPU node
         "--wait", "--timeout", "10m",
@@ -381,6 +384,50 @@ def test_a_run_executes_its_commands_in_a_sandbox_pod(pod_backend: str) -> None:
             break
         time.sleep(1)
     assert left == ""
+
+
+def _fresh_sandboxes(ctx: str, count: int) -> dict[str, list[int | str]]:
+    ran = _run(
+        [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i", f"deploy/{RELEASE}-worker",
+         "--", "python", "-", SANDBOX_IMAGE, str(count)],
+        input=(E2E_DIR / "fresh_sandboxes.py").read_text(),
+    )  # fmt: skip
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+@requires_kind
+def test_no_fresh_sandbox_reaches_the_network(pod_backend: str) -> None:
+    """The first command of every sandbox runs with its network policy in effect."""
+    count = 40
+    fresh = _fresh_sandboxes(pod_backend, count)
+    reached = [ms for ms in fresh["without_waiting"] if ms != -1]
+    # Not a failure: it shows what the wait is for, and that this test can tell.
+    warnings.warn(
+        f"without the wait, {len(reached)} of {count} pods reached the network, last after "
+        f"{reached} ms",
+        stacklevel=1,
+    )
+    assert fresh["results"] == [-1] * count
+
+
+@requires_kind
+def test_a_sandbox_with_no_network_policy_is_refused(pod_backend: str) -> None:
+    policy = [KUBECTL, "--context", pod_backend, "-n", SANDBOX_NAMESPACE]
+    name = f"networkpolicy/{RELEASE}-sandbox"
+    kept = _run([*policy, "get", name, "-o", "json"])
+    assert kept.returncode == 0, kept.stderr
+    assert _run([*policy, "delete", name]).returncode == 0
+    try:
+        [refusal] = _fresh_sandboxes(pod_backend, 1)["results"]
+    finally:
+        manifest = json.loads(kept.stdout)
+        manifest["metadata"] = {
+            key: manifest["metadata"][key] for key in ("name", "namespace", "labels", "annotations")
+        }
+        _apply(pod_backend, [manifest])
+    assert "network policy is not in effect after 30 seconds" in str(refusal)
+    assert _sandbox_pods(pod_backend) == ""
 
 
 @requires_kind

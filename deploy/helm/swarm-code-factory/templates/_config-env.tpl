@@ -78,6 +78,9 @@ SCF_SANDBOX_K8S_NAMESPACE: {{ .namespace | quote }}
 SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS: {{ $.Values.sandbox.runtimeClasses.gvisor.name | quote }}
 SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS: {{ $.Values.sandbox.runtimeClasses.kataFc.name | quote }}
 SCF_SANDBOX_WORKTREE_VOLUME: {{ .worktreeClaim | quote }}
+{{- with .policyCheckAddress }}
+SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS: {{ . | quote }}
+{{- end }}
 {{- end }}
 {{- end }}
 # Repository mirrors (bare clones holding each run's branch until its pull

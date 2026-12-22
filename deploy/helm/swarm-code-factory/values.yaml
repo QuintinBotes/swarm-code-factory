@@ -664,6 +664,9 @@ sandbox:
     # NetworkPolicy peers (podSelector / namespaceSelector) that a sandbox whose
     # network is `egress` may reach, besides cluster DNS. No ipBlock.
     egressTo: []
+    # host:port that any pod without a network policy can reach. A sandbox gets its first
+    # command once it can no longer reach it. Empty: the API server's address.
+    policyCheckAddress: ""
   runtimeClasses:
     gvisor:
       enabled: false

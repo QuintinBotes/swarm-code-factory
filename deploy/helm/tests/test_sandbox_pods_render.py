@@ -111,6 +111,13 @@ def test_a_namespace_of_the_operators_is_used_and_not_created() -> None:
     assert _config(docs)["SCF_SANDBOX_K8S_NAMESPACE"] == "mine"
 
 
+def test_the_policy_check_address_is_set_only_when_given() -> None:
+    key = "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS"
+    assert key not in _config(_render(*ON))
+    docs = _render(*ON, "sandbox.kubernetes.policyCheckAddress=1.1.1.1:443")
+    assert _config(docs)[key] == "1.1.1.1:443"
+
+
 def test_sandbox_pods_take_no_traffic_and_reach_only_the_named_peers() -> None:
     peer = {"namespaceSelector": {"matchLabels": {"team": "proxy"}}}
     docs = _render(*ON, "sandbox.kubernetes.egressTo[0].namespaceSelector.matchLabels.team=proxy")
