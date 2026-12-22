@@ -7,6 +7,9 @@ decides it, hears the decision with its surface, and the audit log records it.
 
 from __future__ import annotations
 
+import io
+import json
+import queue
 import time
 import uuid
 from collections.abc import Iterator
@@ -14,12 +17,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 import scf_api.auth.service as auth_service_module
 import scf_api.db
+from scf_api import cli, cli_acp
 from scf_api.auth.service import AuthService
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
@@ -41,7 +46,7 @@ from scf_auth.tokens import encode_session_jwt
 from scf_contracts import RealtimeEvent, RealtimeEventType
 from scf_contracts.auth import SessionClaims
 from scf_contracts.enums import UserRole
-from scf_db.models import User, Workspace
+from scf_db.models import AgentRun, User, Workspace
 
 AUTH_SECRET = "approval-push-test-secret"
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
@@ -236,6 +241,83 @@ def test_a_session_decision_records_the_web_surface(stack: Stack) -> None:
     (decision,) = [e for e in audit if e["status"] == "approved"]
     assert decision["metadata"]["surface"] == "web"
     assert decision["metadata"]["key_id"] is None
+
+
+def test_decisions_from_the_acp_shim_and_the_web_leave_a_verifying_audit_chain(
+    stack: Stack, workflow_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shim's surface is its personal token's, never something it says (#203, #204)."""
+    monkeypatch.setattr(cli_acp, "APPROVAL_POLL_SECONDS", 0.01)
+    monkeypatch.setattr(cli_acp, "RECONNECT_SECONDS", 0.01)
+    with workflow_db.factory() as s:
+        run = AgentRun(workspace_id=WS)
+        s.add(run)
+        s.commit()
+        run_id = str(run.id)
+    admin, member = session_jwt(ADMIN, UserRole.ADMIN), session_jwt(MEMBER, UserRole.MEMBER)
+    token = stack.client.post(
+        "/auth/personal-tokens",
+        headers=bearer(member),
+        json={"name": "acp", "surface": "cli", "decide": True},
+    ).json()["token"]
+    gate = open_gate(stack.client, admin, agent_run_id=run_id)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/agent/runs":
+            return httpx.Response(202, json={"run_id": run_id})
+        if path.startswith("/agent/runs/"):  # running until the gate is decided
+            decided = stack.client.get(f"/approvals/{gate}", headers=bearer(admin)).json()["status"]
+            return httpx.Response(200, json={"status": "succeeded" if decided != "pending" else ""})
+        sent = {"authorization": request.headers["authorization"]}
+        if request.content:
+            sent["content-type"] = "application/json"
+        answer = stack.client.request(
+            request.method, str(request.url), headers=sent, content=request.content
+        )
+        return httpx.Response(answer.status_code, content=answer.content)
+
+    lines: queue.Queue[str] = queue.Queue()
+
+    def say(**message: Any) -> None:
+        lines.put(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+
+    class AcpClient(io.StringIO):
+        def readline(self, *_: Any) -> str:
+            return lines.get(timeout=20)
+
+        def write(self, text: str) -> int:
+            message = json.loads(text)
+            if message.get("id") == 1:
+                prompt = [{"type": "text", "text": "ship it"}]
+                session = message["result"]["sessionId"]
+                say(id=2, method="session/prompt", params={"sessionId": session, "prompt": prompt})
+            elif message.get("method") == "session/request_permission":
+                chosen = {"outcome": "selected", "optionId": "approve"}
+                say(id=message["id"], result={"outcome": chosen})
+            elif message.get("id") == 2:
+                lines.put("")
+            return len(text)
+
+    say(id=1, method="session/new", params={})
+    code = cli_acp.run(
+        cli.build_parser().parse_args(["acp"]),
+        env={"SCF_URL": "http://testserver", "SCF_TOKEN": token},
+        stdin=AcpClient(),
+        out=AcpClient(),
+        err=io.StringIO(),
+        transport=httpx.MockTransport(server),
+    )
+    assert code == 0
+    assert decide(stack.client, member, open_gate(stack.client, admin)).status_code == 200
+
+    audit = stack.app.dependency_overrides[get_observability_service]().audit
+    assert audit.verify_integrity()
+    decisions = [e for e in audit.store.query(workspace_id=WS) if e.status == "approved"]
+    assert [(e.actor, e.metadata["surface"]) for e in decisions] == [
+        (f"user:{MEMBER}", "cli"),
+        (f"user:{MEMBER}", "web"),
+    ]
 
 
 def test_a_surface_header_is_ignored(stack: Stack) -> None:

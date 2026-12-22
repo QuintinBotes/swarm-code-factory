@@ -30,6 +30,7 @@ from typing import Any
 
 from sqlalchemy import (
     DDL,
+    JSON,
     Boolean,
     CheckConstraint,
     Date,
@@ -47,6 +48,7 @@ from sqlalchemy import (
     event,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 
@@ -445,6 +447,11 @@ class WorldDocument(WorkspaceScopedModel):
     #: synced one, which its sync puts there.
     index_state: Mapped[str | None] = mapped_column(String(16), nullable=True)
     index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: ``title``, ``doc_time`` and ``actor`` of a document handed to ``POST /world/ingest`` that
+    #: waits to be read in the background (#932); null once that has ended.
+    handed: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True
+    )
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     #: The text as read, credentials masked; null for one too long to read, or no longer kept.

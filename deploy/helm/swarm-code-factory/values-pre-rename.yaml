@@ -5,7 +5,7 @@
 #
 # Keeps every name that release created under `forge`: the object names and the
 # immutable app.kubernetes.io/name selector label, the specs claim (forge-specs),
-# the bundled datastore Services, the database role and name, and the bucket.
+# the database role and name.
 # Put your own values file after this one so its settings win. The chart refuses
 # to upgrade such a release without it. Reinstalling under the new names instead
 # is described in docs/self-hosting/rename-to-swarm-code-factory.md#helm.
@@ -15,8 +15,6 @@ secrets:
   data:
     # The chart's defaults before the rename; your own values file overrides them.
     POSTGRES_PASSWORD: "forge"
-    MINIO_ROOT_USER: "forge"
-    MINIO_ROOT_PASSWORD: "forge-change-me"
 
 postgresql:
   auth:
@@ -26,9 +24,3 @@ postgresql:
 externalDatabase:
   user: forge
   database: forge
-
-minio:
-  defaultBuckets: forge
-
-externalObjectStore:
-  bucket: forge

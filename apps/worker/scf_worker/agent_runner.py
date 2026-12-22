@@ -104,6 +104,7 @@ from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import (
+    STATION_KEY,
     CheckRun,
     RunWorkspace,
     SetupFailed,
@@ -130,7 +131,7 @@ __all__ = [
     "with_tests_command",
 ]
 
-logger = logging.getLogger("forge.agent_runner")
+logger = logging.getLogger("scf.agent_runner")
 
 #: Tries at the outcome write, with a linear backoff between them (#514).
 OUTCOME_WRITE_ATTEMPTS = 3
@@ -188,11 +189,13 @@ class _RecordableAgentRunner(AgentRunner):
         repo_root: Path | None = None,
         on_step: Callable[[Step], None] | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        budget: BudgetedModelClient | None = None,
     ) -> None:
         super().__init__(
             model, tools=tools, repo_root=repo_root, on_step=on_step, max_iterations=max_iterations
         )
         self.cassette = cassette
+        self.budget = budget
 
 
 def _recording_enabled() -> bool:
@@ -425,7 +428,7 @@ def build_agent_runner(
     spend_cap: Callable[[], str | None] | None = None,
     cost_scope: RunCostScope | None = None,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
-) -> AgentRunner:
+) -> _RecordableAgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
     Resolution order:
@@ -461,8 +464,9 @@ def build_agent_runner(
     del workspace_id  # env-based resolution below; vault path lives in the API
     resolved = _resolve_model_client(model_client)
     client = metered_model_client(resolved, cost_scope)
+    budget = None
     if token_budget is not None:
-        client = BudgetedModelClient(
+        client = budget = BudgetedModelClient(
             client, max_tokens=token_budget, max_cost_usd=cost_cap_usd, spend_cap=spend_cap
         )
     registry = tools if tools is not None else ToolRegistry()
@@ -485,6 +489,7 @@ def build_agent_runner(
         repo_root=repo_root,
         on_step=on_step,
         max_iterations=max_iterations,
+        budget=budget,
     )
 
 
@@ -860,6 +865,10 @@ def execute_run(
             workspace_id=run.workspace_id,
             model=assisted_model(client, parsed.model),
         )
+    token_budget = _run_token_budget()
+    station = parsed.context.get(STATION_KEY)
+    if isinstance(station, dict) and station.get("max_tokens") is not None:
+        token_budget = min(token_budget, int(station["max_tokens"]))
     with workspaces as workspace:
         if events is not None:
             events.emit(
@@ -876,7 +885,7 @@ def execute_run(
             model_client=client,
             tools=workspace.tools if workspace else None,
             repo_root=workspace.path if workspace else None,
-            token_budget=_run_token_budget(),
+            token_budget=token_budget,
             on_step=lambda step: _keep_step(run, step),
             genai_spans=True,
             cost_cap_usd=_run_cost_cap(parsed),
@@ -890,6 +899,8 @@ def execute_run(
             except Exception:  # a time limit too: the worktree goes with the run
                 keep_unfinished_work(workspace, "interrupted")
                 raise
+        if isinstance(station, dict) and runner.budget is not None:
+            result.artifacts["budget_tokens"] = runner.budget.used_tokens
         if parsed.run_kind == "report":
             finish_report(result, workspace)
         elif workspace is not None:
@@ -1014,6 +1025,7 @@ def close_out_run(
             _prove_criteria_on_candidate(run, result)
             _escalate_unproven_work(run.objective, result)
             _check_claimed_criteria(run, result)
+        note_unchecked_change(result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -1120,6 +1132,25 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     result.acceptance_criteria_satisfied = [p.id for p in proofs if p.verdict == PROVEN]
     if len(result.acceptance_criteria_satisfied) < len(proofs):
         _escalate(result, proof_summary(proofs))
+
+
+#: What an ungoverned run's result says when no declared check judged its change (#928).
+CHECKS_NOT_RUN = (
+    "The repository's declared checks (`commands` in .scf/policy.yaml) were not run on this "
+    "change. This run had no workflow run, and outside one they run only to judge the "
+    "acceptance criteria the agent claims. The governed path (WORKFLOW_ENGINE_BACKEND=temporal) "
+    "runs them on every change."
+)
+
+
+def note_unchecked_change(result: AgentRunResult) -> None:
+    """Say on the result that no declared check ran, so a success never reads as verified."""
+    head = result.artifacts.get("head_commit")
+    changed = head is not None and head != result.artifacts.get("base_commit")
+    if not changed or "declared_checks" in result.artifacts:
+        return
+    result.artifacts["checks_not_run"] = CHECKS_NOT_RUN
+    result.summary = f"{result.summary}\n\n{CHECKS_NOT_RUN}" if result.summary else CHECKS_NOT_RUN
 
 
 def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:

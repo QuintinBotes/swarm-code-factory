@@ -184,6 +184,10 @@ def test_a_file_is_added_by_what_is_in_it(factory, indexed) -> None:
         ("a.txt", b"x" * 9_000_000, 413),
         ("a.txt", b"  \n ", 422),
         ("a.html", b"<script>only()</script>", 422),
+        ("a.html", b"<p " + b"a " * 200_000 + b">text", 422),
+        ("a.html", b"<div>" * 300 + b"text", 422),
+        # small enough as a page, but not as the text it becomes
+        ("a.html", b"<ul><li>" * 100 + b"x<br>" * 180_000, 413),
     ],
 )
 def test_a_file_that_cannot_be_kept_is_refused(factory, indexed, name, body, status) -> None:
@@ -196,6 +200,9 @@ def test_text_too_large_or_not_storable_is_refused(factory, indexed) -> None:
     client = _client(factory)
     for text, status in (("x" * 1_000_001, 413), ("a\0b", 422), (" \n", 422)):
         assert client.post("/knowledge/documents", json={"text": text}).status_code == status
+    for text, status in (("<ul><li>" * 100 + "x<br>" * 180_000, 413), ("<div>" * 300 + "x", 422)):
+        page = {"text": text, "format": "html"}
+        assert client.post("/knowledge/documents", json=page).status_code == status
 
 
 def test_a_document_that_was_deleted_is_not_added_again(factory, indexed) -> None:

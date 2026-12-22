@@ -36,6 +36,7 @@ swap in deterministic clients behind the same dependency via
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import uuid
@@ -44,11 +45,11 @@ from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import lru_cache, partial
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
@@ -100,7 +101,7 @@ from scf_db.models import (
     RepositoryConnection,
     RetrievalChunk,
 )
-from scf_db.models.enums import KnowledgeSourceKind, RunStatus
+from scf_db.models.enums import KnowledgeSourceKind, RepoProvider, RunStatus
 from scf_knowledge import (
     KnowledgeService,
     SearchTimeoutError,
@@ -109,7 +110,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
-from scf_knowledge.html_text import html_title, html_to_markdown
+from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.sync import (
     DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
@@ -122,6 +123,7 @@ from scf_knowledge.sync import (
     is_tracker_source,
     refresh_counts,
     resolve_sync_root,
+    tracker_repo,
 )
 from scf_knowledge.text import strip_uri_credentials
 from scf_world.added import add_document, add_statements
@@ -344,6 +346,8 @@ class SearchRequest(BaseModel):
     query: str
     scope: KnowledgeScope = Field(default_factory=KnowledgeScope)
     k: int = Field(default=10, ge=1, le=MAX_SEARCH_K)
+    # Results to skip: a page's ``next_offset`` reads the next page.
+    offset: int = Field(default=0, ge=0, le=1_000)
     # Strict vector requirement (ADR-0018): when true, a search with no
     # configured embedder refuses with 503 instead of answering BM25-only.
     require_vector: bool = False
@@ -397,7 +401,7 @@ def search(
             ),
         )
     try:
-        results = svc.search(request.query, scope, k=request.k)
+        page = svc.search_page(request.query, scope, k=request.k, offset=request.offset)
     except (VectorLegUnconfiguredError, SearchTimeoutError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -405,18 +409,20 @@ def search(
     # The envelope names what *this call* did: a configured reranker whose
     # call degraded to weighted-RRF (every rerank_score None) reports
     # "fallback", not the provider name. Derived from this call's own
-    # results — never svc.last_rerank, which a concurrent request on the
+    # page — never svc.last_rerank, which a concurrent request on the
     # shared singleton can overwrite.
     rerank = svc.rerank_status
-    if rerank != "off" and results and all(c.rerank_score is None for c in results):
+    if rerank != "off" and page.rerank_fell_back:
         rerank = "fallback"
     return KnowledgeSearchResponse(
         results=[
-            KnowledgePassage(**chunk.model_dump(), source=chunk_label(chunk)) for chunk in results
+            KnowledgePassage(**chunk.model_dump(), source=chunk_label(chunk))
+            for chunk in page.results
         ],
         legs=svc.legs,
         vector_leg=svc.vector_leg,
         rerank=rerank,
+        next_offset=request.offset + len(page.results) if page.more else None,
     )
 
 
@@ -449,7 +455,7 @@ def sync(
 
     A GitHub tracker source reads GitHub through the workspace's connection,
     and a checked-out ``root`` can be any size, so both are enqueued for the
-    worker (202); a tree's run reports its progress at
+    worker (202); the run reports its progress and its failure at
     ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
     A local checkout source syncs its own ``root`` when the request names none.
     """
@@ -457,9 +463,14 @@ def sync(
     with factory() as session:
         _refuse_open_run(session, source.id)
     if is_tracker_source(source):
-        enqueue_source_sync(str(source.id))
+        run_id = _enqueue_run(
+            factory,
+            source,
+            SyncMode.FULL,
+            lambda run_id: enqueue_source_sync(str(source.id), sync_run_id=run_id),
+        )
         response.status_code = status.HTTP_202_ACCEPTED
-        return KnowledgeSyncEnqueued(source_id=str(source.id))
+        return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
     wanted = request.root or (_local_root(source) if request.files is None else None)
     try:
         # A stored root is resolved again on every sync, so a link put in its place is refused.
@@ -481,6 +492,9 @@ def sync(
                 detail="incremental sync requires 'root' and 'base_ref'",
             )
     elif request.files is not None:
+        with factory() as session:  # inline files are no commit, also when this fails halfway
+            session.get_one(KnowledgeSource, source.id).last_synced_commit = None
+            session.commit()
         result = full_sync(svc, request.source_id, request.files, prune=request.prune)
         if not result.errors:  # a sync that reported errors is not fresh
             _record_sync(factory, source.id)
@@ -609,12 +623,35 @@ def sources(
         .where(KnowledgeSource.workspace_id == principal.workspace_id)
         .order_by(KnowledgeSource.name, KnowledgeSource.id)
     )
+    newest = (
+        select(
+            KnowledgeSyncRun.knowledge_source_id.label("source_id"),
+            func.max(KnowledgeSyncRun.created_at).label("created_at"),
+        )
+        .where(KnowledgeSyncRun.workspace_id == principal.workspace_id)
+        .group_by(KnowledgeSyncRun.knowledge_source_id)
+        .subquery()
+    )
     now = datetime.now(UTC)
     with factory() as session:
-        return [_summary(source, now) for source in session.scalars(stmt)]
+        runs = {
+            run.knowledge_source_id: run
+            for run in session.scalars(
+                select(KnowledgeSyncRun).join(
+                    newest,
+                    and_(
+                        KnowledgeSyncRun.knowledge_source_id == newest.c.source_id,
+                        KnowledgeSyncRun.created_at == newest.c.created_at,
+                    ),
+                )
+            )
+        }
+        return [_summary(source, now, runs.get(source.id)) for source in session.scalars(stmt)]
 
 
-def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
+def _summary(
+    source: KnowledgeSource, now: datetime, run: KnowledgeSyncRun | None = None
+) -> KnowledgeSourceSummary:
     tracker = (source.config or {}).get("tracker")
     return KnowledgeSourceSummary(
         id=str(source.id),
@@ -624,7 +661,10 @@ def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
         tracker=tracker if isinstance(tracker, str) else None,
         syncable=is_tracker_source(source) or _local_root(source) is not None,
         sync_mode=source.sync_mode.value,
+        sync_status=run.status.value if run else None,
+        sync_error=run.error if run else None,
         last_synced_at=_utc(source.last_synced_at),
+        last_synced_commit=source.last_synced_commit,
         freshness_sla_minutes=freshness_sla_minutes(source),
         stale=is_stale(source, now),
         chunk_count=source.chunk_count,
@@ -768,9 +808,10 @@ def add_text(
     """
     if len(request.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
-    text = html_to_markdown(request.text) if request.format == "html" else request.text
-    title = request.title or (html_title(request.text) if request.format == "html" else None)
-    return _add_document(principal, session, text, title, request.client_ref)
+    title, text = (
+        _read_html(request.text) if request.format == "html" else HtmlPage(None, request.text)
+    )
+    return _add_document(principal, session, text, request.title or title, request.client_ref)
 
 
 @router.post("/documents/file", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
@@ -796,7 +837,7 @@ def add_file(
     if len(body) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
     if suffix in (".html", ".htm") and b"\0" not in body:
-        text, title = html_to_markdown(body), html_title(body)
+        title, text = _read_html(body)
     else:
         decoded, _ = decode_text(body)
         if decoded is None or body.startswith(b"%PDF-"):
@@ -806,6 +847,18 @@ def add_file(
             )
         text, title = decoded, None
     return _add_document(principal, session, text, title or name, client_ref)
+
+
+def _read_html(source: str | bytes) -> HtmlPage:
+    try:
+        page = read_html(source)
+    except HtmlRefused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"it can't be read: {exc}"
+        ) from exc
+    if len(page.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    return page
 
 
 def _too_large() -> HTTPException:
@@ -924,9 +977,12 @@ def _local_root(source: KnowledgeSource) -> str | None:
 
 class SourceCreateRequest(BaseModel):
     """Body for ``POST /knowledge/sources``: a repository source on a connection, or a
-    local checkout source named by its ``root`` in the workspace's sync directory."""
+    local checkout source named by its ``root`` in the workspace's sync directory.
+    ``content`` says what of a connected repository is read: its files, or its issues
+    and pull requests."""
 
     repository_connection_id: uuid.UUID | None = None
+    content: Literal["files", "issues"] = "files"
     root: str | None = Field(default=None, min_length=1, max_length=1024)
     name: str | None = Field(default=None, min_length=1, max_length=255)
     freshness_sla_minutes: int | None = Field(default=None, ge=1)
@@ -935,6 +991,8 @@ class SourceCreateRequest(BaseModel):
     def _one_target(self) -> Self:
         if (self.repository_connection_id is None) == (self.root is None):
             raise ValueError("give exactly one of 'repository_connection_id' or 'root'")
+        if self.content == "issues" and self.root is not None:
+            raise ValueError("issues are read from a 'repository_connection_id', not a 'root'")
         return self
 
 
@@ -945,12 +1003,16 @@ def create_source(
     factory: KnowledgeSessionFactoryDep,
     settings: SettingsDep,
 ) -> KnowledgeSourceSummary:
-    """Create a ``repo`` knowledge source (WRITE).
+    """Create a knowledge source (WRITE).
 
     On a repository connection: it must be an active one in the caller's
     workspace (404 otherwise, never revealing another tenant's); the uri is
     ``<host>/<name>`` and the name defaults to the connection's. One repo source
     per connection (409 on a second).
+
+    With ``content`` ``issues`` it is the connection's GitHub tracker source instead,
+    also one per repository: its issues and pull requests, read by the worker through
+    the workspace's GitHub connection. Only github.com repositories have one (422).
 
     On a ``root``, with no repository connection or GitHub App: the checkout
     must resolve inside the workspace's sync directory (403 otherwise, as for
@@ -964,7 +1026,10 @@ def create_source(
     if request.root is not None:
         return _create_local_source(principal, request, factory, settings, request.root)
     with factory() as session:
-        connection = session.get(RepositoryConnection, request.repository_connection_id)
+        # Locked, so two requests cannot both find that the connection has no source yet.
+        connection = session.get(
+            RepositoryConnection, request.repository_connection_id, with_for_update=True
+        )
         if (
             connection is None
             or connection.workspace_id != principal.workspace_id
@@ -973,11 +1038,31 @@ def create_source(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="repository connection not found"
             )
+        kind, name, config = KnowledgeSourceKind.REPO, connection.name, {}
+        uri = f"{connection.host}/{connection.name}"
+        same = KnowledgeSource.repository_connection_id == connection.id
+        if request.content == "issues":
+            kind, name, config = (
+                KnowledgeSourceKind.URL,
+                f"{connection.name} issues",
+                {"tracker": "github"},
+            )
+            uri = f"https://{uri}"
+            same = KnowledgeSource.uri == uri
+            try:
+                if connection.provider != RepoProvider.GITHUB:  # its host is not always stored
+                    raise ValueError("not on GitHub")
+                tracker_repo(uri)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="only the issues of a github.com repository can be read",
+                ) from exc
         taken = session.scalar(
             select(KnowledgeSource.id).where(
                 KnowledgeSource.workspace_id == principal.workspace_id,
-                KnowledgeSource.repository_connection_id == connection.id,
-                KnowledgeSource.kind == KnowledgeSourceKind.REPO,
+                KnowledgeSource.kind == kind,
+                same,
             )
         )
         if taken is not None:
@@ -987,12 +1072,12 @@ def create_source(
             )
         source = KnowledgeSource(
             workspace_id=principal.workspace_id,
-            kind=KnowledgeSourceKind.REPO,
-            name=request.name or connection.name,
-            uri=f"{connection.host}/{connection.name}",
+            kind=kind,
+            name=request.name or name,
+            uri=uri,
             repository_connection_id=connection.id,
             freshness_sla_minutes=request.freshness_sla_minutes,
-            config={},
+            config=config,
         )
         session.add(source)
         session.commit()
@@ -1068,7 +1153,7 @@ def source_is_id(source: str) -> bool:
     return True
 
 
-def _workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> KnowledgeSource:
+def workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> KnowledgeSource:
     """The caller's source by id, name (as ``GET /knowledge/sources`` lists it), uri,
     or a passage label's ``kind:uri``; 404 for a missing *or* foreign one."""
     kind, _, uri = source.partition(":")
@@ -1123,15 +1208,22 @@ def document(
     source: Annotated[str, Query(min_length=1, description="Knowledge source id, name or uri")],
     path: Annotated[str, Query(min_length=1, description="Document path in that source")],
     max_tokens: Annotated[int, Query(ge=1, le=MAX_DOCUMENT_TOKENS)] = 8_000,
+    cursor: Annotated[
+        str | None, Query(max_length=64, description="next_cursor of the part before")
+    ] = None,
 ) -> KnowledgeDocumentResponse:
     """A whole document's chunks in order, capped at ``max_tokens`` (READ).
+
+    ``cursor`` reads on where the part before ended, so the parts together are the
+    document. It is refused (409) once the document has been indexed again with other
+    text: read it from the start then.
 
     Whole chunks only, never a cut one; each passage costs its serialized
     size, metadata included, and ``truncated`` says the rest was left out.
     Symbol summaries are index entries, not document text, so they are
     skipped. Workspace-scoped: another workspace's source is not found.
     """
-    found = _workspace_source(session, principal.workspace_id, source)
+    found = workspace_source(session, principal.workspace_id, source)
     rows = session.scalars(
         select(RetrievalChunk)
         .where(
@@ -1148,10 +1240,12 @@ def document(
     ).all()
     if not rows:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
+    version = hashlib.sha256("".join(row.content_hash for row in rows).encode()).hexdigest()[:16]
+    first = _document_position(cursor, version) if cursor is not None else 0
     uri = strip_uri_credentials(found.uri)
     passages: list[KnowledgePassage] = []
     tokens = 0
-    for row in rows:
+    for row in rows[first:]:
         passage = KnowledgePassage(
             id=str(row.id),
             content=row.content,
@@ -1171,6 +1265,7 @@ def document(
             break
         tokens += cost
         passages.append(passage)
+    end = first + len(passages)
     return KnowledgeDocumentResponse(
         source_id=str(found.id),
         source=uri,
@@ -1178,5 +1273,21 @@ def document(
         passages=passages,
         tokens=tokens,
         total_chunks=len(rows),
-        truncated=len(passages) < len(rows),
+        truncated=end < len(rows),
+        next_cursor=f"{end}.{version}" if end < len(rows) else None,
     )
+
+
+def _document_position(cursor: str, version: str) -> int:
+    """The chunk a ``next_cursor`` (``<chunk>.<version of the document>``) starts at."""
+    position, _, of = cursor.partition(".")
+    if not (position.isascii() and position.isdigit() and of):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="not a document cursor"
+        )
+    if of != version:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="the document changed since this cursor was given; read it from the start",
+        )
+    return int(position)

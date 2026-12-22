@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import type {
   KnowledgeDocumentResponse,
   KnowledgePassage,
   KnowledgeReading,
+  KnowledgeSearchRequest,
   KnowledgeSearchResponse,
   KnowledgeSourceSummary,
 } from "@/lib/api/types";
@@ -25,7 +26,10 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     tracker: null,
     syncable: false,
     sync_mode: "full",
+    sync_status: null,
+    sync_error: null,
     last_synced_at: "2026-11-01T00:00:00Z",
+    last_synced_commit: "0123456789abcdef0123456789abcdef01234567",
     freshness_sla_minutes: 60,
     stale: true,
     chunk_count: 340,
@@ -55,6 +59,7 @@ const tracker = source({
   tracker: "github",
   syncable: true,
   last_synced_at: null,
+  last_synced_commit: null,
   stale: false,
   freshness_sla_minutes: null,
   chunk_count: 0,
@@ -90,6 +95,7 @@ const searchResponse: KnowledgeSearchResponse = {
       source_uri: "https://github.com/o/forge",
       path: "issues/9",
       content: hostile,
+      url: "https://github.com/o/forge/issues/9",
       metadata: { source_kind: "url" },
       source: "url:https://github.com/o/forge:issues/9",
     }),
@@ -103,6 +109,7 @@ const searchResponse: KnowledgeSearchResponse = {
   legs: ["bm25"],
   vector_leg: "unconfigured",
   rerank: "off",
+  next_offset: null,
 };
 
 const documentResponse: KnowledgeDocumentResponse = {
@@ -115,6 +122,7 @@ const documentResponse: KnowledgeDocumentResponse = {
   tokens: 12,
   total_chunks: 3,
   truncated: true,
+  next_cursor: "1.v1",
 };
 
 function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
@@ -182,6 +190,7 @@ describe("KnowledgeView", () => {
       within(row).getByRole("meter", { name: "Embedding coverage for forge repo" }),
     ).toHaveAttribute("aria-valuenow", "4");
     expect(within(row).getByText("Stale")).toBeInTheDocument();
+    expect(within(row).getByText("0123456789ab")).toBeInTheDocument();
 
     const trackerRow = screen.getByText("forge tracker", { selector: "div" }).closest("tr") as HTMLElement;
     expect(within(trackerRow).queryByText("Stale")).toBeNull();
@@ -345,6 +354,67 @@ describe("KnowledgeView", () => {
     renderView(member, <RoleProbe client={member} />);
     await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
     expect(screen.queryByLabelText("Checkout path")).toBeNull();
+  });
+
+  it("adds the issues and pull requests of a connected GitHub repository", async () => {
+    const repo = (id: string, path: string, over = {}) => ({
+      id,
+      provider: "github",
+      host: "github.com",
+      path,
+      repo_id: "1",
+      installation_id: null,
+      default_branch: "main",
+      policy_profile_id: null,
+      is_active: true,
+      ...over,
+    });
+    const created = source({ id: "s6", name: "acme/widgets issues", tracker: "github" });
+    const createIssuesKnowledgeSource = vi.fn(() => Promise.resolve(created));
+    const client = makeClient({
+      me: asAdmin(),
+      createIssuesKnowledgeSource,
+      listRepositories: vi.fn(() =>
+        Promise.resolve([
+          repo("r1", "acme/widgets"),
+          repo("r2", "acme/old", { is_active: false }),
+          repo("r3", "acme/elsewhere", { provider: "gitlab" }),
+        ]),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    const what = await screen.findByLabelText("What to read");
+    expect(within(what).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Files",
+      "Issues and pull requests",
+    ]);
+    await user.selectOptions(what, "Issues and pull requests");
+    expect(screen.queryByLabelText("Checkout path")).toBeNull();
+    await screen.findByRole("option", { name: "acme/widgets" });
+    expect(screen.queryByRole("option", { name: "acme/old" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "acme/elsewhere" })).toBeNull();
+    await user.selectOptions(screen.getByLabelText("Repository"), "acme/widgets");
+    await user.click(screen.getByRole("button", { name: "Add source" }));
+
+    expect(createIssuesKnowledgeSource).toHaveBeenCalledWith("r1", undefined);
+    expect(await screen.findByText(/Added acme\/widgets issues\./)).toBeInTheDocument();
+  });
+
+  it("shows why the last sync of a source failed", async () => {
+    renderView(
+      makeClient({
+        listKnowledgeSources: vi.fn(() =>
+          Promise.resolve([
+            { ...tracker, sync_status: "failed", sync_error: "tracker_not_connected: no GitHub" },
+          ]),
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText("Last sync failed: tracker_not_connected: no GitHub"),
+    ).toBeInTheDocument();
   });
 
   it("shows a sync refusal on its row", async () => {
@@ -603,6 +673,68 @@ describe("KnowledgeView", () => {
     });
   });
 
+  it("filters by source, path and date, and shows the next page below the first", async () => {
+    const searchKnowledge = vi.fn((req: KnowledgeSearchRequest) =>
+      Promise.resolve(
+        req.offset === undefined
+          ? { ...searchResponse, results: [passage()], next_offset: 1 }
+          : { ...searchResponse, results: [passage({ id: "c9", path: "docs/more.md" })] },
+      ),
+    );
+    renderView(makeClient({ searchKnowledge }));
+    const user = userEvent.setup();
+    // The list of documents has a filter by source of its own.
+    const form = within(screen.getByRole("region", { name: "Search" }));
+    await form.findByRole("option", { name: "forge tracker" });
+    await user.selectOptions(form.getByLabelText("Source"), "forge tracker");
+    await user.type(screen.getByLabelText("File path"), "docs/");
+    fireEvent.change(screen.getByLabelText("Indexed from"), { target: { value: "2026-11-01" } });
+    fireEvent.change(screen.getByLabelText("Indexed until"), { target: { value: "2026-11-02" } });
+    await searchFor("rotation");
+
+    const scope = {
+      source_ids: ["s2"],
+      path_globs: ["docs/"],
+      indexed_after: new Date(2026, 10, 1).toISOString(),
+      // The last day counts whole.
+      indexed_before: new Date(2026, 10, 3).toISOString(),
+    };
+    expect(searchKnowledge).toHaveBeenLastCalledWith({
+      query: "rotation",
+      scope,
+      offset: undefined,
+    });
+    await user.click(await screen.findByRole("button", { name: "Show more results" }));
+    expect(await screen.findByRole("button", { name: "docs/more.md" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "docs/rotation.md" })).toBeInTheDocument();
+    expect(searchKnowledge).toHaveBeenLastCalledWith({ query: "rotation", scope, offset: 1 });
+    expect(screen.queryByRole("button", { name: "Show more results" })).toBeNull();
+  });
+
+  it("reads a long document on to its end", async () => {
+    const getKnowledgeDocument = vi.fn((_source: string, _path: string, cursor?: string) =>
+      Promise.resolve(
+        cursor
+          ? {
+              ...documentResponse,
+              passages: [passage({ id: "d2", content: "The end." })],
+              truncated: false,
+              next_cursor: null,
+            }
+          : documentResponse,
+      ),
+    );
+    renderView(makeClient({ getKnowledgeDocument }));
+    const user = await searchFor("rotation");
+    await user.click(screen.getByRole("button", { name: "docs/rotation.md" }));
+    await user.click(await screen.findByRole("button", { name: "Read on" }));
+
+    expect(await screen.findByText("The end.")).toBeInTheDocument();
+    expect(screen.getByText(/# Rotation/)).toBeInTheDocument();
+    expect(getKnowledgeDocument).toHaveBeenLastCalledWith("s1", "docs/rotation.md", "1.v1");
+    expect(screen.queryByRole("button", { name: "Read on" })).toBeNull();
+  });
+
   it("states a reranker fallback plainly", async () => {
     renderView(
       makeClient({
@@ -640,6 +772,11 @@ describe("KnowledgeView", () => {
     expect((window as unknown as { pwned?: boolean }).pwned).toBeUndefined();
     expect(within(items[1]).getByText("forge tracker")).toBeInTheDocument();
     expect(within(items[1]).getByText("External content (tracker item)")).toBeInTheDocument();
+    expect(within(items[1]).getByRole("link", { name: "Open on GitHub issues/9" })).toHaveAttribute(
+      "href",
+      "https://github.com/o/forge/issues/9",
+    );
+    expect(within(items[0]).queryByRole("link")).toBeNull();
     expect(within(items[2]).getByText("External content (commit message)")).toBeInTheDocument();
   });
 
@@ -698,9 +835,9 @@ describe("KnowledgeView", () => {
     await user.click(hit);
 
     const dialog = await screen.findByRole("dialog");
-    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md");
+    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md", undefined);
     expect(
-      await within(dialog).findByText("Truncated: showing 1 of 3 chunks (12 tokens)."),
+      await within(dialog).findByText("Showing 1 of 3 chunks."),
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/# Rotation/)).toBeInTheDocument();
     expect(dialog).toContainElement(document.activeElement as HTMLElement);

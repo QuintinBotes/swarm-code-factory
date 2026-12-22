@@ -31,6 +31,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -55,9 +56,12 @@ from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.factory_pause import target_repos
 from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
+from scf_db.models.enums import RepoProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import TaskStatus as DbTaskStatus
 from scf_db.models.pm import PMConnection, PMTaskLink
+from scf_integrations.code_hosts import RepositoryOnOtherServer
+from scf_integrations.code_hosts.github import git_base_url
 from scf_integrations.github import GitHubClient
 
 logger = logging.getLogger("scf_api.services.agent_dispatch")
@@ -83,6 +87,8 @@ SERVER_OWNED_CONTEXT = frozenset(
         # A revision's pull request branch and the review it answers (#387).
         "revision_branch",
         "requested_changes",
+        # A line's agent station: its tools and token cap (#327).
+        "station",
         # The plan a person approved for the run (#821).
         "approved_plan",
     }
@@ -195,6 +201,29 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
         )
     )
     return row is not None
+
+
+def refuse_other_github_server(session: Session, workspace_id: uuid.UUID, repo: str) -> None:
+    """Raise ``RepositoryOnOtherServer`` when ``repo`` is not on the GitHub server runs use.
+
+    Runs reach one server, ``SCF_GITHUB_API_URL``'s. A repository on another one stays
+    registered, since its files can be indexed from a checkout. Registered on both, it is
+    refused too: a run could take the other server's installation.
+    """
+    server = urlsplit(git_base_url(get_settings().github_api_url.rstrip("/"))).netloc.lower()
+    host = session.scalar(
+        select(RepositoryConnection.host)
+        .where(
+            RepositoryConnection.workspace_id == workspace_id,
+            RepositoryConnection.is_active.is_(True),
+            RepositoryConnection.provider == RepoProvider.GITHUB,
+            RepositoryConnection.host != server,
+            (RepositoryConnection.repo_id == repo) | (RepositoryConnection.name == repo),
+        )
+        .limit(1)
+    )
+    if host is not None:
+        raise RepositoryOnOtherServer(repo, host, server)
 
 
 def with_default_branches(
@@ -357,6 +386,7 @@ def create_and_enqueue_run(
     for target in objective.repo_targets:
         if not repo_connected(session, workspace_id, target.repo):
             raise RepoNotConnected(target.repo)
+        refuse_other_github_server(session, workspace_id, target.repo)
     objective = with_default_branches(session, workspace_id, objective)
     if objective.primary_repo_target is not None:
         context["repo_full_name"] = objective.primary_repo_target.repo
@@ -403,6 +433,16 @@ def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
     return current.primary_repo_target.repo.lower() == target.repo.lower()
 
 
+def _delivery_differs(task: Task, objective: AgentObjective) -> bool:
+    """Whether the objective asks for another ``delivery`` than its task, whose one counts."""
+    asked = objective.primary_repo_target
+    if asked is None or "delivery" not in asked.model_fields_set:
+        return False
+    current = AgentObjective(objective="deliver", repo_targets=task.repo_targets)
+    stored = current.primary_repo_target
+    return stored is not None and stored.delivery != asked.delivery
+
+
 #: What a governed run's agent step takes from the kept objective; the task sets the
 #: rest (its model, actions and execution mode). See ``agent_run_service`` (#276).
 _GOVERNED_FIELDS = frozenset(
@@ -447,7 +487,7 @@ def start_governed_run(
     every problem it has in the one refusal (#724).
     Returns the workflow run's id and the id its first agent step will take.
     Server-owned and tracker context keys are stripped: ``server_context`` is
-    SCF's own provenance for a tracker reference.
+    SCF's own provenance for a tracker reference or an A2A message.
     """
     from scf_api.services.workflow_engine import select_workflow_engine
     from scf_workflow.exceptions import DuplicateRunError
@@ -480,10 +520,17 @@ def start_governed_run(
     if unconnected and not problems:
         raise RepoNotConnected(unconnected[0])
     problems += [f"repository {repo!r} is not connected to this workspace" for repo in unconnected]
+    for repo in [t.repo for t in objective.repo_targets]:
+        try:
+            refuse_other_github_server(session, workspace_id, repo)
+        except RepositoryOnOtherServer as exc:
+            problems.append(str(exc))
     objective = with_default_branches(session, workspace_id, objective)
     # A refusal commits nothing, so the claim is not kept.
     if task is not None and not claim_task_repository(task, objective):
         problems.append("task_repository_mismatch")
+    elif task is not None and _delivery_differs(task, objective):
+        problems.append("task_delivery_mismatch: set delivery on the task's repository target")
     if problems or task is None:
         raise GovernedRunRefused("; ".join(problems))
     refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
@@ -505,6 +552,8 @@ def start_governed_run(
         # The agent renders the tracker item's text as untrusted data under this label.
         trigger["source_label"] = server_context.get("source")
         trigger["tracker"] = server_context.get("tracker")
+        if "a2a" in server_context:  # what the A2A message named (#211)
+            trigger["a2a"] = server_context["a2a"]
     engine = select_workflow_engine(session=session, workspace_id=workspace_id)
     assert isinstance(engine, TemporalWorkflowEngine)  # the caller selected the durable engine
     try:
@@ -692,6 +741,7 @@ __all__ = [
     "create_and_enqueue_run",
     "parse_acceptance_criteria",
     "refuse_blocked_task",
+    "refuse_other_github_server",
     "refuse_spent_caps",
     "refuse_ungoverned",
     "repo_connected",

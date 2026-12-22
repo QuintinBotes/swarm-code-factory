@@ -15,8 +15,8 @@ Security properties (spec MCP Security Rules; HARD-05 §8):
   token can never be replayed against a different audience.
 * **No secret ever logged** — headers/bodies are never logged; transport errors
   are redacted before they surface.
-* **SSRF guard** — only ``http``/``https`` endpoints are accepted (link-local /
-  metadata hardening is escalated to HARD-09's pentest punch-list).
+* **SSRF guard** — only ``http``/``https`` endpoints are accepted; the caller's
+  ``http_transport`` decides which addresses a request may reach.
 * **Bounded** — every request carries a timeout and responses are size-capped.
 
 Initialization is **lazy**: constructing the transport performs no I/O (so the
@@ -66,6 +66,7 @@ class HttpMcpTransport:
         protocol_version: str = DEFAULT_PROTOCOL_VERSION,
         timeout_s: float = 30.0,
         client: httpx.Client | None = None,
+        http_transport: httpx.BaseTransport | None = None,
         sse_compat: bool = False,
     ) -> None:
         scheme = urlsplit(endpoint).scheme.lower()
@@ -81,7 +82,11 @@ class HttpMcpTransport:
         self._sse_compat = sse_compat
         # An injected client is owned by the caller; an implicit one is ours.
         self._owns_client = client is None
-        self._client = client if client is not None else httpx.Client(timeout=timeout_s)
+        self._client = (
+            client
+            if client is not None
+            else httpx.Client(timeout=timeout_s, transport=http_transport)
+        )
         self._ids = IdGenerator()
         self._session_id: str | None = None
         self._initialized = False
@@ -126,7 +131,7 @@ class HttpMcpTransport:
         self._initialized = True
         # Best-effort ``notifications/initialized`` (no response expected); a
         # server that rejects it must not abort the session.
-        with contextlib.suppress(httpx.HTTPError):
+        with contextlib.suppress(httpx.HTTPError, ValueError):
             self._client.post(
                 self._endpoint,
                 json=build_notification("notifications/initialized"),
@@ -152,7 +157,7 @@ class HttpMcpTransport:
                 headers=self._base_headers(),
                 timeout=self._timeout,
             )
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: http_transport refused it
             # ``str(exc)`` for httpx errors carries only the URL/kind, never the
             # Authorization header or body — but keep the message generic.
             raise MCPTransportUnavailableError(

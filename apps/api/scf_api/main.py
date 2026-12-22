@@ -18,6 +18,7 @@ from scf_api.auth.vault import SecretExpiredError
 from scf_api.middleware import install_middleware, lifespan
 from scf_api.observability.redaction import install_log_redaction
 from scf_api.routers import FEATURE_ROUTERS, HEALTH_ROUTER
+from scf_api.routers.a2a import card_router as a2a_card_router
 from scf_api.routers.knowledge import DOCUMENTS_PATH, MAX_DOCUMENT_BODY_BYTES
 from scf_api.routers.run_record import HANDOFF_PATH
 from scf_api.routers.world_vocabulary import VOCABULARY_IMPORT_PATH
@@ -159,6 +160,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from scf_api.routers.realtime import router as realtime_router
 
     app.include_router(realtime_router)
+    # A2A clients look for the Agent Card at the root, whatever the API prefix (#211).
+    app.include_router(a2a_card_router)
     prefix = cfg.api_prefix.rstrip("/")
     for router in FEATURE_ROUTERS:
         app.include_router(router, prefix=prefix)

@@ -79,6 +79,7 @@ from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.pm.errors import ExternalNotFound
 from scf_policy import (
     SkillProfileNotAllowedError,
@@ -151,9 +152,7 @@ class AgentRunStore:
     def owner_of(self, run_id: uuid.UUID) -> uuid.UUID | None:
         """Return the workspace that owns ``run_id``, or ``None`` if unknown.
 
-        Read-only, cross-tenant-safe resolution mirroring
-        :meth:`~scf_api.routers.integration.ApprovalStore.owner_of`: the Slack
-        ``/forge status`` slash command
+        Read-only: the Slack ``/forge status`` slash command
         is unauthenticated untrusted intake (it carries no SCF principal), so
         the handler resolves the owning workspace from the run id and then reads
         the run back through the normal workspace-scoped :meth:`get`. An unknown
@@ -574,6 +573,8 @@ def run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"repository {exc.args[0]!r} is not connected to this workspace",
         ) from exc
+    except RepositoryOnOtherServer as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except AgentEnqueueFailed as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
