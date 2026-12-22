@@ -280,14 +280,20 @@ def _pulled_images(compose_path: Path) -> dict[str, str]:
 
 
 def _dockerfile_from_refs() -> dict[str, list[str]]:
-    """Dockerfile name -> every `FROM` image reference (multi-stage included)."""
+    """Dockerfile name -> every `FROM` image reference (multi-stage included).
+
+    Not our own: an earlier stage, or the worker's image that the file reader builds on.
+    """
     refs: dict[str, list[str]] = {}
     for dockerfile in sorted((DEPLOY / "docker").glob("*.Dockerfile")):
         file_refs = []
+        own = {"${WORKER_IMAGE}"}
         for line in dockerfile.read_text(encoding="utf-8").splitlines():
             if line.startswith("FROM "):
                 # `FROM <ref> [AS <stage>]` — flags like --platform are not used.
-                file_refs.append(line.split()[1])
+                ref, *stage = line.split()[1:]
+                file_refs += [] if ref in own else [ref]
+                own.update(stage[1:])
         refs[dockerfile.name] = file_refs
     return refs
 
@@ -313,7 +319,7 @@ def test_dockerfile_base_images_pinned_by_digest() -> None:
     refs = _dockerfile_from_refs()
     assert refs, "no Dockerfiles found under deploy/docker/"
     for dockerfile, images in refs.items():
-        assert images, f"{dockerfile}: no FROM lines found"
+        assert images or dockerfile == "file-reader.Dockerfile", f"{dockerfile}: no FROM lines"
         for image in images:
             assert PINNED_IMAGE_RE.match(image), (
                 f"{dockerfile}: FROM is not pinned name:tag@sha256:<64-hex>: {image}"
