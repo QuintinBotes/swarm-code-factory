@@ -1,0 +1,40 @@
+# Slow proofs of the deployment, every night and when deploy/ changes: too slow for
+# every pull request.
+name: deploy-nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  pull_request:
+    paths:
+      - "deploy/**"
+      - ".github/workflows/deploy-nightly.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  restore-drill:
+    name: restore drill (back up, destroy, restore)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run the drill
+        run: deploy/scripts/restore-drill.sh
+
+  offline-install:
+    name: offline install (no way out)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install from images already pulled
+        run: deploy/scripts/offline-install.sh

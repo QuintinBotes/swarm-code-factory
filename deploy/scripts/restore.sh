@@ -1,56 +1,27 @@
 #!/usr/bin/env bash
-# SCF restore — restore Postgres + MinIO from a backup directory (Task 0.6).
+# Put a backup of deploy/scripts/backup.sh, or of the `backup` service, back.
 #
-# Usage: deploy/scripts/restore.sh <backup_dir>
-# The backup_dir is one produced by backup.sh (contains postgres.dump [+ minio/]).
+# Usage: deploy/scripts/restore.sh <backup_dir>     (from the repo root)
 #
-# This is destructive (it drops and recreates database objects); it requires an
-# explicit confirmation before proceeding.
+# It overwrites the databases and the volumes, so it asks first. Only `db` should be
+# running (docs/self-hosting/restore.md). The keys are not restored: this host cannot
+# read them.
 set -euo pipefail
-# SCF_* names, with the deprecated old-prefix names as fallbacks (#595).
-# shellcheck source=scripts/lib/scf-env.sh
-. "$(dirname "${BASH_SOURCE[0]}")/../../scripts/lib/scf-env.sh"
-scf_env_compat
 
-COMPOSE_FILE="${COMPOSE_FILE:-deploy/docker-compose.yml}"
 SRC="${1:-}"
-POSTGRES_USER="${POSTGRES_USER:-scf}"
-POSTGRES_DB="${POSTGRES_DB:-scf}"
-SCF_SPEC_ROOT="${SCF_SPEC_ROOT:-/srv/scf/specs}"
-
-if [[ -z "${SRC}" || ! -d "${SRC}" ]]; then
-	echo "usage: $0 <backup_dir>" >&2
-	exit 2
-fi
-if [[ ! -f "${SRC}/postgres.dump" ]]; then
-	echo "error: ${SRC}/postgres.dump not found" >&2
+if [[ -z "${SRC}" || ! -f "${SRC}/postgres.dump" ]]; then
+	echo "usage: $0 <backup_dir>   (a directory with a postgres.dump)" >&2
 	exit 2
 fi
 
-read -r -p "This will OVERWRITE database '${POSTGRES_DB}'. Type 'yes' to continue: " confirm
+read -r -p "This will OVERWRITE the databases and the volumes. Type 'yes' to continue: " confirm
 if [[ "${confirm}" != "yes" ]]; then
 	echo "aborted"
 	exit 1
 fi
 
-echo "==> Restoring Postgres from ${SRC}/postgres.dump"
-docker compose -f "${COMPOSE_FILE}" exec -T db \
-	pg_restore -U "${POSTGRES_USER}" -d "${POSTGRES_DB}" --clean --if-exists \
-	<"${SRC}/postgres.dump"
-
-# The spec engine is filesystem backed: Postgres carries the version history,
-# but the live document every read and the implementation gate go through is a
-# file. Restoring only the database leaves a stack whose specs all 404, and whose
-# key allocator starts over at SPEC-1 and reissues keys that are already in use.
-if [[ -d "${SRC}/specs" ]]; then
-	echo "==> Restoring spec documents to ${SCF_SPEC_ROOT}"
-	# A one-off api container, not `compose cp`: restore.md restores before the
-	# application tier is up, so there is no api container to copy into yet.
-	tar -C "${SRC}/specs" -cf - . |
-		docker compose -f "${COMPOSE_FILE}" run --rm --no-deps -T --entrypoint tar api \
-			-xf - --no-same-owner -C "${SCF_SPEC_ROOT}"
-else
-	echo "==> No spec documents in ${SRC} (nothing to restore)"
-fi
-
-echo "OK: restore complete (MinIO artifacts in ${SRC}/minio must be re-uploaded with 'mc mirror')"
+SRC="$(cd "${SRC}" && pwd)"
+SCF_BACKUP_DIR="$(dirname "${SRC}")"
+export SCF_BACKUP_DIR
+docker compose -f "${COMPOSE_FILE:-deploy/docker-compose.yml}" run --rm --no-deps -T \
+	backup restore "$(basename "${SRC}")"

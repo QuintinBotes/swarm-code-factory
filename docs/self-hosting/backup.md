@@ -1,105 +1,151 @@
 # Backups
 
-Swarm Code Factory keeps durable state in four places, and a complete backup must capture
-all four together:
+Swarm Code Factory keeps durable state in five places. A backup must hold all of them,
+taken together:
 
 | State | Where it lives | What you lose without it |
 |---|---|---|
-| Relational data | Postgres (`db` service, `db-data` volume) | Boards, runs, audit log, users, spec version history |
-| Spec documents | The `scf-specs` volume (`SCF_SPEC_ROOT`, shared by `api`/`worker`/`temporal-worker`/`mcp-gateway`) | Every live spec |
-| Artifacts | MinIO (`minio` service, `minio-data` volume) | Run artifacts, logs, spec snapshots |
-| Secrets | `.env` in the repo root + the BYOK vault rows in Postgres | The keys needed to decrypt the vault |
+| Relational data | Postgres (`db` service): `scf`, and Temporal's `temporal` and `temporal_visibility` | Boards, runs, audit log, users, spec version history, workflows in progress |
+| Spec documents | The `scf-specs` volume | Every live spec |
+| Repositories | The `scf_repos` volume | The branches of runs that have no pull request yet, and checkouts in use |
+| Object store | The `minio-data` volume | What you keep in MinIO |
+| Encryption keys | `SCF_SECRET_KEY` and `TEMPORAL_CODEC_KEY` in `.env`, and `deploy/secrets/` | Every stored credential, and the workflow history: both are encrypted with them |
 
-**Spec documents are a separate store, not a copy of the database.** The spec
-engine is filesystem backed. Postgres holds each spec's *version history* in
-`spec_version`, but the live document — what `GET /spec/specs/{id}` returns and
-what the implementation gate reads before allowing a run — is a file on the
-`scf-specs` volume. A Postgres-and-MinIO backup restores a stack whose specs
-all 404, and whose key allocator starts again at `SPEC-1`.
+**Spec documents are a separate store, not a copy of the database.** Postgres holds each
+spec's version history, but the live document, which `GET /spec/specs/{id}` returns and
+the implementation gate reads, is a file. A backup of the database alone restores a stack
+whose specs all answer 404, and whose key allocator starts again at `SPEC-1`.
 
-The BYOK secrets vault is encrypted at rest using `SECRET_KEY` from `.env`. A
-Postgres dump therefore contains only ciphertext: **a database backup is
-worthless without the matching `SECRET_KEY`.** Back up `.env` separately and
-store it somewhere the database backup is not (see [security.md](security.md)).
+Redis is left out on purpose: it is a queue and a cache. So are the certificates Caddy
+gets anew and the telemetry of the observability stack.
 
-## The backup script
+## Encryption keys
 
-A ready-made script lives at
-[../../deploy/scripts/backup.sh](../../deploy/scripts/backup.sh). Run it from the
-repo root against a running stack:
+A database backup is worthless without the keys, and the keys must not lie next to it in
+a form anyone can read. So SCF encrypts them to a certificate, and only you hold its
+private key. Make the pair on **your own machine**, not on the server:
+
+```bash
+openssl req -x509 -newkey rsa:4096 -days 3650 -subj /CN=scf-backup \
+  -keyout backup-private-key.pem -out backup-certificate.pem
+```
+
+Choose a passphrase when it asks. Keep `backup-private-key.pem` where you keep other
+recovery secrets, such as a password manager, and never on the server or next to a
+backup. Copy only the certificate to the server, as
+`deploy/secrets/backup-certificate.pem`.
+
+**If you lose the private key, the keys in every backup are lost too.** A backup without
+a certificate still holds the data, but it exits non-zero and the alert fires, because it
+is not complete. To keep the keys yourself instead, store `.env` and `deploy/secrets/`
+somewhere safe and set `SCF_BACKUP_WITHOUT_KEYS=true`.
+
+## Scheduled backups: Docker Compose
+
+```bash
+mkdir -p backups
+docker compose -f deploy/docker-compose.yml --profile backup up -d
+```
+
+The `backup` service makes one backup when it starts and then one a day, in
+`backups/<UTC time>/`. It is off unless you name the profile. Settings, in `.env`:
+
+| Variable | Default | |
+|---|---|---|
+| `SCF_BACKUP_DIR` | `../backups` | Where backups go. A relative path starts at `deploy/`. |
+| `SCF_BACKUP_INTERVAL_HOURS` | `24` | Hours between two backups. |
+| `SCF_BACKUP_DUE_HOURS` | `26` | Alert when none has succeeded for this long. Raise it with the interval. |
+| `SCF_BACKUP_KEEP_DAYS` | `14` | Scheduled backups older than this are removed, once a new one has succeeded. |
+| `SCF_BACKUP_WITHOUT_KEYS` | `false` | Leave the encryption keys out. |
+
+**One backup now**, before an upgrade for example. It needs no profile and is never
+removed by itself:
 
 ```bash
 deploy/scripts/backup.sh ./backups
 ```
 
-It writes a timestamped directory `./backups/<UTC-timestamp>/` containing:
+If you scheduled that script with `cron`, use the profile instead, or give the script a
+certificate: without one it now ends with an error, after it has written the data.
 
-- `postgres.dump` — a compressed custom-format dump (`pg_dump -Fc`).
-- `minio/` — a mirror of the artifact bucket (`forge-artifacts` by default).
-- `specs/` — the spec engine's documents, copied out of the `scf-specs`
-  volume (`SCF_SPEC_ROOT`, `/srv/scf/specs` by default).
+## Scheduled backups: Kubernetes
 
-The script reads `POSTGRES_USER`, `POSTGRES_DB`, and `MINIO_BUCKET` from the
-environment and falls back to the defaults in
-[../../.env.example](../../.env.example).
-
-## What the script does
+Make a claim for the backups, large enough for two weeks of them. It is yours, so no
+release can delete it:
 
 ```bash
-# Postgres: logical dump in custom format (compressed, restorable selectively)
-docker compose -f deploy/docker-compose.yml exec -T db \
-  pg_dump -U scf -d scf -Fc > backups/<stamp>/postgres.dump
-
-# MinIO: mirror the artifact bucket out of the container
-docker compose -f deploy/docker-compose.yml exec -T minio sh -c \
-  'mc alias set local http://localhost:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" \
-   && mc mirror --overwrite local/forge-artifacts /tmp/minio-backup'
+kubectl -n scf apply -f - <<'YAML'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: scf-backups}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 20Gi}}
+YAML
+helm upgrade scf <chart> --reuse-values --set backup.enabled=true \
+  --set backup.existingClaim=scf-backups \
+  --set-file backup.certificate=backup-certificate.pem
 ```
 
-## Back up your secrets
-
-The script intentionally does **not** copy `.env`, because secrets should not
-land in the same archive as the data they protect. Copy it out of band:
+A CronJob (`backup.schedule`, 02:00 by default) backs up the database, the spec store and
+the keys in the chart's Secret to that claim. `backup.keepDays` and `backup.dueHours` are
+the settings above. To make one now:
 
 ```bash
-cp .env /secure/offsite/forge.env.$(date -u +%Y%m%d)
+kubectl -n scf create job backup-now --from=cronjob/scf-backup
 ```
 
-Anything that can decrypt the vault must be treated as a crown-jewel secret:
-`SECRET_KEY`, `AUTH_SECRET`, `POSTGRES_PASSWORD`, and `MINIO_ROOT_PASSWORD`.
+It does not hold:
 
-## Scheduling
+- **Repositories.** In the chart they are on the pods' own temporary disks, so they do not
+  outlive a pod either.
+- **Temporal's databases.** The chart uses your Temporal server: back that up where it
+  runs.
+- **MinIO.** Its claim belongs to the MinIO pod, and SCF does not write to it yet.
 
-Run the script from `cron` on the Docker host. Example: a 02:00 UTC daily
-backup with 14-day retention.
+## What is in a backup
 
-```cron
-0 2 * * * cd /opt/scf && deploy/scripts/backup.sh /var/backups/scf >> /var/log/scf-backup.log 2>&1
-15 2 * * * find /var/backups/forge -maxdepth 1 -type d -mtime +14 -exec rm -rf {} +
-```
+| File | |
+|---|---|
+| `postgres.dump`, `temporal.dump`, `temporal_visibility.dump` | `pg_dump` in the custom format |
+| `specs.tar.gz`, `repositories.tar.gz`, `minio.tar.gz` | The volumes, with owners and modes |
+| `keys.cms` | The keys and `deploy/secrets/`, encrypted to your certificate |
+| `SHA256SUMS` | Checked before a restore |
 
-For off-host durability, sync the backup root to object storage or another
-machine after each run (for example with `rclone` or `aws s3 sync`). A backup
-that lives only on the server it protects is not a backup.
+A backup is written to a hidden `.partial-` directory and gets its name when it is whole,
+so a directory with a date for a name is never half a backup. Each part is a consistent
+snapshot, but the parts are taken seconds apart. For a set that matches exactly, stop
+`worker` and `temporal-worker` while it runs. The dump holds everything SCF knows,
+including your specs and source excerpts: treat it like the database itself.
 
-## Verify your backups
+## When a backup fails
 
-A backup you have never restored is a hypothesis, not a backup. Periodically
-restore into a throwaway stack and confirm the row counts and a sign-in — the
-procedure is in [restore.md](restore.md). Schedule a quarterly restore drill.
+A backup that is not complete exits non-zero, for `backup.sh`, the service and the
+CronJob alike. A single failed part fails the whole backup, and older ones are kept.
 
-## Consistency notes
+- `ScfBackupFailed` fires when the last backup failed, and `ScfBackupOverdue` when no
+  scheduled one has succeeded in time, which also covers a service that is not running.
+  They need the [alert rules](observability.md#alert-runbooks), which read the result
+  from the database.
+- In Compose the service turns `unhealthy` and tries again every hour. In Kubernetes the
+  Job is `Failed`.
 
-- `pg_dump` takes a consistent MVCC snapshot, so the Postgres dump is internally
-  consistent without stopping the database.
-- The Postgres dump and the MinIO mirror are taken seconds apart, not in a
-  single transaction. For a strictly point-in-time-consistent pair, run the
-  backup during a quiet window or briefly pause the `worker` service:
-  `docker compose -f deploy/docker-compose.yml stop worker` before, and
-  `... start worker` after.
+## Copy them off the server
+
+A backup that lives only on the server it protects is not a backup. Copy `backups/` to
+object storage or another machine after each run, for example with `rclone copy` from
+`cron`, and leave out `.partial-*`. Encrypt it there: only the keys in it are encrypted.
+
+## Prove that they restore
+
+`deploy/scripts/restore-drill.sh` starts a stack of its own, puts data in it, backs it up
+on schedule, destroys the stack with its volumes and keys, restores it from the backup and
+the private key, and reads the data back. CI runs it every night. It proves the procedure,
+not your backups: restore one of those into a throwaway stack every quarter, with
+[restore.md](restore.md).
 
 ## Related
 
-- [restore.md](restore.md) — restoring and verifying a backup.
-- [upgrade.md](upgrade.md) — always back up before upgrading.
-- [security.md](security.md) — protecting backup credentials.
+- [restore.md](restore.md): restoring and verifying a backup.
+- [upgrade.md](upgrade.md): always back up before upgrading.
+- [security.md](security.md): protecting backup credentials.
