@@ -150,6 +150,7 @@ class Chat:
         registry: ToolRegistry,
         factory: sessionmaker[Session],
         overrides: Mapping[Any, Callable[[], Any]] | None = None,
+        asked_at: datetime | None = None,
         stop: Event | None = None,
         keep: Callable[[Session, Answer], None] | None = None,
     ) -> None:
@@ -170,6 +171,8 @@ class Chat:
         self._model = model
         self._tools = reading_tools(registry, principal)
         self._stop = stop or Event()
+        #: What is removed for good after this may be in the question.
+        self._asked_at = asked_at or datetime.now(UTC)
         #: What the connected databases hold, for a person: an agent doesn't ask them.
         self._databases = ""
         if principal.web_session:
@@ -182,7 +185,9 @@ class Chat:
                 self._databases = described(row for row in rows if row.tables)
             if self._databases:
                 visible = self._tools.visible(principal)
-                self._tools = ToolRegistry([*visible, database_tool(self._question, self._stop)])
+                self._tools = ToolRegistry(
+                    [*visible, database_tool(self._question, self._asked_at, self._stop)]
+                )
         self._factory = factory
         self._overrides = overrides or {}
         self._keep_answer = keep

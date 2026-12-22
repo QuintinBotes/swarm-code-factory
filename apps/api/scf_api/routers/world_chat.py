@@ -152,6 +152,7 @@ def ask(
     registry: RegistryDep,
     body: ChatIn,
 ) -> StreamingResponse:
+    asked_at = datetime.now(UTC)  # Before the question is saved or an earlier one is read.
     _admit(session, factory, principal)
     keep, started = None, []
     if body.conversation_id is not None:
@@ -170,6 +171,7 @@ def ask(
         registry=registry,
         factory=factory,
         overrides=request.app.dependency_overrides,
+        asked_at=asked_at,
         stop=stop,
         keep=keep,
     )

@@ -157,7 +157,7 @@ class WorldDatabases:
         return row
 
     def edit(self, database_id: uuid.UUID, body: DatabaseEditIn) -> WorldDatabase:
-        row = self.row(database_id)
+        row = self.row(database_id, hold=True)  # Until its password is read, too.
         if body.name is not None and body.name != row.name:
             self._free(body.name)
         fields = ("name", *_WHERE, "row_limit")
@@ -216,7 +216,7 @@ class WorldDatabases:
 
     def catalogue(self, database_id: uuid.UUID) -> Catalogue:
         """Every table and column that the login can read."""
-        with self._reading(self._login(self.row(database_id))) as connection:
+        with self._reading(self._login(self.row(database_id, hold=True))) as connection:
             check_login(connection)
             return catalogue(connection)
 
@@ -228,18 +228,21 @@ class WorldDatabases:
         question: str,
         query: DatabaseQuery,
         *,
+        asked_at: datetime | None = None,
         stop: Event | None = None,
     ) -> DatabaseAnswer:
         """The rows for ``query``. The question, the query and how it went are recorded.
 
-        Set ``stop`` to break it off.
+        ``asked_at`` is when a person asked, if that was before this call. Set ``stop`` to
+        break it off.
         """
+        began, started = asked_at or datetime.now(UTC), monotonic()
         lease = self._lease(database_id)
-        row = self.row(database_id)
+        # Held while its password is read, so that an edit of both can't come in between.
+        row = self.row(database_id, hold=True)
         name, row_limit, ticked = row.name, row.row_limit, _ticked(row)
         details: dict[str, Any] = {}
         parameters: list[str] = []
-        began, started = datetime.now(UTC), monotonic()
 
         def record(error: Exception | None = None, rows: int | None = None) -> None:
             # Its class only: the words can repeat the question's.
@@ -454,8 +457,8 @@ class DatabaseToolIn(BaseModel):
     query: DatabaseQuery
 
 
-def database_tool(question: str, stop: Event) -> McpTool:
-    """What chat asks a database with, for the person who put ``question``. Not over MCP.
+def database_tool(question: str, asked_at: datetime, stop: Event) -> McpTool:
+    """What chat asks a database with, for who put ``question`` at ``asked_at``. Not over MCP.
 
     Setting ``stop`` breaks a query off."""
 
@@ -467,7 +470,9 @@ def database_tool(question: str, stop: Event) -> McpTool:
             ctx.provide(get_settings),
         )
         try:
-            answer = databases.ask(given.database_id, question, given.query, stop=stop)
+            answer = databases.ask(
+                given.database_id, question, given.query, asked_at=asked_at, stop=stop
+            )
         except (DatabaseRefusedError, NotFoundError, ConflictError) as exc:
             raise ToolError(str(exc)) from exc
         # What the model doesn't read, the answer can't rest on, and a saved chat doesn't keep.
