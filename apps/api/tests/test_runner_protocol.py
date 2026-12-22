@@ -24,7 +24,7 @@ from scf_api.routers.run_events import get_run_event_session_factory
 from scf_api.routers.runner import get_close_out_enqueue
 from scf_api.services import external_runs
 from scf_api.services.external_runs import LEASE_EXPIRED, expire_leases, lease_run
-from scf_api.settings import Settings, get_settings
+from scf_api.settings import DURABLE_STORE_BACKENDS, Settings, get_settings
 from scf_auth.tokens import encode_session_jwt
 from scf_contracts.auth import SessionClaims
 from scf_contracts.enums import UserRole
@@ -324,7 +324,6 @@ def test_registering_needs_a_personal_token_with_the_runner_scope(
         {"Authorization": f"Bearer {own_key}"},
         api.token(OWNER, WS, "runs:execute"),
         api.token(OWNER, WS),
-        api.token(VIEWER, WS, "runs:execute", "runners:register"),
         bearer(VIEWER, role=UserRole.VIEWER),
         {"Authorization": f"Bearer {unbound}"},
         {"Authorization": f"Bearer {agent}"},
@@ -333,6 +332,10 @@ def test_registering_needs_a_personal_token_with_the_runner_scope(
     for headers in credentials:
         resp = api.http.post("/runner/registrations", headers=headers, json={"name": "x"})
         assert resp.status_code == 403, resp.text
+    # Its owner may no longer start runs, so the token opens nothing.
+    demoted = api.token(VIEWER, WS, "runs:execute", "runners:register")
+    resp = api.http.post("/runner/registrations", headers=demoted, json={"name": "x"})
+    assert resp.status_code == 401, resp.text
     with db.factory() as s:
         assert s.scalars(select(ExternalRunner)).all() == []
 
@@ -744,7 +747,13 @@ def _audit(db: Any, action: str) -> list[AuditLog]:
 
 
 def test_the_switch_no_longer_stops_a_production_start() -> None:
-    settings = Settings(environment="production", runner_protocol_enabled=True)
+    durable = {name: "redis" if "realtime" in name else "db" for name in DURABLE_STORE_BACKENDS}
+    settings = Settings(
+        environment="production",
+        spec_root="/srv/scf/specs",
+        runner_protocol_enabled=True,
+        **durable,
+    )
     assert settings.runner_protocol_enabled
 
 
