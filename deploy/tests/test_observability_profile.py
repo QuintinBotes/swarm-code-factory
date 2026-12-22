@@ -182,6 +182,8 @@ def test_config_assets_exist() -> None:
         "loki/loki-config.yaml",
         "tempo/tempo.yaml",
         "alertmanager/alertmanager.yml",
+        "alertmanager/scf-receiver.yml",
+        "alertmanager/start.sh",
         "grafana/provisioning/datasources/datasources.yaml",
         "grafana/provisioning/dashboards/dashboards.yaml",
     ):

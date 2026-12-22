@@ -36,7 +36,9 @@ class RepositoryExceptions(BaseModel):
 def _repository(targets: Any) -> str | None:
     """The primary of a task's ``repo_targets``, else its first."""
     targets = [t for t in targets or [] if isinstance(t, dict)]
-    named = next((t for t in targets if t.get("role") == "primary"), targets[0] if targets else {})
+    named: dict[str, Any] = next(
+        (t for t in targets if t.get("role") == "primary"), targets[0] if targets else {}
+    )
     return named.get("repo")
 
 
