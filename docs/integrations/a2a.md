@@ -58,10 +58,11 @@ names its own. A key fetched from the same host as the card proves only that the
 so keep the `kid` you first trusted and compare it.
 
 **An unsigned card** has no `signatures` field, and the key set is empty. It means the installation
-has no such key yet, its key cannot be read, or it is a development one whose key changes at each
+has no such key yet, its key cannot be read (also while its database is down), or it is a development one whose key changes at each
 restart. It says nothing against the card, but there is nothing to check: trust it as far as the
 HTTPS connection it came over. SCF never signs with a temporary key, and a request for the card
-never makes one. Both documents may be cached for an hour, so after a key change fetch both again.
+never makes one. Signed cards and their key set may be cached for an hour, so after a key change
+fetch both again. Without a key both are cached for a minute.
 
 ## Operations
 

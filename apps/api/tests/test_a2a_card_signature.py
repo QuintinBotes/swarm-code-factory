@@ -10,7 +10,7 @@ from typing import Any
 import jwt
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from test_a2a_card import a2a_validator
 
@@ -139,5 +139,19 @@ def test_without_a_stable_key_the_card_is_unsigned(
     assert card.status_code == 200 and card.json()["name"]
     assert "signature" not in card.text and "jku" not in card.text
     assert client.get(JWKS).json() == {"keys": []}
+    assert "max-age=60" in card.headers["cache-control"]
     # An anonymous request made no key.
     assert agent_session.scalars(select(AttestationSigningKey)).all() == []
+
+
+def test_the_card_is_served_unsigned_when_the_database_cannot_be_read(client: TestClient) -> None:
+    unreachable = create_engine("postgresql+psycopg://nobody@127.0.0.1:9/none")
+    client.app.dependency_overrides[get_db] = lambda: Session(unreachable)
+
+    card, jwks = client.get(CARD), client.get(JWKS)
+
+    assert card.status_code == jwks.status_code == 200
+    assert card.json()["name"] and "signatures" not in card.json()
+    assert jwks.json() == {"keys": []}
+    assert "max-age=60" in card.headers["cache-control"]
+    assert "max-age=60" in jwks.headers["cache-control"]

@@ -25,6 +25,7 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -349,30 +350,34 @@ def agent_card(
 ) -> Response:
     """SCF's public Agent Card: the same for everyone, so it needs no credentials."""
     card = build_agent_card(settings.public_url)
-    if (key := _card_key(session)) is not None:
+    key = _card_key(session)
+    if key is not None:
         card = sign_card(card, key, public_url=settings.public_url)
-    return _public_json(card)
+    return _public_json(card, key)
 
 
 @card_router.get(JWKS_PATH)
 def card_keys(session: Annotated[Session, Depends(get_db)]) -> Response:
     """The public key the Agent Card is signed with; no keys when it is unsigned (#212)."""
-    return _public_json(jwk_set(_card_key(session)))
+    key = _card_key(session)
+    return _public_json(jwk_set(key), key)
 
 
 def _card_key(session: Session) -> SigningKey | None:
     """The key to sign with; ``None`` serves the card without a signature."""
     try:
         return existing_signing_key(session)
-    except KeyMaterialError:  # malformed, or stored under another master key
-        logger.exception("a2a: the Agent Card is served unsigned: its signing key is unusable")
+    # Malformed, stored under another master key, or the database cannot be read.
+    except (KeyMaterialError, SQLAlchemyError):
+        logger.exception("a2a: the Agent Card is served unsigned: its signing key cannot be read")
         return None
 
 
-def _public_json(value: dict[str, Any]) -> Response:
+def _public_json(value: dict[str, Any], key: SigningKey | None) -> Response:
     body = json.dumps(value, ensure_ascii=False).encode()
     etag = f'"{hashlib.sha256(body).hexdigest()}"'
-    headers = {"Cache-Control": "public, max-age=3600", "ETag": etag}
+    max_age = 3600 if key else 60  # without a key, look again soon: it may only be unreadable now
+    headers = {"Cache-Control": f"public, max-age={max_age}", "ETag": etag}
     return Response(body, media_type="application/json", headers=headers)
 
 
