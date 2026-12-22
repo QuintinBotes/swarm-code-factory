@@ -789,7 +789,7 @@ describe("KnowledgeView", () => {
     expect(
       await screen.findByText("No model is configured, so nothing is read."),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("switch"));
+    await user.click(screen.getByRole("switch", { name: "Read forge repo for facts" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("admins only");
   });
 

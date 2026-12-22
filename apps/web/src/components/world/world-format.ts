@@ -301,7 +301,7 @@ export function readableMarks(text: string): string {
 
 /** Whether a document came from a file that SCF took the text of, and didn't keep. */
 export function isReadFile(document: { title?: string | null; path: string | null }): boolean {
-  return /\.(pdf|docx)$/i.test(document.title ?? document.path ?? "");
+  return /\.(pdf|docx|pptx|xlsx|png|jpe?g|tiff?)$/i.test(document.title ?? document.path ?? "");
 }
 
 /**
