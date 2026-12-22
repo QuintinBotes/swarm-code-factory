@@ -1,5 +1,5 @@
 {{- if .Values.fileReader.enabled }}
-# Opens PDF and Word files, which come from anyone (#784). The worker's image, and none of
+# Opens PDF and Office files, which come from anyone (#784). The worker's image, and none of
 # what the worker is given: no ConfigMap, no Secret, no volume of the release and no API token.
 apiVersion: apps/v1
 kind: Deployment

@@ -112,6 +112,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
+from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.html_text import html_title, html_to_markdown
 from scf_knowledge.sync import (
     DEFAULT_MAX_FILE_BYTES,
@@ -181,7 +182,7 @@ MAX_DOCUMENT_BODY_BYTES = 8 * 1024 * 1024
 #: The route that takes files, which may be ones for the file reader (#784).
 FILES_PATH = r"/knowledge/documents/file"
 #: The files that can be added, by the end of their names.
-TEXT_FILES = (".md", ".markdown", ".txt", ".html", ".htm")
+TEXT_FILES = (".md", ".markdown", ".txt", ".html", ".htm", ".csv")
 
 logger = logging.getLogger(__name__)
 
@@ -825,10 +826,10 @@ def add_file(
     body: Annotated[bytes, Depends(_file_body)],
     client_ref: Annotated[str | None, Query(max_length=512)] = None,
 ) -> DocumentAdded:
-    """Add a text, Markdown, HTML, PDF or Word file, sent as the request's body (WRITE).
+    """Add a text, Markdown, HTML, CSV, PDF or Office file, sent as the request's body (WRITE).
 
     As ``POST /knowledge/documents``. 413 when it is too large, 415 when it is of another
-    kind, or its content is not what its name says. A PDF or Word file is kept until the
+    kind, or its content is not what its name says. A PDF or Office file is kept until the
     file reader has read it; 503 when there is none.
     """
     suffix = os.path.splitext(name)[1].lower()
@@ -852,7 +853,7 @@ def add_file(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 detail="this is not a text file in UTF-8 or UTF-16",
             )
-        text, title = decoded, None
+        text, title = csv_to_markdown(decoded) if suffix == ".csv" else decoded, None
     return _add_document(principal, session, text, title or name, client_ref)
 
 

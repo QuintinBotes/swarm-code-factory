@@ -25,7 +25,7 @@ first, see [quickstart.md](quickstart.md).
 | `minio` | `cgr.dev/chainguard/minio` | S3-compatible object storage for artifacts. MinIO's own images on Docker Hub and quay.io are no longer anonymously pullable, so this is Chainguard's public MinIO build (the `-dev` variant, which has the `sh`, `wget` and `mc` that the healthcheck and backup script use). It runs as root, as the previous image did, so existing `minio-data` volumes keep working |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
 | `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
-| `file-reader` | the `worker` image | Opens PDF and Word files, apart from everything else ([PDF and Word files](knowledge-sync.md#pdf-and-word-files)) |
+| `file-reader` | the `worker` image | Opens PDF and Office files, apart from everything else ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)) |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
 | `web` | built from `deploy/docker/web.Dockerfile` | Next.js frontend |
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |

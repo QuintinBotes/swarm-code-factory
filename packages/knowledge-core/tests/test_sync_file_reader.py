@@ -1,4 +1,4 @@
-"""A repository's PDF and Word files, read by the file reader during a sync (#784)."""
+"""A repository's PDF and Office files, read by the file reader during a sync (#784)."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from openpyxl import Workbook
+from pptx import Presentation
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -131,3 +133,40 @@ def test_without_a_reader_what_was_read_stays(
     assert stored(factory)["Plan.docx"] == "We ship in May."
     sync_source(store, str(SOURCE), tmp_path)
     assert stored(factory)["Plan.docx"] == "We ship in June."
+
+
+def test_slides_sheets_and_csv_say_where_a_passage_is_from(
+    factory: sessionmaker[Session], asked: list[str], tmp_path: Path
+) -> None:
+    deck, book = Presentation(), Workbook()
+    deck.slides.add_slide(deck.slide_layouts[0]).shapes.title.text = "The zeppelin plan"
+    book.active.append(["Part", "Price"])
+    book.active.append(["Hull", 12])
+    for name, made in (("a.pptx", deck), ("b.xlsx", book)):
+        out = io.BytesIO()
+        made.save(out)
+        (tmp_path / name).write_bytes(out.getvalue())
+    (tmp_path / "c.csv").write_text('Part;Price\n"Hull; steel";12\nSail;3\n')
+    (tmp_path / "d.csv").write_text("a note, not a table")
+
+    sync_source(PgVectorStore(factory, None), str(SOURCE), tmp_path)
+
+    assert sorted(asked) == ["a.pptx", "b.xlsx"]
+    texts = stored(factory)
+    assert texts["c.csv"] == "| Part | Price |\n| --- | --- |\n| Hull; steel | 12 |\n| Sail | 3 |"
+    assert "| Hull | 12 |" in texts["b.xlsx"]
+    with factory() as session:
+        places = {
+            row.path: {
+                key: value
+                for key, value in (row.chunk_metadata or {}).items()
+                if key in ("slide", "sheet", "cells")
+            }
+            for row in session.scalars(select(RetrievalChunk))
+        }
+    assert places == {
+        "a.pptx": {"slide": 1},
+        "b.xlsx": {"sheet": "Sheet", "cells": "A1:B2"},
+        "c.csv": {},
+        "d.csv": {},
+    }

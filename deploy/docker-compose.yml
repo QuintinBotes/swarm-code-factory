@@ -213,7 +213,7 @@ services:
       # <root>/<workspace_id>/. Mount the same path in the worker (see volumes;
       # docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
-      # Where PDF and Word files are opened (#784). Empty: they are refused and not indexed.
+      # Where PDF and Office files are opened (#784). Empty: they are refused and not indexed.
       SCF_FILE_READER_URL: ${SCF_FILE_READER_URL-http://file-reader:8090}
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
@@ -359,7 +359,7 @@ services:
       # Knowledge sync: the same value as the api's; the worker checks the root again
       # before it reads it. Unset here, a sync of a checkout fails.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
-      # Where PDF and Word files are opened (#784). Empty: they are refused and not indexed.
+      # Where PDF and Office files are opened (#784). Empty: they are refused and not indexed.
       SCF_FILE_READER_URL: ${SCF_FILE_READER_URL-http://file-reader:8090}
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
@@ -505,7 +505,7 @@ services:
         max-size: 100m
         max-file: "5"
 
-  # Opens PDF and Word files, which come from anyone (#784). It is given no secret, no
+  # Opens PDF and Office files, which come from anyone (#784). It is given no secret, no
   # volume and no way out: one internal network, which only the worker joins too.
   file-reader:
     build:

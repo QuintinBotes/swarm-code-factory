@@ -474,7 +474,7 @@ def iter_source_files(
 ) -> Iterator[tuple[str, str]]:
     """Yield ``(relative_posix_path, text)`` for each indexable file.
 
-    A PDF or Word file is read by the file reader (``reading``); its text is Markdown.
+    A PDF or Office file is read by the file reader (``reading``); its text is Markdown.
 
     With ``paths``, only those files are read: the walk enters only the directories
     that lead to them.

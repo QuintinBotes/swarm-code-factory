@@ -30,7 +30,9 @@ policy/AGENTS.md 1.5, spec/plan/validation 1.4, summary 1.2, default 1.0.
 from __future__ import annotations
 
 import ast
+import csv
 import hashlib
+import io
 import os
 import re
 import sys
@@ -46,6 +48,7 @@ from scf_knowledge.treesitter_chunking import (
     language_for_path,
     treesitter_available,
 )
+from scf_reader.marks import markdown_table
 
 __all__ = [
     "CHUNKER_VERSION",
@@ -56,6 +59,7 @@ __all__ = [
     "chunk_markdown",
     "chunk_paragraphs",
     "classify_path",
+    "csv_to_markdown",
     "treesitter_available",
     "weight_for",
 ]
@@ -71,7 +75,7 @@ DEFAULT_MAX_CHARS: int = 1200
 _HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(\S.*)$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 #: Markdown, and what the file reader turns into it (#784).
-_MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx")
+_MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx", ".csv")
 #: The row of dashes under a table's heading row, and what ends a cell.
 _TABLE_RULE_RE = re.compile(r"^\s*(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
 _CELL_END_RE = re.compile(r"(?<!\\)\|")
@@ -913,4 +917,24 @@ def chunk_file(path: str, src: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> li
     block_language = language or _BLOCK_LANGUAGES.get(os.path.splitext(path)[1].lower())
     if block_language is not None:
         return _cap_code(_chunk_blocks(path, src, block_language, max_chars), max_chars)
+    if path.lower().endswith(".csv"):
+        src = csv_to_markdown(src)
     return chunk_markdown(path, src, max_chars=max_chars)
+
+
+def csv_to_markdown(text: str) -> str:
+    """A CSV file as one Markdown table, whose first row is the heading (#784).
+
+    A file that is no table, or not one that can be read, stays as it is. It needs no file
+    reader: only the standard library looks at it.
+    """
+    try:
+        # shortcut: a sample, for the sniffer gets slow; a larger one if it guesses wrong
+        dialect: type[csv.Dialect] = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+    except csv.Error:
+        dialect = csv.excel
+    try:
+        rows = list(csv.reader(io.StringIO(text), dialect))
+    except csv.Error:
+        return text
+    return markdown_table(rows) if max(map(len, rows), default=0) > 1 else text

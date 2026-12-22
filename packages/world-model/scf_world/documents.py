@@ -52,7 +52,19 @@ LEASE = timedelta(minutes=35)
 VERSIONS_KEPT = 5
 
 #: Read of what a source syncs; code and commits never are.
-_TEXT_SUFFIXES = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".pdf", ".docx")
+_TEXT_SUFFIXES = (
+    ".md",
+    ".mdx",
+    ".markdown",
+    ".txt",
+    ".rst",
+    ".adoc",
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".csv",
+)
 _MCP_TEXT = (None, "text/markdown", "text/x-markdown", "text/plain", "text/html")
 
 

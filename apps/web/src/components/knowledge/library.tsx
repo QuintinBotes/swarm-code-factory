@@ -71,8 +71,8 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           Add a document
         </h3>
         <p className="text-xs text-muted-foreground">
-          A text, Markdown, HTML, PDF or Word file, or pasted text. Everyone in this workspace can
-          find it. Of a PDF or Word file only the text is kept.
+          A text, Markdown, HTML, CSV, PDF, Word, PowerPoint or Excel file, or pasted text. Everyone
+          in this workspace can find it. Only the text of a file is kept.
         </p>
       </div>
       <div className="flex flex-col gap-1">
@@ -83,7 +83,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           key={added}
           id="knowledge-add-file"
           type="file"
-          accept=".md,.markdown,.txt,.html,.htm,.pdf,.docx"
+          accept=".md,.markdown,.txt,.html,.htm,.csv,.pdf,.docx,.pptx,.xlsx"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className={FIELD}
         />

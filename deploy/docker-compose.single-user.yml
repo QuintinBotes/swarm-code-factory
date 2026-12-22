@@ -36,7 +36,7 @@ x-python-env: &python-env
   SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set SCF_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}}
   SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-scf}
   SCF_REDIS_URL: redis://redis:6379/0
-  # Where PDF and Word files are opened (#784). Empty: they are refused and not indexed.
+  # Where PDF and Office files are opened (#784). Empty: they are refused and not indexed.
   SCF_FILE_READER_URL: ${SCF_FILE_READER_URL-http://file-reader:8090}
   # Durable Postgres-backed stores (the settings default is in-memory, a test default).
   SCF_APIKEY_BACKEND: db
@@ -192,7 +192,7 @@ services:
       retries: 10
       start_period: 30s
 
-  # Opens PDF and Word files, which come from anyone (#784). It is given no secret, no
+  # Opens PDF and Office files, which come from anyone (#784). It is given no secret, no
   # volume and no way out: one internal network, which only the worker joins too.
   file-reader:
     image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}

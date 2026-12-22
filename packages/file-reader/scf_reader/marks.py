@@ -1,7 +1,8 @@
-"""What the parsers write: Markdown, with a line of its own where a page starts.
+"""What the parsers write: Markdown, with a line of its own where a page, a slide or the cells
+of a sheet start.
 
-A mark is an HTML comment: ``<!-- page 12 -->``. Nothing in a file can write one, because
-:func:`plain` breaks what looks like the start of a comment.
+A mark is an HTML comment: ``<!-- page 12 -->`` or ``<!-- sheet Budget B4:F19 -->``. Nothing in
+a file can write one, because :func:`plain` breaks what looks like the start of a comment.
 """
 
 from __future__ import annotations
@@ -9,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-__all__ = ["cell", "markdown_table", "page_mark", "plain"]
+__all__ = ["cell", "left_out", "markdown_table", "page_mark", "plain"]
 
 # What XML and Postgres can't hold, and what would end a line that has to stay one.
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\ud800-\udfff\ufffe\uffff]")
@@ -17,6 +18,11 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\x85\u2028\u2029\ud800-\u
 
 def page_mark(number: int) -> str:
     return f"<!-- page {number} -->"
+
+
+def left_out(hidden: int, what: str) -> list[str]:
+    """The line that says what is hidden in a file, and so is not in its text."""
+    return [f"_{hidden} hidden {what}{'s' if hidden > 1 else ''} left out._"] if hidden else []
 
 
 def plain(text: str) -> str:

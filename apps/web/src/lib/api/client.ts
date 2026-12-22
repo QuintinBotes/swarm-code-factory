@@ -584,7 +584,7 @@ export class ScfApiClient {
     });
   }
 
-  /** Add a text, Markdown, HTML, PDF or Word file. */
+  /** Add a text, Markdown, HTML, CSV, PDF, Word, PowerPoint or Excel file. */
   addDocumentFile(file: File): Promise<DocumentAdded> {
     return this.request("/knowledge/documents/file", {
       method: "POST",

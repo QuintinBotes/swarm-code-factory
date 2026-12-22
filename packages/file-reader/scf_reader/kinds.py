@@ -60,6 +60,8 @@ def _zip_or_ole(head: bytes) -> bool:
 KINDS: dict[str, Kind] = {
     ".pdf": Kind("scf_reader.pdf:read", _pdf),
     ".docx": Kind("scf_reader.word:read", _zip_or_ole),
+    ".pptx": Kind("scf_reader.slides:read", _zip_or_ole),
+    ".xlsx": Kind("scf_reader.sheets:read", _zip_or_ole),
 }
 
 

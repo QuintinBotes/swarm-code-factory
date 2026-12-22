@@ -329,7 +329,7 @@ services:
       retries: 10
       start_period: 30s
 
-  # Opens PDF and Word files, which come from anyone (#784). It is given no secret, no
+  # Opens PDF and Office files, which come from anyone (#784). It is given no secret, no
   # volume and no way out: one internal network, which only the worker joins too.
   file-reader:
     image: swarm-code-factory/worker:dev
