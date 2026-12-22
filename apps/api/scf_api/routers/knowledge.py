@@ -126,7 +126,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
-from scf_knowledge.allowance import reads_scans
+from scf_knowledge.allowance import reads_recordings, reads_scans
 from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
 from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
@@ -149,13 +149,23 @@ from scf_knowledge.sync import (
 from scf_knowledge.text import strip_uri_credentials
 from scf_knowledge.web_sources import BOARD_TRACKERS, read_by_fetcher, web_format
 from scf_reader.client import READER_URL_ENV, readable
-from scf_reader.kinds import KINDS, MAX_FILE_BYTES, MAX_TEXT_CHARS, Refused, is_picture, kind_of
+from scf_reader.kinds import (
+    KINDS,
+    MAX_FILE_BYTES,
+    MAX_RECORDING_BYTES,
+    MAX_TEXT_CHARS,
+    Refused,
+    is_picture,
+    is_recording,
+    kind_of,
+)
 from scf_world import WorldModelService
-from scf_world.added import ADDED_NAME, add_document, add_statements, added_config
+from scf_world.added import ADDED_NAME, ADDED_URI, add_document, add_statements, added_config
 from scf_world.documents import (
     document_counts,
     pages_per_day,
     set_pages_per_day,
+    set_read_recordings,
     set_read_scans,
     set_versions_kept,
     used_today,
@@ -781,6 +791,13 @@ def set_source_reading(
             set_versions_kept(session, source, request.versions_kept)
         if request.read_scans is not None:
             set_read_scans(source, request.read_scans)
+        if request.read_recordings is not None:
+            if request.read_recordings and source.uri != ADDED_URI:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"only recordings at the source {ADDED_NAME!r} are read",
+                )
+            set_read_recordings(source, request.read_recordings)
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=principal.workspace_id,
@@ -801,6 +818,7 @@ def _reading_settings(source: KnowledgeSource) -> dict[str, Any]:
         "pages_per_day": pages_per_day(source.config),
         "versions_kept": versions_kept(source.config),
         "read_scans": reads_scans(source.config),
+        "read_recordings": reads_recordings(source.config),
     }
 
 
@@ -875,7 +893,8 @@ def add_file(
     if readable(name):
         return _add_upload(principal, session, name, body, client_ref)
     if suffix not in TEXT_FILES:
-        files = [*TEXT_FILES, *(end for end, kind in KINDS.items() if not kind.picture)]
+        others = (end for end, kind in KINDS.items() if not (kind.picture or kind.recording))
+        files = [*TEXT_FILES, *others]
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"{suffix or 'a file without an ending'} can't be added; "
@@ -925,18 +944,23 @@ def _add_upload(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="the file reader is not set up, so only text files can be added",
         )
-    if len(body) > MAX_FILE_BYTES:
-        raise _too_large(MAX_FILE_BYTES)
+    recording = is_recording(name)
+    if len(body) > (limit := MAX_RECORDING_BYTES if recording else MAX_FILE_BYTES):
+        raise _too_large(limit)
     try:
         kind_of(name, body)
     except Refused as exc:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
         ) from None
-    if is_picture(name) and not reads_scans(added_config(session, principal.workspace_id)):
+    config = added_config(session, principal.workspace_id)
+    if (is_picture(name) and not reads_scans(config)) or (
+        recording and not reads_recordings(config)
+    ):
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="pictures are not read: an admin can switch that on, "
+            detail=f"{'recordings' if recording else 'pictures'} are not read: "
+            "an admin can switch that on, "
             f"with a daily limit, at the source {ADDED_NAME!r}",
         )
     world = make_world_service(session)

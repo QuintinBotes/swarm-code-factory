@@ -104,6 +104,7 @@ from scf_api.schemas.world import (
     RuleOut,
     RulePreviewIn,
     RunLessonsSettings,
+    SpeakerIn,
     StatementIn,
     UpkeepSettings,
     ViolationOut,
@@ -162,6 +163,7 @@ from scf_world.removal import (
     plan_removal,
     remove_fact,
 )
+from scf_world.speakers import name_speaker, speakers_of
 from scf_world.time import ensure_utc
 from scf_world.versions import can_restore, delete_document, restore_document, versions_of
 
@@ -1189,7 +1191,32 @@ def get_document(
         **_document_out(row).model_dump(),
         text=row.text,
         read_facts=_shown(service, principal.workspace_id, facts),
+        speakers=speakers_of(service.session, row),
     )
+
+
+@router.put("/documents/{document_id}/speakers/{label}", response_model=dict[str, str | None])
+def set_speaker(
+    principal: PersonDep, service: ServiceDep, document_id: uuid.UUID, label: str, body: SpeakerIn
+) -> dict[str, str | None]:
+    """Say who a speaker in a recording is, in this recording only (WRITE, signed in on the web).
+
+    Answers with all of its speakers.
+    """
+    row = _document(service, principal, document_id)
+    with _world_errors():
+        if not name_speaker(service, row, label, body.name, actor=_actor(principal)):
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no {label} speaks in it")
+    _audit(
+        service,
+        principal,
+        "speaker_named",
+        target_type="world_document",
+        target_id=row.id,
+        details={"label": label, "named": body.name is not None},  # never the name: it can go
+    )
+    service.session.commit()
+    return speakers_of(service.session, row)
 
 
 @router.get("/documents/{document_id}/versions", response_model=DocumentListOut)

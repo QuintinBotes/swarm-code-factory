@@ -237,6 +237,7 @@ from scf_db.models.world import (
     WorldRelation,
     WorldRemoval,
     WorldRule,
+    WorldSpeaker,
 )
 
 __all__ = [
@@ -464,5 +465,6 @@ __all__ = [
     "WorldRelation",
     "WorldRemoval",
     "WorldRule",
+    "WorldSpeaker",
     "enums",
 ]

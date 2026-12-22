@@ -4220,6 +4220,7 @@ dependencies = [
     { name = "scf-contracts" },
     { name = "scf-db" },
     { name = "scf-knowledge" },
+    { name = "scf-reader" },
     { name = "sqlalchemy" },
 ]
 
@@ -4229,6 +4230,7 @@ requires-dist = [
     { name = "scf-contracts", editable = "packages/contracts" },
     { name = "scf-db", editable = "packages/db" },
     { name = "scf-knowledge", editable = "packages/knowledge-core" },
+    { name = "scf-reader", editable = "packages/file-reader" },
     { name = "sqlalchemy", specifier = ">=2.0" },
 ]
 

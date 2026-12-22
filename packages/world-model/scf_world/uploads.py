@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, KnowledgeUpload
 from scf_db.models.world import WorldDocument
-from scf_world.added import _source, _store, _title, replace_older, storable
+from scf_reader.kinds import is_recording
+from scf_world.added import SOUND, _source, _store, _title, replace_older, storable
 from scf_world.documents import MAX_DOCUMENT_CHARS, _changed, pages_per_day
 from scf_world.ledger import ConflictError, WorldValidationError
 from scf_world.service import WorldModelService
@@ -29,6 +30,8 @@ KEPT_FOR = timedelta(days=7)
 LEASE = timedelta(minutes=25)
 #: The most files of one workspace that may wait at once.
 MAX_WAITING = 100
+#: Of those, recordings: each may have 100 MB.
+MAX_RECORDINGS_WAITING = 10
 
 EXPIRED = f"it could not be read in {KEPT_FOR.days} days and is no longer kept: add it again"
 
@@ -51,13 +54,16 @@ def add_upload(
     session = world.session
     world.repository.lock_names(workspace_id)
     source = _source(session, workspace_id)
-    waiting = session.scalar(
-        select(func.count(func.distinct(KnowledgeUpload.document_id))).where(
-            KnowledgeUpload.workspace_id == workspace_id
-        )
+    waiting = select(func.count(func.distinct(KnowledgeUpload.document_id))).where(
+        KnowledgeUpload.workspace_id == workspace_id
     )
-    if (waiting or 0) >= MAX_WAITING:
+    if (session.scalar(waiting) or 0) >= MAX_WAITING:
         raise ConflictError(f"{MAX_WAITING} files are waiting to be read: try again later")
+    sounds = waiting.where(KnowledgeUpload.suffix.in_(SOUND))
+    if is_recording(name) and (session.scalar(sounds) or 0) >= MAX_RECORDINGS_WAITING:
+        raise ConflictError(
+            f"{MAX_RECORDINGS_WAITING} recordings are waiting to be read: try again later"
+        )
     digest = hashlib.sha256(data).hexdigest()
     removals = world.repository.removals(workspace_id)
     row, created = _store(
@@ -101,7 +107,7 @@ def take_upload(
             WorldDocument.deleted_at.is_(None),
             or_(WorldDocument.lease_until.is_(None), WorldDocument.lease_until < now),
         )
-        .values(lease_until=now + LEASE)
+        .values(lease_until=now + LEASE, index_error=None)
     )
     if not _changed(session, claim):
         return None
@@ -113,6 +119,23 @@ def take_upload(
     if not parts:
         return None
     return f"file.{parts[0].suffix}", b"".join(part.data for part in parts)
+
+
+def renew_lease(session: Session, document_id: uuid.UUID, *, now: datetime) -> None:
+    """Keep a file that is still being read from being taken by another worker."""
+    _set(session, document_id, lease_until=now + LEASE)
+
+
+def recording_is_read(session: Session, *, now: datetime) -> bool:
+    """Whether a worker is reading a recording now, of any workspace."""
+    of = select(KnowledgeUpload.document_id).where(KnowledgeUpload.suffix.in_(SOUND))
+    leased = exists().where(
+        WorldDocument.id.in_(of),
+        WorldDocument.index_state == "pending",
+        WorldDocument.index_error.is_(None),
+        WorldDocument.lease_until > now,
+    )
+    return bool(session.scalar(select(leased)))
 
 
 def keep_text(world: WorldModelService, document_id: uuid.UUID, text: str) -> None:
@@ -199,7 +222,9 @@ __all__ = [
     "add_upload",
     "forget_uploads",
     "keep_text",
+    "recording_is_read",
     "refuse_upload",
+    "renew_lease",
     "retry_upload",
     "take_upload",
     "wait_with_upload",

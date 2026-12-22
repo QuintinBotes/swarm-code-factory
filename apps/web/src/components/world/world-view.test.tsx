@@ -1895,6 +1895,7 @@ function renderDocument(
         read_facts: [
           { id: "f1", subject: "Ada", subject_id: "e1", phrase: "translated", target: "memoir" },
         ],
+        speakers: {},
         ...over,
       }),
     ),
@@ -1975,6 +1976,37 @@ describe("Versions of a document", () => {
     renderDocument({ text: null });
     expect(await screen.findByText("The text of this version is not kept.")).toBeInTheDocument();
     expect(screen.getByText("“Nobody said this”")).toBeInTheDocument();
+  });
+
+  it("calls a speaker by number until a person names them, in this recording", async () => {
+    let speakers: Record<string, string | null> = { "Speaker 1": null, "Speaker 2": "Bo" };
+    const nameSpeaker = vi.fn((_id: string, label: string, name: string | null) => {
+      speakers = { ...speakers, [label]: name };
+      return Promise.resolve(speakers);
+    });
+    const { container } = renderDocument(
+      {},
+      {
+        getWorldDocument: vi.fn(() =>
+          Promise.resolve({
+            ...memoir,
+            title: "Meeting.m4a",
+            text: "<!-- time 0:00:00 0:00:06 Speaker 1 -->\n\nShall we?\n\n<!-- time 0:01:05 0:01:09 Speaker 2 -->\n\nYes.",
+            read_facts: [],
+            speakers,
+          }),
+        ),
+        nameSpeaker,
+      },
+    );
+    const field = await screen.findByRole("textbox", { name: "Speaker 1" });
+    const said = () => container.querySelector("pre")?.textContent;
+    expect(said()).toContain("— 0:00:00, Speaker 1 —");
+    expect(said()).toContain("— 0:01:05, Bo —");
+    fireEvent.change(field, { target: { value: " Ada " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save the name of Speaker 1" }));
+    await waitFor(() => expect(said()).toContain("— 0:00:00, Ada —"));
+    expect(nameSpeaker).toHaveBeenCalledWith("d1", "Speaker 1", "Ada");
   });
 
   it("shows the pages of a file, and finds a table's row by its quote", async () => {

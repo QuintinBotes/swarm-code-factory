@@ -288,6 +288,7 @@ DECLARED: dict[str, Permission] = {
             "POST /world/facts/{fact_id}/retract",
             "POST /world/ingest",
             "DELETE /world/documents/{document_id}",
+            "PUT /world/documents/{document_id}/speakers/{label}",
             "POST /world/documents/{document_id}/restore",
             "POST /world/proposals/{proposal_id}/decision",
             "DELETE /world/links/{link_id}",

@@ -41,6 +41,7 @@ from scf_db.models.world import (
     WorldProposal,
     WorldRemoval,
     WorldRule,
+    WorldSpeaker,
 )
 from scf_knowledge.removed import Removals, mask_passages, strings, title_of, widened, words
 from scf_knowledge.stores import Passage, PgVectorStore, in_document
@@ -873,6 +874,11 @@ def remove_fact(
             document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    for speaker in session.scalars(
+        select(WorldSpeaker).where(WorldSpeaker.workspace_id == workspace_id)
+    ):
+        if plan.match.quotes.mask(speaker.name) != speaker.name:
+            session.delete(speaker)  # and is "Speaker 1" again
     # Its words are in the numbers of the things it names, and of those near them. The next
     # comparison makes them again; what was judged stays judged.
     session.execute(delete(WorldEntityVector).where(WorldEntityVector.workspace_id == workspace_id))

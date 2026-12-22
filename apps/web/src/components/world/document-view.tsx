@@ -16,6 +16,7 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { WorldDocumentOut, WorldDocumentPageOut } from "@/lib/api/types";
 
 import { DocumentActions } from "./document-actions";
+import { Speakers } from "./speakers";
 import {
   documentName,
   errorDetail,
@@ -93,6 +94,7 @@ export function DocumentView({
           <Text document={document} quote={quote} />
         </section>
         <div className="flex flex-col gap-6">
+          <Speakers document={document} client={client} />
           <section className="flex flex-col gap-2">
             <h2 className="text-sm font-semibold text-foreground">Versions</h2>
             {versions.isError ? (
@@ -183,7 +185,7 @@ function Text({ document, quote }: { document: WorldDocumentPageOut; quote: stri
         </p>
       ) : null}
       <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-card p-4 font-sans text-sm text-foreground">
-        {readableMarks(text.slice(0, start))}
+        {readableMarks(text.slice(0, start), document.speakers)}
         {found ? (
           <mark
             ref={(mark) => {
@@ -193,7 +195,7 @@ function Text({ document, quote }: { document: WorldDocumentPageOut; quote: stri
             {text.slice(start, end)}
           </mark>
         ) : null}
-        {readableMarks(text.slice(end))}
+        {readableMarks(text.slice(end), document.speakers)}
       </pre>
     </>
   );

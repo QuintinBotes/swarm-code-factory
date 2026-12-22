@@ -10,6 +10,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/file-reader.Dockerfile
+      target: scans
       args:
         WORKER_IMAGE: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/file-reader:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}

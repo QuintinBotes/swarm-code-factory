@@ -93,6 +93,8 @@ DEFERRED_TABLES = frozenset(
         # #784 uploaded files (FK -> world_document, which 0089 drops on downgrade) — created by
         # 0121_knowledge_upload.
         "knowledge_upload",
+        # #785 speakers' names (FK -> world_document) — created by 0122_world_speaker.
+        "world_speaker",
         # #762 linking documents' words (FK -> world_fact and world_proposal, which 0041 drops
         # on downgrade) — created by 0103_world_links.
         "world_job",

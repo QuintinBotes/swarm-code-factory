@@ -68,7 +68,7 @@ from scf_reader.client import (
     ask_reader,
     readable,
 )
-from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION, is_picture
+from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION, is_picture, is_recording
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
@@ -290,8 +290,10 @@ class ScanStore(Protocol):
     def scans_used(self, source_id: str, pages: int) -> None: ...
 
 
-def scans_too_many(pages: int, limit: int) -> str:
+def scans_too_many(pages: int, limit: int, *, recording: bool = False) -> str:
     """Why a file with more scanned pages than a day allows is not read."""
+    if recording:
+        return f"it takes {pages} pages of 10 minutes, more than the daily limit of {limit}"
     return f"it has {pages} scanned pages, more than the daily limit of {limit}"
 
 
@@ -657,6 +659,7 @@ def _walk(
                 continue
             try:
                 by_reader = readable(filename) and (reading.scans or not picture)
+                by_reader = by_reader and not is_recording(filename)  # only added by hand
                 limit = MAX_FILE_BYTES if by_reader else max_bytes
                 data, reason = _read_at(dir_fd, filename, limit)
             except OSError as exc:

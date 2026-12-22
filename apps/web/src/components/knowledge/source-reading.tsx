@@ -4,7 +4,7 @@
  * Reading one source's documents for facts (#760): an admin's switch with its
  * daily limit beside it, what today has used, and the cost so far. Below them
  * its documents, and how many versions of each are kept (#761). Scans and pictures
- * are read only when an admin switches that on as well (#785).
+ * and recordings are read only when an admin switches that on as well (#785).
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -53,7 +53,8 @@ export function SourceReading({
   });
 
   const scans = useMutation({
-    mutationFn: (on: boolean) => client.setSourceReading(source.id, saved, kept, on),
+    mutationFn: (also: { read_scans?: boolean; read_recordings?: boolean }) =>
+      client.setSourceReading(source.id, saved, kept, also),
     onSuccess: (now) => queryClient.setQueryData(key, now),
   });
 
@@ -139,7 +140,17 @@ export function SourceReading({
               description="Their text is read on your own server, and each page counts as one of the day. This needs the file reader with Tesseract."
               checked={reading.data.read_scans}
               disabled={scans.isPending || save.isPending}
-              onCheckedChange={(next) => scans.mutate(next)}
+              onCheckedChange={(next) => scans.mutate({ read_scans: next })}
+              tone="success"
+            />
+          ) : null}
+          {on && source.uri === "scf:added" ? (
+            <SsoSwitch
+              label={`Write out recordings of ${source.name}`}
+              description="What is said, when, and by which speaker, on your own server. Ten minutes count as one page. This needs the file reader with the speech models."
+              checked={reading.data.read_recordings}
+              disabled={scans.isPending || save.isPending}
+              onCheckedChange={(next) => scans.mutate({ read_recordings: next })}
               tone="success"
             />
           ) : null}

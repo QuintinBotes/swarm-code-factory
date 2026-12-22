@@ -368,7 +368,7 @@ def chunk_label(chunk: RetrievedChunk) -> str:
     """
     uri = chunk.source_uri or f"knowledge_source:{chunk.source_id}"
     label = source_label(chunk.metadata.get("source_kind"), uri, chunk.path)
-    names = ("page", "slide", "sheet", "cells")
+    names = ("page", "slide", "sheet", "cells", "start", "speaker")
     place = [f"{name}={chunk.metadata[name]}" for name in names if name in chunk.metadata]
     return f"{label}#{'&'.join(place)}" if place else label
 

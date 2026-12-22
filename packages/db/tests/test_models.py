@@ -243,6 +243,7 @@ EXPECTED_MODELS = [
     "WorldDocument",
     "WorldAllowance",
     "KnowledgeUpload",
+    "WorldSpeaker",
     # #762: upkeep in the background, and what documents' words mean in the vocabulary.
     "WorldJob",
     "WorldPhraseLink",

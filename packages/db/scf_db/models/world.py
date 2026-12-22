@@ -506,6 +506,21 @@ class KnowledgeUpload(WorkspaceScopedModel):
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
+class WorldSpeaker(WorkspaceScopedModel):
+    """The name a person gave to one speaker of one recording (#785). Nothing of the voice."""
+
+    __tablename__ = "world_speaker"
+    __table_args__ = (UniqueConstraint("document_id", "label", name="uq_world_speaker_label"),)
+
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_document.id", ondelete="CASCADE"), nullable=False
+    )
+    #: As in the document's text: ``Speaker 2``.
+    label: Mapped[str] = mapped_column(String(32), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    named_by: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
 class WorldAllowance(WorkspaceScopedModel):
     """What one daily limit has used on one UTC day (#760)."""
 
@@ -860,6 +875,7 @@ for _append_only in (
 __all__ = [
     "REMOVED_TEXT",
     "KnowledgeUpload",
+    "WorldSpeaker",
     "WorldAllowance",
     "WorldCheck",
     "WorldClass",

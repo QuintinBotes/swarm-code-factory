@@ -589,19 +589,19 @@ export class ScfApiClient {
 
   /**
    * Set how many pages of a source are read a day, 0 switching it off, and how many
-   * versions of each document are kept, and whether its scans are read too (admin).
+   * versions of each document are kept, and whether its scans and recordings are read too (admin).
    */
   setSourceReading(
     sourceId: string,
     pagesPerDay: number,
     versionsKept: number,
-    readScans?: boolean,
+    also: { read_scans?: boolean; read_recordings?: boolean } = {},
   ): Promise<KnowledgeReading> {
     return this.request<KnowledgeReading>(
       `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
       {
         method: "PUT",
-        body: { pages_per_day: pagesPerDay, versions_kept: versionsKept, read_scans: readScans },
+        body: { pages_per_day: pagesPerDay, versions_kept: versionsKept, ...also },
       },
     );
   }
@@ -661,6 +661,14 @@ export class ScfApiClient {
     return this.request(`/world/documents/${encodeURIComponent(id)}/restore`, {
       method: "POST",
     });
+  }
+
+  /** Say who a speaker in a recording is; null takes the name away. */
+  nameSpeaker(id: string, label: string, name: string | null): Promise<unknown> {
+    return this.request(
+      `/world/documents/${encodeURIComponent(id)}/speakers/${encodeURIComponent(label)}`,
+      { method: "PUT", body: { name } },
+    );
   }
 
   /** One document's chunks in order (`source` is a source id, uri or `kind:uri`). */

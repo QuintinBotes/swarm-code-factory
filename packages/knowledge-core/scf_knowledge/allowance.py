@@ -1,6 +1,7 @@
 """How many pages of a source may be read in a day, and how many were.
 
-A page is one model call that reads for facts (#760), or one page of a scan (#785).
+A page is one model call that reads for facts (#760), one page of a scan, or ten
+minutes of a recording (#785).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 from scf_db.models import KnowledgeSource
 from scf_db.models.world import WorldAllowance
 
-__all__ = ["pages_per_day", "reads_scans", "reserve", "scan_pages", "scans_used", "used_today"]
+__all__ = ["pages_per_day", "reads_recordings", "reads_scans", "reserve", "scan_pages", "scans_used", "used_today"]
 
 
 def pages_per_day(config: Mapping[str, Any] | None) -> int:
@@ -30,6 +31,11 @@ def pages_per_day(config: Mapping[str, Any] | None) -> int:
 def reads_scans(config: Mapping[str, Any] | None) -> bool:
     """Whether an admin has switched on reading a source's scans and pictures."""
     return bool(pages_per_day(config)) and (config or {})["world"].get("read_scans") is True
+
+
+def reads_recordings(config: Mapping[str, Any] | None) -> bool:
+    """Whether an admin has switched on writing out a source's recordings."""
+    return bool(pages_per_day(config)) and (config or {})["world"].get("read_recordings") is True
 
 
 def reserve(
@@ -69,11 +75,11 @@ def used_today(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
 
 
 def scan_pages(
-    session: Session, source: KnowledgeSource, *, now: datetime
+    session: Session, source: KnowledgeSource, *, now: datetime, recording: bool = False
 ) -> tuple[int, int] | None:
     """How many pages of scans may be read, today still and in a day; ``None`` for a source
-    whose scans are not read."""
-    if not reads_scans(source.config):
+    whose scans are not read. The same for a ``recording``."""
+    if not (reads_recordings if recording else reads_scans)(source.config):
         return None
     limit = pages_per_day(source.config)
     return max(0, limit - used_today(session, source.id, now=now)), limit

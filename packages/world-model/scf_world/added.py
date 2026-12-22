@@ -14,13 +14,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import exists, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.redaction import redact_secrets
-from scf_db.models import KnowledgeSource, Workspace
+from scf_db.models import KnowledgeSource, KnowledgeUpload, Workspace
 from scf_db.models.enums import KnowledgeSourceKind
 from scf_db.models.world import WorldDocument
+from scf_reader.kinds import KINDS
 from scf_world.documents import (
     content_hash,
     document_ref,
@@ -37,6 +38,8 @@ from scf_world.versions import index_document, versions_of
 #: The ``uri`` and the name of the source they belong to.
 ADDED_URI = "scf:added"
 ADDED_NAME = "Added by hand"
+#: The endings of recordings, as an upload has them.
+SOUND = [end[1:] for end, kind in KINDS.items() if kind.recording]
 #: The most statements one call may send.
 MAX_STATEMENTS = 500
 
@@ -195,13 +198,20 @@ def replace_older(world: WorldModelService, row: WorldDocument) -> None:
         prune_versions(session, *of, keep=versions_kept(source.config if source else None))
 
 
-def pending_added(session: Session) -> list[uuid.UUID]:
+def pending_added(session: Session, *, recordings: bool = False) -> list[uuid.UUID]:
     """The added documents whose text is not in search yet, oldest first; files that are
-    still to be read (:mod:`scf_world.uploads`) come last, as they take longest."""
+    still to be read (:mod:`scf_world.uploads`) come last, as they take longest.
+
+    Those of ``recordings`` apart: each can take hours.
+    """
+    sound = exists().where(
+        KnowledgeUpload.document_id == WorldDocument.id, KnowledgeUpload.suffix.in_(SOUND)
+    )
     return list(
         session.scalars(
             select(WorldDocument.id)
             .where(WorldDocument.index_state == "pending", WorldDocument.deleted_at.is_(None))
+            .where(sound if recordings else ~sound)
             .order_by(WorldDocument.text.is_(None), WorldDocument.created_at)
         )
     )

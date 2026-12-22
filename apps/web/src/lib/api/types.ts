@@ -287,6 +287,8 @@ export interface KnowledgeReading {
   versions_kept: number;
   /** Whether scans and pictures are read too; each of their pages counts as one. */
   read_scans: boolean;
+  /** Whether what is said in its recordings is written out; only for the documents added by hand. */
+  read_recordings: boolean;
   /** Today in UTC. */
   pages_today: number;
   cost_usd: number;
@@ -334,6 +336,8 @@ export interface WorldDocumentPageOut extends WorldDocumentOut {
     phrase: string;
     target: string;
   }[];
+  /** Who speaks in a recording: "Speaker 1", and the name a person gave. Empty for other files. */
+  speakers: Record<string, string | null>;
 }
 
 // --- Service / stub envelopes (apps/api) ----------------------------------- //

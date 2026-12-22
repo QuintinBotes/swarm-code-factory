@@ -83,7 +83,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           key={added}
           id="knowledge-add-file"
           type="file"
-          accept=".md,.markdown,.txt,.html,.htm,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff"
+          accept=".md,.markdown,.txt,.html,.htm,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff,.wav,.mp3,.m4a,.ogg,.flac"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className={FIELD}
         />

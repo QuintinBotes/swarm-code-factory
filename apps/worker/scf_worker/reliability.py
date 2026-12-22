@@ -368,7 +368,8 @@ def fit_visibility_timeout(app: celery.Celery) -> int:
     twice while it still runs. Returns the timeout set.
     """
     limits = [app.conf.task_time_limit or 0]
-    limits += [task.time_limit or 0 for task in app.tasks.values()]
+    # One that is acknowledged before it runs is never delivered again, however long it takes.
+    limits += [task.time_limit or 0 for task in app.tasks.values() if task.acks_late is not False]
     return _set_visibility_timeout(app, max(limits))
 
 

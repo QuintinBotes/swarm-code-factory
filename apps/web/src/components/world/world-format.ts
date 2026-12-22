@@ -264,7 +264,7 @@ export function proposedBy(proposal: ProposalOut): string {
       : `an agent (${proposal.proposer})`;
   }
   if (proposal.proposer_kind === "document") {
-    return "SCF, from a scan that is unclear";
+    return "SCF, from a scan or a recording that is unclear";
   }
   return proposal.proposer_kind === "mcp"
     ? `${name ?? proposal.proposer} over MCP`
@@ -284,24 +284,38 @@ export function sourceName(sourceRef: string): string {
   return sourceRef.replace(/^knowledge:[^/]*\//, "");
 }
 
-/** Where in a file that isn't text itself a passage is from: "page 12". */
+/** Seconds as "1:02:05". */
+function clock(seconds: number): string {
+  const two = (n: number) => String(Math.floor(n) % 60).padStart(2, "0");
+  return `${Math.floor(seconds / 3600)}:${two(seconds / 60)}:${two(seconds)}`;
+}
+
+/** Where in a file that isn't text itself a passage is from: "page 12", "0:01:05, Speaker 2". */
 export function passagePlace(metadata: Record<string, unknown> | undefined): string | null {
-  const { page, slide, sheet, cells } = metadata ?? {};
+  const { page, slide, sheet, cells, start, speaker } = metadata ?? {};
+  if (typeof start === "number") return `${clock(start)}, ${String(speaker)}`;
   if (typeof page === "number") return `page ${page}`;
   if (typeof slide === "number") return `slide ${slide}`;
   return typeof sheet === "string" ? `${sheet}, ${String(cells)}` : null;
 }
 
 /** A document's text with its marks of a place, `<!-- page 12 -->`, made readable. */
-export function readableMarks(text: string): string {
+export function readableMarks(
+  text: string,
+  speakers: Record<string, string | null> = {},
+): string {
   return text
+    .replace(
+      /^<!-- time (\S+) \S+ (Speaker \d+) -->$/gm,
+      (_, start: string, label: string) => `— ${start}, ${speakers[label] ?? label} —`,
+    )
     .replace(/^<!-- (page|slide) (\d+) -->$/gm, "— $1 $2 —")
     .replace(/^<!-- sheet (.+) ([A-Z]+\d+:[A-Z]+\d+) -->$/gm, "— $1, $2 —");
 }
 
 /** Whether a document came from a file that SCF took the text of, and didn't keep. */
 export function isReadFile(document: { title?: string | null; path: string | null }): boolean {
-  return /\.(pdf|docx)$/i.test(document.title ?? document.path ?? "");
+  return /\.(pdf|docx|pptx|xlsx|png|jpe?g|tiff?|wav|mp3|m4a|ogg|flac)$/i.test(document.title ?? document.path ?? "");
 }
 
 /**

@@ -19,6 +19,7 @@ __all__ = [
     "MAX_TEXT_CHARS",
     "OFFICE_MACROS",
     "READER_VERSION",
+    "RECORDING_SECONDS",
     "SCAN_SECONDS",
     "Kind",
     "Refused",

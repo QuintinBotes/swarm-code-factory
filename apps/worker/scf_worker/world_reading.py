@@ -17,10 +17,12 @@ has takes its facts with it, and brings them back when it returns.
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -44,6 +46,7 @@ from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
 from scf_reader.client import FileRefusedError, FileWaitsError, ReaderUnavailableError, ask_reader
+from scf_reader.kinds import RECORDING_SECONDS
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -68,7 +71,9 @@ from scf_world.reading import find_document_date, given_document_date, read_page
 from scf_world.uploads import (
     forget_uploads,
     keep_text,
+    recording_is_read,
     refuse_upload,
+    renew_lease,
     take_upload,
     wait_with_upload,
 )
@@ -81,6 +86,7 @@ logger = logging.getLogger(__name__)
 
 READ_DOCUMENT_TASK = "scf.world.read_document"
 INDEX_DOCUMENTS_TASK = "scf.knowledge.index_documents"
+READ_RECORDINGS_TASK = "scf.knowledge.read_recordings"
 ACTOR = "scf:reading"
 PHASE = "world_read"
 #: How many documents are read at once, so that readings never fill the worker.
@@ -90,6 +96,8 @@ TIME_LIMIT = 1_800
 MAX_TOKENS = 4_096
 #: Seconds one run reads uploaded files for; the next one, a minute later, goes on.
 FILES_FOR = 300
+#: How often a file that is still being read has its lease renewed.
+RENEW_EVERY = 300
 #: When a scan that needs more pages than today has left is tried again.
 SCANS_AGAIN = timedelta(hours=1)
 
@@ -385,23 +393,26 @@ def _prune(session: Session, claim: Claim) -> None:
     )
 
 
-def index_documents(service: KnowledgeService) -> int:
+def index_documents(service: KnowledgeService, *, recordings: bool = False) -> int:
     """Put the added documents that wait for it in search, and embed them; how many (#777).
 
-    One that fails keeps waiting, with the reason; the next sweep tries it again.
+    One that fails keeps waiting, with the reason; the next sweep tries it again. The
+    ``recordings`` are read by a task of their own, for each can take hours (#785).
     """
     factory = service.session_factory
     with factory() as session:
         forget_uploads(session, now=utc_now())
         session.commit()
-        waiting = pending_added(session)
+        if recordings and recording_is_read(session, now=utc_now()):
+            return 0
+        waiting = pending_added(session, recordings=recordings)
     indexed, sources = 0, set()
     reader_there = True
     until = time.monotonic() + FILES_FOR
     for document_id in waiting:
         try:
             if reader_there and time.monotonic() < until:
-                reader_there = _read_file(factory, document_id)
+                reader_there = _read_file(factory, document_id, recording=recordings)
             with factory() as session:
                 source_id = index_added(make_world_service(session), document_id)
                 session.commit()
@@ -426,7 +437,32 @@ def index_documents(service: KnowledgeService) -> int:
     return indexed
 
 
-def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
+@contextlib.contextmanager
+def _leased(factory: Callable[[], Session], document_id: uuid.UUID) -> Iterator[None]:
+    """Renew the lease on a file for as long as it is being read."""
+    done = threading.Event()
+
+    def renew() -> None:
+        while not done.wait(RENEW_EVERY):
+            try:
+                with factory() as session:
+                    renew_lease(session, document_id, now=utc_now())
+                    session.commit()
+            except Exception:  # the next one may succeed, well within the lease
+                logger.warning("could not renew a lease", exc_info=True)
+
+    thread = threading.Thread(target=renew, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
+def _read_file(
+    factory: Callable[[], Session], document_id: uuid.UUID, *, recording: bool = False
+) -> bool:
     """Read an uploaded file that waits for it, outside any transaction (#784).
 
     ``False`` when there is no file reader to ask: the files wait for it. A scan that needs
@@ -435,20 +471,23 @@ def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
     with factory() as session:
         taken = take_upload(session, document_id, now=utc_now())
         source = _source_of(session, document_id)
-        pages = scan_pages(session, source, now=utc_now()) if source else None
+        pages = (
+            scan_pages(session, source, now=utc_now(), recording=recording) if source else None
+        )
         session.commit()
     if taken is None:
         return True
     there, scanned, again = True, 0, None
     try:
-        found = ask_reader(*taken, scans=pages[0] if pages else None)
+        with _leased(factory, document_id):
+            found = ask_reader(*taken, scans=pages[0] if pages else None)
         text, refused, waits = str(found["text"]), None, None
         scanned = int(found.get("scanned", 0))
     except FileWaitsError as exc:
         text, refused, waits, scanned = "", None, str(exc), exc.scanned
         again = utc_now() + SCANS_AGAIN
         if pages and exc.pages > pages[1]:
-            refused, waits = scans_too_many(exc.pages, pages[1]), None
+            refused, waits = scans_too_many(exc.pages, pages[1], recording=recording), None
     except FileRefusedError as exc:
         text, refused, waits, scanned = "", str(exc), None, exc.scanned
     except ReaderUnavailableError as exc:
@@ -484,6 +523,8 @@ def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
     with factory() as session:
         if pending_added(session):
             celery_app.send_task(INDEX_DOCUMENTS_TASK, expires=600)
+        if pending_added(session, recordings=True) and not recording_is_read(session, now=now):
+            celery_app.send_task(READ_RECORDINGS_TASK, expires=600)
 
     # A worker too busy to start one in ten minutes is asked again by a later sweep.
     def start(task: str) -> Callable[[str], object]:
@@ -508,11 +549,22 @@ def _index_documents_task() -> int:  # pragma: no cover - prod seam
     return index_documents(build_knowledge_service())
 
 
+def _read_recordings_task() -> int:  # pragma: no cover - prod seam
+    return index_documents(build_knowledge_service(), recordings=True)
+
+
 celery_app.task(name=WORLD_SWEEP_TASK)(_sweep_task)
 # The longest that one file takes, a scan of 200 pages, comes on top of FILES_FOR.
 celery_app.task(name=INDEX_DOCUMENTS_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)(
     _index_documents_task
 )
+# Never delivered twice: after a crash the sweep starts it again once the lease is over.
+celery_app.task(
+    name=READ_RECORDINGS_TASK,
+    acks_late=False,
+    soft_time_limit=RECORDING_SECONDS + TIME_LIMIT,
+    time_limit=RECORDING_SECONDS + TIME_LIMIT + 60,
+)(_read_recordings_task)
 celery_app.task(name=READ_DOCUMENT_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)(
     _read_document_task
 )

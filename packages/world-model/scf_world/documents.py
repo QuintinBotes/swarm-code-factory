@@ -158,10 +158,17 @@ def _source_documents(session: Session, source_id: uuid.UUID) -> list[tuple[str,
     return [(path, text) for _, path, text in documents]
 
 
+def _clock(seconds: int) -> str:
+    return f"{seconds // 3_600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+
+
 def _mark(place: Mapping[str, Any]) -> str:
     """The line that says where in its file a piece is from (``scf_reader.marks``)."""
     if "sheet" in place:
         return f"<!-- sheet {place['sheet']} {place['cells']} -->"
+    if "speaker" in place:
+        start, end = (_clock(place[at]) for at in ("start", "end"))
+        return f"<!-- time {start} {end} {place['speaker']} -->"
     kind = next((kind for kind in ("page", "slide") if kind in place), None)
     return f"<!-- {kind} {place[kind]} -->" if kind else ""
 
@@ -427,6 +434,11 @@ def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> 
         )
         .values(status="pending", attempts=0, next_attempt_at=None, error=None)
     )
+
+
+def set_read_recordings(source: KnowledgeSource, on: bool) -> None:
+    """Switch writing out what is said in a source's recordings on or off (#785)."""
+    _configure(source, read_recordings=on)
 
 
 def set_read_scans(source: KnowledgeSource, on: bool) -> None:
