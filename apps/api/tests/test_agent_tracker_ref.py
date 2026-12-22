@@ -441,20 +441,27 @@ def test_a_route_with_two_repositories_is_refused_without_the_durable_engine(
             ],
             "cyclic repo dependency",
         ),
+        (
+            [("acme/widgets", "primary", []), ("acme/web", "secondary", [], "branch")],
+            "delivery 'branch' is for a task with one repository",
+        ),
     ],
-    ids=["duplicate", "two-primaries", "cycle"],
+    ids=["duplicate", "two-primaries", "cycle", "branch-delivery"],
 )
 def test_repositories_no_run_can_order_are_refused_before_anything_starts(
     client: TestClient,
     agent_session: Session,
     fake_temporal: Any,
-    targets: list[tuple[str, str, list[str]]],
+    targets: list[tuple[Any, ...]],
     why: str,
 ) -> None:
     _, task_id = _seed_tracker(agent_session, with_link=True)
     task = agent_session.get(Task, task_id)
     assert task is not None
-    task.repo_targets = [{"repo": r, "role": role, "depends_on": d} for r, role, d in targets]
+    task.repo_targets = [
+        {"repo": r, "role": role, "depends_on": deps, **({"delivery": d[0]} if d else {})}
+        for r, role, deps, *d in targets
+    ]
     agent_session.commit()
     resp = client.post(
         "/agent/runs",

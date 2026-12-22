@@ -44,6 +44,7 @@ with workflow.unsafe.imports_passed_through():
     from scf_workflow.temporal.ids import transition_idempotency_key
     from scf_workflow.temporal.names import activity_name
     from scf_workflow.temporal.payloads import (
+        EVENT_BRANCH_DELIVERED,
         EVENT_CANCEL,
         EVENT_CHANGE_INTEGRATED,
         EVENT_CHANGES_REQUESTED,
@@ -67,6 +68,7 @@ with workflow.unsafe.imports_passed_through():
         GuardInputsRequest,
         NotifyInput,
         OpenPrInput,
+        OpenPrResult,
         RedTeamInput,
         RedTeamResult,
         RunAgentInput,
@@ -362,7 +364,7 @@ class FeatureWorkflow:
         await self._attempts()
 
     async def _attempts(self, review: dict[str, Any] | None = None) -> None:
-        """Build, check and deliver from ``executing`` until a pull request or a pause.
+        """Build, check and deliver from ``executing`` until it is delivered or paused.
 
         Attempt numbers run on across revisions, so each attempt keys its own agent
         run; ``review`` is the review a revision answers (#387).
@@ -426,7 +428,15 @@ class FeatureWorkflow:
             if checks.all_passed:
                 # verifying → pr_opened (open_pr_with_spec_traceability)
                 await self._advance("all_checks_passed")
-                await self._open_pr(agent.branch_name, attempt, review)
+                delivered = await self._open_pr(agent.branch_name, attempt, review)
+                if delivered.delivery == "branch":
+                    # #931: no pull request to review or merge, so the run is done.
+                    await self._control(
+                        WorkflowState.CLOSED,
+                        EVENT_BRANCH_DELIVERED,
+                        [],
+                        payload={"branch": agent.branch_name},
+                    )
                 return
 
             # Failure: the evaluator is the single source of truth for whether the
@@ -849,10 +859,10 @@ class FeatureWorkflow:
 
     async def _open_pr(
         self, branch_name: str | None, attempt: int, review: dict[str, Any] | None = None
-    ) -> None:
+    ) -> OpenPrResult:
         assert self._params is not None
         await self._factory_gate()
-        await workflow.execute_activity(
+        delivered: OpenPrResult = await workflow.execute_activity(
             activity_name("open_pr_with_spec_traceability"),
             arg=OpenPrInput(
                 workflow_run_id=self._params.workflow_run_id,
@@ -864,7 +874,9 @@ class FeatureWorkflow:
             ),
             start_to_close_timeout=_PR_TIMEOUT,
             retry_policy=_THRICE,
+            result_type=OpenPrResult,
         )
+        return delivered
 
     async def _notify(self, kind: str, reason: str) -> None:
         assert self._params is not None
@@ -1012,6 +1024,7 @@ _TERMINAL = {
     WorkflowState.NEEDS_HUMAN_INPUT,
     WorkflowState.FAILED,
     WorkflowState.CANCELLED,
+    WorkflowState.CLOSED,
 }
 
 

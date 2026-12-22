@@ -432,7 +432,7 @@ def check_each(
 # --------------------------------------------------------------------------- #
 
 #: Opens one repository's pull request: the result, the description and its code host.
-OpenOne = Callable[[OpenPrInput], tuple[OpenPrResult, str, CodeHost]]
+OpenOne = Callable[[OpenPrInput], tuple[OpenPrResult, str, CodeHost | None]]
 
 
 def pull_request_records(
@@ -487,7 +487,9 @@ def open_group(
             review=inp.review if repo.lower() == reviewed.lower() else None,
         )
         try:
-            opened.append((repo, *open_one(one)))
+            pr, body, host = open_one(one)
+            assert host is not None  # it opened a pull request: the plan refuses branch delivery
+            opened.append((repo, pr, body, host))
         except Exception as exc:
             tell_group(
                 factory,

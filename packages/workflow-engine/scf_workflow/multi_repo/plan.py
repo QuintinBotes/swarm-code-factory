@@ -105,6 +105,10 @@ class MergePlanBuilder:
             if len(primaries) != 1:
                 raise MultipleOrNoPrimaryError(primaries)
             primary = primaries[0]
+            if branch_only := [t.repo for t in repo_targets if t.delivery == "branch"]:
+                raise WorkflowError(  # the group is reviewed and merged as pull requests
+                    f"delivery 'branch' is for a task with one repository: {branch_only!r}"
+                )
 
         # --- build + validate the dependency edges -------------------------- #
         known = set(repo_ids)

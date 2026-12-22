@@ -317,7 +317,8 @@ binds every activity except `scf.resume_agent`:
   `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
   request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
-  - names a task already on another repository (`task_repository_mismatch`);
+  - names a task already on another repository (`task_repository_mismatch`), or
+    asks for another `delivery` than the task's target (`task_delivery_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
@@ -360,13 +361,17 @@ binds every activity except `scf.resume_agent`:
   - A report run (`run_kind: report`, #649) changes no repository, so it takes the
     direct path on every stack. Its checkout is mounted read-only and the agent has no
     tool that writes, commits or pushes; its report is in `artifacts.report`.
-  - A repository target's `delivery` (#638) says how the direct path delivers:
+  - A repository target's `delivery` (#638, #931) says how a run delivers:
     `pull_request` (the default) pushes the run branch and opens a pull
     request; `branch` pushes the branch with a `contents:write` token and opens
     none, and records `delivery: {"mode": "branch", "branch", "commit",
     "status"}` with `pushed`, `not_configured` (no credentials) or `failed`
-    (which fails the run). A governed run always opens its pull request, so
-    the `pr` gate has one to decide on.
+    (which fails the run). A governed run takes the task's target. With `branch`
+    it still passes its gates, checks, review and adversary and gets its signed
+    attestation; it then pushes the branch, or keeps it in the mirror when the
+    workspace has no code host credentials (`not_configured`), records `delivery`
+    on the workflow run and ends `closed` (event `branch_delivered`). It opens no
+    `pr` gate: SCF merges nothing, so there is nothing for that gate to decide.
 - **A cancel** at a gate expires that gate's open request with the reason
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
@@ -376,8 +381,8 @@ binds every activity except `scf.resume_agent`:
 A governed run changes every repository its task names: one agent, one set of gates and one
 approval. A task gets several when a board route with several targets matches a labelled
 issue, or when `POST /agent/runs` names them in `repo_targets`; one is `primary`, and
-`depends_on` orders the merge. Names given twice, no or two primaries, and a dependency
-cycle are refused before anything is cloned.
+`depends_on` orders the merge. Names given twice, no or two primaries, a dependency
+cycle and `delivery: branch` are refused before anything is cloned.
 
 - **The agent** gets a worktree and a sandbox per repository, each under that repository's
   own policy, and names the repository in every tool call. The run first claims its paths

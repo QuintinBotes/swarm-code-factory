@@ -417,6 +417,16 @@ def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
     )
 
 
+def _delivery_differs(task: Task, objective: AgentObjective) -> bool:
+    """Whether the objective asks for another ``delivery`` than its task, whose one counts."""
+    stored = {t.repo.lower(): t.delivery for t in map(RepoTarget.model_validate, task.repo_targets)}
+    return any(
+        "delivery" in asked.model_fields_set
+        and stored.get(asked.repo.lower(), asked.delivery) != asked.delivery
+        for asked in objective.repo_targets
+    )
+
+
 #: What a governed run's agent step takes from the kept objective; the task sets the
 #: rest (its model, actions and execution mode). See ``agent_run_service`` (#276).
 _GOVERNED_FIELDS = frozenset(
@@ -498,6 +508,8 @@ def start_governed_run(
     # A refusal commits nothing, so the claim is not kept.
     if task is not None and not claim_task_repository(task, objective):
         problems.append("task_repository_mismatch")
+    elif task is not None and _delivery_differs(task, objective):
+        problems.append("task_delivery_mismatch: set delivery on the task's repository target")
     if task is not None and task.repo_targets:
         try:  # what the run does with several repositories, before anything is cloned (#381)
             MergePlanBuilder.build([RepoTarget.model_validate(t) for t in task.repo_targets])

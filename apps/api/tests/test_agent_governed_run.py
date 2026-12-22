@@ -330,6 +330,27 @@ def test_a_task_on_another_repository_is_refused(
     assert _runs(agent_session) == [] and fake_temporal.started == []
 
 
+def test_a_run_asking_for_another_delivery_than_its_task_is_refused(
+    client: TestClient,
+    agent_session: Session,
+    fake_temporal: Any,
+) -> None:
+    """#931: the run delivers as the task's target says, so another ask is never dropped."""
+    task = _task(agent_session, repo_targets=[{"repo": REPO}])
+    body = _body(task)
+    body["repo_targets"] = [{"repo": REPO, "delivery": "branch"}]
+
+    resp = client.post("/agent/runs", json=body)
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["detail"].startswith("task_delivery_mismatch")
+    assert fake_temporal.started == []
+
+    task.repo_targets = [{"repo": REPO, "delivery": "branch"}]
+    agent_session.commit()
+    assert client.post("/agent/runs", json=body).status_code == 202
+
+
 def test_a_task_of_another_workspace_is_not_found(
     client: TestClient,
     agent_session: Session,
