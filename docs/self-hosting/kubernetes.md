@@ -172,7 +172,9 @@ moves only the four first-party images. The Temporal dev server takes its own
 
 Provision managed Postgres (with `vector`) and Redis, store every
 secret in an operator-managed `Secret` (e.g. via External Secrets Operator /
-sealed-secrets / Vault CSI), then:
+sealed-secrets / Vault CSI). Follow [Before you install](#before-you-install-storage-for-runs)
+and set its two values in your copy of the file, or `runs.executor: inline`; the file leaves
+that choice to you and does not render without it. Then:
 
 ```bash
 helm install scf deploy/helm/swarm-code-factory -n scf -f values-production.yaml
