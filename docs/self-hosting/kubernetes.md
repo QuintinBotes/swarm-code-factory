@@ -375,8 +375,8 @@ What the chart adds when it is enabled:
   sandbox namespace: create, get, list, watch and delete pods, exec into them, and read
   that one namespace object. Nothing cluster-wide, and nothing on secrets. With
   `serviceAccount.create: false` your own account is bound, which the other workloads
-  use too.
-- Network policies on the sandbox pods: no traffic in and none out. A sandbox whose
+  use too, but only the workers mount its token.
+- Network policies on every pod in the namespace: no traffic in and none out. A sandbox whose
   network is `egress` may also reach cluster DNS and the pods that
   `sandbox.kubernetes.egressTo` selects, for example a forward proxy. It takes pod and
   namespace selectors only, never an address range, so it cannot open the API server or
