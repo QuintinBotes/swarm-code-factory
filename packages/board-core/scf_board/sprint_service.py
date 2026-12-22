@@ -75,7 +75,6 @@ from scf_contracts.automation import (
     AutomationTriggerEnvelope,
     AutomationTriggerSource,
     AutomationTriggerType,
-    NullAutomationDispatcher,
 )
 
 # Import the enums from scf_db.models.enums so they are the *same* classes the
@@ -83,9 +82,7 @@ from scf_contracts.automation import (
 # contracts; ``TaskStatus`` is scf_db's own — matching ``Task.status``).
 from scf_db.base import in_workspace
 from scf_db.models import (
-    EstimationScale as EstimationScaleRow,
-)
-from scf_db.models import (
+    AutomationTrigger,
     Project,
     Sprint,
     SprintBurndownSnapshot,
@@ -96,6 +93,9 @@ from scf_db.models import (
     TaskEstimateEvent,
     TaskStatusEvent,
     User,
+)
+from scf_db.models import (
+    EstimationScale as EstimationScaleRow,
 )
 from scf_db.models.enums import (
     CarryoverTarget,
@@ -246,10 +246,17 @@ class SprintService:
         # F40: fires SPRINT_STARTED / SPRINT_COMPLETED post-commit — the
         # automation engine's sprint-lifecycle producer (see ``start``/
         # ``complete``). Callers that don't care about automations (tests, the
-        # CLI) get the no-op default; the API router wires the real dispatcher.
-        self._dispatcher = dispatcher or NullAutomationDispatcher()
+        # CLI) pass none, which stores and sends no trigger; the API router
+        # wires the real dispatcher.
+        self._dispatcher = dispatcher
 
-    def _dispatch_sprint_event(self, sprint: Sprint, trigger_type: AutomationTriggerType) -> None:
+    def _commit_with_trigger(
+        self, session: Session, sprint: Sprint, trigger_type: AutomationTriggerType
+    ) -> None:
+        """Commit the sprint change and its trigger together, then dispatch it (#415)."""
+        if self._dispatcher is None:
+            session.commit()
+            return
         envelope = AutomationTriggerEnvelope(
             trigger_type=trigger_type,
             trigger_source=AutomationTriggerSource.BOARD_ACTIVITY,
@@ -260,6 +267,14 @@ class SprintService:
             entity_id=sprint.id,
             change={"state": sprint.status},
         )
+        session.add(
+            AutomationTrigger(
+                workspace_id=envelope.workspace_id,
+                trigger_event_id=envelope.trigger_event_id,
+                envelope=envelope.model_dump(mode="json"),
+            )
+        )
+        session.commit()
         self._dispatcher.dispatch(envelope)
 
     # ------------------------------------------------------------------ #
@@ -679,9 +694,8 @@ class SprintService:
             # it sits inside the window and the reconcile replay reproduces it).
             day0 = _as_date(sprint.start_date) or _as_date(sprint.started_at) or date.today()
             self._snapshot_for_day(session, sprint, rows, day0)
-            session.commit()
+            self._commit_with_trigger(session, sprint, AutomationTriggerType.SPRINT_STARTED)
             session.refresh(sprint)
-            self._dispatch_sprint_event(sprint, AutomationTriggerType.SPRINT_STARTED)
             return self._view(session, sprint)
 
     def cancel(
@@ -757,9 +771,8 @@ class SprintService:
                 for t in incomplete:
                     t.sprint_id = next_sprint_id
             # LEAVE: keep as-is.
-            session.commit()
+            self._commit_with_trigger(session, sprint, AutomationTriggerType.SPRINT_COMPLETED)
             session.refresh(sprint)
-            self._dispatch_sprint_event(sprint, AutomationTriggerType.SPRINT_COMPLETED)
             return self._report(session, sprint)
 
     def recompute(

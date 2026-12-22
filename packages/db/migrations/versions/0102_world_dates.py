@@ -6,8 +6,8 @@ removal blanks the new columns too.
 
 Idempotent like 0090: a fresh chain's metadata-driven baseline already has the columns.
 
-Revision ID: 0097_world_dates
-Revises: 0096_repair_items
+Revision ID: 0102_world_dates
+Revises: 0101_external_runner
 Create Date: 2026-12-22
 """
 
@@ -22,8 +22,8 @@ from alembic import op
 from scf_db.models.world import REMOVAL_BLANKS, world_guard_trigger_sql
 
 # revision identifiers, used by Alembic.
-revision: str = "0097_world_dates"
-down_revision: str | None = "0096_repair_items"
+revision: str = "0102_world_dates"
+down_revision: str | None = "0101_external_runner"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

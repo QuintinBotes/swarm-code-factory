@@ -252,6 +252,12 @@ function SourceRow({
         <div className="whitespace-nowrap text-foreground">
           {source.last_synced_at ? formatTimestamp(source.last_synced_at) : "Never"}
         </div>
+        {source.last_synced_commit ? (
+          <div className="whitespace-nowrap text-xs text-muted-foreground">
+            Commit{" "}
+            <code title={source.last_synced_commit}>{source.last_synced_commit.slice(0, 12)}</code>
+          </div>
+        ) : null}
         {source.stale ? (
           <span className="mt-1 inline-block rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
             Stale

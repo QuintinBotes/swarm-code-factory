@@ -1,4 +1,4 @@
-"""Migration 0097: a document's own date and the day a fact was known true on (#764)."""
+"""Migration 0102: a document's own date and the day a fact was known true on (#764)."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ DB_ROOT = Path(__file__).resolve().parent.parent
 DATES = {"doc_date", "doc_date_precision", "doc_date_words"}
 
 
-def test_migration_0097_adds_the_dates_and_changes_no_fact(tmp_path: Path) -> None:
+def test_migration_0102_adds_the_dates_and_changes_no_fact(tmp_path: Path) -> None:
     cfg = Config(str(DB_ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(DB_ROOT / "migrations"))
     url = f"sqlite:///{tmp_path / 'scf_test.db'}"
     cfg.set_main_option("sqlalchemy.url", url)
-    command.upgrade(cfg, "0097_world_dates")
-    command.downgrade(cfg, "0096_repair_items")
+    command.upgrade(cfg, "0102_world_dates")
+    command.downgrade(cfg, "0101_external_runner")
 
     engine = create_engine(url)
 
@@ -41,7 +41,7 @@ def test_migration_0097_adds_the_dates_and_changes_no_fact(tmp_path: Path) -> No
                 ),
                 {"id": uuid.UUID(int=1).hex},
             )
-        command.upgrade(cfg, "0097_world_dates")
+        command.upgrade(cfg, "0102_world_dates")
         assert columns("world_document") >= DATES
         with engine.connect() as conn:
             row = conn.execute(

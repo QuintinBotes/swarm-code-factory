@@ -672,6 +672,27 @@ def check_ref(ref: str | None) -> None:
         raise ValueError(f"not a git revision: {ref!r}")
 
 
+def resolve_commit(root: str | Path, ref: str) -> str | None:
+    """The commit ``ref`` names in the repository at ``root``, ``None`` when it has none."""
+    check_ref(ref)
+    args = ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}"]
+    try:
+        return _run_git(Path(root), args).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
+def checkout_commit(root: str | Path) -> str | None:
+    """The commit the files in ``root`` are, ``None`` unless it is a clean checkout's top."""
+    if not (Path(root) / ".git").exists():
+        return None
+    try:
+        changed = _run_git(Path(root), ["--no-optional-locks", "status", "--porcelain"])
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+    return None if changed else resolve_commit(root, "HEAD")
+
+
 def git_changed_files(
     root: str | Path,
     base_ref: str,
