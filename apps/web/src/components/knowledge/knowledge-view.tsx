@@ -22,6 +22,7 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
+import { AddDocument, FIELD, Library as DocumentLibrary, UpkeepLimit } from "./library";
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
 
@@ -82,12 +83,18 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
+
+      <section aria-labelledby="knowledge-library" className="flex flex-col gap-2">
+        <h2 id="knowledge-library" className="text-sm font-semibold text-foreground">
+          Library
+        </h2>
+        <AddDocument client={client} />
+        <DocumentLibrary client={client} sources={sources.data} />
+        <UpkeepLimit client={client} />
+      </section>
     </div>
   );
 }
-
-const FIELD =
-  "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * Admin only: a source for a checkout under the workspace's sync directory,

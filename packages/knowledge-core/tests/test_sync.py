@@ -518,7 +518,7 @@ def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) ->
             swap()
         return decode(data)
 
-    monkeypatch.setattr(sync_module, "_decode", hooked)
+    monkeypatch.setattr(sync_module, "decode_text", hooked)
 
 
 def _swap_for_link(path: Path, target: Path) -> None:
