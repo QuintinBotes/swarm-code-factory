@@ -74,6 +74,23 @@ never sees the model's call id.
 
 `docs/self-hosting/observability.md` describes the span tree and SCF's own names.
 
+## Pinned for A2A (#211)
+
+Checked on **2026-12-22** against the releases of `github.com/a2aproject/A2A`: the latest is
+**v1.0.1** (2026-05-28), whose protocol version in cards and requests is `1.0`. It is named once in
+code, as `A2A_VERSION` in `apps/api/scf_api/a2a/card.py`, and the release's JSON schema is vendored
+in `apps/api/tests/fixtures/a2a/`.
+
+| Decision | Choice |
+|----------|--------|
+| Operations the version requires of a server | `SendMessage`, `GetTask`, `ListTasks`, `CancelTask`; SCF implements these four and answers the rest with the specified errors |
+| Binding | JSON-RPC only |
+| What a task is | a governed workflow run (owner decision, 2026-12-22); SCF creates a board task for each message |
+| Waiting sends | refused with `UnsupportedOperationError` (owner decision, 2026-12-22). This departs from section 3.2.2, which makes waiting the default |
+| Repository | a data part, `{"repository": "owner/name"}`, or the workspace's only connected one |
+
+`docs/integrations/a2a.md` holds the contract and the recorded compatibility-kit run.
+
 ## Consequences
 
 - No silent behaviour change when a standard moves.

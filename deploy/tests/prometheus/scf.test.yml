@@ -496,3 +496,40 @@ tests:
         summary: Agent run failure rate above 25%
         description: More than a quarter of agent runs are failing over the last 5m.
         runbook: docs/self-hosting/observability.md#agent-failure-rate
+- name: three of four searches a minute find something
+  interval: 1m
+  input_series:
+  - series: scf_retrieval_requests_total{hit="true", instance="a"}
+    values: 0+3x60
+  - series: scf_retrieval_requests_total{hit="false", instance="a"}
+    values: 0+1x60
+  promql_expr_test:
+  - expr: scf:retrieval_hit_ratio:rate5m
+    eval_time: 30m
+    exp_samples:
+    - labels: scf:retrieval_hit_ratio:rate5m
+      value: 0.75
+- name: no search, no hit ratio
+  interval: 1m
+  input_series:
+  - series: scf_retrieval_requests_total{hit="true", instance="a"}
+    values: 5x60
+  - series: scf_retrieval_requests_total{hit="false", instance="a"}
+    values: 5x60
+  promql_expr_test:
+  - expr: scf:retrieval_hit_ratio:rate5m
+    eval_time: 30m
+    exp_samples: []
+- name: two API replicas sample the same workflow runs
+  interval: 1m
+  input_series:
+  - series: scf_workflow_runs_total{workflow="custom", terminal_state="failed", instance="a"}
+    values: 0+6x60
+  - series: scf_workflow_runs_total{workflow="custom", terminal_state="failed", instance="b"}
+    values: 0+6x60
+  promql_expr_test:
+  - expr: scf:workflow_runs:rate5m
+    eval_time: 30m
+    exp_samples:
+    - labels: scf:workflow_runs:rate5m{workflow="custom", terminal_state="failed"}
+      value: 0.1

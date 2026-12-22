@@ -27,7 +27,9 @@ ledger is Postgres, not the metrics stack.
   which Prometheus scrapes over the `backend` network. Do not publish or proxy
   that port. The worker's metrics are not scraped: they live in its pool's child
   processes. Every 30 seconds the API samples the rest of the platform instead: the
-  run queue, the workers, the database, Redis and Temporal.
+  run queue, the workers, the database, Redis and Temporal, and the workflow runs
+  and approvals that ended since. A workflow of your own is counted as `custom`,
+  so its name is not in the metrics.
 - **Worker**: `cost.reprice` task + the `obs.refresh_freshness_gauges` beat
   entry (samples `scf_mcp_freshness_lag_seconds` per MCP connection, 60s).
 - **CLI**: `scf cost compute | price-set | reprice | summary`.
