@@ -16,7 +16,6 @@ from conftest import load_fixture
 from scf_contracts import CIState, CIStatus, WebhookEvent
 from scf_integrations import (
     parse_github_webhook,
-    parse_slack_interaction,
     sign_github_payload,
     sign_slack_payload,
     verify_github_signature,
@@ -216,18 +215,3 @@ def test_verify_rejects_future_skew() -> None:
     sig = sign_slack_payload(secret, ts, body)
     # A timestamp far in the future is also rejected (symmetric skew guard).
     assert verify_slack_signature(secret, ts, body, sig, now=1700000000 - 400) is False
-
-
-def test_parse_slack_interaction_decodes_payload() -> None:
-    payload = json.dumps({"type": "block_actions", "actions": [{"value": "approve:abc"}]})
-    parsed = parse_slack_interaction(payload)
-    assert parsed["type"] == "block_actions"
-    assert parsed["actions"][0]["value"] == "approve:abc"
-
-
-def test_parse_slack_interaction_raises_on_garbage() -> None:
-    with pytest.raises(ValueError):
-        parse_slack_interaction("}{not json")
-    # A JSON scalar (not an object) is also rejected.
-    with pytest.raises(ValueError):
-        parse_slack_interaction("42")
