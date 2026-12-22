@@ -2,8 +2,9 @@
 
 Runnable as ``python -m scf_api.cli_verify`` (wired as the ``scf-verify``
 console script; conforms to the repo's ``cli_<name>.py`` sibling convention —
-cli_bench / cli_cost / cli_marketplace). Three mutually-exclusive modes, all of
-which exit **non-zero on any verification failure** so they can gate a release:
+cli_bench / cli_cost / cli_marketplace). Three mutually-exclusive verification modes,
+all of which exit **non-zero on any verification failure** so they can gate a release,
+and a fourth that writes a run's evidence for someone else to check:
 
 - ``--attestation <file|->`` — offline DSSE verification of a
   :class:`~scf_contracts.attestation.DsseEnvelope` JSON (from a file or
@@ -23,8 +24,10 @@ which exit **non-zero on any verification failure** so they can gate a release:
   :func:`~scf_contracts.audit.compute_payload_hash`) and re-checks the
   per-workspace ``prev_hash`` linkage — mirroring ``scf_db.audit.chain``'s
   verifier from the exported dicts rather than live ORM rows.
+- ``--export-evidence <id> --workspace <id> --out <dir>`` — DB-backed: write a
+  completed workflow run's evidence as a Software Factory Specification bundle (#218).
 
-The DB mode returns exit ``3`` (not ``1``) when no database is configured, so a
+The DB modes return exit ``3`` (not ``1``) when no database is configured, so a
 "can't check" is distinguishable from a "checked and it's tampered" failure —
 same convention as the parked-path exit in ``cli_bench`` / ``cli_cost``.
 """
@@ -395,6 +398,46 @@ def _cmd_audit_export(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# Mode: --export-evidence (DB-backed evidence bundle)                         #
+# --------------------------------------------------------------------------- #
+
+
+def _cmd_export_evidence(args: argparse.Namespace) -> int:
+    from scf_api.services.evidence_export import EvidenceUnavailable, export_evidence
+
+    if not args.workspace or not args.out:
+        print("error: --export-evidence needs --workspace and --out", file=sys.stderr)
+        return 1
+    try:
+        run_id, workspace_id = uuid.UUID(args.export_evidence), uuid.UUID(args.workspace)
+    except ValueError:
+        print("error: --export-evidence and --workspace must be UUIDs", file=sys.stderr)
+        return 1
+    out = Path(args.out)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        print(f"error: {out} exists and is not an empty directory", file=sys.stderr)
+        return 1
+    factory = _session_factory(args.database_url)
+    if factory is None:
+        return 3
+    with factory() as session:
+        try:
+            files = export_evidence(session, workspace_id=workspace_id, run_id=run_id)
+        except EvidenceUnavailable as exc:
+            print(f"error: cannot export run {run_id}: {exc}", file=sys.stderr)
+            return 1
+    if files is None:
+        print(f"error: run {run_id} not found", file=sys.stderr)
+        return 1
+    for name, data in files.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    print(f"wrote {len(files)} files to {out}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # Parser / entrypoint                                                         #
 # --------------------------------------------------------------------------- #
 
@@ -421,6 +464,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="audit_export",
         help="offline re-walk an NDJSON audit-chain export",
     )
+    mode.add_argument(
+        "--export-evidence",
+        metavar="ID",
+        dest="export_evidence",
+        help="write a completed workflow run's evidence bundle to --out (DB-backed)",
+    )
     parser.add_argument(
         "--public-key",
         dest="public_key",
@@ -429,18 +478,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--database-url",
         dest="database_url",
-        help="database URL for --run (else SCF_DATABASE_URL)",
+        help="database URL for --run and --export-evidence (else SCF_DATABASE_URL)",
     )
     parser.add_argument(
         "--workspace",
         dest="workspace",
-        help="workspace UUID to scope --run",
+        help="workspace UUID to scope --run; required by --export-evidence",
     )
     parser.add_argument(
         "--attestation-id",
         dest="attestation_id",
         help="with --run: verify only this attestation of the run (default: all of them)",
     )
+    parser.add_argument("--out", metavar="DIR", help="with --export-evidence: the new directory")
     return parser
 
 
@@ -450,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_attestation(args)
     if args.run is not None:
         return _cmd_run(args)
+    if args.export_evidence is not None:
+        return _cmd_export_evidence(args)
     return _cmd_audit_export(args)
 
 
