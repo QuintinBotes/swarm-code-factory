@@ -33,7 +33,7 @@ from scf_obs.attest.signing import (
     dev_ephemeral_key_allowed,
 )
 
-__all__ = ["signing_key", "verification_key"]
+__all__ = ["existing_signing_key", "signing_key", "verification_key"]
 
 #: Key separation: the stored key's cipher is a subkey of the master key.
 _SUBKEY_LABEL = b"scf-attest-signing-key"
@@ -60,6 +60,21 @@ def signing_key(session: Session, *, environ: Mapping[str, str] | None = None) -
         if row is None:
             row = _store_new_key(own, _cipher(master))
         return _decrypt(own, row, master)
+
+
+def existing_signing_key(
+    session: Session, *, environ: Mapping[str, str] | None = None
+) -> SigningKey | None:
+    """The deployment's key if it has one that outlives this process, else ``None``.
+
+    For the public Agent Card (#212): an anonymous request never makes a key, and a
+    development key that changes at a restart is not one.
+    """
+    if not scf_env.environ(environ).get(SIGNING_KEY_ENV, "").strip() and (
+        not _master_key_configured() or session.get(AttestationSigningKey, SIGNING_KEY_ROW) is None
+    ):
+        return None
+    return signing_key(session, environ=environ)
 
 
 def verification_key(session: Session, *, environ: Mapping[str, str] | None = None) -> str | None:

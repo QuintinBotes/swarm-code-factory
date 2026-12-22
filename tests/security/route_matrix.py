@@ -163,6 +163,8 @@ UNGUARDED: dict[str, str] = {
     "owner's own (the token walk calls it)",
     "GET /.well-known/agent-card.json": "Public by design: the A2A Agent Card, the same for "
     "every caller, with no workspace data (test_a2a_card.py)",
+    "GET /a2a/jwks.json": "Public by design: the public key the Agent Card is signed with "
+    "(test_a2a_card_signature.py)",
     "POST /a2a": "Each A2A operation checks its own permission before it reads its parameters: "
     "run_agent to send, write to cancel, read for the rest (test_a2a_interface.py)",
     **dict.fromkeys(

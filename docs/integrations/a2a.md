@@ -15,6 +15,54 @@ The card says the same to everyone. It names the public address, what SCF does a
 authenticate, and holds no workspace data. The Caddy, nginx and Helm edges in `deploy/` send its
 path to the API; another proxy must do the same.
 
+## The card's signature
+
+The card carries one signature when the installation has an attestation key that outlives a restart:
+`SCF_ATTEST_SIGNING_KEY`, or the stored key SCF makes for its first attestation
+([the trust layer](../trust-layer.md#attested-changesets)). It follows section 8.4 of the
+specification (v1.0.1, read again on 2026-12-22): the card without `signatures` and without default
+values, as RFC 8785 canonical JSON, in a JWS signed with Ed25519 (`alg` `EdDSA`). `kid` is the
+attestation `keyid`, and `jku` is the key set's address.
+
+`GET {SCF_PUBLIC_URL}/a2a/jwks.json` serves the public key as a JWK Set, without credentials.
+
+To verify a card with any JWS library:
+
+1. Take `signatures[0]` out of the card.
+2. Write the rest as RFC 8785 JSON. SCF's card holds no default values, so there are none to remove.
+   It holds no floating-point numbers and only ASCII field names, so compact JSON with sorted keys
+   and unescaped UTF-8 is the same bytes.
+3. Verify the compact JWS `protected + "." + base64url(those bytes) + "." + signature` with the key
+   whose `kid` the protected header names, allowing only `EdDSA`.
+
+```python
+import base64, json, jwt, urllib.request
+
+
+def get(url):
+    return json.load(urllib.request.urlopen(url))
+
+
+card = get("https://scf.example.com/.well-known/agent-card.json")
+keys = jwt.PyJWKSet.from_dict(get("https://scf.example.com/api/a2a/jwks.json"))
+[signature] = card.pop("signatures")
+body = json.dumps(card, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+payload = base64.urlsafe_b64encode(body).rstrip(b"=").decode()
+token = f"{signature['protected']}.{payload}.{signature['signature']}"
+key = keys[jwt.get_unverified_header(token)["kid"]]
+jwt.PyJWS().decode(token, key.key, algorithms=["EdDSA"])  # raises when it does not verify
+```
+
+Use the key set's address you were given for the installation, not one a card names: a forged card
+names its own. A key fetched from the same host as the card proves only that they belong together,
+so keep the `kid` you first trusted and compare it.
+
+**An unsigned card** has no `signatures` field, and the key set is empty. It means the installation
+has no such key yet, its key cannot be read, or it is a development one whose key changes at each
+restart. It says nothing against the card, but there is nothing to check: trust it as far as the
+HTTPS connection it came over. SCF never signs with a temporary key, and a request for the card
+never makes one. Both documents may be cached for an hour, so after a key change fetch both again.
+
 ## Operations
 
 The specification requires a server to implement `SendMessage`, `GetTask`, `ListTasks` and

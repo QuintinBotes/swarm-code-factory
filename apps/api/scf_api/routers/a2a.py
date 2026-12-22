@@ -30,6 +30,7 @@ from starlette.concurrency import run_in_threadpool
 
 from scf_api.a2a.card import A2A_VERSION, CARD_PATH, INTERFACE_PATH, build_agent_card
 from scf_api.a2a.errors import a2a_error, invalid, refused
+from scf_api.a2a.signing import JWKS_PATH, jwk_set, sign_card
 from scf_api.a2a.tasks import (
     CONTEXT_ID_PATH,
     TERMINAL,
@@ -72,16 +73,19 @@ from scf_api.services.agent_dispatch import (
     start_governed_run,
 )
 from scf_api.services.approval_service import get_approval_service
+from scf_api.services.attestation_keys import existing_signing_key
 from scf_api.services.factory_pause import FactoryPaused
 from scf_api.services.workflow_engine import resolve_backend
 from scf_api.services.workflow_gate_hook import EVENT_CANCEL
 from scf_api.services.workflow_runs import cursor_after, list_runs_by_update, parse_cursor
 from scf_api.settings import Settings, get_settings
 from scf_approval import ApprovalService
+from scf_auth.errors import KeyMaterialError
 from scf_board.exceptions import NoProjectError
 from scf_contracts import AgentObjective, RepoTarget, TaskDTO
 from scf_contracts.realtime import RealtimeEvent, RealtimeEventType
 from scf_db.models import RepositoryConnection, WorkflowRun
+from scf_obs.attest.signing import SigningKey
 from scf_workflow.red_team_gate import RedTeamFn
 
 #: The label the agent's prompt puts on the message's text (ADR-0014).
@@ -339,9 +343,34 @@ OPERATIONS: dict[str, Callable[[_Call, dict[str, Any]], dict[str, Any]]] = {
 
 
 @card_router.get(CARD_PATH)
-def agent_card(settings: Annotated[Settings, Depends(get_settings)]) -> Response:
+def agent_card(
+    settings: Annotated[Settings, Depends(get_settings)],
+    session: Annotated[Session, Depends(get_db)],
+) -> Response:
     """SCF's public Agent Card: the same for everyone, so it needs no credentials."""
-    body = json.dumps(build_agent_card(settings.public_url), ensure_ascii=False).encode()
+    card = build_agent_card(settings.public_url)
+    if (key := _card_key(session)) is not None:
+        card = sign_card(card, key, public_url=settings.public_url)
+    return _public_json(card)
+
+
+@card_router.get(JWKS_PATH)
+def card_keys(session: Annotated[Session, Depends(get_db)]) -> Response:
+    """The public key the Agent Card is signed with; no keys when it is unsigned (#212)."""
+    return _public_json(jwk_set(_card_key(session)))
+
+
+def _card_key(session: Session) -> SigningKey | None:
+    """The key to sign with; ``None`` serves the card without a signature."""
+    try:
+        return existing_signing_key(session)
+    except KeyMaterialError:  # malformed, or stored under another master key
+        logger.exception("a2a: the Agent Card is served unsigned: its signing key is unusable")
+        return None
+
+
+def _public_json(value: dict[str, Any]) -> Response:
+    body = json.dumps(value, ensure_ascii=False).encode()
     etag = f'"{hashlib.sha256(body).hexdigest()}"'
     headers = {"Cache-Control": "public, max-age=3600", "ETag": etag}
     return Response(body, media_type="application/json", headers=headers)
