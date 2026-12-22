@@ -7,7 +7,17 @@ with none (:class:`CodeHostUnsupported`).
 
 from __future__ import annotations
 
-from scf_integrations.code_hosts.base import CodeHostUnsupported, token_git_env
+from scf_integrations.code_hosts.base import (
+    CodeHostUnsupported,
+    RepositoryOnOtherServer,
+    token_git_env,
+)
 from scf_integrations.code_hosts.github import GitHubAppCredentials, GitHubCodeHost
 
-__all__ = ["CodeHostUnsupported", "GitHubAppCredentials", "GitHubCodeHost", "token_git_env"]
+__all__ = [
+    "CodeHostUnsupported",
+    "GitHubAppCredentials",
+    "GitHubCodeHost",
+    "RepositoryOnOtherServer",
+    "token_git_env",
+]

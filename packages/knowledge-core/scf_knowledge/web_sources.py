@@ -22,9 +22,9 @@ from lxml import etree
 from scf_db.models import KnowledgeSource
 from scf_db.models.enums import KnowledgeSourceKind
 from scf_knowledge.fetch import Fetched, FetchError, Robots, WebClient
-from scf_knowledge.html_text import html_title, html_to_markdown
+from scf_knowledge.html_text import HtmlRefused, decoded, html_to_markdown, read_html
 from scf_knowledge.mcp_chunking import McpResourceSnapshot
-from scf_knowledge.mcp_indexer import ResourceRef
+from scf_knowledge.mcp_indexer import ResourceRef, ledger_token, server_token
 from scf_knowledge.text import storable
 
 __all__ = [
@@ -93,26 +93,37 @@ def _readable(answer: Fetched) -> tuple[str | None, str]:
     if answer.mime_type in _HTML_TYPES or (
         not answer.mime_type and answer.body.lstrip()[:1] == b"<"
     ):
-        return (
-            html_title(answer.body, answer.charset),
-            html_to_markdown(answer.body, answer.charset),
-        )
-    if answer.mime_type in _TEXT_TYPES or not answer.mime_type:
         try:
-            return None, answer.body.decode(answer.charset or "utf-8", "replace").replace("\0", "")
-        except LookupError:  # a charset nobody knows
-            return None, answer.body.decode("utf-8", "replace").replace("\0", "")
+            page = read_html(answer.body, answer.charset)
+        except HtmlRefused as exc:
+            raise FetchError(f"it can't be read: {exc}") from exc
+        if len(page.text.encode()) > MAX_PAGE_BYTES:
+            raise FetchError(f"its text is larger than {MAX_PAGE_BYTES:,} bytes")
+        return page
+    if answer.mime_type in _TEXT_TYPES or not answer.mime_type:
+        return None, decoded(answer.body, answer.charset).replace("\0", "")
     raise FetchError(f"it is not a page of text but {answer.mime_type[:100]}")
 
 
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.")
+
+
 class PageFetcher:
-    """One web page: its text, if it changed."""
+    """One web page: its text, if it changed.
+
+    ``state`` is the host that the text came from, kept by the caller after a sync that
+    succeeded: a page that begins to redirect to a login elsewhere doesn't replace it.
+    """
 
     #: Its list is the whole source.
     partial = False
 
-    def __init__(self, client: WebClient, robots: Robots, url: str, known: Known) -> None:
+    def __init__(
+        self, client: WebClient, robots: Robots, url: str, known: Known, *, state: str | None = None
+    ) -> None:
         self._client, self._robots, self._url, self._known = client, robots, url, known
+        self.state = state
         self._text: tuple[str | None, str] = (None, "")
         self.skipped: list[tuple[str, str]] = []
 
@@ -126,6 +137,13 @@ class PageFetcher:
             headers=_conditional(token),
             check=self._robots.check,
         )
+        host = _host(answer.url)
+        if self.state and host not in (self.state, _host(self._url)):
+            raise FetchError(
+                f"it leads to {host} now, so its earlier text is kept; "
+                "add the new address as a source if the page moved there"
+            )
+        self.state = host
         if answer.not_modified:
             return [ResourceRef(uri=self._url, url=self._url, change_token=token)], None
         self._text = _readable(answer)
@@ -173,7 +191,7 @@ class FeedFetcher:
     """The entries of an RSS or Atom feed, or of a custom JSON one.
 
     ``state`` is what the feed's own ``ETag`` was: kept by the caller after a sync that
-    succeeded, so that a feed that didn't change isn't read again.
+    succeeded, so that a feed that didn't change isn't read again by the same chunker.
     """
 
     #: What a feed no longer lists isn't gone.
@@ -209,7 +227,7 @@ class FeedFetcher:
         answer = self._client.get(
             url,
             max_bytes=MAX_FEED_BYTES,
-            headers=_conditional(self._last) if cursor is None else None,
+            headers=_conditional(server_token(self._last)) if cursor is None else None,
             check=self._robots.check,
         )
         self._bytes_left -= len(answer.body)
@@ -221,7 +239,7 @@ class FeedFetcher:
         entries, following, wrong = (
             parse_json_feed(answer.body, answer.url)
             if self._custom
-            else (parse_feed(answer.body, answer.url), None, [])
+            else parse_feed(answer.body, answer.url)
         )
         for item, reason in wrong:  # one bad item stops no other
             self._skip(item, reason)
@@ -240,7 +258,7 @@ class FeedFetcher:
             self._entries[entry.uri] = entry
             refs.append(ResourceRef(uri=entry.uri, url=entry.url, change_token=entry.token))
         if cursor is None and following is None and not self.skipped:
-            self.state = _token(answer)
+            self.state = ledger_token(_token(answer))
         return refs, following
 
     def read_resource(self, uri: str) -> McpResourceSnapshot:
@@ -277,19 +295,23 @@ def web_fetcher(
 ) -> PageFetcher | FeedFetcher:
     """What reads ``source``; it must be a web source."""
     robots = Robots(client)
+    state = (source.config or {}).get("feed_state")  # a page's as well
     if web_format(source) == "page":
-        return PageFetcher(client, robots, source.uri, known)
+        return PageFetcher(client, robots, source.uri, known, state=state)
     return FeedFetcher(
         client,
         robots,
         source.uri,
         known,
         custom=web_format(source) == "json_feed",
-        state=(source.config or {}).get("feed_state"),
+        state=state,
     )
 
 
 # --- what a feed says ------------------------------------------------------ #
+
+#: The entries of a feed, the address of its next page, and what is left out with the reason.
+Parsed = tuple[list[Entry], str | None, list[tuple[str, str]]]
 
 
 def _link(base: str, href: str | None) -> str | None:
@@ -320,16 +342,23 @@ def _text(element: etree._Element | None) -> str:
     return "".join(map(str, element.itertext())).strip() if element is not None else ""
 
 
+def _converted(html: str) -> str:
+    """HTML of a feed as Markdown; asked first how large it is, for there may be thousands."""
+    if len(html.encode("utf-8", "replace")) > MAX_PAGE_BYTES:
+        raise HtmlRefused("too_large")
+    return html_to_markdown(html)
+
+
 def _markup(element: etree._Element) -> str:
     """An Atom text construct as Markdown."""
     kind = (element.get("type") or "text").lower()
     if kind == "xhtml":
-        return html_to_markdown(etree.tostring(element, encoding="unicode", with_tail=False))
-    return html_to_markdown(_text(element)) if "html" in kind else _text(element)
+        return _converted(etree.tostring(element, encoding="unicode", with_tail=False))
+    return _converted(_text(element)) if "html" in kind else _text(element)
 
 
-def parse_feed(body: bytes, url: str) -> list[Entry]:
-    """The entries of an RSS (0.9x, 1.0, 2.0) or Atom feed."""
+def parse_feed(body: bytes, url: str) -> Parsed:
+    """An RSS (0.9x, 1.0, 2.0) or Atom feed, which has no next page."""
     # The settings of scf_api.sso's parse_xml_hardened: no entity, no DTD, nothing fetched.
     parser = etree.XMLParser(
         resolve_entities=False,
@@ -347,12 +376,18 @@ def parse_feed(body: bytes, url: str) -> list[Entry]:
     if _name(root) not in ("rss", "RDF", "feed"):
         raise FetchError("this is not an RSS or Atom feed")
     atom = _name(root) == "feed"
-    entries = []
-    for item in root.iter("{*}entry" if atom else "{*}item", "entry" if atom else "item"):
-        entry = _atom(item, url) if atom else _rss(item, url)
+    entries: list[Entry] = []
+    wrong: list[tuple[str, str]] = []
+    name = "entry" if atom else "item"
+    for number, item in enumerate(root.iter(f"{{*}}{name}", name)):
+        try:
+            entry = _atom(item, url) if atom else _rss(item, url)
+        except HtmlRefused as exc:
+            wrong.append((f"{name}[{number}]", str(exc)))
+            continue
         if entry is not None:
             entries.append(entry)
-    return entries
+    return entries, None, wrong
 
 
 def _entry(id_: str, title: str, url: str | None, updated: str, text: str, whole: bool) -> Any:
@@ -374,7 +409,7 @@ def _rss(item: etree._Element, base: str) -> Entry | None:
         _text(_child(item, "title")),
         link,
         _text(_child(item, "pubDate", "date")),
-        html_to_markdown(_text(body)),
+        _converted(_text(body)),
         whole is not None,
     )
 
@@ -400,9 +435,8 @@ def _atom(item: etree._Element, base: str) -> Entry | None:
     )
 
 
-def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None, list[tuple[str, str]]]:
-    """The entries of one page of a custom feed, the address of the next one, and the items
-    that are left out, each with the reason."""
+def parse_json_feed(body: bytes, url: str) -> Parsed:
+    """One page of a custom feed."""
     try:
         feed = json.loads(body)
     except (ValueError, RecursionError) as exc:
@@ -425,7 +459,11 @@ def parse_json_feed(body: bytes, url: str) -> tuple[list[Entry], str | None, lis
         if not fields["id"]:
             wrong.append((f"items[{number}]", "no 'id'"))
             continue
-        text = fields["markdown"] or html_to_markdown(fields["html"]) or fields["text"]
+        try:
+            text = fields["markdown"] or _converted(fields["html"]) or fields["text"]
+        except HtmlRefused as exc:
+            wrong.append((f"items[{number}]", str(exc)))
+            continue
         entry = _entry(
             fields["id"],
             fields["title"],

@@ -1,9 +1,10 @@
 """What the API samples for Prometheus about the whole platform (#941).
 
-The database, Redis and Temporal, the workers, and the agent runs that wait, run and
-end. The API samples them because it is the one scraped service that reaches them all;
-the workers' own metrics live in child processes no port serves. With several API
-replicas each one samples the same things, so the rules take a maximum, not a sum.
+The database, Redis and Temporal, the workers, the agent runs that wait, run and end,
+the workflow runs that end, and the approvals that are decided. The API samples them
+because it is the one scraped service that reaches them all; the workers' own metrics
+live in child processes no port serves. With several API replicas each one samples the
+same things, so the rules take a maximum, not a sum.
 """
 
 from __future__ import annotations
@@ -21,9 +22,13 @@ from sqlalchemy import Engine, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from scf_contracts.enums import RunStopReason
-from scf_db.models import AgentRun, WorkflowRun
-from scf_db.models.enums import RunStatus, WorkflowState
+from scf_db.models import AgentRun, ApprovalRequest, WorkflowRun
+from scf_db.models.enums import ApprovalGate, ApprovalStatus, RunStatus, WorkflowState
+from scf_db.models.factory_metrics import CHANGE_CLOSED, CHANGE_LANDED
 from scf_obs.metrics import RecordingMetrics, get_metrics
+from scf_workflow.default_workflow import DEFAULT_WORKFLOW_NAME
+from scf_workflow.editor.store import BUNDLED_LINES
+from scf_workflow.incident.definition import INCIDENT_DEFINITION_NAME
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -46,6 +51,10 @@ _WORKING = (
     WorkflowState.EXECUTING,
     WorkflowState.VERIFYING,
 )
+_ENDED = (RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED)
+#: The workflows SCF ships. A workspace names its own, so those are all "custom".
+_WORKFLOWS = frozenset({DEFAULT_WORKFLOW_NAME, INCIDENT_DEFINITION_NAME, *BUNDLED_LINES})
+_CUSTOM = "custom"
 _PROBES = frozenset({"/health", "/healthz", "/health/ready", "/readyz"})
 
 
@@ -89,8 +98,27 @@ class HealthSampler:
         self._since = datetime.now(UTC)
         self._started: set[uuid.UUID] = set()
         self._ended: set[uuid.UUID] = set()
+        self._workflows: set[uuid.UUID] = set()
+        self._decided: set[uuid.UUID] = set()
         self._stopped = threading.Event()
         metrics.start_run_counters()
+        for workflow in (*_WORKFLOWS, _CUSTOM):
+            for status in _ENDED:
+                metrics.start_at_zero(
+                    "scf_workflow_runs_total", workflow=workflow, terminal_state=status.value
+                )
+        for gate in ApprovalGate:
+            for decision in ApprovalStatus:
+                if decision is not ApprovalStatus.PENDING:
+                    metrics.start_at_zero(
+                        "scf_approval_decisions_total", gate=gate.value, decision=decision.value
+                    )
+        # Recorded where they happen, but shown from the start as well.
+        for outcome in (CHANGE_LANDED, CHANGE_CLOSED):
+            metrics.start_at_zero("scf_pr_outcomes_total", outcome=outcome)
+        metrics.start_at_zero("scf_time_to_merge_seconds")
+        for hit in ("true", "false"):
+            metrics.start_at_zero("scf_retrieval_requests_total", hit=hit)
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="scf-health-sampler", daemon=True).start()
@@ -148,7 +176,45 @@ class HealthSampler:
                     )
                 ).scalar_one()
                 self._set("scf_database_connections_ratio", used)
-            self._runs(session, datetime.now(UTC))
+            now = datetime.now(UTC)
+            self._runs(session, now)
+            self._workflows_and_approvals(session, now)
+
+    def _workflows_and_approvals(self, session: Session, now: datetime) -> None:
+        """Count each workflow run that ended and each approval that was decided, once.
+
+        From their rows: both also happen in the workers, which nothing scrapes.
+        """
+        since = max(self._since, now - _WINDOW)
+        # shortcut: closing a merged run sets completed_at again, so a run closed longer than
+        # _WINDOW after its merge counts twice; keep the first time once closing is that slow.
+        runs = session.execute(
+            select(
+                WorkflowRun.id,
+                WorkflowRun.workflow_name,
+                WorkflowRun.status,
+                func.coalesce(WorkflowRun.started_at, WorkflowRun.created_at),
+                WorkflowRun.completed_at,
+            ).where(WorkflowRun.status.in_(_ENDED), WorkflowRun.completed_at > since)
+        ).all()
+        for run_id, name, status, started, completed in runs:
+            if run_id not in self._workflows and completed is not None:
+                self._metrics.record_workflow_terminal(
+                    workflow=name if name in _WORKFLOWS else _CUSTOM,
+                    terminal_state=status.value,
+                    duration_seconds=max((_utc(completed) - _utc(started)).total_seconds(), 0.0),
+                )
+        self._workflows = {row[0] for row in runs}
+        approvals = session.execute(
+            select(ApprovalRequest.id, ApprovalRequest.gate, ApprovalRequest.status).where(
+                ApprovalRequest.status != ApprovalStatus.PENDING,
+                ApprovalRequest.decided_at > since,
+            )
+        ).all()
+        for approval_id, gate, decision in approvals:
+            if approval_id not in self._decided:
+                self._metrics.record_approval_decision(gate=gate.value, decision=decision.value)
+        self._decided = {row[0] for row in approvals}
 
     def _runs(self, session: Session, now: datetime) -> None:
         since = max(self._since, now - _WINDOW)

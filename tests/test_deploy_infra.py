@@ -3,7 +3,7 @@
 These pin the production-grade guarantees the plan requires of the deploy
 substrate so later phases (and self-hosters) can rely on them:
 
-- a complete ``docker-compose.yml`` (db+pgvector, redis, minio, api, worker,
+- a complete ``docker-compose.yml`` (db+pgvector, redis, api, worker,
   mcp-gateway, web, caddy, autoheal) with pinned images, healthchecks, resource
   limits, named volumes, segmented networks, non-root users, and capped logs;
 - a self-contained ``docker-compose.dev.yml`` for local development;
@@ -47,7 +47,6 @@ DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 PROD_SERVICES = {
     "db",
     "redis",
-    "minio",
     "api",
     "worker",
     "mcp-gateway",
@@ -57,7 +56,7 @@ PROD_SERVICES = {
 }
 # Long-running services that must expose a healthcheck (autoheal is the watcher;
 # worker has no inbound port so it is exempted from an HTTP-style probe).
-HEALTHCHECKED = {"db", "redis", "minio", "api", "mcp-gateway", "web", "caddy"}
+HEALTHCHECKED = {"db", "redis", "api", "mcp-gateway", "web", "caddy"}
 # App services we build from source and must run as a non-root user.
 APP_SERVICES = {"api", "worker", "mcp-gateway", "web"}
 
@@ -135,7 +134,7 @@ def test_prod_named_volumes_for_stateful_services() -> None:
     volumes = set(data.get("volumes", {}))
     # Named (not bind) volumes must back the stateful services.
     assert volumes, "no named volumes declared"
-    for name in ("db", "redis", "minio"):
+    for name in ("db", "redis"):
         svc_volumes = data["services"][name].get("volumes", [])
         names = {v.split(":")[0] for v in svc_volumes if not v.startswith((".", "/"))}
         assert names & volumes, f"{name} is not backed by a named volume"

@@ -52,7 +52,6 @@ repository.
    [ -e deploy/.env ] || cat > deploy/.env <<EOF
    SCF_SECRET_KEY=$(openssl rand -hex 32)
    POSTGRES_PASSWORD=$(openssl rand -hex 24)
-   MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
    DOMAIN=localhost
    SCF_PUBLIC_URL=https://localhost/api
    EOF
@@ -77,7 +76,7 @@ repository.
    ```
 
    This builds the `api`, `worker`, `mcp-gateway` and `web` images, then starts
-   them with Postgres (pgvector), Redis, MinIO, the Temporal server and its
+   them with Postgres (pgvector), Redis, the Temporal server and its
    worker, the Docker socket proxy and the sandbox egress proxy for the
    container sandbox, the Caddy edge and the autoheal sidecar. The one-shot
    `migrate` service applies the database migrations first and exits; the

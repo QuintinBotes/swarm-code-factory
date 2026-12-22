@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from scf_contracts.dtos import Chunk, IndexResult
 from scf_knowledge.chunking import CHUNKER_VERSION
+from scf_knowledge.html_text import HtmlRefused
 from scf_knowledge.mcp_chunking import (
     McpResourceSnapshot,
     provenance_uri,
@@ -283,9 +284,7 @@ class McpSyncIndexer:
             report.sweep_skipped = True
 
         for uri, reason in getattr(self._fetcher, "skipped", ()):
-            report.files_skipped[reason] = report.files_skipped.get(reason, 0) + 1
-            if len(report.files_skipped_sample) < SKIPPED_SAMPLE:
-                report.files_skipped_sample.append(f"{uri} ({reason})")
+            _skipped(report, uri, reason)
         refresh_counts(self._indexer, source_id_str)
         report.finished_at = _now()
         self._runs.close(report)
@@ -309,7 +308,7 @@ class McpSyncIndexer:
 
         # Skip without reading when the server reports an unchanged change-token
         # that the current chunker indexed.
-        token = _ledger_token(ref.change_token)
+        token = ledger_token(ref.change_token)
         if live and token is not None and live.change_token == token:
             report.resources_skipped += 1
             report.chunks_skipped += live.chunk_count
@@ -350,7 +349,14 @@ class McpSyncIndexer:
                 "change_token": ref.change_token,
             }
         )
-        chunks = self._chunker.chunk(snapshot)
+        try:
+            chunks = self._chunker.chunk(snapshot)
+        except HtmlRefused as exc:  # it stops no other; what was read of it before stays
+            _skipped(report, ref.uri, str(exc))
+            report.resources_skipped += 1
+            if live:
+                self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
+            return
 
         full_path = provenance_uri(connection_slug, ref.uri)
         if live and live.chunk_count > 0:
@@ -395,6 +401,12 @@ class McpSyncIndexer:
             report.resources_deleted += 1
 
 
+def _skipped(report: SyncReport, uri: str, reason: str) -> None:
+    report.files_skipped[reason] = report.files_skipped.get(reason, 0) + 1
+    if len(report.files_skipped_sample) < SKIPPED_SAMPLE:
+        report.files_skipped_sample.append(f"{uri} ({reason})")
+
+
 def _content_hash(connection_slug: str, resource_uri: str, redacted_content: str) -> str:
     import hashlib
 
@@ -403,7 +415,7 @@ def _content_hash(connection_slug: str, resource_uri: str, redacted_content: str
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def _ledger_token(change_token: str | None) -> str | None:
+def ledger_token(change_token: str | None) -> str | None:
     """A server change-token as the ledger keeps it: tied to the chunker version."""
     return None if change_token is None else f"{change_token}{_chunker_mark()}"
 

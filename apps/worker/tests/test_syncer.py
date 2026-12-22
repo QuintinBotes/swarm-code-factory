@@ -873,7 +873,9 @@ def _github_app(
     """The workspace has a GitHub App and no GitHub Issues connection; GitHub is ``answer``."""
     monkeypatch.setattr(
         "scf_worker.finalizer.workspace_credentials",
-        lambda *_a, **_kw: GitHubAppCredentials("1", "2", "key"),
+        lambda *_a, **_kw: GitHubAppCredentials("1", "2", "key").at_server(
+            "https://git.example.test/api/v3"  # the runs' server; issues stay on github.com
+        ),
     )
     monkeypatch.setattr("scf_integrations.github_auth.build_app_jwt", lambda *_a, **_kw: "jwt")
     connections = _connections(session_factory, _vault())
@@ -897,6 +899,7 @@ def test_an_issue_read_with_the_repositorys_github_app_is_found_by_its_text_with
     minted: list[Any] = []
 
     def github(request: httpx.Request) -> httpx.Response:
+        assert request.url.host == "api.github.com"
         if request.url.path.endswith("/access_tokens"):
             minted.append(json.loads(request.content))
             return httpx.Response(

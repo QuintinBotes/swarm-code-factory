@@ -365,7 +365,10 @@ is not public with `422`.
   lists is kept. Where a feed has only summaries, SCF reads the linked pages, 50
   in one sync. While a page cannot be read, its last text is kept, or the summary
   if there is none, and every sync tries it again.
-- **Limits**: 1 MB for a page or an entry, 10 MB for a feed, 50 MB for all
+- **A page that starts to redirect to another site**, such as a login, keeps the
+  text it had, and its sync fails with the reason.
+- **Limits**: 1 MB for a page or an entry, before and after it is turned into
+  text, 10 MB for a feed, 50 MB for all
   the pages of a custom feed together, 30 seconds and 5 redirects for each address. `robots.txt` is respected for the user agent `scf-knowledge`.
 - **Every address is checked before it is read**, redirects included: one on a
   private or local network is refused.
@@ -376,7 +379,8 @@ is not public with `422`.
 
 Every source that SCF can read by itself can be read again **hourly**,
 **daily** or **weekly**, or only by hand, which is how a new repository source
-starts. Only an admin can choose it, with **Read again** on the source's row, or:
+starts. Whoever adds a page or a feed chooses its first one. Only an admin can change
+it, or set it for another source, with **Read again** on the source's row, or:
 
 ```bash
 curl -fsS -X PATCH "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
