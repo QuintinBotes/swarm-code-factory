@@ -714,7 +714,7 @@ do these three things:
    The [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) project converted all three
    and publishes the downloads.
 2. **Give the file reader what it needs.** With Compose, where `SCF_SPEECH_MODELS` is
-   that folder:
+   that folder, which the reader gets read-only:
 
    ```bash
    SCF_SPEECH_MODELS=/srv/speech-models docker compose -f deploy/docker-compose.yml \
