@@ -18,6 +18,7 @@ from coverage — only the no-op path is exercised offline.
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, cast
@@ -100,15 +101,21 @@ def _model_client_for(_config: Any) -> Any | None:  # pragma: no cover - needs B
         return None
 
 
-def _sandbox_provider() -> SandboxProvider:
+def _sandbox_provider(workspace_id: uuid.UUID) -> SandboxProvider:
     """The configured sandbox, resolved as agent runs resolve it.
 
-    Raises ``SandboxTierNotAllowed`` for the ``worktree`` tier outside development.
+    A sandbox that cannot be used raises here, before any model call:
+    ``SandboxTierNotAllowed`` for the ``worktree`` tier outside development,
+    ``SandboxStartupError`` for a container tier with no worktree root.
     """
-    from scf_agent.sandbox import SandboxSettings, build_sandbox_provider
+    from scf_agent.sandbox import SandboxSettings
+    from scf_worker.benchmark_checks import ScoringSandbox
+    from scf_worker.run_workspace import resolve_sandbox
 
-    # The provider union widens ``create``'s result; every provider is a SandboxProvider.
-    return cast(SandboxProvider, build_sandbox_provider(SandboxSettings.from_env()))
+    root = SandboxSettings.from_env().worktree_root or None
+    with tempfile.TemporaryDirectory(prefix="scf-selfeval-", dir=root) as probe:
+        resolve_sandbox(Path(probe), None, run_id=uuid.uuid4(), workspace_id=workspace_id)
+    return cast(SandboxProvider, ScoringSandbox(workspace_id))
 
 
 def _run_and_record(  # pragma: no cover - live run needs repo clone + BYOK model
@@ -123,7 +130,7 @@ def _run_and_record(  # pragma: no cover - live run needs repo clone + BYOK mode
     runner = ProductionEvalRunner(
         resolve_suite=lambda _ws: handle,
         model_client_for=_model_client_for,
-        sandbox_provider=_sandbox_provider(),
+        sandbox_provider=_sandbox_provider(workspace_id),
     )
     service = SelfEvalService(session_factory=get_session_factory())
     scorecard = asyncio.run(
