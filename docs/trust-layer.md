@@ -165,6 +165,26 @@ binds every activity except `scf.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Mutation testing** (#401) shows the reviewer where the tests pin nothing. A policy may
+  declare a command that writes a
+  [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements)
+  JSON report, which several engines produce:
+
+  ```yaml
+  mutation:
+    command: "npx stryker run"
+    report_path: "reports/mutation/mutation.json"   # from the repository root
+    timeout_seconds: 900       # the default; never above the sandbox's limit
+  ```
+
+  It runs once the checks and the criterion proof passed, on a fresh worktree of the
+  head commit, with the same network as the checks: none. Paths in the report are read
+  from the repository root. Mutants that survive on lines the change adds go to the
+  reviewer, up to 20 of them, and to the attestation with their counts. They block
+  nothing. A report that is missing, malformed or late is recorded as `not_run` with
+  its reason, and a policy without the block as `none_declared`; neither counts as a
+  pass. Like every check, the block is read from the base branch, so a change cannot
+  alter it for itself.
 - **Admission** (#609) is a governed run's first step, before any model spend. It
   checks what every later step needs of the repository: a readable policy on the base
   branch that declares a `tests_command` and at least one check, a usable reviewer and
