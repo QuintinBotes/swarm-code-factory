@@ -22,7 +22,7 @@ def test_added_document_columns_upgrade_and_downgrade(tmp_path: Path) -> None:
     try:
         command.upgrade(cfg, "0111_added_documents")
         assert names <= columns()
-        command.downgrade(cfg, "0100_run_event_observer")
+        command.downgrade(cfg, "0104_external_run_delivery")
         assert not names & columns()
         command.upgrade(cfg, "0111_added_documents")
         assert names <= columns()

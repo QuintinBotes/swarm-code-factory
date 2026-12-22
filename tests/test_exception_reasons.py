@@ -57,6 +57,7 @@ PASSED_ON = {
     "human_input.reason",
     "pause",
     "proof_pause",
+    "redact(pause)",
     "refused.reason",
     "refusal.reason",
     "result.error",
