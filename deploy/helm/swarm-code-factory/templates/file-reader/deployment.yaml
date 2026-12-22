@@ -1,0 +1,58 @@
+{{- if .Values.fileReader.enabled }}
+# Opens PDF and Word files, which come from anyone (#784). The worker's image, and none of
+# what the worker is given: no ConfigMap, no Secret, no volume of the release and no API token.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-file-reader
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "file-reader") | nindent 4 }}
+spec:
+  replicas: {{ .Values.fileReader.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "swarm-code-factory.componentSelectorLabels" (dict "ctx" . "component" "file-reader") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "file-reader") | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "swarm-code-factory.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: file-reader
+          image: {{ include "swarm-code-factory.image" (dict "ctx" . "wl" .Values.worker) }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "scf_reader.server"]
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8090
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 15
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml .Values.fileReader.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 256Mi
+{{- end }}

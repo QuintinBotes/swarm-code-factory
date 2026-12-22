@@ -802,7 +802,7 @@ def add_file(
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"{suffix or 'a file without an ending'} can't be added; "
-            f"these can: {', '.join((*TEXT_FILES, *KINDS))}",
+            f"these can: {', '.join((*TEXT_FILES, *filter(readable, KINDS)))}",
         )
     if len(body) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()

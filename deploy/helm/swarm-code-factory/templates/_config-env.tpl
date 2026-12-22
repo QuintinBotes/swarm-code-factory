@@ -54,6 +54,10 @@ TEMPORAL_LEGACY_NAMESPACE: {{ .Values.temporal.legacyNamespace | default "" | qu
 TEMPORAL_LEGACY_TASK_QUEUE: {{ .Values.temporal.legacyTaskQueue | default "" | quote }}
 {{- end }}
 MCP_GATEWAY_URL: {{ printf "http://%s-mcp-gateway:%d" (include "swarm-code-factory.fullname" .) (int .Values.mcpGateway.service.port) | quote }}
+{{- if .Values.fileReader.enabled }}
+# Where PDF and Word files are opened (#784). Unset: they are refused and not indexed.
+SCF_FILE_READER_URL: {{ printf "http://%s-file-reader:8090" (include "swarm-code-factory.fullname" .) | quote }}
+{{- end }}
 # --- BYOK vault: the ACTIVE key VERSION is non-secret; the key MATERIAL
 #     (SCF_VAULT_KEYS) is in the Secret only (F37). ---
 SCF_VAULT_ACTIVE_KEY_VERSION: {{ .Values.config.vaultActiveKeyVersion | quote }}

@@ -213,6 +213,8 @@ services:
       # <root>/<workspace_id>/. Mount the same path in the worker (see volumes;
       # docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
+      # Where PDF and Word files are opened (#784). Empty: they are refused and not indexed.
+      SCF_FILE_READER_URL: ${SCF_FILE_READER_URL-http://file-reader:8090}
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -357,6 +359,8 @@ services:
       # Knowledge sync: the same value as the api's; the worker checks the root again
       # before it reads it. Unset here, a sync of a checkout fails.
       # SCF_KNOWLEDGE_SYNC_ROOT: /srv/scf/knowledge
+      # Where PDF and Word files are opened (#784). Empty: they are refused and not indexed.
+      SCF_FILE_READER_URL: ${SCF_FILE_READER_URL-http://file-reader:8090}
       MINIO_ENDPOINT: http://minio:9000
       MCP_GATEWAY_URL: http://mcp-gateway:8001
       # #277/#377: the API and the Celery worker see the engine the Temporal worker
@@ -474,11 +478,14 @@ services:
         condition: service_healthy
       docker-proxy:
         condition: service_started
+      file-reader:
+        condition: service_started
     networks:
       - backend
       - data
       - mcp
       - sandbox_ctl
+      - file_reader
     healthcheck:
       test: ["CMD-SHELL", "celery -A scf_worker inspect ping || exit 1"]
       interval: 30s
@@ -492,6 +499,46 @@ services:
         limits:
           cpus: "2.0"
           memory: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
+  # Opens PDF and Word files, which come from anyone (#784). It is given no secret, no
+  # volume and no way out: one internal network, which only the worker joins too.
+  file-reader:
+    build:
+      context: ..
+      dockerfile: deploy/docker/worker.Dockerfile
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    restart: unless-stopped
+    user: "1000:1000"
+    command: ["python", "-m", "scf_reader.server"]
+    read_only: true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      - file_reader
+    healthcheck:
+      test:
+        - "CMD-SHELL"
+        - "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8090/health')\" || exit 1"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    labels:
+      - autoheal=true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          # Two files at once, a gigabyte each at most, and the service itself.
+          memory: 2560m
+          pids: 64
     logging:
       driver: json-file
       options:
@@ -1190,6 +1237,10 @@ networks:
     driver: bridge
   # Worker <-> docker-proxy only; no route to the internet.
   sandbox_ctl:
+    driver: bridge
+    internal: true
+  # Worker <-> file-reader only; no route to the internet, the database or the API.
+  file_reader:
     driver: bridge
     internal: true
   # Sandbox containers <-> sandbox-proxy only; the proxy bridges out. Named

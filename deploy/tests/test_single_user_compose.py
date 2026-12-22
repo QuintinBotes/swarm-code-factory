@@ -2,7 +2,8 @@
 
 ``deploy/docker-compose.single-user.yml`` runs the API, the worker, Postgres, the
 Redis broker the Celery worker needs, a one-shot migration and the Docker socket
-proxy the worker's container sandbox tier needs (#184), and nothing else. The web
+proxy the worker's container sandbox tier needs (#184), the file reader (#784), and
+nothing else. The web
 app and its edge start only with ``--profile web`` (#655).
 These tests parse the file; the last one also renders it with ``docker compose
 config`` when the docker CLI is available.
@@ -27,7 +28,7 @@ yaml = pytest.importorskip("yaml")
 DEPLOY = Path(__file__).resolve().parent.parent
 COMPOSE = DEPLOY / "docker-compose.single-user.yml"
 
-PROFILE_SERVICES = {"db", "redis", "migrate", "api", "worker", "docker-proxy"}
+PROFILE_SERVICES = {"db", "redis", "migrate", "api", "worker", "docker-proxy", "file-reader"}
 #: Started only with ``--profile web`` (#655).
 WEB_SERVICES = {"web", "caddy"}
 ONE_SHOT = {"migrate"}

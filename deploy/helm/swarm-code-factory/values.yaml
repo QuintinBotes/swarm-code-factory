@@ -254,6 +254,19 @@ mcpGateway:
   affinity: {}
   podAnnotations: {}
 
+# Opens PDF and Word files apart from everything else (#784), from the worker's image.
+fileReader:
+  enabled: true
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      # Two files at once, a gigabyte each at most, and the service itself.
+      memory: 2560Mi
+
 # --------------------------------------------------------------------------- #
 # Secrets — rendered ONLY when secrets.create=true (dev/eval). Production uses  #
 # secrets.existingSecret (operator-managed). No secret value is ever rendered   #

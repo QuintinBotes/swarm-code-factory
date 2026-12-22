@@ -87,6 +87,33 @@ def test_workload_consumes_config_and_secret(name: str) -> None:
     assert {"configMapRef", "secretRef"} <= refs
 
 
+def test_the_file_reader_is_given_nothing_and_reaches_nothing() -> None:
+    """#784: it opens files from anyone, so it has no secret, token or way out."""
+    require_helm()
+    docs = render_docs("engine")
+    pod = _named(docs, "Deployment", "scf-file-reader")["spec"]["template"]["spec"]
+    [container] = pod["containers"]
+    assert not {"env", "envFrom"} & set(container)
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["volumes"] == [
+        {"name": "tmp", "emptyDir": {"medium": "Memory", "sizeLimit": "256Mi"}}
+    ]
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert container["securityContext"]["capabilities"]["drop"] == ["ALL"]
+    assert container["resources"]["limits"]["memory"]
+
+    policy = _named(docs, "NetworkPolicy", "scf-file-reader")["spec"]
+    assert policy["policyTypes"] == ["Ingress", "Egress"]
+    assert policy["egress"] == []
+    [entry] = policy["ingress"]
+    [peer] = entry["from"]
+    assert peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "worker"
+    config = _named(docs, "ConfigMap", "scf-env")["data"]
+    assert config["SCF_FILE_READER_URL"] == "http://scf-file-reader:8090"
+
+
 def test_secret_and_config_keys_are_disjoint() -> None:
     """AC9 — no key in the Secret also appears in the ConfigMap."""
     require_helm()

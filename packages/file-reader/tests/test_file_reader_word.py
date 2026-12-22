@@ -11,6 +11,7 @@ from docx import Document
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
+from scf_reader import office
 from scf_reader.kinds import Refused
 from scf_reader.word import read
 
@@ -146,3 +147,12 @@ def test_a_trap_is_refused(parts: dict[str, bytes], reason: str) -> None:
 def test_a_file_that_is_not_a_zip_says_why(data: bytes, reason: str) -> None:
     with pytest.raises(Refused, match=reason):
         read(data)
+
+
+@pytest.mark.parametrize("limit", ["MAX_EXPANDED", "MAX_ENTRIES"])
+def test_the_whole_of_what_it_unpacks_to_is_limited(
+    limit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(office, limit, 1)
+    with pytest.raises(Refused, match="expands to far more"):
+        read(saved(Document()))
