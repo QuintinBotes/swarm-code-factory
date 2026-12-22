@@ -139,6 +139,8 @@ def _judge(
         paths, reasons = look(session, run, task)
         estimated = estimate(paths, rules) if rules is not None else None
         estimated_class = risk_class = estimated.risk_class if estimated else None
+    if len(task.repo_targets or []) > 1:  # only the primary's rules and CI are read (#381)
+        reasons.append("multi_repository_change")
     if not policy_may_approve(WAITING_STATE_BY_GATE[gate], POLICY, risk_class):
         reasons.append(f"risk_class_{risk_class.value if risk_class else 'unknown'}")
     return GateOpinion(

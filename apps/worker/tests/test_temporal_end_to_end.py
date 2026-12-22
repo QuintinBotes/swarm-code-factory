@@ -1500,3 +1500,156 @@ async def test_a_cancelled_workflow_ends_the_run_its_runner_holds(
                 s.commit()
                 assert end_unawaited_runs(s) == 1
                 assert verify_runner_token(s, leased.token, leased.run.id) is None
+
+
+WEB = "acme/web"
+
+
+class GroupCodeHost(FakeCodeHost):
+    """The fake host, with a list of pull requests per repository."""
+
+    def __init__(self, remotes: Path) -> None:
+        super().__init__(remotes)
+        self.bodies: dict[str, str] = {}
+
+    def find_pr(self, repo: str, head: str, *, token: str) -> PullRequest | None:
+        return next((pr for pr in self.created if (pr.repo, pr.head) == (repo, head)), None)
+
+    def open_pr(self, request: PullRequestRequest, *, token: str) -> PullRequest:
+        pr = PullRequest(repo=request.repo, number=1, url=f"fake://{request.repo}/1")
+        self.created.append(pr.model_copy(update={"head": request.head}))
+        return pr
+
+    def update_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        self.bodies[repo] = body
+
+
+async def test_an_issue_routed_to_two_repositories_waits_at_one_pr_gate_with_two_linked_prs(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    remotes: Path,
+    tmp_path: Path,
+    independent_reviewer: None,
+    tracker: tuple[FakeTracker, pm_service_module.PMConnectionService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#381: one agent changes both repositories, each in its own worktree; each gets its
+    checks and pull request, and one approval waits for both."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models import AgentRepoWorkspace, PRGroup
+    from scf_db.models.enums import RepoProvider
+    from scf_worker import code_hosts, finalizer
+
+    # The second repository, with a check and instructions of its own.
+    work = tmp_path / "web"
+    (work / ".scf").mkdir(parents=True)
+    policy = 'repo_id: web\ntests_command: "sh"\ncommands:\n  page: "test -f health.py"\n'
+    (work / ".scf" / "policy.yaml").write_text(policy)
+    (work / "AGENTS.md").write_text("Pages are written in Python.\n")
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "init")
+    for bare in (remotes / f"{WEB}.git", tmp_path / "mirrors" / str(WS) / WEB):
+        _git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
+
+    def write(repo: str, path: str, content: str) -> Any:
+        return tool_response("write_file", {"repo": repo, "path": path, "content": content})
+
+    builders: list[ScriptedModelClient] = []
+
+    def scripted() -> ScriptedModelClient:
+        health = "def health():\n    return 'ok'\n"
+        steps = [
+            write(REPO, "health.py", health),
+            write(REPO, "tests/health_ok.sh", "grep -q ok health.py\n"),
+            write(WEB, "health.py", "PAGE = 'health'\n"),
+            tool_response("git_commit", {"repo": REPO, "message": "Add a health endpoint"}),
+            tool_response("git_commit", {"repo": WEB, "message": "Show the health"}),
+            _proving_finish("Changed both"),
+        ]
+        builders.append(ScriptedModelClient(responses=steps, default=_proving_finish("Done")))
+        return builders[-1]
+
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", scripted)
+    host = GroupCodeHost(remotes)
+    monkeypatch.setitem(code_hosts.CODE_HOSTS, "bitbucket", lambda *_a, **_k: host)
+    vault = SecretVault(cipher=HmacAeadCipher(b"f" * 32))
+    vault.put_secret(
+        workspace_id=WS, name="host-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+    )
+    monkeypatch.setattr(finalizer, "_workspace_vault", lambda: vault)
+    monkeypatch.setattr(finalizer, "create_session_factory", lambda: factory)
+    fake_tracker, connections = tracker
+    delivery_id = _seed_issue_delivery(factory)
+    with factory() as s:
+        web = RepositoryConnection(workspace_id=WS, repo_id=WEB, name=WEB)
+        s.add(web)
+        s.flush()
+        for connection in s.scalars(select(RepositoryConnection)):
+            connection.provider = RepoProvider.BITBUCKET
+        route = s.scalars(select(BoardRoute)).one()
+        s.add(
+            BoardRouteTarget(
+                route_id=route.id, repository_connection_id=web.id, role="secondary", position=1
+            )
+        )
+        s.commit()
+    activities = tm.build_activities(factory)
+    approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
+    approve = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
+
+    with factory() as session:
+        engine = TemporalWorkflowEngine(
+            workspace_id=WS,
+            store=SqlAlchemyWorkflowStore(session, workspace_id=WS),
+            client=time_skip_env.client,
+            task_queue=TASK_QUEUE,
+        )
+        approvals = _approvals(factory, engine)
+        async with build_temporal_worker(time_skip_env.client, activities, task_queue=TASK_QUEUE):
+            outcome = await asyncio.to_thread(
+                process_webhook, factory, delivery_id, connections=connections, payload=LABELED
+            )
+            assert outcome["dispatch_action"] == "dispatched", outcome
+            run_id = uuid.UUID(str(outcome["run_id"]))
+            handle = time_skip_env.client.get_workflow_handle(workflow_id(run_id))
+            for event, gate in (
+                ("spec_approved_by_human", GateType.SPEC),
+                ("plan_approved_by_human", GateType.PLAN),
+            ):
+                await _wait_awaiting(handle, event)
+                [pending] = await _pending(factory, gate)
+                await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
+            await _wait_awaiting(handle, "review_approved_by_human", tries=1200)
+
+            [gate] = await _pending(factory, GateType.PR)
+            assert gate.workflow_run_id == run_id
+            with factory() as fresh:
+                shown = await approvals.get_context(gate.id, workspace_id=WS, session=fresh)
+
+    # The agent worked in two worktrees of one run, told which repositories it has.
+    [builder] = builders
+    prompt = builder.requests[0].system or ""
+    assert f"- {REPO} (primary, base main)" in prompt and f"- {WEB} (secondary" in prompt
+    assert f"# AGENTS.md of {WEB}" in prompt and "Pages are written in Python." in prompt
+    with factory() as s:
+        rows = {row.repo_id: row for row in s.scalars(select(AgentRepoWorkspace))}
+        [group] = s.scalars(select(PRGroup)).all()
+        assert (group.workflow_run_id, group.merge_order) == (run_id, [REPO, WEB])
+    assert set(rows) == {REPO, WEB}
+    assert rows[REPO].worktree_path != rows[WEB].worktree_path
+    # Two pull requests, each with its own repository's change only, linked in merge order.
+    assert [pr.repo for pr in host.created] == [REPO, WEB]
+    for pr, written in zip(host.created, ("def health()", "PAGE = 'health'"), strict=True):
+        assert pr.head is not None
+        remote = remotes / f"{pr.repo}.git"
+        assert _git(remote, "show", f"{pr.head}:health.py").startswith(written)
+        assert _git(remote, "rev-parse", pr.head) == rows[pr.repo].head_commit_sha
+        assert f"1. `{REPO}` #1" in host.bodies[pr.repo]
+        assert f"2. `{WEB}` #1" in host.bodies[pr.repo]
+    # The gate shows both, and so does the issue.
+    assert shown.diff is not None and shown.verification is not None
+    assert [f["path"] for f in shown.diff["files"]].count("health.py") == 2
+    assert shown.verification[f"{WEB}: page"]["passed"]
+    [(_, comment)] = fake_tracker.comments
+    assert f"fake://{REPO}/1" in comment and f"fake://{WEB}/1" in comment

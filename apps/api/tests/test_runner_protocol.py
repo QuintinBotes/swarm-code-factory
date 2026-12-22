@@ -223,6 +223,7 @@ def test_only_a_run_for_a_runner_is_parked(api: Api, db: Any) -> None:
     [
         ({"execution_mode": "supervised_multi_agent"}, 409, "external_run_unsupported"),
         ({"restricted_actions": ["shell"]}, 409, "external_run_unsupported"),
+        ({"repo_targets": [{"repo": r} for r in "ab"]}, 409, "multi_repository_route"),
         ({"tracker_ref": "github_issues:acme/w#1"}, 422, "not a tracker_ref"),
         ({"execution_target": "laptop"}, 422, "execution_target"),
     ],
@@ -280,6 +281,28 @@ def test_a_governed_run_whose_task_a_runner_would_ignore_is_refused(
     resp = api.http.post("/agent/runs", headers=bearer(OWNER), json=body)
     assert resp.status_code == 409
     assert "external_run_unsupported: restricted_actions" in resp.json()["detail"]
+    assert fake_temporal.started == []
+
+
+@pytest.mark.parametrize("on_the_task", [False, True])
+def test_a_governed_run_over_several_repositories_is_not_for_a_runner(
+    api: Api, db: Any, fake_temporal: Any, on_the_task: bool
+) -> None:
+    """A lease names one repository, so a second one's change would be lost (#381)."""
+    both = [{"repo": "acme/w"}, {"repo": "acme/v", "role": "secondary"}]
+    task = _board_task(db, **({"repo_targets": both} if on_the_task else {}))
+    with db.factory() as s:
+        s.add(RepositoryConnection(workspace_id=WS, repo_id="acme/v", name="acme/v"))
+        s.commit()
+    body = {
+        "objective": "x",
+        "execution_target": "external_runner",
+        "task_id": task,
+        "repo_targets": both,
+    }
+    resp = api.http.post("/agent/runs", headers=bearer(OWNER), json=body)
+    assert resp.status_code == 409
+    assert "external_run_unsupported: repo_targets" in resp.json()["detail"]
     assert fake_temporal.started == []
 
 

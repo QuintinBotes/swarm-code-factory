@@ -85,6 +85,8 @@ the proof of each criterion, the independent reviewer, the adversary, the attest
 and one `pr` gate. A person decides that gate. A failed check or a requested change parks a new run,
 which a runner leases like the first.
 
+A lease names one repository, so a run whose task names several is refused with `409`.
+
 The step never waits for ever. It ends as `failed`, and the workflow asks for a person, when:
 
 - the lease expires, or the opt-in is turned off;

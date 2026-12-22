@@ -1263,7 +1263,12 @@ NO_API_SURFACE: dict[str, str] = {
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
     "queue (#195), keyed by the entry's own workspace; no route serves it",
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
+        ["AgentRepoWorkspace", "PRGroup"],
+        "Written and read only by the worker inside a run over several repositories (#381); no "
+        "route reads it or takes its identifier",
+    ),
+    **dict.fromkeys(
+        ["SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",

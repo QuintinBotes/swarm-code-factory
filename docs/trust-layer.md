@@ -412,6 +412,33 @@ binds every activity except `scf.resume_agent`:
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
 
+### One run over several repositories (#381)
+
+A governed run changes every repository its task names: one agent, one set of gates and one
+approval. A task gets several when a board route with several targets matches a labelled
+issue, or when `POST /agent/runs` names them in `repo_targets`; one is `primary`, and
+`depends_on` orders the merge. Names given twice, no or two primaries, a dependency
+cycle and `delivery: branch` are refused before anything is cloned.
+
+- **The agent** gets a worktree and a sandbox per repository, each under that repository's
+  own policy, and names the repository in every tool call. The run first claims its paths
+  in all of them, so two runs do not change the same repositories at once.
+- **Checks, the independent review and the adversary** run per repository, on its own commit
+  and policy. Each is shown the acceptance criteria whose proof the agent put there (`repo`
+  in `criterion_proof`); the primary has the rest. A repository left unchanged is not
+  reviewed and gets no pull request.
+- **Pull requests** open in merge order. Each description lists all of them. When one cannot
+  open, or a later check fails, the ones already open get a comment and stay open; a retry
+  opens only what is missing.
+- **The `pr` gate** opens once every changed repository has green CI, an approving review and
+  validated criteria. `merge_guard` on the run's context lists each repository and what it lacks.
+
+A person merges the pull requests, in the listed order: SCF neither merges a group nor
+integrates it automatically, and policy never approves its gates. All repositories must be on
+one code host. Held-out scenarios run on the primary only, the agent is given retrieved
+knowledge (#936) of the primary only, and the run record's evidence page and the exported
+evidence bundle (#218) show the primary only.
+
 ### Current limitations
 
 - **The adversary's test runs on the checks' sandbox tier (#184).** On the
