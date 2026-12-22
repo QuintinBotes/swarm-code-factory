@@ -1012,6 +1012,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /autonomy/agreement": ("JudgedRepository",),
     "GET /scim/v2/Users": ("Users",),
     "GET /scim/v2/Groups": ("Groups",),
+    "GET /workspace/export": ("Task", "AgentRun", "KnowledgeSource", "AuditLog", "BoardRoute"),
 }
 
 #: Bodies for writes, so a call reaches its handler (others are built from the schema).
