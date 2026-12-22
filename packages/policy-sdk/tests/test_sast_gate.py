@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 from pathlib import Path
 
 import pydantic
@@ -39,7 +41,7 @@ def test_a_finding_below_the_configured_severity_passes() -> None:
 
 
 def test_only_the_changed_files_the_analyser_reads_are_analysed() -> None:
-    result = run_sast({"app/clean.py": "VALUE = 1\n", "web/app.ts": "eval(input)\n"})
+    result = run_sast({"app/clean.py": "VALUE = 1\n", "web/app.vue": "eval(input)\n"})
 
     assert result.passed and result.findings == []
 
@@ -113,3 +115,136 @@ def test_an_invalid_gate_block_is_refused_when_the_policy_loads(tmp_path: Path, 
 
     with pytest.raises(pydantic.ValidationError):
         load_policy(tmp_path / "policy.yaml")
+
+
+# --- the other languages (#946): the mapping, with a stand-in for semgrep. The rules run
+# on the real one in tests/security/test_sast_rules.py.
+
+
+def _semgrep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: str, code: int = 0) -> Path:
+    """Put a semgrep on the PATH that prints ``report``, ``@`` standing for the directory
+    it runs in, and records its arguments and environment."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "report").write_text(report)
+    fake = bin_ / "semgrep"
+    fake.write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$@" > {bin_}/args\nenv > {bin_}/env\n'
+        f'sed "s|@|$(pwd -P)|g" {bin_}/report\nexit {code}\n'
+    )
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
+    return bin_
+
+
+def _hit(path: str, severity: str) -> dict[str, object]:
+    return {
+        "check_id": "somewhere.scf_policy.csharp-weak-hash",
+        "path": f"@/{path}",
+        "start": {"line": 7},
+        "extra": {"severity": severity, "message": "MD5."},
+    }
+
+
+def _found(
+    *results: dict[str, object], scanned: tuple[str, ...] = ("a.cs",), **more: object
+) -> str:
+    paths = {"scanned": [f"@/{p}" for p in scanned]}
+    return json.dumps({"results": results, "errors": [], "paths": paths, **more})
+
+
+@pytest.mark.parametrize(
+    ("semgrep", "policy", "status"),
+    [
+        ("ERROR", "high", "failed"),
+        ("WARNING", "high", "passed"),
+        ("WARNING", "medium", "failed"),
+        ("INFO", "medium", "passed"),
+        ("INFO", "low", "failed"),
+    ],
+)
+def test_a_semgrep_finding_maps_to_the_same_severities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, semgrep: str, policy: str, status: str
+) -> None:
+    _semgrep(tmp_path, monkeypatch, _found(_hit("a.cs", semgrep)))
+
+    result = run_sast({"a.cs": "class A {}\n"}, severity=policy)
+
+    assert result.status == status
+    if status == "failed":
+        [finding] = result.findings
+        assert (finding.file, finding.line, finding.rule) == ("a.cs", 7, "csharp-weak-hash")
+
+
+def test_semgrep_gets_the_vendored_rules_no_network_options_and_no_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = _semgrep(tmp_path, monkeypatch, _found(scanned=("web/a.mts.ts",)))
+    monkeypatch.setenv("SCF_SECRET_KEY", "the-master-key")
+
+    assert run_sast({"web/a.mts": "export {}\n"}).passed
+
+    args = (ran / "args").read_text().splitlines()
+    assert args[args.index("--config") + 1].endswith("scf_policy/sast_rules.yaml")
+    assert {"--metrics=off", "--disable-version-check", "--disable-nosem"} <= set(args)
+    assert "the-master-key" not in (ran / "env").read_text()
+
+
+def _skipped(start: int, end: int) -> dict[str, object]:
+    span = {"start": {"line": start}, "end": {"line": end}}
+    return {"type": "PartialParsing", "path": "@/a.cs", "spans": [span]}
+
+
+@pytest.mark.parametrize(
+    ("report", "code", "why"),
+    [
+        (_found(scanned=()), 0, "a.cs: semgrep did not analyse it"),
+        (_found(errors=[_skipped(2, 5)]), 0, "a.cs: semgrep could not read lines 2-5"),
+        (_found(errors=[{"path": "@/a.cs"}]), 0, "a.cs: semgrep could not read it"),
+        (_found(), 2, "semgrep exited 2"),
+        ("", 0, "semgrep did not finish (JSONDecodeError)"),
+    ],
+)
+def test_what_semgrep_does_not_analyse_is_never_a_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, report: str, code: int, why: str
+) -> None:
+    _semgrep(tmp_path, monkeypatch, report, code)
+
+    result = run_sast({"a.cs": "class A {}\n"})
+
+    assert result.status == "could_not_verify"
+    assert (result.unavailable, result.reasons) == ([why], [])
+
+
+def test_syntax_skipped_inside_a_line_is_noted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A C# primary constructor, say: the rest of the file is analysed."""
+    _semgrep(tmp_path, monkeypatch, _found(errors=[_skipped(3, 3)]))
+
+    result = run_sast({"a.cs": "class A(int b) {}\n"})
+
+    assert result.passed
+    assert "- note: a.cs: semgrep skipped syntax it does not know on line 3" in result.report()
+
+
+def test_both_analysers_judge_a_mixed_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = os.environ["PATH"]
+    ran = _semgrep(tmp_path, monkeypatch, _found(_hit("a.cs", "ERROR")))
+    monkeypatch.setenv("PATH", f"{ran}:{path}")
+
+    result = run_sast({"app/run.py": SHELL, "a.cs": "class A {}\n"})
+
+    assert [f.rule for f in result.findings] == ["B602", "csharp-weak-hash"]
+
+
+def test_a_worker_without_semgrep_cannot_verify_another_language(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    result = run_sast({"src/A.cs": "class A {}\n"})
+
+    assert result.unavailable == ["semgrep is not installed on this worker"]
