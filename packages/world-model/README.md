@@ -20,8 +20,11 @@ decided X*.
 - **Append-only with a one-way tombstone.** Facts are never updated except the
   single `invalidated_at` stamp; a correction is invalidate + insert. A
   partial unique index makes duplicate live facts impossible.
-- **Machines propose, people decide.** Agents create proposals carrying a
-  shadow governance verdict; only a person who is not the proposer can accept.
+- **Machines propose, people decide.** Only a person who is not the proposer can
+  accept a proposal. Within the daily limit, a model gives its own opinion on each
+  one first. It is kept from the person until they decide, nothing is done with it,
+  and `GET /world/agreement` says how often people decide the same
+  (`scf_world.opinions`).
 - **Server-verified extraction.** A model proposes statements with verbatim
   quotes; the server checks quote, names and time words, computes offsets, and
   stores every rejection as a coded drop row.

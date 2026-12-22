@@ -4,8 +4,7 @@
  * The Proposals tab: the pending queue, newest first. Machines propose —
  * ingest, agents and the `world_propose` MCP tool — and people decide
  * here. Each card shows the proposed statement (payload keys rendered
- * defensively), who proposed it and why, and the shadow gate's decision
- * when present. Accepting writes the fact; a refusal from the API (a
+ * defensively), who proposed it and why. Accepting writes the fact; a refusal from the API (a
  * viewer deciding, or a proposer deciding their own proposal) is shown
  * with the API's own `detail`.
  */
@@ -22,7 +21,6 @@ import type { ProposalOut } from "@/lib/api/types";
 import {
   errorDetail,
   formatTimestamp,
-  gateSummary,
   proposalPayloadEntries,
   proposedBy,
 } from "./world-format";
@@ -160,7 +158,6 @@ export function ProposalsPanel({
     <ul className="flex flex-col gap-3">
       {proposals.map((proposal) => {
         const entries = proposalPayloadEntries(proposal.payload);
-        const gate = gateSummary(proposal.gate);
         const isMerge = proposal.kind === "merge";
         const isDeciding = decidingId === proposal.id;
         const reason = reasonFor(proposal.id);
@@ -209,7 +206,6 @@ export function ProposalsPanel({
                 {formatTimestamp(proposal.created_at)}
               </p>
               {proposal.rationale ? <p>{proposal.rationale}</p> : null}
-              {gate ? <p>Gate: {gate}</p> : null}
             </div>
 
             {onDecide ? (

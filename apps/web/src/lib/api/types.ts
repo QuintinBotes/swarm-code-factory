@@ -3185,7 +3185,10 @@ export interface ProposalOut {
   /** The name or email of `proposer` when it is a person. */
   proposer_name: string | null;
   rationale: string;
+  /** Empty until a person decided. */
   gate: Record<string, unknown>;
+  /** SCF's own opinion: until a person decided, only that there is one. */
+  opinion?: WorldOpinionOut | null;
   decided_by: string | null;
   decided_by_name: string | null;
   decided_at: string | null;
@@ -3199,6 +3202,24 @@ export interface ProposalOut {
   about?: WorldFactText | null;
   /** The two things a suggested merge is about, the one that stays first. */
   things?: ProposalThingOut[];
+}
+
+export interface WorldOpinionOut {
+  verdict: string | null;
+  confidence: number | null;
+  reason: string;
+}
+
+/** How often people decide a kind of suggestion as SCF would have. */
+export interface WorldAgreementOut {
+  kind: string;
+  n: number;
+  agreed: number;
+  /** The share they agree on, at the least; null when `n` is 0. */
+  bound: number | null;
+  meets_bar: boolean;
+  rejects: number;
+  rejects_agreed: number;
 }
 
 /** One of two things that may be the same, with its first facts. */

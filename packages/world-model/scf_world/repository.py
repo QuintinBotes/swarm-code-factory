@@ -1596,6 +1596,7 @@ class WorldRepository:
         )
         self._session.add(row)
         self._session.flush()
+        note_change(self._session, workspace_id, ["opinion"])
         return _proposal_data(row)
 
     def get_proposal(self, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> ProposalData | None:
@@ -1646,11 +1647,16 @@ class WorldRepository:
         reason: str | None,
         fact_id: uuid.UUID | None,
         now: datetime,
+        accepted_as: Mapping[str, Any] | None = None,
     ) -> ProposalData:
-        """The proposal's single status transition (proposed -> decided)."""
+        """The proposal's single status transition (proposed -> decided).
+
+        ``accepted_as`` is what a person made of it instead, kept beside what was suggested.
+        """
         row = self._session.get(WorldProposal, proposal_id)
         if row is None or row.workspace_id != workspace_id:
             raise NotFoundError(f"no proposal {proposal_id}")
+        changed = {"payload": {**row.payload, "accepted_as": accepted_as}} if accepted_as else {}
         # The status condition is in the UPDATE itself, so two concurrent
         # decisions cannot both win: the loser's rowcount is 0 and its
         # transaction (including any fact insert) rolls back as a 409.
@@ -1672,6 +1678,7 @@ class WorldRepository:
                     decision_reason=reason,
                     fact_id=fact_id,
                     updated_at=now,
+                    **changed,
                 )
             ),
         )

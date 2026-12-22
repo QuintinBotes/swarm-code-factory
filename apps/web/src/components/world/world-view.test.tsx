@@ -181,7 +181,8 @@ const proposal: ProposalOut = {
   proposer: "agent-1",
   proposer_name: null,
   rationale: "Found in the memoir translation.",
-  gate: { decision: "accept", confidence: 0.8 },
+  gate: {},
+  opinion: { verdict: null, confidence: null, reason: "" },
   decided_by: null,
   decided_by_name: null,
   decided_at: null,
@@ -834,8 +835,6 @@ describe("WorldView", () => {
     expect(
       await screen.findByText("Notes on the Analytical Engine"),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Gate: accept/)).toBeInTheDocument();
-
     fireEvent.click(await screen.findByRole("button", { name: "Accept" }));
 
     await waitFor(() =>
@@ -843,6 +842,29 @@ describe("WorldView", () => {
         accept: true,
       }),
     );
+  });
+
+  it("says what SCF thought of a suggestion only after it was decided", async () => {
+    const decided = {
+      ...proposal,
+      status: "accepted",
+      opinion: { verdict: "reject", confidence: 0.8, reason: "Not in the quote." },
+    };
+    const client = makeClient({
+      decideWorldProposal: vi.fn(() =>
+        Promise.resolve({ proposal: decided, fact: null }),
+      ),
+    });
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+    const accept = await screen.findByRole("button", { name: "Accept" });
+    expect(screen.queryByText(/SCF (would have|had no)/)).toBeNull();
+    fireEvent.click(accept);
+    const said = await screen.findByText(/SCF would have/);
+    expect(said).toHaveTextContent(
+      "Accepted. SCF would have rejected it (80% sure): Not in the quote.",
+    );
+    expect(said).toHaveAttribute("role", "status");
   });
 
   it("asks why before it rejects a suggestion", async () => {
@@ -2010,6 +2032,30 @@ describe("Links tab", () => {
       undoWorldLink: vi.fn(() => Promise.resolve({})),
       getWorldUpkeep: vi.fn(() => Promise.resolve({ calls_per_day: 0 })),
       setWorldUpkeep: vi.fn(() => Promise.resolve({})),
+      getWorldAgreement: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            {
+              kind: "link",
+              n: 73,
+              agreed: 73,
+              bound: 0.95001,
+              meets_bar: true,
+              rejects: 4,
+              rejects_agreed: 3,
+            },
+            {
+              kind: "merge",
+              n: 0,
+              agreed: 0,
+              bound: null,
+              meets_bar: false,
+              rejects: 0,
+              rejects_agreed: 0,
+            },
+          ],
+        }),
+      ),
       ...more,
     });
   }
@@ -2100,6 +2146,32 @@ describe("Links tab", () => {
     await openLinks(linksClient("viewer"));
     expect(screen.queryByRole("button", { name: /Accept|Reject|Undo/ })).toBeNull();
     expect(screen.queryByLabelText(/Model calls a day/)).toBeNull();
+  });
+
+  it("shows an admin how often SCF is right, and what it thought of a link", async () => {
+    const client = linksClient("admin", {
+      decideWorldProposal: vi.fn(() =>
+        Promise.resolve({
+          proposal: {
+            ...sitsIn,
+            status: "accepted",
+            opinion: { verdict: "unsure", confidence: 0.4, reason: "" },
+          },
+          fact: null,
+        }),
+      ),
+    });
+    await openLinks(client);
+    expect(
+      await screen.findByRole("row", { name: "Links 73 of 73 95.0% Yes 3 of 4" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("row", { name: "Merges 0 of 0 Nothing yet Not yet 0 of 0" }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Accept “sits in”" }));
+    expect(await screen.findByText(/SCF wasn't sure/)).toHaveTextContent(
+      "Accepted. SCF wasn't sure about it (40% sure).",
+    );
   });
 
   it("lets an admin set the daily limit", async () => {

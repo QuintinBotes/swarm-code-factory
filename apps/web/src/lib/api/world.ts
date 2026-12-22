@@ -37,6 +37,7 @@ import type {
   EntityProfileOut,
   ProposalDecisionOut,
   ProposalListOut,
+  WorldAgreementOut,
   WorldChangeQuery,
   WorldClassOut,
   WorldDropsOut,
@@ -72,6 +73,7 @@ export const worldKeys = {
   words: () => ["world", "words"] as const,
   links: () => ["world", "links"] as const,
   upkeep: () => ["world", "upkeep"] as const,
+  agreement: () => ["world", "agreement"] as const,
   rules: () => ["world", "rules"] as const,
   ruleMatches: (key: string, time?: WorldTimeQuery) =>
     ["world", "rules", key, time ?? {}] as const,
@@ -272,6 +274,16 @@ export function useWorldUpkeep(
   return useQuery({
     queryKey: worldKeys.upkeep(),
     queryFn: () => client.getWorldUpkeep(),
+  });
+}
+
+/** How often people decide suggestions as SCF would have. */
+export function useWorldAgreement(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldAgreementOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.agreement(),
+    queryFn: () => client.getWorldAgreement(),
   });
 }
 

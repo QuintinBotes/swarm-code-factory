@@ -349,8 +349,6 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
                 proposer_kind=world_router._proposer_kind(ctx.principal, person=SourceKind.MCP),
                 proposer=world_router._actor(ctx.principal),
                 rationale=args.rationale,
-                verdict=args.verdict,
-                confidence=args.gate_confidence,
             )
 
     proposal = _call(create)
@@ -363,7 +361,6 @@ def _propose(ctx: ToolContext, args: ProposalIn) -> ProposalOut:
         details={
             "proposer_kind": proposal.proposer_kind.value,
             "predicate_key": args.predicate_key,
-            "gate_decision": proposal.gate.get("decision"),
             "via": "mcp",
         },
     )

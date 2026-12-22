@@ -37,7 +37,7 @@ from scf_world.documents import (
     prune_versions,
 )
 from scf_world.extraction import DropReason
-from scf_world.governance import Precedent, Verdict, gate
+from scf_world.governance import Precedent
 from scf_world.identity import (
     ancestors,
     classes_disjoint,
@@ -2109,10 +2109,8 @@ class WorldModelService:
         proposer_kind: SourceKind,
         proposer: str,
         rationale: str = "",
-        verdict: Verdict | None = None,
-        confidence: float | None = None,
     ) -> ProposalData:
-        """Record a machine/person proposal with its shadow gate verdict."""
+        """Record a machine/person proposal; SCF's own opinion on it follows later (#766)."""
         if proposer_kind not in (SourceKind.PERSON, SourceKind.AGENT, SourceKind.MCP):
             raise WorldValidationError("proposer_kind must be person, agent or mcp")
         self._check_type(workspace_id, inp.subject_type)
@@ -2130,39 +2128,39 @@ class WorldModelService:
             )
         ):
             raise RemovedError("this fact was removed for good, so it can't be suggested again")
-        identity = inp.identity()
-        precedents: list[Precedent] = []
-        for past in self._repo.list_decided_proposals(workspace_id):
-            if past.payload.get("identity") != identity or past.decided_by is None:
-                continue
-            precedents.append(
-                Precedent(
-                    human=True,
-                    decision="accept" if past.status is ProposalStatus.ACCEPTED else "reject",
-                )
-            )
-        verdict_dict = gate(
-            verdict,
-            confidence,
-            type_conflict=self._proposal_type_conflict(workspace_id, inp, now=now),
-            precedents=precedents,
-        ).to_dict()
-        payload: dict[str, Any] = {
-            "statement": inp.to_payload(),
-            "identity": identity,
-            "verdict": verdict,
-            "confidence": confidence,
-        }
+        self._proposal_type_conflict(workspace_id, inp, now=now)  # refuses an unknown relation
         return self._repo.insert_proposal(
             workspace_id,
             kind="fact",
-            payload=payload,
+            payload={"statement": inp.to_payload(), "identity": inp.identity()},
             proposer_kind=proposer_kind,
             proposer=proposer,
             rationale=rationale,
-            gate=verdict_dict,
+            gate={},
             now=now,
         )
+
+    def gate_inputs(
+        self, workspace_id: uuid.UUID, proposal: ProposalData
+    ) -> tuple[bool, list[Precedent]]:
+        """Whether a suggested fact breaks the vocabulary, and what people said of it before."""
+        statement, identity = proposal.payload.get("statement"), proposal.payload.get("identity")
+        if proposal.kind != "fact" or not isinstance(statement, Mapping):
+            return False, []
+        try:
+            conflict = self._proposal_type_conflict(
+                workspace_id, StatementInput.from_payload(statement), now=self._now()
+            )
+        except WorldValidationError:  # its relation went since
+            conflict = True
+        return conflict, [
+            Precedent(
+                human=True,
+                decision="accept" if past.status is ProposalStatus.ACCEPTED else "reject",
+            )
+            for past in self._repo.list_decided_proposals(workspace_id)
+            if past.payload.get("identity") == identity and past.decided_by is not None
+        ]
 
     def list_proposals(
         self,
@@ -2217,6 +2215,7 @@ class WorldModelService:
         fact: FactData | None = None
         assert_result: AssertResult | None = None
         link: WorldPhraseLink | None = None
+        accepted_as: dict[str, Any] | None = None
         if proposal.kind != "link" and (target_key is not None or inverse is not None):
             raise WorldValidationError("only a link can be accepted as something else")
         if not accept and not reason:
@@ -2231,6 +2230,11 @@ class WorldModelService:
                 target_key=target_key,
                 inverse=inverse,
             )
+            if link is not None and (link.target_key, link.inverse) != (
+                proposal.payload.get("target_key"),
+                bool(proposal.payload.get("inverse")),
+            ):
+                accepted_as = {"target_key": link.target_key, "inverse": link.inverse}
         elif proposal.kind == "withdraw":
             wrong = self.get_fact(workspace_id, proposal.fact_id) if proposal.fact_id else None
             if accept and wrong is not None and wrong.is_live:
@@ -2261,6 +2265,7 @@ class WorldModelService:
             reason=reason,
             fact_id=fact.id if fact is not None else proposal.fact_id,
             now=now,
+            accepted_as=accepted_as,
         )
         return ProposalDecisionOutcome(proposal=decided, fact=fact, result=assert_result, link=link)
 

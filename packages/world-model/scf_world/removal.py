@@ -36,6 +36,7 @@ from scf_db.models.world import (
     WorldExtractionDrop,
     WorldFact,
     WorldFactLink,
+    WorldOpinion,
     WorldProposal,
     WorldRemoval,
 )
@@ -70,6 +71,7 @@ _BLANKED: dict[str, Any] = {
     "world_decision": WorldDecision,
     "world_entity_merge": WorldEntityMerge,
     "world_entity_past": WorldEntityPast,
+    "world_opinion": WorldOpinion,
 }
 
 
@@ -156,11 +158,13 @@ class _Planner:
             ),
             needles=[needle(row.quote) for row in own],
         )
+        proposals = self._proposals(covered, match)
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
             "world_evidence": self._evidence(own, match),
             "world_extraction_drop": self._drops(match),
-            "world_proposal": self._proposals(covered, match),
+            "world_proposal": proposals,
+            "world_opinion": self._opinions(proposals, match),
             "world_decision": self._decisions(covered, match),
             "world_entity_merge": self._merge_rows(covered, match),
             "world_entity_past": self._past_names(covered, things),
@@ -436,6 +440,23 @@ class _Planner:
             if row.id in made or row.fact_id in covered or said or of_it or match.holds(free):
                 out.append(row.id)
         return out
+
+    def _opinions(self, proposals: Sequence[uuid.UUID], match: _Match) -> list[uuid.UUID]:
+        """What a model thought of those suggestions, and where it repeats what goes."""
+        rows = self.session.execute(
+            select(WorldOpinion.id, WorldOpinion.proposal_id, WorldOpinion.reason).where(
+                WorldOpinion.workspace_id == self.workspace_id,
+                or_(
+                    WorldOpinion.proposal_id.in_(proposals),
+                    holds_any(match.all_needles, WorldOpinion.reason),
+                ),
+            )
+        )
+        return [
+            row_id
+            for row_id, proposal_id, reason in rows
+            if proposal_id in proposals or match.holds(reason) or match.says_any(reason)
+        ]
 
     def _decisions(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
         ids = {str(fact_id) for fact_id in covered}

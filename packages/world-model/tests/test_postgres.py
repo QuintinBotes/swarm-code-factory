@@ -629,6 +629,7 @@ def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
         "world_phrase_link",
         "world_check",
         "world_entity_vector",
+        "world_opinion",
     ]
     world_tables = [Base.metadata.tables[name] for name in [*WORLD_TABLES, *later]]
     Base.metadata.drop_all(bind=pg_engine, tables=world_tables)

@@ -411,12 +411,22 @@ class DropListOut(BaseModel):
 
 
 class ProposalIn(StatementIn):
-    """A proposed fact plus its rationale and (optional) gate inputs."""
+    """A proposed fact plus its rationale.
+
+    No proposer_kind: provenance comes from the authenticated principal, never the caller. And
+    no verdict: the opinion on it is SCF's own (#766), so one that is sent is ignored.
+    """
 
     rationale: str = ""
-    # No proposer_kind: provenance comes from the authenticated principal, never the caller.
-    verdict: Literal["accept", "reject", "unsure"] | None = None
-    gate_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+
+class OpinionOut(BaseModel):
+    """SCF's opinion on a suggestion. Before a person decided, only that there is one."""
+
+    #: ``accept``, ``reject``, ``unsure``, or ``none`` when the model gave no answer.
+    verdict: str | None = None
+    confidence: float | None = None
+    reason: str = ""
 
 
 class ProposalThingOut(BaseModel):
@@ -445,7 +455,10 @@ class ProposalOut(BaseModel):
     #: The name or email of ``proposer`` when it is a person.
     proposer_name: str | None
     rationale: str
+    #: What the gate would have done; empty until a person decided, so it can't sway them.
     gate: dict[str, Any]
+    #: Null when SCF has none, or has it off.
+    opinion: OpinionOut | None
     decided_by: str | None
     decided_by_name: str | None
     decided_at: datetime | None
@@ -459,6 +472,26 @@ class ProposalOut(BaseModel):
     about: FactTextOut | None = None
     #: The two things a suggested merge is about, the one that stays first (lists only).
     things: list[ProposalThingOut] = Field(default_factory=list)
+
+
+class AgreementOut(BaseModel):
+    """How often people decided a kind of suggestion as SCF's opinion and gate would have."""
+
+    kind: str
+    #: Suggestions the gate would have accepted that a person decided, of the latest 200.
+    n: int
+    agreed: int
+    #: With 95% confidence people agree at least this often; null when ``n`` is 0.
+    bound: float | None
+    #: Often enough, over enough decisions. Nothing is accepted because of it.
+    meets_bar: bool
+    #: The same for those it would have rejected; they don't count for the bar.
+    rejects: int
+    rejects_agreed: int
+
+
+class AgreementListOut(BaseModel):
+    items: list[AgreementOut]
 
 
 class ProposalListOut(BaseModel):

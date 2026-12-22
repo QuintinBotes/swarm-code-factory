@@ -26,6 +26,7 @@ import {
   type WorldVocabulary,
 } from "@/lib/api/world";
 
+import { AgreementTable, OpinionOnDecided } from "./opinion";
 import { CheckField, SelectField, TextField } from "./world-form";
 import { errorDetail } from "./world-format";
 
@@ -37,6 +38,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
   const links = useWorldLinks(client);
   const vocabulary = useWorldVocabulary(client);
   const canEdit = useCanEditWorld(client);
+  const [decided, setDecided] = useState<ProposalOut>();
   const isAdmin = useCurrentUser(client).data?.role === "admin";
 
   if (words.isLoading || links.isLoading || vocabulary.isLoading) {
@@ -68,6 +70,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
   return (
     <div className="flex flex-col gap-6">
       {isAdmin ? <UpkeepLimit client={client} /> : null}
+      {isAdmin ? <AgreementTable client={client} /> : null}
       <section aria-labelledby="world-words" className="flex flex-col gap-3">
         <h2
           id="world-words"
@@ -76,6 +79,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
         >
           Words to decide
         </h2>
+        <OpinionOnDecided decided={decided} />
         {words.data.items.length === 0 ? (
           <EmptyState
             icon={<Link2 aria-hidden />}
@@ -90,6 +94,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
                 item={item}
                 names={names}
                 client={canEdit ? client : null}
+                onDecided={setDecided}
               />
             ))}
           </ul>
@@ -150,11 +155,13 @@ function WordsCard({
   item,
   names,
   client,
+  onDecided,
 }: {
   item: ProposalOut;
   names: Names;
   /** Absent for someone who may not decide. */
   client: ScfApiClient | null;
+  onDecided: (decided: ProposalOut) => void;
 }) {
   const said = item.payload;
   const phrase = String(said.phrase);
@@ -185,7 +192,13 @@ function WordsCard({
         </blockquote>
       ))}
       {client ? (
-        <Decision item={item} phrase={phrase} names={names} client={client} />
+        <Decision
+          item={item}
+          phrase={phrase}
+          names={names}
+          client={client}
+          onDecided={onDecided}
+        />
       ) : null}
     </li>
   );
@@ -196,11 +209,13 @@ function Decision({
   phrase,
   names,
   client,
+  onDecided,
 }: {
   item: ProposalOut;
   phrase: string;
   names: Names;
   client: ScfApiClient;
+  onDecided: (decided: ProposalOut) => void;
 }) {
   const kind = item.payload.kind === "class" ? "class" : "relation";
   const [target, setTarget] = useState(String(item.payload.target_key ?? ""));
@@ -211,12 +226,14 @@ function Decision({
   const isLink = item.kind === "link";
   const send = (accept: boolean) =>
     decide.mutate(
-      (api) =>
-        api.decideWorldProposal(item.id, {
+      async (api) => {
+        const said = await api.decideWorldProposal(item.id, {
           accept,
           ...(reason.trim() ? { reason: reason.trim() } : {}),
           ...(accept && isLink ? { target_key: target, inverse } : {}),
-        }),
+        });
+        onDecided(said.proposal);
+      },
       // The card goes with its buttons: the focus stays in the list.
       { onSuccess: () => document.getElementById("world-words")?.focus() },
     );

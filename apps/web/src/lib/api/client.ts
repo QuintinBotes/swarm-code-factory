@@ -159,6 +159,7 @@ import type {
   ValidationReport,
   WorldChangeQuery,
   WorldClassEditIn,
+  WorldAgreementOut,
   WorldClassIn,
   WorldClassOut,
   WorldDocumentOut,
@@ -2079,6 +2080,11 @@ export class ScfApiClient {
       method: "PUT",
       body: { calls_per_day: callsPerDay },
     });
+  }
+
+  /** How often people decide suggestions as SCF would have. */
+  getWorldAgreement(): Promise<{ items: WorldAgreementOut[] }> {
+    return this.request("/world/agreement");
   }
 
   /** Accept or reject a proposal (people decide; never its proposer). */

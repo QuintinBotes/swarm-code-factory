@@ -32,6 +32,8 @@ from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.world import (
     RUN_LESSONS_SETTING,
+    AgreementListOut,
+    AgreementOut,
     ChangeOut,
     ChangesOut,
     ClassEditIn,
@@ -70,6 +72,7 @@ from scf_api.schemas.world import (
     MergeListOut,
     MergeOut,
     NeighbourOut,
+    OpinionOut,
     PhraseLinkOut,
     PhraseLinksOut,
     PhraseLinkUndoneOut,
@@ -106,6 +109,8 @@ from scf_api.schemas.world import (
     WhyOut,
 )
 from scf_api.services.audit import SqlAuditWriter
+from scf_api.services.auto_approver import agreement_lower_bound
+from scf_api.services.autonomy import MIN_GATE_BOUND, MIN_GATE_DECISIONS
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -114,7 +119,7 @@ from scf_api.services.world_service import (
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.redaction import redact_secrets
-from scf_db.models import User, Workspace, WorldDocument, WorldPhraseLink, WorldRule
+from scf_db.models import User, Workspace, WorldDocument, WorldOpinion, WorldPhraseLink, WorldRule
 from scf_world import (
     ChangeEvent,
     ClassDef,
@@ -143,6 +148,7 @@ from scf_world.documents import content_hash, documents_of, latest_version
 from scf_world.duplicates import describe
 from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
 from scf_world.linking import most_used_first, undo_link, uses_of, words_behind
+from scf_world.opinions import agreement, opinions_on
 from scf_world.reading import split_pages
 from scf_world.removal import (
     MAX_OPTIONAL,
@@ -512,10 +518,21 @@ def _proposals_out(
         workspace_id,
         [ref for item in proposals for ref in (item.proposer, item.decided_by)],
     )
-    return [_proposal_out(proposal, names) for proposal in proposals]
+    opinions = opinions_on(service, workspace_id, [item.id for item in proposals])
+    return [_proposal_out(item, names, opinions.get(item.id)) for item in proposals]
 
 
-def _proposal_out(proposal: ProposalData, names: Mapping[str, str]) -> ProposalOut:
+def _proposal_out(
+    proposal: ProposalData, names: Mapping[str, str], opinion: WorldOpinion | None
+) -> ProposalOut:
+    decided = proposal.status is not ProposalStatus.PROPOSED
+    shown = None
+    if opinion is not None:
+        shown = OpinionOut()
+        if decided:
+            shown = OpinionOut(
+                verdict=opinion.verdict, confidence=opinion.confidence, reason=opinion.reason
+            )
     return ProposalOut(
         id=proposal.id,
         kind=proposal.kind,
@@ -525,7 +542,8 @@ def _proposal_out(proposal: ProposalData, names: Mapping[str, str]) -> ProposalO
         proposer=proposal.proposer,
         proposer_name=names.get(proposal.proposer),
         rationale=proposal.rationale,
-        gate=dict(proposal.gate),
+        gate=dict(proposal.gate) if decided else {},
+        opinion=shown,
         decided_by=proposal.decided_by,
         decided_by_name=names.get(proposal.decided_by or ""),
         decided_at=proposal.decided_at,
@@ -1350,8 +1368,6 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
             proposer_kind=proposer_kind,
             proposer=_actor(principal),
             rationale=body.rationale,
-            verdict=body.verdict,
-            confidence=body.gate_confidence,
         )
     _audit(
         service,
@@ -1362,7 +1378,6 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
         details={
             "proposer_kind": proposal.proposer_kind.value,
             "predicate_key": body.predicate_key,
-            "gate_decision": proposal.gate.get("decision"),
         },
     )
     service.session.commit()
@@ -1442,6 +1457,28 @@ def decide_proposal(
             else None
         ),
     )
+
+
+@router.get("/agreement", response_model=AgreementListOut)
+def get_agreement(principal: ReaderDep, service: ServiceDep) -> AgreementListOut:
+    """How often people decide suggestions as SCF's opinion and gate would have (#766)."""
+    out = []
+    for item in agreement(service, principal.workspace_id):
+        bound = agreement_lower_bound(item.accepts_agreed, item.accepts) if item.accepts else None
+        out.append(
+            AgreementOut(
+                kind=item.kind,
+                n=item.accepts,
+                agreed=item.accepts_agreed,
+                bound=bound,
+                meets_bar=item.accepts >= MIN_GATE_DECISIONS
+                and bound is not None
+                and bound >= MIN_GATE_BOUND,
+                rejects=item.rejects,
+                rejects_agreed=item.rejects_agreed,
+            )
+        )
+    return AgreementListOut(items=out)
 
 
 @router.get("/links", response_model=PhraseLinksOut)

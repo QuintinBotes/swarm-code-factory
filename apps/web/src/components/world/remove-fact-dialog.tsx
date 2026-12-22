@@ -42,6 +42,7 @@ const COUNTED: Record<string, [one: string, many: string]> = {
   world_evidence: ["quote", "quotes"],
   world_extraction_drop: ["discarded statement", "discarded statements"],
   world_proposal: ["suggestion", "suggestions"],
+  world_opinion: ["opinion on a suggestion", "opinions on suggestions"],
   world_decision: ["decision", "decisions"],
   world_entity_merge: ["merge reason", "merge reasons"],
   world_entity: ["name", "names"],

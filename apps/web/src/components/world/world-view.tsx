@@ -43,6 +43,7 @@ import { EntityProfile } from "./entity-profile";
 import { LinksPanel } from "./links-panel";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
+import { OpinionOnDecided } from "./opinion";
 import { ProposalsPanel } from "./proposals-panel";
 import { RulesPanel } from "./rules-panel";
 import { RemoveFactDialog } from "./remove-fact-dialog";
@@ -477,6 +478,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           id="world-panel-proposals"
           aria-labelledby="world-tab-proposals"
         >
+          <OpinionOnDecided decided={decideProposal.data?.proposal} />
           <ProposalsPanel
             proposals={proposalsQuery.data?.items}
             isLoading={proposalsQuery.isLoading}

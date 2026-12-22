@@ -1233,6 +1233,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     # What a thing is like, to compare it: made and read by the upkeep only, in one workspace
     # (test_postgres.py proves the search stays in it).
     "WorldEntityVector": ("GET /world/proposals",),
+    "WorldOpinion": ("GET /world/proposals", "GET /world/agreement"),
     "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).

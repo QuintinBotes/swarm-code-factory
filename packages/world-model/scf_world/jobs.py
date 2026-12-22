@@ -8,7 +8,7 @@ run. Every function works in the caller's transaction and leaves the commit to i
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -23,7 +23,7 @@ from scf_db.models.world import WorldJob
 from scf_world.documents import LEASE, RETRY_AFTER, _changed, reserve
 
 #: The jobs a change to the ledger calls for: ``refresh`` calls no model, the others do.
-JOB_KINDS = ("refresh", "link", "fact_check", "duplicates")
+JOB_KINDS = ("refresh", "link", "fact_check", "duplicates", "opinion")
 #: Where ``Workspace.settings`` holds the daily limit of model calls for upkeep.
 _LIMIT_KEY = "world_upkeep_calls_per_day"
 _BUCKET = "upkeep"
@@ -33,13 +33,15 @@ _CHANGED = "scf_world_changed"
 # --- marking --------------------------------------------------------------- #
 
 
-def note_change(session: Session, workspace_id: uuid.UUID) -> None:
+def note_change(
+    session: Session, workspace_id: uuid.UUID, kinds: Sequence[str] = JOB_KINDS
+) -> None:
     """Have this transaction mark the workspace's jobs due as its last statement."""
     if _CHANGED not in session.info:
-        session.info[_CHANGED] = set()
+        session.info[_CHANGED] = {}
         event.listen(session, "before_commit", _mark_changed)
         event.listen(session, "after_soft_rollback", _forget_changed)
-    session.info[_CHANGED].add(workspace_id)
+    session.info[_CHANGED].setdefault(workspace_id, set()).update(kinds)
 
 
 def _mark_changed(session: Session) -> None:
@@ -47,7 +49,8 @@ def _mark_changed(session: Session) -> None:
         return
     changed = session.info[_CHANGED]
     for workspace_id in sorted(changed, key=str):
-        mark_due(session, workspace_id, now=datetime.now(UTC))
+        kinds = [kind for kind in JOB_KINDS if kind in changed[workspace_id]]
+        mark_due(session, workspace_id, now=datetime.now(UTC), kinds=kinds)
     changed.clear()
 
 
@@ -56,8 +59,14 @@ def _forget_changed(session: Session, previous: Any) -> None:
         session.info[_CHANGED].clear()
 
 
-def mark_due(session: Session, workspace_id: uuid.UUID, *, now: datetime) -> None:
-    """Mark every job of a workspace due."""
+def mark_due(
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    now: datetime,
+    kinds: Sequence[str] = JOB_KINDS,
+) -> None:
+    """Mark a workspace's jobs due."""
     session.flush()
     on_postgres = session.get_bind().dialect.name == "postgresql"
     insert = postgresql.insert if on_postgres else sqlite.insert
@@ -66,7 +75,7 @@ def mark_due(session: Session, workspace_id: uuid.UUID, *, now: datetime) -> Non
         .values(
             [
                 {"id": uuid.uuid4(), "workspace_id": workspace_id, "kind": kind, "dirty_at": now}
-                for kind in JOB_KINDS
+                for kind in kinds
             ]
         )
         .on_conflict_do_update(

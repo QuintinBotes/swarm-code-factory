@@ -3,10 +3,11 @@
 The world sweep starts each job that is due, at most once a minute: ``refresh`` rebuilds
 what follows from the facts, without a model (#768); ``link`` asks a model what the words
 that have no link mean; ``fact_check`` asks it whether the quotes of doubtful facts support
-them; ``duplicates`` asks it which things are one (#765). What the model answers is only
-ever a suggestion (ADR-0005), it gets no tools (ADR-0014), and no call is made inside a
-database transaction. The jobs that ask a model are off until an admin sets a daily limit
-of calls.
+them; ``duplicates`` asks it which things are one (#765); ``opinion`` asks it what a person
+should do with each suggestion, and does nothing with the answer (#766). What the model
+answers is only ever a suggestion (ADR-0005), it gets no tools (ADR-0014), and no call is
+made inside a database transaction. The jobs that ask a model are off until an admin sets a
+daily limit of calls.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from scf_world.checking import (
     parse_check_reply,
     record_verdicts,
 )
+from scf_world.documents import RETRY_AFTER
 from scf_world.duplicates import (
     PAIRS_PER_CALL,
     Answer,
@@ -60,6 +62,13 @@ from scf_world.jobs import (
 )
 from scf_world.linking import suggest_links, suggest_vocabulary, words_to_ask
 from scf_world.links import WORDS_PER_CALL, build_link_request, parse_link_reply
+from scf_world.opinions import (
+    NO_OPINION,
+    build_opinion_request,
+    next_question,
+    parse_opinion,
+    record_opinion,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -123,6 +132,7 @@ def run_job(
                 "link": _link,
                 "fact_check": _fact_check,
                 "duplicates": partial(_duplicates, embedder=embedder),
+                "opinion": _opinion,
             }
             asking[claim.kind](factory, claim, ask, reader[1], clock)
     except _NoLongerHeldError:
@@ -245,6 +255,41 @@ def _duplicates(
         with factory() as session:
             mark_compared(make_world_service(session, clock=clock), workspace_id, things)
             session.commit()
+
+
+def _opinion(
+    factory: sessionmaker[Session],
+    claim: JobClaim,
+    complete: Callable[[ModelRequest], ModelResponse],
+    model: str,
+    clock: Callable[[], datetime],
+) -> None:
+    """Ask what a person should do with each suggestion, one at a time and unseen by them."""
+    while True:
+        with factory() as session:
+            question = next_question(make_world_service(session, clock=clock), claim.workspace_id)
+        if question is None:
+            return
+        failure: Exception | None = None
+        try:
+            opinion = parse_opinion(complete(build_opinion_request(question, model=model)).content)
+        except (_NoLongerHeldError, _LimitReachedError):
+            raise
+        except Exception as exc:
+            if claim.attempt <= len(RETRY_AFTER):
+                raise
+            opinion, failure = NO_OPINION, exc  # so that it doesn't hold up the others
+        with factory() as session:
+            record_opinion(
+                make_world_service(session, clock=clock),
+                claim.workspace_id,
+                question.proposal_id,
+                opinion,
+                model=model,
+            )
+            session.commit()
+        if failure is not None:
+            raise failure
 
 
 def _embed(embedder: EmbeddingClient | None, things: Sequence[Thing]) -> list[list[float]] | None:

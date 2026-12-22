@@ -96,6 +96,7 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     "world_extraction_drop": {"item": None, "source_ref": REMOVED_TEXT},
     "world_decision": {"title": REMOVED_TEXT, "outcome": REMOVED_TEXT, "links": {}},
     "world_entity_past": {"label": REMOVED_TEXT},
+    "world_opinion": {"reason": REMOVED_TEXT},
 }
 
 #: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
@@ -668,6 +669,29 @@ class WorldProposal(WorkspaceScopedModel):
     )
 
 
+class WorldOpinion(WorkspaceScopedModel):
+    """What a model thought of a suggestion, before a person decided it (append-only, #766)."""
+
+    __tablename__ = "world_opinion"
+    __table_args__ = (
+        CheckConstraint(
+            "verdict IN ('accept','reject','unsure','none')", name="world_opinion_verdict"
+        ),
+    )
+
+    proposal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_proposal.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
+    #: ``none``: the model gave no answer that could be read, or a person decided first.
+    verdict: Mapped[str] = mapped_column(String(16), nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    model: Mapped[str] = mapped_column(String(255), nullable=False)
+
+
 class WorldEntityMerge(WorkspaceScopedModel):
     """``merged_id`` was merged into ``survivor_id`` (revert stamps once)."""
 
@@ -781,7 +805,14 @@ class WorldRemoval(WorkspaceScopedModel):
 
 
 # Postgres: the tables that hold words may be blanked once; the rest are append-only.
-for _guarded in (WorldFact, WorldEvidence, WorldExtractionDrop, WorldDecision, WorldEntityPast):
+for _guarded in (
+    WorldFact,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldDecision,
+    WorldEntityPast,
+    WorldOpinion,
+):
     _attach_world_guard(_guarded.__table__)
 attach_immutability_trigger(WorldDerivation.__table__)
 attach_immutability_trigger(WorldFactFeedback.__table__)
@@ -797,6 +828,7 @@ for _append_only in (
     WorldFactFeedback,
     WorldRemoval,
     WorldFactLink,
+    WorldOpinion,
 ):
     attach_truncate_trigger(_append_only.__table__)
 
@@ -818,6 +850,7 @@ __all__ = [
     "WorldFactFeedback",
     "WorldFactLink",
     "WorldJob",
+    "WorldOpinion",
     "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",

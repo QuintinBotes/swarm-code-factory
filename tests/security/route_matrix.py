@@ -374,6 +374,7 @@ DECLARED: dict[str, Permission] = {
             "GET /world/facts/{fact_id}/why",
             "GET /world/proposals",
             "GET /world/links",
+            "GET /world/agreement",
             "GET /world/rules",
             "GET /world/rules/{key}/matches",
             "GET /world/conflicts",
