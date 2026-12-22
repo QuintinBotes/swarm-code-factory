@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   Cable,
   Compass,
+  LifeBuoy,
   Cpu,
   Database,
   Gauge,
@@ -241,6 +242,13 @@ export const DEFAULT_COMMANDS: CommandAction[] = [
     run: (router) => router.push("/settings/databases"),
   },
   // Help
+  {
+    id: "go-help",
+    label: "Search the guides",
+    group: "Help",
+    icon: <LifeBuoy />,
+    run: (router) => router.push("/help"),
+  },
   {
     id: "go-walkthrough",
     label: "Open guided walkthrough",

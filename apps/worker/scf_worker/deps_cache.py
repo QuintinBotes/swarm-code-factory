@@ -49,7 +49,7 @@ _FAILURES = (OSError, subprocess.SubprocessError)
 
 
 def _git(worktree: Path, *args: str) -> str:
-    return subprocess.run(
+    return subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
         ["git", "-C", str(worktree), *args], check=True, capture_output=True, text=True, timeout=60
     ).stdout
 

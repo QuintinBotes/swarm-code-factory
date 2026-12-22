@@ -1,0 +1,162 @@
+# SCF's service level objectives (#941), in docs/self-hosting/observability.md:
+#   api_availability  99.5% of requests are answered without a server error, while up
+#   run_start         95% of agent runs start within 2 minutes of being queued
+#   run_success       90% of agent runs do not fail (a model's refusal, or a run a
+#                     person cancelled, counts neither way)
+# scf:slo_errors:ratio<window> is the share that missed the objective. An alert fires
+# when a long and a short window both burn the error budget too fast: the long one shows
+# it matters, the short one that it is still going on. Runs are few, so their alerts also
+# need at least 5 in the long window. The API's alerts also need it to have been up before
+# the short window, so that a first start does not count as an outage.
+
+groups:
+  - name: scf_slo
+    interval: 30s
+    rules:
+      - record: scf:slo_errors:ratio5m
+        labels: {slo: api_availability}
+        expr: |
+          1 - avg(avg_over_time(up{job="scf-api"}[5m])) * (1 - (
+            (sum(rate(scf_http_requests_total{code=~"5..", code!="501"}[5m])) or vector(0))
+            / (sum(rate(scf_http_requests_total[5m])) > 0)
+            or vector(0)
+          ))
+      - record: scf:slo_errors:ratio30m
+        labels: {slo: api_availability}
+        expr: |
+          1 - avg(avg_over_time(up{job="scf-api"}[30m])) * (1 - (
+            (sum(rate(scf_http_requests_total{code=~"5..", code!="501"}[30m])) or vector(0))
+            / (sum(rate(scf_http_requests_total[30m])) > 0)
+            or vector(0)
+          ))
+      - record: scf:slo_errors:ratio1h
+        labels: {slo: api_availability}
+        expr: |
+          1 - avg(avg_over_time(up{job="scf-api"}[1h])) * (1 - (
+            (sum(rate(scf_http_requests_total{code=~"5..", code!="501"}[1h])) or vector(0))
+            / (sum(rate(scf_http_requests_total[1h])) > 0)
+            or vector(0)
+          ))
+      - record: scf:slo_errors:ratio6h
+        labels: {slo: api_availability}
+        expr: |
+          1 - avg(avg_over_time(up{job="scf-api"}[6h])) * (1 - (
+            (sum(rate(scf_http_requests_total{code=~"5..", code!="501"}[6h])) or vector(0))
+            / (sum(rate(scf_http_requests_total[6h])) > 0)
+            or vector(0)
+          ))
+      - record: scf:slo_errors:ratio1h
+        labels: {slo: run_start}
+        expr: |
+          1 - sum(rate(scf_run_start_delay_seconds_bucket{le="120"}[1h]))
+          / (sum(rate(scf_run_start_delay_seconds_count[1h])) > 0)
+      - record: scf:slo_errors:ratio1h
+        labels: {slo: run_success}
+        expr: |
+          sum(rate(scf_runs_ended_total{outcome="failed"}[1h]))
+          / (sum(rate(scf_runs_ended_total{outcome!~"refused|cancelled"}[1h])) > 0)
+      - record: scf:slo_errors:ratio6h
+        labels: {slo: run_start}
+        expr: |
+          1 - sum(rate(scf_run_start_delay_seconds_bucket{le="120"}[6h]))
+          / (sum(rate(scf_run_start_delay_seconds_count[6h])) > 0)
+      - record: scf:slo_errors:ratio6h
+        labels: {slo: run_success}
+        expr: |
+          sum(rate(scf_runs_ended_total{outcome="failed"}[6h]))
+          / (sum(rate(scf_runs_ended_total{outcome!~"refused|cancelled"}[6h])) > 0)
+      - record: scf:slo_errors:ratio1d
+        labels: {slo: run_start}
+        expr: |
+          1 - sum(rate(scf_run_start_delay_seconds_bucket{le="120"}[1d]))
+          / (sum(rate(scf_run_start_delay_seconds_count[1d])) > 0)
+      - record: scf:slo_errors:ratio1d
+        labels: {slo: run_success}
+        expr: |
+          sum(rate(scf_runs_ended_total{outcome="failed"}[1d]))
+          / (sum(rate(scf_runs_ended_total{outcome!~"refused|cancelled"}[1d])) > 0)
+      - record: scf:runs_ended:increase6h
+        expr: max(sum by (instance) (increase(scf_runs_ended_total{outcome!~"refused|cancelled"}[6h])))
+      - record: scf:runs_ended:increase1d
+        expr: max(sum by (instance) (increase(scf_runs_ended_total{outcome!~"refused|cancelled"}[1d])))
+
+  - name: scf_slo_burn
+    rules:
+      - alert: ScfApiAvailabilityBudgetBurnFast
+        expr: |
+          scf:slo_errors:ratio1h{slo="api_availability"} > 0.072
+          and scf:slo_errors:ratio5m{slo="api_availability"} > 0.072
+          and on () max(max_over_time(up{job="scf-api"}[1h] offset 5m)) == 1
+        for: 2m
+        labels:
+          severity: critical
+          component: api
+        annotations:
+          summary: "The API's error budget is burning fast"
+          description: "At this rate two days use up a month's error budget for API availability (99.5%)."
+          runbook: "docs/self-hosting/observability.md#api-availability"
+      - alert: ScfApiAvailabilityBudgetBurnSlow
+        expr: |
+          scf:slo_errors:ratio6h{slo="api_availability"} > 0.03
+          and scf:slo_errors:ratio30m{slo="api_availability"} > 0.03
+          and on () max(max_over_time(up{job="scf-api"}[6h] offset 30m)) == 1
+        for: 15m
+        labels:
+          severity: warning
+          component: api
+        annotations:
+          summary: "The API's error budget is burning"
+          description: "At this rate five days use up a month's error budget for API availability (99.5%)."
+          runbook: "docs/self-hosting/observability.md#api-availability"
+      - alert: ScfRunStartBudgetBurnFast
+        expr: |
+          scf:slo_errors:ratio6h{slo="run_start"} > 0.3
+          and scf:slo_errors:ratio1h{slo="run_start"} > 0.3
+          and on () scf:runs_ended:increase6h >= 4.5
+        for: 2m
+        labels:
+          severity: warning
+          component: agent
+        annotations:
+          summary: "Agent runs start late"
+          description: "At this rate five days use up a month's error budget for agent runs starting within 2 minutes (95%)."
+          runbook: "docs/self-hosting/observability.md#run-start-latency"
+      - alert: ScfRunStartBudgetBurnSlow
+        expr: |
+          scf:slo_errors:ratio1d{slo="run_start"} > 0.15
+          and scf:slo_errors:ratio6h{slo="run_start"} > 0.15
+          and on () scf:runs_ended:increase1d >= 4.5
+        for: 15m
+        labels:
+          severity: warning
+          component: agent
+        annotations:
+          summary: "Agent runs often start late"
+          description: "At this rate ten days use up a month's error budget for agent runs starting within 2 minutes (95%)."
+          runbook: "docs/self-hosting/observability.md#run-start-latency"
+      - alert: ScfRunSuccessBudgetBurnFast
+        expr: |
+          scf:slo_errors:ratio6h{slo="run_success"} > 0.6
+          and scf:slo_errors:ratio1h{slo="run_success"} > 0.6
+          and on () scf:runs_ended:increase6h >= 4.5
+        for: 2m
+        labels:
+          severity: warning
+          component: agent
+        annotations:
+          summary: "Agent runs are failing"
+          description: "At this rate five days use up a month's error budget for agent runs that do not fail (90%)."
+          runbook: "docs/self-hosting/observability.md#run-success-rate"
+      - alert: ScfRunSuccessBudgetBurnSlow
+        expr: |
+          scf:slo_errors:ratio1d{slo="run_success"} > 0.3
+          and scf:slo_errors:ratio6h{slo="run_success"} > 0.3
+          and on () scf:runs_ended:increase1d >= 4.5
+        for: 15m
+        labels:
+          severity: warning
+          component: agent
+        annotations:
+          summary: "Agent runs often fail"
+          description: "At this rate ten days use up a month's error budget for agent runs that do not fail (90%)."
+          runbook: "docs/self-hosting/observability.md#run-success-rate"
