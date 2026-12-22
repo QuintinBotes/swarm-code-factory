@@ -388,6 +388,30 @@ and costs tokens.
 A document is data to the model: its text cannot call a tool. A reading adds
 facts and suggestions, and withdraws a fact only as described below.
 
+## Adding documents by hand
+
+A document needs no source: a member adds one on the Knowledge page, and a
+program does it with a person's key that has write access. A text, Markdown or
+HTML document of up to 1 MB is taken; secrets in it are masked before it is
+kept.
+
+| Call | What it does |
+| --- | --- |
+| `POST /knowledge/documents` | Adds `text` (`format`: `text`, `markdown` or `html`), with an optional `title` and `client_ref`. |
+| `POST /knowledge/documents/file?name=note.md` | Adds the file sent as the request's body. |
+| `POST /knowledge/documents/{id}/statements` | Records up to 500 statements the document makes, each with its `quote`. One that fails the check says why; the rest are kept. |
+| `GET /world/documents/{id}` | The document. `index_state` is `done` once search holds it. |
+
+The same text is added once. Send your own `client_ref` to replace a document:
+other text under the same one is a new version.
+
+They all belong to the source "Added by hand". Its documents are read for facts
+like any other source's, once an admin sets its limit (see
+[Reading documents for facts](#reading-documents-for-facts)). An agent can't add
+a document or a fact. Over MCP it can call `world_remember` with a sentence: SCF
+makes suggestions from it that a person decides. That is off until an admin sets
+how many model calls a day it may make, on the Knowledge page.
+
 ## Versions of a document
 
 A changed document keeps its earlier versions. A quote under a fact opens the

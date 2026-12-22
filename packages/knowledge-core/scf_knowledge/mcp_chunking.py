@@ -6,7 +6,7 @@
 
 * ``text/markdown`` / ``text/x-markdown`` -> the F05 markdown splitter (headings +
   paragraphs).
-* ``text/html`` -> tag-stripped, then the markdown splitter.
+* ``text/html`` -> its readable text (:mod:`~scf_knowledge.html_text`), then the markdown splitter.
 * ``application/json`` -> structured key-path windows (one chunk per top-level key).
 * ``text/plain`` / unknown text / ``None`` -> the paragraph/line-window splitter.
 * non-text (binary / ``blob``) -> **skipped** (returns ``[]``; the caller records a
@@ -22,9 +22,7 @@ Approval-UI provenance contract).
 from __future__ import annotations
 
 import hashlib
-import html
 import json
-import re
 from typing import Any
 
 from pydantic import BaseModel
@@ -33,6 +31,7 @@ from scf_contracts.constants import CHUNK_TYPE_WEIGHTS
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_markdown
+from scf_knowledge.html_text import html_to_markdown
 
 __all__ = ["McpResourceChunker", "McpResourceSnapshot", "provenance_uri"]
 
@@ -50,11 +49,6 @@ _TEXT_APPLICATION_MIMES: frozenset[str] = frozenset(
         "application/x-ndjson",
     }
 )
-
-_TAG_RE = re.compile(r"<[^>]+>")
-_SCRIPT_STYLE_RE = re.compile(r"(?is)<(script|style)\b.*?>.*?</\1>")
-_WS_RUN_RE = re.compile(r"[ \t]+")
-_BLANK_RUN_RE = re.compile(r"\n{3,}")
 
 
 class McpResourceSnapshot(BaseModel):
@@ -90,15 +84,6 @@ def _is_text(mime: str) -> bool:
     if mime.startswith("text/"):
         return True
     return mime in _TEXT_APPLICATION_MIMES
-
-
-def _strip_html(raw: str) -> str:
-    without_blocks = _SCRIPT_STYLE_RE.sub(" ", raw)
-    text = _TAG_RE.sub(" ", without_blocks)
-    text = html.unescape(text)
-    text = _WS_RUN_RE.sub(" ", text)
-    text = _BLANK_RUN_RE.sub("\n\n", text)
-    return "\n".join(line.strip() for line in text.splitlines()).strip()
 
 
 def _json_blocks(raw: str) -> list[str]:
@@ -163,7 +148,7 @@ class McpResourceChunker:
         if mime == "application/json":
             return [(block, {}) for block in _json_blocks(content)] or [(content, {})]
         if mime == "text/html":
-            content = _strip_html(content)
+            content = html_to_markdown(content)
             if not content.strip():
                 return []
         # markdown, text/plain, and unknown text all use the markdown/paragraph

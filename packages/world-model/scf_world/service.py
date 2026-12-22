@@ -225,6 +225,9 @@ class IngestResult:
     document_id: uuid.UUID
     #: Facts that were only in the version before this one.
     facts_withdrawn: int = 0
+    #: The fact of each statement read, in order, and whether it is new; ``None`` for one
+    #: that was removed for good.
+    stored: tuple[tuple[uuid.UUID | None, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1995,8 +1998,13 @@ class WorldModelService:
         rationale: str = "",
         verdict: Verdict | None = None,
         confidence: float | None = None,
+        evidence: Mapping[str, Any] | None = None,
     ) -> ProposalData:
-        """Record a machine/person proposal with its shadow gate verdict."""
+        """Record a machine/person proposal with its shadow gate verdict.
+
+        ``evidence``, the quote it is made from and where that stands, becomes the fact's
+        when it is accepted.
+        """
         if proposer_kind not in (SourceKind.PERSON, SourceKind.AGENT, SourceKind.MCP):
             raise WorldValidationError("proposer_kind must be person, agent or mcp")
         self._check_type(workspace_id, inp.subject_type)
@@ -2037,6 +2045,8 @@ class WorldModelService:
             "verdict": verdict,
             "confidence": confidence,
         }
+        if evidence is not None:
+            payload["evidence"] = dict(evidence)
         return self._repo.insert_proposal(
             workspace_id,
             kind="fact",
@@ -2105,6 +2115,20 @@ class WorldModelService:
                 proposal_id=proposal.id,
             )
             fact = assert_result.fact
+            quoted = proposal.payload.get("evidence")
+            if isinstance(quoted, Mapping):
+                self._repo.insert_evidence(
+                    workspace_id,
+                    fact_id=fact.id,
+                    source_ref=quoted["source_ref"],
+                    document_id=uuid.UUID(quoted["document_id"]),
+                    chunk_index=0,
+                    quote=quoted["quote"],
+                    start_offset=quoted["start_offset"],
+                    end_offset=quoted["end_offset"],
+                    doc_time=None,
+                    now=now,
+                )
         elif not reason:
             raise WorldValidationError("rejecting a proposal needs a reason")
         decided = self._repo.decide_proposal(
@@ -2326,7 +2350,7 @@ class WorldModelService:
         doc_time_utc = ensure_utc(doc_time) if doc_time is not None else None
         relations = self._relations_map(workspace_id)
 
-        fact_ids: list[uuid.UUID] = []
+        stored: list[tuple[uuid.UUID | None, bool]] = []
         facts_created = 0
         duplicates = 0
         entities_created = 0
@@ -2421,6 +2445,7 @@ class WorldModelService:
                 REMOVED_TEXT in part for part in (verified.subject, verified.phrase, target)
             ):
                 drop_removed(index)
+                stored.append((None, False))
                 continue
             evidence: dict[str, Any] = {
                 "source_ref": source_ref,
@@ -2479,9 +2504,10 @@ class WorldModelService:
                 )
             except RemovedError:  # under another of its things' names
                 drop_removed(index)
+                stored.append((None, False))
                 continue
             self._repo.insert_evidence(workspace_id, fact_id=fact.id, now=now, **evidence)
-            fact_ids.append(fact.id)
+            stored.append((fact.id, created))
             if created:
                 facts_created += 1
                 if predicate_key is not None:
@@ -2496,8 +2522,9 @@ class WorldModelService:
             entities_created=entities_created,
             drops=sum(drops_by_reason.values()),
             drops_by_reason=drops_by_reason,
-            fact_ids=tuple(fact_ids),
+            fact_ids=tuple(fact_id for fact_id, _ in stored if fact_id is not None),
             document_id=document_id,
+            stored=tuple(stored),
         )
         return result, touched_predicates
 

@@ -35,6 +35,7 @@ from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.world import (
     RUN_LESSONS_SETTING,
+    UPKEEP_SETTING,
     ChangeOut,
     ChangesOut,
     ClassEditIn,
@@ -89,6 +90,7 @@ from scf_api.schemas.world import (
     RevertIn,
     RunLessonsSettings,
     StatementIn,
+    UpkeepSettings,
     ViolationOut,
     VocabularyCheckOut,
     VocabularyProblemOut,
@@ -103,6 +105,7 @@ from scf_api.services.world_service import (
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
 from scf_db.models import User, Workspace, WorldDocument
+from scf_db.models.enums import KnowledgeSourceKind
 from scf_world import (
     ChangeEvent,
     ClassDef,
@@ -991,10 +994,13 @@ def list_documents(
     source: uuid.UUID | None = None,
     status_filter: Annotated[str | None, Query(alias="status", max_length=16)] = None,
     latest: bool = False,
+    kind: KnowledgeSourceKind | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> DocumentListOut:
-    """The documents read for facts, newest first, by knowledge source and status.
+    """The documents added by hand or read for facts, newest first, by knowledge source,
+    its kind, status and a part of their name (``q``).
 
     A document has one item per version, or with ``latest`` only its newest.
     """
@@ -1004,10 +1010,15 @@ def list_documents(
         source_id=source,
         status=status_filter,
         latest=latest,
-        limit=limit,
+        kind=kind,
+        name=q,
+        limit=limit + 1,
         offset=offset,
     )
-    return DocumentListOut(items=[_document_out(row) for row in rows])
+    return DocumentListOut(
+        items=[_document_out(row) for row in rows[:limit]],
+        next_cursor=offset + limit if len(rows) > limit else None,
+    )
 
 
 def _document_out(row: WorldDocument) -> DocumentOut:
@@ -1743,6 +1754,35 @@ def put_run_lessons_settings(
         AuditEvent(
             workspace_id=principal.workspace_id,
             action="world.run_lessons_settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            result="success",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
+
+
+@router.get("/settings/upkeep", response_model=UpkeepSettings)
+def get_upkeep_settings(principal: ReaderDep, session: DbSession) -> UpkeepSettings:
+    """How many model calls a day the world model's own upkeep may make; 0 is off."""
+    stored = (_workspace(session, principal).settings or {}).get(UPKEEP_SETTING)
+    return UpkeepSettings.model_validate(stored or {})
+
+
+@router.put("/settings/upkeep", response_model=UpkeepSettings)
+def put_upkeep_settings(
+    principal: AdminDep, session: DbSession, body: UpkeepSettings
+) -> UpkeepSettings:
+    """Set the daily limit of upkeep's model calls for the workspace (admin, audited)."""
+    workspace = _workspace(session, principal)
+    workspace.settings = {**(workspace.settings or {}), UPKEEP_SETTING: body.model_dump()}
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="world.upkeep_settings_updated",
             actor_id=principal.user_id,
             target_type="workspace",
             target_id=workspace.id,

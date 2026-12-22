@@ -17,8 +17,9 @@ from sqlalchemy.orm import Session
 from scf_contracts.dtos import Chunk
 from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
-from scf_knowledge.chunking import chunk_file
+from scf_knowledge.chunking import chunk_file, chunk_markdown
 from scf_knowledge.mcp_chunking import McpResourceChunker, McpResourceSnapshot
+from scf_world.documents import pages_per_day
 from scf_world.ledger import ConflictError, FactData, InvalidatedReason
 from scf_world.removal import passages
 from scf_world.service import WorldModelService
@@ -96,10 +97,15 @@ def restore_document(world: WorldModelService, document: WorldDocument) -> list[
     if not can_restore(rows[0], now=world._now()):
         raise ConflictError(f"a document can be brought back for {UNDO_FOR.days} days")
     _undelete(rows)
+    source = session.get(KnowledgeSource, document.knowledge_source_id)
+    if rows[0].status == "pending" and not pages_per_day(source.config if source else None):
+        rows[0].status = "unread"
     session.flush()
     text = next((row.text for row in rows if row.text is not None), None)
     if text is not None:
-        _index(world, document, text)
+        index_document(world, document, text)
+        for row in rows:
+            row.index_state = row.index_state and "done"
     return world.assert_again(document.workspace_id, document.source_ref, since=since)
 
 
@@ -111,8 +117,8 @@ def _undelete(rows: Sequence[WorldDocument]) -> None:
         rows[0].error = None
 
 
-def _index(world: WorldModelService, document: WorldDocument, text: str) -> None:
-    """Put a document's text in the search index again, as its source's sync would."""
+def index_document(world: WorldModelService, document: WorldDocument, text: str) -> None:
+    """Put a document's text in the search index, as its source's sync would."""
     if document.knowledge_source_id is None or document.path is None:
         return
     chunks: list[Chunk]
@@ -123,13 +129,24 @@ def _index(world: WorldModelService, document: WorldDocument, text: str) -> None
                 uri=uri, content=text, connection_slug=slug, mime_type="text/markdown"
             )
         )
+    elif document.title is not None:  # added by hand: known by its title, kept by its path
+        chunks = [
+            chunk.model_copy(
+                update={
+                    "path": document.path,
+                    "metadata": {**chunk.metadata, "title": document.title},
+                }
+            )
+            for chunk in chunk_markdown(document.title, text)
+        ]
     else:
         chunks = chunk_file(document.path, text)
         if document.path.startswith("issues/"):  # what a tracker's items are known by
             chunks = [chunk.model_copy(update={"language": None}) for chunk in chunks]
     store, source_id = passages(world), str(document.knowledge_source_id)
     if store.index(source_id, chunks).errors:
-        raise RuntimeError("the document could not be put back in the search index")
+        raise RuntimeError("the document could not be put in the search index")
+    store.delete_stale(source_id, {document.path: [chunk.content_hash or "" for chunk in chunks]})
     store.refresh_counts(source_id)
 
 
@@ -201,11 +218,11 @@ def follow_sync(
 
 
 def forget_deleted(session: Session, *, now: datetime) -> None:
-    """Blank the text of documents deleted too long ago to be brought back."""
+    """Blank the text and name of documents deleted too long ago to be brought back."""
     session.execute(
         update(WorldDocument)
         .where(WorldDocument.deleted_at < now - UNDO_FOR, WorldDocument.text.is_not(None))
-        .values(text=None)
+        .values(text=None, title=None)
         .execution_options(synchronize_session=False)
     )
 
@@ -217,6 +234,7 @@ __all__ = [
     "delete_document",
     "follow_sync",
     "forget_deleted",
+    "index_document",
     "restore_document",
     "versions_of",
 ]

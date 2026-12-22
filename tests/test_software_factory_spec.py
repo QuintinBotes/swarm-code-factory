@@ -60,6 +60,7 @@ DENY = [
     "scf_cli_bridge",
     "scf_world",
     "scf_risk",
+    "scf_reader",
 ]
 
 
