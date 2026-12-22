@@ -3,7 +3,8 @@
 A runner hands in its commits as one git bundle with its result; it never holds a
 credential for the repository. The bundle is untrusted (ADR-0014): :func:`import_bundle`
 reads it into a fresh repository, checks it there, and moves only the run branch into
-SCF's mirror. Nothing is checked out, so nothing the bundle carries can run. The run then
+SCF's mirror. Nothing is checked out, so nothing the bundle carries can run. The change
+never passed SCF's tool layer, so the diff gates of a governed run judge it before the run
 closes out as a worker-executed one does, once.
 """
 
@@ -25,21 +26,30 @@ from sqlalchemy.orm import undefer
 from scf_api.realtime.approval_events import create_published, relay_url
 from scf_api.services.external_runs import end_external_run
 from scf_approval.models import GateType
-from scf_contracts import AgentObjective, AgentRunResult, RepoChangeSet, RunStatus
+from scf_contracts import AgentObjective, AgentRunResult, Policy, RepoChangeSet, RunStatus
 from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_contracts.run_events import OBSERVED_BY_SCF
-from scf_db.models import AgentRun, ApprovalGate, ApprovalRequest, ExternalRun
+from scf_db.models import AgentRun, ApprovalGate, ApprovalRequest, ExternalRun, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
-from scf_worker.agent_runner import PreparedRun, _default_redactor, _event_sink, close_out_run
+from scf_worker.agent_runner import (
+    PreparedRun,
+    _default_redactor,
+    _escalate,
+    _event_sink,
+    close_out_run,
+)
 from scf_worker.approval_activity import build_approval_service
+from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.dispatch import resolve_run_repository
 from scf_worker.launched_runs import _close_out_lease
-from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch
+from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch, policy_at
 from scf_worker.run_workspace import run_branch
 
 __all__ = [
     "MAX_CLOSE_ATTEMPTS",
+    "MAX_OBJECT_BYTES",
+    "MAX_UNPACKED_BYTES",
     "BundleRefused",
     "close_out_external_run",
     "import_bundle",
@@ -50,6 +60,10 @@ logger = logging.getLogger("scf_worker.external_delivery")
 
 #: A bundle that takes its worker down with it is not tried for ever.
 MAX_CLOSE_ATTEMPTS = 3
+#: What a bundle's new objects may hold unpacked, together and each: later steps read
+#: them into memory, and a small bundle can unpack to gigabytes.
+MAX_UNPACKED_BYTES = 128 * 1024 * 1024
+MAX_OBJECT_BYTES = 32 * 1024 * 1024
 _BASE_REF = "refs/heads/scf-base"
 _GIT_TIMEOUT = 300
 
@@ -58,7 +72,7 @@ class BundleRefused(ValueError):
     """The runner's bundle is not what its lease allows; nothing of it is delivered."""
 
 
-def _git(repo: Path, *args: str) -> str:
+def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
     """Git with no hook, no configuration but the repository's, and no way to ask."""
     env = {
         "PATH": os.environ.get("PATH", os.defpath),
@@ -80,18 +94,34 @@ def _git(repo: Path, *args: str) -> str:
     return subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
         ["git", *flags, "-C", str(repo), *args],
         env=env,
+        input=stdin,
         check=True,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",  # a path need not be UTF-8
         timeout=_GIT_TIMEOUT,
     ).stdout
+
+
+def _refuse_oversized(repo: Path, base: str, head: str) -> None:
+    """Refuse ``base..head`` when its new objects are too large; reads sizes, no content."""
+    new = _git(repo, "rev-list", "--objects", "--no-object-names", f"{base}..{head}")
+    sizes = _git(repo, "cat-file", "--batch-check=%(objectsize)", stdin=new)
+    total = 0
+    for size in map(int, sizes.split()):
+        total += size
+        if size > MAX_OBJECT_BYTES:
+            raise BundleRefused(f"it holds an object over {MAX_OBJECT_BYTES} bytes")
+    if total > MAX_UNPACKED_BYTES:
+        raise BundleRefused(f"it unpacks to more than {MAX_UNPACKED_BYTES} bytes")
 
 
 def import_bundle(mirror: Path, bundle: bytes, *, branch: str, base_commit: str) -> str:
     """Put the bundle's ``branch`` in ``mirror``; the commit it ends at.
 
-    :class:`BundleRefused` unless the bundle holds that branch alone, is sound, and
-    descends from ``base_commit``. A repeat with the same bundle changes nothing.
+    :class:`BundleRefused` unless the bundle holds that branch alone, is sound, descends
+    from ``base_commit`` and stays within the size limits. A repeat with the same
+    bundle changes nothing.
     """
     ref = f"refs/heads/{branch}"
     with tempfile.TemporaryDirectory(prefix="scf-bundle-") as tmp:
@@ -116,6 +146,7 @@ def import_bundle(mirror: Path, bundle: bytes, *, branch: str, base_commit: str)
             head = _git(fresh, "rev-parse", "--verify", f"{ref}^{{commit}}").strip()
             if _git(fresh, "merge-base", base_commit, head).strip() != base_commit:
                 raise BundleRefused(f"it does not descend from the leased commit {base_commit}")
+            _refuse_oversized(fresh, base_commit, head)
             # This fetch checks every new object on any git version.
             _git(mirror, "fetch", "--quiet", "--no-tags", str(fresh), f"{ref}:{ref}")
         except subprocess.TimeoutExpired as exc:
@@ -183,30 +214,82 @@ def _claim(run_id: uuid.UUID) -> bool:
         return bool(cast("CursorResult[Any]", claimed).rowcount)
 
 
+def _passes_gates(
+    mirror: Path, objective: AgentObjective, result: AgentRunResult, *, base: str, head: str
+) -> bool:
+    """Judge ``base..head`` with a governed run's diff gates; whether it may be delivered.
+
+    The policy is the one at ``base``. As there, any gate that did not pass holds the
+    change, and one that asks for a person escalates the run instead of failing it. The
+    results are recorded with the run, and never what a gate matched as a credential.
+    """
+    allowed_paths: list[str] = []
+    if objective.task_id is not None:
+        with create_session_factory()() as session:
+            task = session.get(Task, objective.task_id)
+            allowed_paths = list(task.allowed_paths or []) if task else []
+    try:
+        policy = policy_at(mirror, base) or Policy(repo_id=str(objective.context["repo_full_name"]))
+        checks, pause, facts = diff_gate_checks(
+            mirror,
+            base=base,
+            head=head,
+            policy=policy,
+            registry=PublicRegistry(),
+            allowed_paths=allowed_paths,
+        )
+    except Exception as exc:  # its text can quote a path from the change
+        result.status = RunStatus.FAILED
+        result.error = f"not delivered: could not verify the change ({type(exc).__name__})"
+        return False
+    redact = _default_redactor()
+    result.artifacts["diff_gates"] = {
+        **facts,
+        "head_commit": head,
+        "checks": [
+            {"id": c.id, "passed": c.passed, "output_tail": redact(c.output_tail)} for c in checks
+        ],
+    }
+    failed = [c.id for c in checks if not c.passed]
+    if pause:
+        _escalate(result, redact(f"not delivered: {pause}"))
+    elif failed:
+        result.status = RunStatus.FAILED
+        result.error = f"not delivered: diff gates did not pass: {', '.join(failed)}"
+    return not (failed or pause)
+
+
 def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResult) -> None:
-    """Import the row's bundle and record what it holds, as the loop does for its own work."""
+    """Import the row's bundle, judge it, and record what it holds."""
     mirror = Path(str(objective.context["repo_path"]))
     assert row.bundle and row.branch and row.base_commit and row.repo
-    head = import_bundle(mirror, row.bundle, branch=row.branch, base_commit=row.base_commit)
+    base = row.base_commit
+    head = import_bundle(mirror, row.bundle, branch=row.branch, base_commit=base)
     result.artifacts |= {
         "branch": row.branch,
-        "base_commit": row.base_commit,
+        "base_commit": base,
         "head_commit": head,
         # The policy the run was leased under, never the one its own commits carry.
-        POLICY_COMMIT_KEY: row.base_commit,
+        POLICY_COMMIT_KEY: base,
     }
-    if head != row.base_commit:
-        changed = _git(mirror, "diff", "--name-only", f"{row.base_commit}..{head}")
-        result.repo_change_sets = [
-            RepoChangeSet(
-                repo=row.repo,
-                branch_name=row.branch,
-                base_commit_sha=row.base_commit,
-                head_commit_sha=head,
-                changed_files=changed.splitlines(),
-                has_changes=True,
-            )
-        ]
+    if head == base:
+        return
+    if result.status == RunStatus.SUCCEEDED and not _passes_gates(
+        mirror, objective, result, base=base, head=head
+    ):
+        return  # its paths may hold what a gate refused
+    changed = _git(mirror, "diff", "--name-only", "-z", "--no-renames", f"{base}..{head}")
+    redact = _default_redactor()
+    result.repo_change_sets = [
+        RepoChangeSet(
+            repo=row.repo,
+            branch_name=row.branch,
+            base_commit_sha=base,
+            head_commit_sha=head,
+            changed_files=[redact(p) for p in changed.split("\0") if p],
+            has_changes=True,
+        )
+    ]
 
 
 def _delivered(artifacts: dict[str, Any]) -> str | None:

@@ -96,9 +96,16 @@ ends as `failed` with `runner bundle refused: ...`, and nothing is delivered, un
 
 - it carries `refs/heads/<branch>` and no other ref;
 - git verifies it, and finds every new object well formed;
-- its commit descends from the leased `base_commit`.
+- its commit descends from the leased `base_commit`;
+- its new objects unpack to at most 128 MiB together and 32 MiB each.
 
 SCF checks nothing out, runs no hook and fetches no submodule, so nothing the bundle carries runs.
+
+A runner's commits never passed SCF's own tool rules, so before anything is pushed the close-out judges
+them with the diff gates of a governed run: `secret_scan` over every commit, `dependency_check`, `sast`,
+`test_integrity` and `scope`. The policy is the one at `base_commit`, so the change cannot loosen it.
+When a gate does not pass or cannot verify the change, nothing is pushed: the run ends `failed`, or
+`escalated` where a governed run would pause for a person. `artifacts.diff_gates` holds the results.
 
 The run then ends through the same steps as one SCF's worker executed. SCF pushes the branch and opens
 the pull request with its own credentials, or records `no_changes`, `not_configured` or
