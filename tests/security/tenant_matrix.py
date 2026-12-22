@@ -1097,6 +1097,12 @@ UPSERTS: dict[str, str] = {
 #: nothing cannot be the one for A's; that A's resource is left alone is still checked.
 KEYED_UPSERTS = frozenset({"PUT /spec/specs/{spec_id}", "PUT /spec/specs/{spec_id}/manifest"})
 
+#: Writes that answer 200 with a result for each item, and what a refused item says there:
+#: B naming A's must get exactly that, as naming nothing does.
+REFUSED_PER_ITEM: dict[str, str] = {
+    "POST /world/proposals/decisions decisions[].proposal_id": '"decided":false',
+}
+
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
 OPEN_DEFECTS: dict[str, str] = {}
@@ -2137,7 +2143,9 @@ def _expect_named_hidden(
     answer = _send(world, key, own, (param, value))
     none = _send(world, key, own, (param, _missing(value)))
     write = not _reads(key) and f"{key} {param}" not in UPSERTS
-    if answer != none or (write and answer[0] < 400):
+    said = REFUSED_PER_ITEM.get(f"{key} {param}")
+    refused = answer[0] >= 400 or (said is not None and said in answer[1])
+    if answer != none or (write and not refused):
         wrong.append(f"{key} {param}: A's -> {answer[0]} {answer[1][:200]}; none -> {none[0]}")
 
 
