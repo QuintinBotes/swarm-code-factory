@@ -92,9 +92,9 @@ def _spec_files(root: Path) -> Iterator[dict[str, Any]]:
 
 def iter_export(engine: Engine, workspace_id: uuid.UUID, spec_root: Path) -> Iterator[str]:
     """The export's lines. The rows are one snapshot: writes meanwhile are not in it."""
-    snapshot = engine.execution_options(isolation_level="REPEATABLE READ")
-    if engine.dialect.name != "postgresql":
-        snapshot = engine
+    snapshot: Engine = engine
+    if engine.dialect.name == "postgresql":
+        snapshot = engine.execution_options(isolation_level="REPEATABLE READ")
     tables = owned_tables()
     rows = files = 0
     with snapshot.connect() as connection:
