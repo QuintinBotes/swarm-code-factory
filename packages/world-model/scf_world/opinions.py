@@ -25,7 +25,13 @@ from scf_db.models.world import REMOVED_TEXT, WorldOpinion, WorldProposal
 from scf_world import duplicates, linking
 from scf_world.extraction import strip_fences
 from scf_world.governance import Verdict, gate
-from scf_world.ledger import FactData, ProposalData, ProposalStatus, normalise_phrase
+from scf_world.ledger import (
+    KNOWN_AS_KEY,
+    FactData,
+    ProposalData,
+    ProposalStatus,
+    normalise_phrase,
+)
 from scf_world.repository import _proposal_data
 
 if TYPE_CHECKING:
@@ -210,6 +216,12 @@ def _known_of(
             normalise_phrase(fact.phrase) != phrase and (key is None or fact.predicate_key != key)
         )
     )
+    things = world.things_in(workspace_id, facts)
+    facts = [  # but that it has its own name
+        fact
+        for fact in facts
+        if fact.predicate_key != KNOWN_AS_KEY or fact.value != things[fact.subject_id].label
+    ]
     return list(_facts_in_words(world, workspace_id, facts[:_SHOWN]).values())
 
 
