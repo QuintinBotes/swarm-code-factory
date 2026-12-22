@@ -465,11 +465,11 @@ def test_a_deletion_that_fails_part_way_is_reported_and_a_second_one_finishes_it
     delete_in = store._delete_in
     pages: list[int] = []
 
-    def fail_on_the_second_page(*args: Any) -> int:
+    def fail_on_the_second_page(*args: Any, **options: Any) -> int:
         if pages:
             raise ConnectionError("the database went away")
         pages.append(1)
-        return delete_in(*args)
+        return delete_in(*args, **options)
 
     with monkeypatch.context() as broken:
         broken.setattr(store, "_delete_in", fail_on_the_second_page)
