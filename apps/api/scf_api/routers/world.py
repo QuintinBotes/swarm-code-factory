@@ -90,6 +90,13 @@ from scf_api.schemas.world import (
     RemovalPreviewOut,
     RetractIn,
     RevertIn,
+    RuleEditIn,
+    RuleIn,
+    RuleListOut,
+    RuleMatchesOut,
+    RuleMatchOut,
+    RuleOut,
+    RulePreviewIn,
     RunLessonsSettings,
     StatementIn,
     UpkeepSettings,
@@ -107,7 +114,7 @@ from scf_api.services.world_service import (
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.redaction import redact_secrets
-from scf_db.models import User, Workspace, WorldDocument, WorldPhraseLink
+from scf_db.models import User, Workspace, WorldDocument, WorldPhraseLink, WorldRule
 from scf_world import (
     ChangeEvent,
     ClassDef,
@@ -129,6 +136,7 @@ from scf_world import (
     VocabularyRemoval,
     WorldModelService,
     WorldValidationError,
+    rules,
     show_value,
 )
 from scf_world.documents import content_hash, documents_of, latest_version
@@ -1821,6 +1829,134 @@ def check_vocabulary(principal: ReaderDep, service: ServiceDep) -> VocabularyChe
     """What is wrong with the vocabulary: loops, gaps, contradictions, entries nothing uses."""
     problems = service.check_vocabulary(principal.workspace_id)
     return VocabularyCheckOut(items=[VocabularyProblemOut(**asdict(item)) for item in problems])
+
+
+# --- people's own rules (#770) ---------------------------------------------- #
+
+
+def _rule_out(row: WorldRule) -> RuleOut:
+    return RuleOut(
+        key=row.key,
+        name=row.name,
+        definition=row.definition,
+        enabled=row.enabled,
+        version=row.version,
+        problem=row.problem,
+    )
+
+
+def _matches_out(
+    service: WorldModelService,
+    workspace_id: uuid.UUID,
+    found: rules.RuleMatches,
+    *,
+    limit: int,
+    offset: int,
+) -> RuleMatchesOut:
+    page = found.matches[offset : offset + limit]
+    things = service.things_in(workspace_id, [fact for match in page for fact in match.facts])
+    missing = [match.thing_id for match in page if match.thing_id not in things]
+    things = things | service.repository.entities_by_ids(workspace_id, missing)
+    return RuleMatchesOut(
+        items=[
+            RuleMatchOut(
+                rule=match.rule,
+                thing=_neighbour_out(things[match.thing_id]),
+                facts=[_fact_text(fact, things) for fact in match.facts],
+            )
+            for match in page
+        ],
+        total=len(found.matches),
+        unclear=found.unclear,
+        problem=found.problem,
+        next_cursor=offset + limit if len(found.matches) > offset + limit else None,
+    )
+
+
+@router.get("/rules", response_model=RuleListOut)
+def list_rules(principal: ReaderDep, service: ServiceDep) -> RuleListOut:
+    """The rules people wrote."""
+    return RuleListOut(
+        items=[_rule_out(row) for row in rules.list_rules(service, principal.workspace_id)]
+    )
+
+
+@router.post("/rules/preview", response_model=RuleMatchesOut)
+def preview_rule(
+    principal: PersonDep,
+    service: ServiceDep,
+    body: RulePreviewIn,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> RuleMatchesOut:
+    """What a rule would match now. Keeps nothing; a rule that can't work is a 422."""
+    with _world_errors():
+        found = rules.preview(service, principal.workspace_id, body.definition, key=body.key or "")
+    return _matches_out(service, principal.workspace_id, found, limit=limit, offset=0)
+
+
+@router.post("/rules", response_model=RuleOut, status_code=status.HTTP_201_CREATED)
+def create_rule(principal: PersonDep, service: ServiceDep, body: RuleIn) -> RuleOut:
+    """Add a rule, off unless the person says otherwise."""
+    with _world_errors():
+        row = rules.create_rule(
+            service,
+            principal.workspace_id,
+            key=body.key,
+            name=body.name,
+            definition=body.definition,
+            enabled=body.enabled,
+        )
+    return _keep_rule(service, principal, "rule_created", row)
+
+
+@router.put("/rules/{key}", response_model=RuleOut)
+def update_rule(principal: PersonDep, service: ServiceDep, key: str, body: RuleEditIn) -> RuleOut:
+    """Change a rule, or switch it on or off. What it gave follows at the next refresh."""
+    with _world_errors():
+        row = rules.update_rule(
+            service,
+            principal.workspace_id,
+            key,
+            name=body.name,
+            definition=body.definition,
+            enabled=body.enabled,
+        )
+    return _keep_rule(service, principal, "rule_updated", row)
+
+
+@router.delete("/rules/{key}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_rule(principal: PersonDep, service: ServiceDep, key: str) -> None:
+    """Remove a rule. What it gave goes at the next refresh."""
+    with _world_errors():
+        row = rules.delete_rule(service, principal.workspace_id, key)
+    _keep_rule(service, principal, "rule_deleted", row)
+
+
+def _keep_rule(
+    service: WorldModelService, principal: Principal, action: str, row: WorldRule
+) -> RuleOut:
+    out = _rule_out(row)
+    # Not the definition: its values can be a fact's words, which the log would keep for good.
+    details = {"key": row.key, "version": row.version, "enabled": row.enabled}
+    _audit(service, principal, action, target_type="world_rule", target_id=row.id, details=details)
+    service.session.commit()
+    return out
+
+
+@router.get("/rules/{key}/matches", response_model=RuleMatchesOut)
+def list_rule_matches(
+    principal: ReaderDep,
+    service: ServiceDep,
+    key: str,
+    at: Annotated[datetime | None, Query()] = None,
+    as_of: Annotated[datetime | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> RuleMatchesOut:
+    """What a rule matches, on or off, worked out now: at a moment, as SCF knew it at another."""
+    with _world_errors():
+        found = rules.rule_matches(service, principal.workspace_id, key=key, at=at, as_of=as_of)
+    return _matches_out(service, principal.workspace_id, found, limit=limit, offset=offset)
 
 
 @router.post("/decisions", response_model=DecisionOut, status_code=status.HTTP_201_CREATED)

@@ -19,6 +19,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from itertools import product
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from alembic.migration import MigrationContext
@@ -63,13 +64,16 @@ from scf_world import (
     ValueType,
     WorldModelService,
     WorldRepository,
+    WorldValidationError,
     held_at,
     holds_at,
+    rules,
 )
 from scf_world.documents import claim_document, document_ref, prune_versions, reserve
 from scf_world.duplicates import changed_things, nearest, save_vectors
 from scf_world.reading import Reading
 from scf_world.removal import RemovalChangedError, plan_removal, remove_fact
+from scf_world.rules import RuleDefinition, RuleThen
 from scf_world.time import WorldBound
 from scf_world.versions import delete_document, forget_deleted, restore_document
 
@@ -1391,6 +1395,176 @@ def test_facts_from_before_values_had_types_read_the_same(
     session.commit()
     row = session.get_one(WorldFact, again.id, populate_existing=True)
     assert (row.value, row.value_norm) == ("[removed]", None)
+
+
+# --- people's own rules (#770) ------------------------------------------------ #
+
+RISK = RuleDefinition.model_validate(
+    {
+        "class": "firm",
+        "when": {
+            "match": "all",
+            "conditions": [
+                {"field": "contract", "op": "is_null"},
+                {"field": "owes.sum", "op": "gt", "value": 10_000},
+            ],
+        },
+        "then": {"label": "at risk"},
+    }
+)
+
+
+@pytest.fixture
+def firms(library: Library) -> Library:
+    """Acme owes 9,000 and 3,000 and has no contract; Globex owes nothing."""
+    world = library.world
+    world.create_class(WS, key="firm", label="Firm")
+    world.create_class(WS, key="supplier", label="Supplier", parent_keys=["firm"])
+    for key in ("contract", "owes"):
+        world.create_relation(
+            WS,
+            key=key,
+            label=key,
+            kind=RelationKind.STATE,
+            **({"value_type": ValueType.AMOUNT, "value_unit": "EUR"} if key == "owes" else {}),
+        )
+    for label, kind in (("Acme", "supplier"), ("Globex", "firm"), ("Ada", None)):
+        world.repository.insert_entity(WS, label=label, type_key=kind, now=library.clock())
+    _say(library, "owes", "€9,000")
+    _say(library, "owes", "€3,000")
+    library.session.commit()
+    return library
+
+
+def _say(library: Library, key: str, value: str, thing: str = "Acme", **more: Any) -> FactData:
+    library.clock.tick()
+    ids = {entity.label: entity.id for entity in library.world.search_entities(WS)}
+    given = StatementInput(
+        subject_id=ids[thing], phrase=key, predicate_key=key, value=value, **more
+    )
+    return library.world.assert_input(WS, given, source_kind=SourceKind.PERSON, actor="user:a").fact
+
+
+def _labels(library: Library) -> list[FactData]:
+    library.session.commit()
+    library.clock.tick()
+    return [f for f in library.world.query_facts(WS, at=FUTURE) if f.predicate_key == "label"]
+
+
+def test_what_a_rule_gives_comes_with_its_facts_and_goes_with_them(firms: Library) -> None:
+    world = firms.world
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK)
+    assert world.derive(WS, actor="rules").created == 0  # it is off until it is switched on
+    rules.update_rule(world, WS, "risk", name="Risk", definition=RISK, enabled=True)
+    assert world.derive(WS, actor="rules").created == 1
+
+    [risk] = _labels(firms)
+    owed = {f.value: f for f in world.query_facts(WS, at=FUTURE) if f.predicate_key == "owes"}
+    why = world.why(WS, [risk])[risk.id]
+    assert (risk.value, why.rule) == ("at risk", "rule:risk")
+    assert {fact.value for fact in why.premises} == {"€9,000", "€3,000"}
+    again = world.derive(WS, actor="rules")
+    assert (again.created, again.invalidated) == (0, 0)
+
+    # It still holds, of other facts: the proof is of those.
+    _say(firms, "owes", "€8,000")
+    world.derive(WS, actor="rules")
+    [risk] = _labels(firms)
+    assert len(world.why(WS, [risk])[risk.id].premises) == 3
+
+    # One goes, and it goes at once, before the rules run again.
+    world.retract(WS, owed["€9,000"].id, actor="user:a")
+    assert _labels(firms) == []
+    world.derive(WS, actor="rules")
+    assert len(_labels(firms)) == 1  # 8,000 and 3,000
+    _say(firms, "contract", "C-1")
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == []
+
+
+def test_switching_a_rule_off_or_removing_it_withdraws_what_it_gave(firms: Library) -> None:
+    world = firms.world
+    owes = RISK.model_copy(update={"then": RuleThen(label="owes")})
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="owes", name="Owes", definition=owes, enabled=True)
+    world.derive(WS, actor="rules")
+    assert {fact.value for fact in _labels(firms)} == {"at risk", "owes"}
+    rules.update_rule(world, WS, "risk", name="Risk", definition=RISK, enabled=False)
+    world.derive(WS, actor="rules")
+    assert {fact.value for fact in _labels(firms)} == {"owes"}
+    rules.delete_rule(world, WS, "owes")
+    world.derive(WS, actor="rules")
+    assert _labels(firms) == []
+
+
+def test_a_rule_answers_for_a_past_moment_and_for_what_was_known_then(firms: Library) -> None:
+    world, day = firms.world, datetime(2025, 3, 1, tzinfo=UTC)
+    before = firms.clock()
+    _say(firms, "contract", "C-1", valid_from_text="2025-03-01")
+    firms.session.commit()
+    firms.clock.tick()
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK)
+
+    def matched(**when: datetime) -> int:
+        return len(rules.rule_matches(world, WS, key="risk", **when).matches)
+
+    assert (matched(), matched(at=day - timedelta(days=1)), matched(as_of=before)) == (0, 1, 1)
+
+
+def test_a_rule_that_hits_a_limit_keeps_what_it_gave_and_says_so(
+    firms: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = firms.world
+    owes = RISK.model_copy(update={"then": RuleThen(label="owes"), "kind": "supplier"})
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    rules.create_rule(world, WS, key="owes", name="Owes", definition=owes, enabled=True)
+    world.derive(WS, actor="rules")
+    monkeypatch.setattr(rules, "MAX_THINGS", 1)  # two firms, of which one supplier
+    result = world.derive(WS, actor="rules")
+    assert (result.capped, result.invalidated) == (("rule:risk",), 0)
+    assert {fact.value for fact in _labels(firms)} == {"at risk", "owes"}
+    problems = {row.key: row.problem for row in rules.list_rules(world, WS)}
+    assert problems == {"risk": "it looks at more than 1 things", "owes": None}
+
+
+def test_a_rule_follows_a_merge(firms: Library) -> None:
+    world = firms.world
+    rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
+    _say(firms, "owes", "€6,000", thing="Globex")
+    things = {e.label: e.id for e in world.search_entities(WS)}
+    world.merge_entities(WS, survivor_id=things["Globex"], merged_id=things["Acme"], actor="user:a")
+    world.derive(WS, actor="rules")
+    [match] = rules.rule_matches(world, WS, thing_id=things["Acme"]).matches
+    assert (match.thing_id, len(match.facts)) == (things["Globex"], 3)
+    assert {world.things_in(WS, [f])[f.subject_id].id for f in _labels(firms)} == {things["Globex"]}
+
+
+def test_two_rules_made_at_once_cannot_come_to_feed_each_other(
+    firms: Library, pg_database: Engine
+) -> None:
+    def made(turn: tuple[str, str]) -> str:
+        reads, gives = turn
+        definition = {
+            "class": "firm",
+            "when": {"conditions": [{"field": "label", "op": "eq", "value": reads}]},
+            "then": {"label": gives},
+        }
+        with Session(pg_database, expire_on_commit=False) as session:
+            try:
+                rules.create_rule(
+                    WorldModelService(WorldRepository(session)),
+                    WS,
+                    key=f"to_{gives}",
+                    name=gives,
+                    definition=RuleDefinition.model_validate(definition),
+                )
+                session.commit()
+            except WorldValidationError:
+                return "refused"
+        return "made"
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(made, [("a", "b"), ("b", "a")])) == ["made", "refused"]
 
 
 # --- dates (#764) ------------------------------------------------------------ #

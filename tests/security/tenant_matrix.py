@@ -219,6 +219,20 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("RelationKey", "=a_rel", {}),
+    (
+        "WorldRule",
+        "POST /world/rules",
+        {
+            "key": "a_rule",
+            "name": "A",
+            "definition": {
+                "class": "a_class",
+                "when": {"conditions": [{"field": "known_as", "op": "is_null"}]},
+                "then": {"label": "a"},
+            },
+        },
+    ),
+    ("RuleKey", "=a_rule", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -506,6 +520,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
     "PUT /world/ontology/relations/{key}": ("RelationKey",),
     "DELETE /world/ontology/relations/{key}": ("RelationKey",),
+    "PUT /world/rules/{key}": ("RuleKey",),
+    "DELETE /world/rules/{key}": ("RuleKey",),
+    "GET /world/rules/{key}/matches": ("RuleKey",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -942,6 +959,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/links": ("WorldPhraseLink",),
+    "GET /world/rules": ("WorldRule",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),

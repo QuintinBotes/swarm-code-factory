@@ -44,6 +44,7 @@ import { LinksPanel } from "./links-panel";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
 import { ProposalsPanel } from "./proposals-panel";
+import { RulesPanel } from "./rules-panel";
 import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph } from "./world-graph";
@@ -61,6 +62,7 @@ type WorldTab =
   | "links"
   | "merges"
   | "vocabulary"
+  | "rules"
   | "drops";
 
 const TABS: { id: WorldTab; label: string }[] = [
@@ -70,6 +72,7 @@ const TABS: { id: WorldTab; label: string }[] = [
   { id: "links", label: "Links" },
   { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
+  { id: "rules", label: "Rules" },
   { id: "drops", label: "Thrown out" },
 ];
 
@@ -517,6 +520,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           aria-labelledby="world-tab-vocabulary"
         >
           <VocabularyPanel client={client} />
+        </div>
+      ) : null}
+
+      {tab === "rules" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-rules"
+          aria-labelledby="world-tab-rules"
+        >
+          <RulesPanel client={client} time={time} />
         </div>
       ) : null}
 

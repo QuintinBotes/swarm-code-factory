@@ -12,7 +12,7 @@ from itertools import combinations
 from typing import Literal
 
 from scf_world.identity import ancestors, classes_disjoint
-from scf_world.ledger import KNOWN_AS_KEY, ClassDef, RelationDef
+from scf_world.ledger import SYSTEM_RELATIONS, ClassDef, RelationDef
 
 VALUE = "value"
 
@@ -142,7 +142,7 @@ def _relation_problems(
             )
         for detail in _contradictions(entry, relations, classes):
             yield VocabularyProblem("contradiction", "relation", key, detail)
-        if key not in used and key not in named and key != KNOWN_AS_KEY:
+        if key not in used and key not in named and key not in SYSTEM_RELATIONS:
             yield VocabularyProblem("unused", "relation", key, "No fact uses it.")
 
 

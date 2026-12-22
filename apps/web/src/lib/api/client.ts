@@ -172,6 +172,10 @@ import type {
   WorldRelationEditIn,
   WorldRelationIn,
   WorldRelationOut,
+  WorldRuleDefinition,
+  WorldRuleIn,
+  WorldRuleMatchesOut,
+  WorldRuleOut,
   WorldTimeQuery,
   WorldStatementIn,
   WorldVocabularyProblemOut,
@@ -2020,6 +2024,48 @@ export class ScfApiClient {
   undoWorldLink(linkId: string): Promise<unknown> {
     return this.request(`/world/links/${encodeURIComponent(linkId)}`, {
       method: "DELETE",
+    });
+  }
+
+  /** The rules people wrote. */
+  listWorldRules(): Promise<{ items: WorldRuleOut[] }> {
+    return this.request("/world/rules");
+  }
+
+  /** What a rule would match now. Keeps nothing. */
+  previewWorldRule(body: {
+    definition: WorldRuleDefinition;
+    key?: string;
+  }): Promise<WorldRuleMatchesOut> {
+    return this.request("/world/rules/preview", { method: "POST", body });
+  }
+
+  createWorldRule(body: WorldRuleIn): Promise<WorldRuleOut> {
+    return this.request("/world/rules", { method: "POST", body });
+  }
+
+  updateWorldRule(
+    key: string,
+    body: Omit<WorldRuleIn, "key">,
+  ): Promise<WorldRuleOut> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  deleteWorldRule(key: string): Promise<void> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    });
+  }
+
+  listWorldRuleMatches(
+    key: string,
+    query?: WorldTimeQuery,
+  ): Promise<WorldRuleMatchesOut> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}/matches`, {
+      query: query as RequestOptions["query"],
     });
   }
 

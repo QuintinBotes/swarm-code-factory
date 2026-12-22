@@ -496,6 +496,79 @@ def test_a_contradiction_is_dismissed_by_a_person_and_audited(factory, clock, au
         assert row.details == {"kind": "both_ways", "fact_ids": conflict["fact_ids"]}
 
 
+def _risk(client: TestClient, **more: object) -> dict:
+    """A kind and a relation, and a rule for things of that kind with no contract."""
+    for path, key in (("classes", "firm"), ("relations", "contract")):
+        body = {"key": key, "label": key, **({"kind": "state"} if key == "contract" else {})}
+        assert client.post(f"/world/ontology/{path}", json=body).status_code == 201
+    for label in ("Acme", "Globex"):
+        said = {"subject": label, "subject_type": "firm", "phrase": "is", "value": "big"}
+        assert client.post("/world/facts", json=said).status_code == 201
+    when = {"conditions": [{"field": "contract", "op": "is_null"}]}
+    return {"class": "firm", "when": when, "then": {"label": "at risk"}, **more}
+
+
+def test_only_people_write_rules_and_each_change_is_on_record(factory, clock, auth) -> None:
+    definition = _risk(_client(factory, clock, _principal()))
+    people, me = _client(factory, clock, None), _bearer(_jwt())
+    rule = {"key": "risk", "name": "Risk", "definition": definition}
+    change = {"name": "Risk", "definition": definition, "enabled": True}
+    for who in (_key(auth, "person-bound"), _key(auth, "agent"), _jwt(role=UserRole.VIEWER)):
+        headers = _bearer(who)
+        for reply in (
+            people.post("/world/rules", json=rule, headers=headers),
+            people.post("/world/rules/preview", json=rule, headers=headers),
+            people.put("/world/rules/risk", json=change, headers=headers),
+            people.delete("/world/rules/risk", headers=headers),
+        ):
+            assert reply.status_code == 403, reply.text
+
+    made = people.post("/world/rules", json=rule, headers=me)
+    assert (made.status_code, made.json()["enabled"]) == (201, False)
+    assert people.post("/world/rules", json=rule, headers=me).status_code == 409
+    changed = people.put("/world/rules/risk", json=change, headers=me)
+    assert (changed.json()["enabled"], changed.json()["version"]) == (True, 2)
+    assert people.get("/world/rules", headers=me).json()["items"] == [changed.json()]
+    assert people.delete("/world/rules/risk", headers=me).status_code == 204
+    assert people.get("/world/rules/risk/matches", headers=me).status_code == 404
+    with factory() as session:
+        rows = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_rule"))
+        assert [(row.action, row.actor_id, row.details) for row in rows] == [
+            ("world.rule_created", MEMBER, {"key": "risk", "version": 1, "enabled": False}),
+            ("world.rule_updated", MEMBER, {"key": "risk", "version": 2, "enabled": True}),
+            ("world.rule_deleted", MEMBER, {"key": "risk", "version": 2, "enabled": True}),
+        ]
+
+
+def test_a_rule_is_seen_before_it_is_kept_and_asked_about_the_past(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    definition = _risk(client)
+    people, me = _client(factory, clock, None), _bearer(_jwt())
+    seen = people.post("/world/rules/preview", json={"definition": definition}, headers=me).json()
+    assert ([item["thing"]["label"] for item in seen["items"]], seen["total"]) == (
+        ["Acme", "Globex"],
+        2,
+    )
+    assert people.get("/world/rules", headers=me).json()["items"] == []
+    wrong = {**definition, "class": "planet"}
+    for path in ("/world/rules/preview", "/world/rules"):
+        body = {"key": "risk", "name": "Risk", "definition": wrong}
+        refused = people.post(path, json=body, headers=me)
+        assert (refused.status_code, refused.json()["detail"]) == (422, "unknown class 'planet'")
+
+    body = {"key": "risk", "name": "Risk", "definition": definition}
+    assert people.post("/world/rules", json=body, headers=me).status_code == 201
+    signed = {"phrase": "contract", "predicate_key": "contract", "value": "C-1"}
+    said = client.post("/world/facts", json={"subject": "Acme", **signed, "valid_from": "2025"})
+    assert said.status_code == 201, said.text
+
+    def matched(**query: str) -> list[str]:
+        found = people.get("/world/rules/risk/matches", params=query, headers=me)
+        return [item["thing"]["label"] for item in found.json()["items"]]
+
+    assert (matched(), matched(at="2024-06-01T00:00:00Z")) == (["Globex"], ["Acme", "Globex"])
+
+
 def test_a_suggestion_to_withdraw_says_which_fact_and_does_it(factory, clock, auth) -> None:
     client = _client(factory, clock, _principal())
     said = {"subject": "Acme", "phrase": "likes", "value": "tea"}

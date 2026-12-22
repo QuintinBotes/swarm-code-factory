@@ -597,6 +597,31 @@ class WorldRepository:
         row = self._entity_row(workspace_id, entity_id)
         return _entity_data(row) if row is not None else None
 
+    def entities_of_kinds(
+        self, workspace_id: uuid.UUID, kinds: Sequence[str], *, as_of: datetime
+    ) -> list[EntityData]:
+        """The things that had one of ``kinds`` as known at ``as_of``."""
+        past = WorldEntityPast
+        renamed = select(past.entity_id).where(
+            past.workspace_id == workspace_id, past.created_at > as_of
+        )
+        there = (WorldEntity.workspace_id == workspace_id, WorldEntity.created_at <= as_of)
+        same = self._session.scalars(
+            select(WorldEntity).where(
+                *there, WorldEntity.type_key.in_(kinds), WorldEntity.id.not_in(renamed)
+            )
+        )
+        was = self._session.scalars(select(WorldEntity).where(*there, WorldEntity.id.in_(renamed)))
+        found = [
+            *map(_entity_data, same),
+            *(
+                entity
+                for entity in self._entities_as_of(workspace_id, was.all(), as_of)
+                if entity.type_key in kinds
+            ),
+        ]
+        return sorted(found, key=lambda entity: (entity.label.casefold(), str(entity.id)))
+
     def list_entities(self, workspace_id: uuid.UUID) -> list[EntityData]:
         rows = self._session.scalars(
             select(WorldEntity)

@@ -45,6 +45,9 @@ import type {
   WorldPhraseLinkOut,
   WorldProposalQuery,
   WorldRelationOut,
+  WorldRuleDefinition,
+  WorldRuleMatchesOut,
+  WorldRuleOut,
   WorldTimeQuery,
   WorldVocabularyProblemOut,
 } from "./types";
@@ -69,6 +72,9 @@ export const worldKeys = {
   words: () => ["world", "words"] as const,
   links: () => ["world", "links"] as const,
   upkeep: () => ["world", "upkeep"] as const,
+  rules: () => ["world", "rules"] as const,
+  ruleMatches: (key: string, time?: WorldTimeQuery) =>
+    ["world", "rules", key, time ?? {}] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -267,6 +273,38 @@ export function useWorldUpkeep(
     queryKey: worldKeys.upkeep(),
     queryFn: () => client.getWorldUpkeep(),
   });
+}
+
+/** The rules people wrote. */
+export function useWorldRules(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldRuleOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.rules(),
+    queryFn: () => client.listWorldRules(),
+  });
+}
+
+export function useWorldRuleMatches(
+  key: string,
+  time?: WorldTimeQuery,
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldRuleMatchesOut> {
+  return useQuery({
+    queryKey: worldKeys.ruleMatches(key, time),
+    queryFn: () => client.listWorldRuleMatches(key, time),
+  });
+}
+
+/** What a rule would match; it changes nothing. */
+export function useWorldRulePreview(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<
+  WorldRuleMatchesOut,
+  Error,
+  { definition: WorldRuleDefinition; key?: string }
+> {
+  return useMutation({ mutationFn: (body) => client.previewWorldRule(body) });
 }
 
 /** Whether the person may change the world model. */

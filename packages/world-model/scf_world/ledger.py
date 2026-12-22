@@ -105,6 +105,7 @@ class ModelNotConfiguredError(WorldModelError):
 KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
 KNOWN_AS_KEY = "known_as"
+LABEL_KEY = "label"
 
 
 def validate_key(key: str, *, what: str = "key") -> str:
@@ -374,11 +375,15 @@ class RelationDef:
         return read_value(value, self.value_type, unit=self.value_unit, choices=self.value_choices)
 
 
-#: The one system relation present in every workspace without declaration:
-#: every name is a fact. A workspace row with this key shadows it.
+#: The system relations, present in every workspace without declaration: every name is a
+#: fact, and so is a label that a person's rule gives. A workspace row with the key shadows it.
 KNOWN_AS_RELATION = RelationDef(
     key=KNOWN_AS_KEY, label="known as", kind=RelationKind.STATE, range_class="value"
 )
+LABEL_RELATION = RelationDef(
+    key=LABEL_KEY, label="label", kind=RelationKind.STATE, range_class="value"
+)
+SYSTEM_RELATIONS = {row.key: row for row in (KNOWN_AS_RELATION, LABEL_RELATION)}
 
 
 @dataclass(frozen=True)
@@ -463,7 +468,10 @@ __all__ = [
     "KEY_RE",
     "KNOWN_AS_KEY",
     "KNOWN_AS_RELATION",
+    "LABEL_KEY",
+    "LABEL_RELATION",
     "MEMORY_HALF_LIFE_DAYS",
+    "SYSTEM_RELATIONS",
     "ClassDef",
     "ConflictError",
     "DecisionData",

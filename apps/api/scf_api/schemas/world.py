@@ -19,6 +19,7 @@ from scf_world import (
     ValueType,
 )
 from scf_world.removal import MAX_OPTIONAL
+from scf_world.rules import RuleDefinition
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -688,10 +689,61 @@ class LogicRuleOut(BaseModel):
     text: str
 
 
+class RuleOut(BaseModel):
+    """A rule a person wrote (#770)."""
+
+    key: str
+    name: str
+    definition: dict[str, Any]
+    enabled: bool
+    version: int
+    #: Why its last run gave nothing: a limit, or a vocabulary that changed under it.
+    problem: str | None
+
+
+class RuleListOut(BaseModel):
+    items: list[RuleOut]
+
+
+class RulePreviewIn(BaseModel):
+    definition: RuleDefinition
+    #: The rule this would replace, if there is one.
+    key: str | None = None
+
+
+class RuleEditIn(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    definition: RuleDefinition
+    enabled: bool = False
+
+
+class RuleIn(RuleEditIn):
+    key: str
+
+
+class RuleMatchOut(BaseModel):
+    """A thing that meets a rule, and the facts that made it so."""
+
+    rule: str
+    thing: NeighbourOut
+    facts: list[FactTextOut]
+
+
+class RuleMatchesOut(BaseModel):
+    items: list[RuleMatchOut]
+    total: int
+    #: Things of the kind that nobody can say it of, such as an amount in another currency.
+    unclear: int
+    #: Why there are none, or not of every rule: a limit, or a rule that can't run any more.
+    problem: str | None
+    next_cursor: int | None
+
+
 class RulesOut(BaseModel):
     kinds: list[ClassOut]
     relations: list[RelationOut]
     logic: list[LogicRuleOut]
+    own: list[RuleOut]
 
 
 class VocabularyProblemOut(BaseModel):

@@ -70,6 +70,7 @@ WORLD_TOOLS = {
     "world_decision_drift",
     "world_paths",
     "world_rules",
+    "world_rule_matches",
     "world_propose",
 }
 

@@ -48,6 +48,13 @@ const RULES: Record<string, string> = {
   transitive: "the relation carries on from thing to thing",
 };
 
+/** A rule that a person wrote is named by its key. */
+function whyOf(rule: string): string {
+  return rule.startsWith("rule:")
+    ? `the rule “${rule.slice(5)}” says so`
+    : (RULES[rule] ?? rule);
+}
+
 export interface EntityProfileProps {
   profile: EntityProfileOut;
   /** The facts each disputed fact disagrees with, by its id. */
@@ -346,7 +353,8 @@ function FactsTable({
                         <div className="flex flex-col gap-1">
                           <p className="text-sm text-foreground">
                             SCF worked this out, because{" "}
-                            {RULES[fact.why.rule ?? ""] ?? fact.why.rule}, from:
+                            {whyOf(fact.why.rule ?? "")}
+                            {fact.why.premises.length > 0 ? ", from:" : "."}
                           </p>
                           <ul className="flex flex-col gap-1">
                             {fact.why.premises.map((premise) => (

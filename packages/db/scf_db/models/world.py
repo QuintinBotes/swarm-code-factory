@@ -586,6 +586,24 @@ class WorldCheck(WorkspaceScopedModel):
     decided_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
+class WorldRule(WorkspaceScopedModel):
+    """A rule a person wrote: what follows for things of a kind when conditions hold (#770)."""
+
+    __tablename__ = "world_rule"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", name="uq_world_rule_key"),)
+
+    key: Mapped[str] = mapped_column(String(40), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: ``{class, when, then, include_plans}``, as ``scf_world.rules.RuleDefinition`` reads it.
+    definition: Mapped[dict[str, Any]] = mapped_column(json_type(), nullable=False)
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    #: Why its last run gave nothing: a limit, or a vocabulary that changed under it.
+    problem: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class WorldEntityVector(WorkspaceScopedModel):
     """What a thing is like, in numbers, to find the things that may be the same (#765)."""
 
@@ -689,7 +707,8 @@ class WorldDerivation(WorkspaceScopedModel):
         Uuid(as_uuid=True), ForeignKey("world_fact.id", ondelete="CASCADE"), nullable=False
     )
     #: ``symmetric`` | ``inverse`` | ``sub_property`` | ``transitive``.
-    rule: Mapped[str] = mapped_column(String(32), nullable=False)
+    #: One of the vocabulary's rules, or ``rule:<key>`` for a person's (#770).
+    rule: Mapped[str] = mapped_column(String(64), nullable=False)
     premise_ids: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
 
 

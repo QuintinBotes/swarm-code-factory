@@ -40,7 +40,8 @@ import {
 import { errorDetail } from "./world-format";
 
 /** The relation every workspace has. It can't be changed or removed. */
-const KNOWN_AS = "known_as";
+/** What SCF uses itself, so it stays as it is. */
+const SYSTEM = ["known_as", "label"];
 /** A relation's other end when that is a plain value, not a thing. */
 const VALUE = "value";
 
@@ -243,7 +244,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
             entryKey={item.key}
             label={item.label}
             controls={
-              item.key === KNOWN_AS
+              SYSTEM.includes(item.key)
                 ? null
                 : controls({ entry: "relation", action: "save", item })
             }
@@ -283,7 +284,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
                     : relations.filter(
                         (rel) =>
                           rel.key !== editing.item?.key &&
-                          rel.key !== KNOWN_AS &&
+                          !SYSTEM.includes(rel.key) &&
                           rel.kind === editing.item?.kind,
                       )
                 }

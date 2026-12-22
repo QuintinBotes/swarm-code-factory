@@ -35,7 +35,7 @@ from scf_api.schemas.world import (
     TimelineOut,
 )
 from scf_api.services.world_service import make_world_service
-from scf_world import Layer, SourceKind
+from scf_world import Layer, SourceKind, rules
 from scf_world.service import MAX_PATH_STEPS
 
 #: MCP pages are smaller than REST pages (spec I §4).
@@ -104,6 +104,14 @@ class WorldPathsIn(BaseModel):
 
 class WorldRulesIn(BaseModel):
     pass
+
+
+class WorldRuleMatchesIn(_Page):
+    rule: str | None = Field(default=None, description="A rule's `key`; or give `entity_id`")
+    entity_id: uuid.UUID | None = None
+    at: datetime | None = None
+    as_of: datetime | None = None
+    limit: int = Field(default=10, ge=1, le=MAX_LIMIT)
 
 
 def _call[T](fn: Callable[[], T]) -> T:
@@ -282,7 +290,28 @@ def _rules(ctx: ToolContext, args: WorldRulesIn) -> BaseModel:
     service = make_world_service(ctx.session)
     kinds = world_router.list_classes(principal=ctx.principal, service=service).items
     relations = world_router.list_relations(principal=ctx.principal, service=service).items
-    return RulesOut(kinds=kinds, relations=relations, logic=_logic(kinds, relations))
+    own = world_router.list_rules(principal=ctx.principal, service=service).items
+    return RulesOut(kinds=kinds, relations=relations, logic=_logic(kinds, relations), own=own)
+
+
+def _rule_matches(ctx: ToolContext, args: WorldRuleMatchesIn) -> BaseModel:
+    service, workspace_id = make_world_service(ctx.session), ctx.principal.workspace_id
+
+    def find() -> BaseModel:
+        with world_router._world_errors():
+            found = rules.rule_matches(
+                service,
+                workspace_id,
+                key=args.rule,
+                thing_id=args.entity_id,
+                at=args.at,
+                as_of=args.as_of,
+            )
+        return world_router._matches_out(
+            service, workspace_id, found, limit=args.limit, offset=args.cursor
+        )
+
+    return _call(find)
 
 
 def _logic(kinds: list[ClassOut], relations: list[RelationOut]) -> list[LogicRuleOut]:
@@ -407,9 +436,18 @@ WORLD_TOOLS: tuple[McpTool, ...] = (
     ),
     McpTool(
         "world_rules",
-        "The kinds and relations the world model knows, and the logic rules it applies to them.",
+        "The kinds and relations the world model knows, the logic rules it applies to them, and "
+        "in `own` the rules people wrote.",
         WorldRulesIn,
         _rules,
+    ),
+    McpTool(
+        "world_rule_matches",
+        "The entities that meet a person's rule (`rule`), or the rules that are on and an entity "
+        "meets (`entity_id`), a page at a time, each with the facts that made it so. `at` is "
+        "world time, `as_of` record time. Of `unclear` entities the facts can't tell.",
+        WorldRuleMatchesIn,
+        _rule_matches,
     ),
     McpTool(
         "world_propose",

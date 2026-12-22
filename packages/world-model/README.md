@@ -47,6 +47,11 @@ decided X*.
   "formerly" and "Name (ABC)" add a name with its quote. Things that changed are
   compared by name, and by likeness when an embedder is set; a model says which
   pairs may be one, and a person merges them (`scf_world.duplicates`).
+- **People write rules too.** A rule gives a label, or a value of a relation, to
+  the things of a kind that meet its conditions. It is data and is never run as
+  code. What it gives is a derived fact with proof `rule:<key>`, for as long as
+  its facts hold. A thing the facts can't tell it of is left out, and a rule that
+  hits a limit says so (`scf_world.rules`).
 
 Persistence is `scf_db` (Postgres; SQLite on the unit lane); the HTTP surface
 is the `/world` router in `forge-api`. This package never imports the agent

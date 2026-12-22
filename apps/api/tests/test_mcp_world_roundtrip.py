@@ -24,6 +24,7 @@ from scf_db.models import User, Workspace, WorldFact, WorldProposal
 from scf_mcp.transports.http import HttpMcpTransport
 from scf_world import SourceKind, StatementInput
 from scf_world.ledger import Layer, Statement
+from scf_world.rules import RuleDefinition, create_rule
 from scf_world.time import Precision, WorldBound
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000cc01")
@@ -40,6 +41,7 @@ WORLD_TOOLS = {
     "world_decision_drift",
     "world_paths",
     "world_rules",
+    "world_rule_matches",
     "world_propose",
 }
 
@@ -404,6 +406,7 @@ def test_rules_lists_the_vocabulary_and_what_it_implies(factory, audit) -> None:
     assert [relation["key"] for relation in rules["relations"]] == [
         "based_in",
         "known_as",
+        "label",
         "part_of",
         "supplies",
     ]
@@ -417,6 +420,52 @@ def test_rules_lists_the_vocabulary_and_what_it_implies(factory, audit) -> None:
         "If A part_of B, then B supplies A.",
         "If A part_of B, then A supplies B.",
     ]
+
+
+def test_rule_matches_gives_what_a_rule_matches_or_a_things_rules_by_page(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    _vocabulary(client)
+    acme, bolt = (
+        _claim(client, name, "Berlin", subject_type="supplier")["subject_id"]
+        for name in ("Acme", "Bolt")
+    )
+    with factory() as session:
+        for key, op, enabled in (("placed", "is_not_null", True), ("lost", "is_null", False)):
+            definition = {
+                "class": "company",
+                "when": {"conditions": [{"field": "based_in", "op": op}]},
+                "then": {"label": key},
+            }
+            create_rule(
+                make_world_service(session),
+                WS,
+                key=key,
+                name=key.title(),
+                definition=RuleDefinition.model_validate(definition),
+                enabled=enabled,
+            )
+        session.commit()
+    with _mcp(client) as mcp:
+        own = _structured(mcp.call_tool("world_rules", {}))["own"]
+        assert [(rule["key"], rule["enabled"]) for rule in own] == [
+            ("lost", False),
+            ("placed", True),
+        ]
+        pages, cursor = [], 0
+        while cursor is not None:
+            page = {"rule": "placed", "limit": 1, "cursor": cursor}
+            found = _structured(mcp.call_tool("world_rule_matches", page))
+            pages.append(found["items"])
+            cursor = found["next_cursor"]
+        assert {item["thing"]["id"] for [item] in pages} == {acme, bolt}
+        assert pages[0][0]["facts"][0]["text"].endswith("based in Berlin")
+
+        mine = _structured(mcp.call_tool("world_rule_matches", {"entity_id": acme}))
+        assert [(item["rule"], item["thing"]["label"]) for item in mine["items"]] == [
+            ("placed", "Acme")
+        ]
+        neither = mcp.call_tool("world_rule_matches", {})
+        assert neither["isError"] is True
 
 
 def _claim(client: TestClient, subject: str, value: str, **rest: object) -> dict:

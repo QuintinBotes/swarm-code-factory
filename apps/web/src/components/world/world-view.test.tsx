@@ -2113,3 +2113,174 @@ describe("Links tab", () => {
     expect(await screen.findByText("Saved")).toBeInTheDocument();
   });
 });
+
+describe("Rules tab", () => {
+  const risk = {
+    key: "risk",
+    name: "Risky supplier",
+    definition: {
+      class: "supplier",
+      when: {
+        match: "all" as const,
+        conditions: [{ field: "contract", op: "is_null", value: null }],
+        groups: [],
+      },
+      then: { label: "at risk" },
+      include_plans: false,
+    },
+    enabled: false,
+    version: 1,
+    problem: "it looks at more than 10,000 things",
+  };
+  const found = {
+    items: [
+      {
+        rule: "risk",
+        thing: { id: "e9", label: "Acme", type_key: "supplier" },
+        facts: [{ fact_id: "f1", subject_id: "e9", text: "Acme owes €12k" }],
+      },
+    ],
+    total: 1,
+    unclear: 2,
+    problem: null,
+    next_cursor: null,
+  };
+  const relation = (key: string, label: string, more = {}) => ({
+    key,
+    label,
+    kind: "state",
+    range_class: "value",
+    value_type: "text",
+    ...more,
+  });
+
+  function rulesClient(role = "member", more: MockClient = {}): ScfApiClient {
+    return makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
+      listWorldRules: vi.fn(() => Promise.resolve({ items: [risk] })),
+      listWorldRuleMatches: vi.fn(() => Promise.resolve(found)),
+      previewWorldRule: vi.fn(() => Promise.resolve(found)),
+      createWorldRule: vi.fn(() => Promise.resolve(risk)),
+      updateWorldRule: vi.fn(() => Promise.resolve(risk)),
+      listWorldClasses: vi.fn(() =>
+        Promise.resolve({ items: [{ key: "supplier", label: "Supplier" }] }),
+      ),
+      listWorldRelations: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            relation("contract", "has contract"),
+            relation("owes", "owes", { value_type: "amount" }),
+            relation("known_as", "known as"),
+            relation("label", "label"),
+          ],
+        }),
+      ),
+      checkWorldVocabulary: vi.fn(() => Promise.resolve({ items: [] })),
+      ...more,
+    });
+  }
+
+  async function openRules(client: ScfApiClient) {
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Rules" }));
+    await screen.findByText("Risky supplier");
+  }
+
+  it("shows what a rule matches, with the facts, and why it gave nothing", async () => {
+    await openRules(rulesClient());
+    expect(screen.getByText(/looks at more than 10,000 things/)).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Matches of Risky supplier" }),
+    );
+    expect(await screen.findByText("Acme owes €12k")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "1 match · of 2 more, the facts can't tell",
+    );
+  });
+
+  it("switches a rule on only after what it matches was seen", async () => {
+    const client = rulesClient();
+    await openRules(client);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Change Risky supplier" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    const on = within(dialog).getByLabelText("On");
+    expect(on).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    await within(dialog).findByText("Acme owes €12k");
+    expect(client.previewWorldRule).toHaveBeenCalledWith({
+      definition: risk.definition,
+      key: "risk",
+    });
+    expect(on).toBeEnabled();
+    fireEvent.click(on);
+
+    // Another rule than the one that was seen.
+    fireEvent.change(within(dialog).getByLabelText("Label"), {
+      target: { value: "watch" },
+    });
+    expect(on).toBeDisabled();
+    expect(on).not.toBeChecked();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(on).toBeEnabled());
+    fireEvent.click(on);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(client.updateWorldRule).toHaveBeenCalledWith("risk", {
+        name: "Risky supplier",
+        definition: { ...risk.definition, then: { label: "watch" } },
+        enabled: true,
+      }),
+    );
+  });
+
+  it("makes a rule of rows, and says why one can't work", async () => {
+    const client = rulesClient("member", {
+      createWorldRule: vi.fn(() =>
+        Promise.reject(new ApiError(422, "failed", { detail: "'owes.sum' needs an amount" })),
+      ),
+    });
+    await openRules(client);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a rule" }));
+    const dialog = within(screen.getByRole("dialog"));
+    const pick = (label: string, value: string) =>
+      fireEvent.change(dialog.getByLabelText(label), { target: { value } });
+    pick("Key", "big");
+    pick("Name", "Big");
+    pick("When", "none");
+    pick("Relation", "owes");
+    pick("Look at", "sum");
+    pick("Which", "gt");
+    pick("Compared with", "a lot");
+    pick("Label", "small");
+    fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(client.createWorldRule).toHaveBeenCalledWith({
+        key: "big",
+        name: "Big",
+        definition: {
+          class: "supplier",
+          when: {
+            match: "none",
+            conditions: [{ field: "owes.sum", op: "gt", value: "a lot" }],
+            groups: [],
+          },
+          then: { label: "small" },
+          include_plans: false,
+        },
+        enabled: false,
+      }),
+    );
+    expect(await dialog.findByRole("alert")).toHaveTextContent(
+      "'owes.sum' needs an amount",
+    );
+  });
+
+  it("offers a viewer nothing to change", async () => {
+    await openRules(rulesClient("viewer"));
+    expect(
+      screen.queryByRole("button", { name: /Add a rule|Change|Remove/ }),
+    ).toBeNull();
+  });
+});

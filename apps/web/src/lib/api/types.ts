@@ -3457,6 +3457,56 @@ export interface WorldRelationOut extends WorldRelationIn {
   id: string | null;
 }
 
+/** One condition of a person's rule: a relation, or a part of its values. */
+export interface WorldRuleCondition {
+  /** A relation's key, or that with `.count`, `.sum`, `.min`, `.max`, `.first`, `.last`. */
+  field: string;
+  op: string;
+  value?: unknown;
+}
+
+export interface WorldRuleGroup {
+  match: "all" | "any" | "none";
+  conditions: WorldRuleCondition[];
+  groups?: WorldRuleGroup[];
+}
+
+/** What a person's rule says. It is data: nothing in it is run. */
+export interface WorldRuleDefinition {
+  class: string;
+  when: WorldRuleGroup;
+  /** A label, or a relation and its value. */
+  then: { label?: string | null; relation?: string | null; value?: string | null };
+  include_plans?: boolean;
+}
+
+export interface WorldRuleIn {
+  key: string;
+  name: string;
+  definition: WorldRuleDefinition;
+  enabled: boolean;
+}
+
+export interface WorldRuleOut extends WorldRuleIn {
+  version: number;
+  /** Why its last run gave nothing. */
+  problem: string | null;
+}
+
+/** What a rule matches (GET /world/rules/{key}/matches). */
+export interface WorldRuleMatchesOut {
+  items: {
+    rule: string;
+    thing: { id: string; label: string; type_key: string | null };
+    facts: WorldFactText[];
+  }[];
+  total: number;
+  /** Things that the facts can't say it of. */
+  unclear: number;
+  problem: string | null;
+  next_cursor: number | null;
+}
+
 /** One thing wrong with one entry (GET /world/ontology/check). */
 export interface WorldVocabularyProblemOut {
   problem: "loop" | "missing" | "inverse" | "contradiction" | "unused";

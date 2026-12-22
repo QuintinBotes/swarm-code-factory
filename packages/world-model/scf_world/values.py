@@ -342,6 +342,11 @@ def read_value(
             return UNREAD if chosen is None else {"type": "choice", "c": chosen}
 
 
+def amount(number: Decimal, unit: str) -> ValueNorm:
+    """``number`` of a relation's ``unit``."""
+    return _measure(number, "", unit)
+
+
 def norm_key(norm: ValueNorm | None) -> str | None:
     """Equal for equal values; ``None`` when only the words can be compared."""
     if norm is None or norm.get("type") == "unread":
@@ -383,6 +388,7 @@ __all__ = [
     "UNREAD",
     "ValueNorm",
     "ValueType",
+    "amount",
     "canonical_unit",
     "norm_key",
     "read_value",

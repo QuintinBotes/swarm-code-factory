@@ -25,7 +25,7 @@ from sqlalchemy.orm import Session
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink
-from scf_world import duplicates, linking
+from scf_world import duplicates, linking, rules
 from scf_world.conflicts import Conflict, functional_conflicts, structural_conflicts
 from scf_world.decisions import DriftReport, drift
 from scf_world.documents import (
@@ -50,6 +50,7 @@ from scf_world.ledger import (
     ALSO_ENTERED,
     KNOWN_AS_KEY,
     KNOWN_AS_RELATION,
+    SYSTEM_RELATIONS,
     ClassDef,
     ConflictError,
     DecisionData,
@@ -764,21 +765,21 @@ class WorldModelService:
         relation = self._repo.get_relation(workspace_id, key)
         if relation is not None:
             return relation
-        if key == KNOWN_AS_KEY:
-            raise WorldValidationError("every name uses this relation, so it stays as it is")
+        if key in SYSTEM_RELATIONS:
+            raise WorldValidationError("SCF uses this relation itself, so it stays as it is")
         raise NotFoundError(f"no relation {key!r}")
 
     def get_relation(self, workspace_id: uuid.UUID, key: str) -> RelationDef | None:
         row = self._repo.get_relation(workspace_id, key)
         if row is not None:
             return row
-        return KNOWN_AS_RELATION if key == KNOWN_AS_KEY else None
+        return SYSTEM_RELATIONS.get(key)
 
     def list_relations(self, workspace_id: uuid.UUID) -> list[RelationDef]:
         rows = self._repo.list_relations(workspace_id)
-        if all(row.key != KNOWN_AS_KEY for row in rows):
-            rows = sorted([*rows, KNOWN_AS_RELATION], key=lambda row: row.key)
-        return rows
+        declared = {row.key for row in rows}
+        system = [row for key, row in SYSTEM_RELATIONS.items() if key not in declared]
+        return sorted([*rows, *system], key=lambda row: row.key)
 
     def _relations_map(self, workspace_id: uuid.UUID) -> dict[str, RelationDef]:
         return {row.key: row for row in self.list_relations(workspace_id)}
@@ -2692,27 +2693,51 @@ class WorldModelService:
     def _withdraw_unfounded(
         self, workspace_id: uuid.UUID, derived: Sequence[DerivedFact], *, now: datetime
     ) -> int:
-        """Invalidate the live derived facts that are not among ``derived``."""
+        """Invalidate the live derived facts that are not among ``derived``.
+
+        What people's rules gave goes with any fact it rests on; the rest of it is for the
+        next :meth:`derive`, which runs those rules again.
+        """
         wanted = {_derived_key(item.to_statement()) for item in derived}
-        invalidated = 0
-        for fact in self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED):
-            if (fact.dedup_key, fact.known_on) not in wanted:
-                self._repo.invalidate_fact(
-                    workspace_id, fact.id, reason=InvalidatedReason.UNDERIVED, now=now
-                )
-                invalidated += 1
-        return invalidated
+        live = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
+        proofs = self._repo.derivations_for(workspace_id, [fact.id for fact in live])
+        by_rule = {
+            fact.id: proofs[fact.id][0].premise_ids
+            for fact in live
+            if fact.id in proofs and proofs[fact.id][0].rule.startswith(rules.PREFIX)
+        }
+        gone = {
+            fact.id
+            for fact in live
+            if fact.id not in by_rule and (fact.dedup_key, fact.known_on) not in wanted
+        }
+        premises = self._repo.facts_by_ids(
+            workspace_id, list({premise for made in by_rule.values() for premise in made})
+        )
+        dead = {fact.id for fact in premises.values() if not fact.is_live} | gone
+        while more := {f for f, made in by_rule.items() if f not in dead and dead & set(made)}:
+            gone |= more
+            dead |= more
+        for fact_id in sorted(gone, key=str):
+            self._repo.invalidate_fact(
+                workspace_id, fact_id, reason=InvalidatedReason.UNDERIVED, now=now
+            )
+        return len(gone)
 
     def derive(self, workspace_id: uuid.UUID, *, actor: str) -> DeriveResult:
-        """Rebuild the derived layer from the asserted typed facts.
+        """Rebuild the derived layer from the asserted typed facts, people's rules included.
 
         New consequences are inserted with proofs; live derived facts no
         longer entailed are invalidated as ``underived``. A second run over
         an unchanged base changes nothing.
         """
         now = self._now()
-        existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
         derived, violations, capped = self._consequences(workspace_id, now=now)
+        invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
+        existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
+        proofs = self._repo.derivations_for(workspace_id, [fact.id for fact in existing])
+        run = rules.apply_rules(self, workspace_id, derived, now=now)
+        derived = [*derived, *run.derived]
 
         wanted = {_derived_key(item.to_statement()): item for item in derived}
         existing_by_key = {(fact.dedup_key, fact.known_on): fact for fact in existing}
@@ -2721,15 +2746,36 @@ class WorldModelService:
             live = existing_by_key.get(key)
             if live is not None:
                 real_ids[item.id] = live.id
-
-        invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
+        for key, fact in list(existing_by_key.items()):
+            rule = proofs[fact.id][0].rule if fact.id in proofs else ""
+            # What a rule gave that could not run this time stays while its facts do.
+            if (
+                rule.startswith(rules.PREFIX)
+                and key not in wanted
+                and rule.removeprefix(rules.PREFIX) not in run.problems
+            ):
+                self._repo.invalidate_fact(
+                    workspace_id, fact.id, reason=InvalidatedReason.UNDERIVED, now=now
+                )
+                invalidated += 1
 
         created = 0
         refused: set[uuid.UUID] = set()
         for item in derived:  # depth order: premises precede consequences
             key = _derived_key(item.to_statement())
-            if key in existing_by_key:
-                continue
+            old = existing_by_key.get(key)
+            if old is not None:
+                if not item.rule.startswith(rules.PREFIX):
+                    continue
+                proof = proofs[old.id][0]
+                rests_on = {real_ids.get(premise, premise) for premise in item.premise_ids}
+                if (proof.rule, set(proof.premise_ids)) == (item.rule, rests_on):
+                    continue
+                # It says the same, but of other facts: a new one with its own proof.
+                self._repo.invalidate_fact(
+                    workspace_id, old.id, reason=InvalidatedReason.UNDERIVED, now=now
+                )
+                invalidated += 1
             try:
                 if not refused.isdisjoint(item.premise_ids):
                     raise RemovedError("it follows from a fact that was removed")
@@ -2757,7 +2803,7 @@ class WorldModelService:
         return DeriveResult(
             created=created,
             invalidated=invalidated,
-            capped=tuple(capped),
+            capped=(*capped, *(f"{rules.PREFIX}{key}" for key in sorted(run.problems))),
             violations=tuple(violations),
         )
 
