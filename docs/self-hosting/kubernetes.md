@@ -350,7 +350,8 @@ Key blocks:
 | `ingress` | Edge: `api` (ingress or gateway), routing table, class, Gateway, TLS (cert-manager or `secretName`). |
 | `networkPolicy` | Data-tier segmentation; `edgeFrom` names where edge traffic comes from. |
 | `migrations` / `createAdmin` | Migration hook + opt-in first-admin hook. |
-| `metrics.serviceMonitor.enabled` | Prometheus Operator scraping. |
+| `metrics.serviceMonitor.enabled` | Prometheus Operator scraping of the api and the MCP gateway, on port 9100. |
+| `metrics.serviceMonitor.namespace` | The namespace Prometheus runs in, `monitoring` by default: the network policies let only it reach port 9100. |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
 | `sandbox` | F34 kernel-boundary isolation: workspace minimum `kind`, runtime names, `RuntimeClass` renderings (below). |
 

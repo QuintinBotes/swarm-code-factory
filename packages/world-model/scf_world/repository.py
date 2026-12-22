@@ -1063,7 +1063,7 @@ class WorldRepository:
         ``entity_ids`` keeps the facts with one of them at either end.
         """
 
-        def events(kind: str, moment: InstrumentedAttribute[Any]) -> Select[Any]:
+        def events(kind: str, moment: InstrumentedAttribute[Any]) -> Select[str, uuid.UUID, Any]:
             stmt = select(
                 literal(kind).label("kind"), WorldFact.id.label("id"), moment.label("moment")
             ).where(WorldFact.workspace_id == workspace_id, moment.is_not(None))
