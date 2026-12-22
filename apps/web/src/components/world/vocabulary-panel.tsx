@@ -28,6 +28,7 @@ import {
   type WorldEdit,
 } from "@/lib/api/world";
 
+import { VocabularyImports } from "./vocabulary-import";
 import { VocabularyMap } from "./vocabulary-map";
 import { EntryForm, SelectField, TextField, type FormProps } from "./world-form";
 import { errorDetail } from "./world-format";
@@ -173,6 +174,8 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
           </ul>
         )}
       </section>
+
+      <VocabularyImports client={client} canEdit={canEdit} />
 
       <EntryList
         title="Kinds of things"

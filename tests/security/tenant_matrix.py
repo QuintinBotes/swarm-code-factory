@@ -200,6 +200,11 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ),
     ("WorldRelation", "POST /world/ontology/relations", {"key": "a_rel", "label": "A"}),
     ("RelationKey", "=a_rel", {}),
+    (
+        "WorldVocabularyImport",
+        "WorldVocabularyImport",
+        {"name": "a-vocabulary", "content_hash": "0" * 64},
+    ),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -486,6 +491,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
     "PUT /world/ontology/relations/{key}": ("RelationKey",),
     "DELETE /world/ontology/relations/{key}": ("RelationKey",),
+    "DELETE /world/ontology/imports/{import_id}": ("WorldVocabularyImport",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -921,6 +927,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
+    "GET /world/ontology/imports": ("WorldVocabularyImport",),
     "GET /workflow/editor/definitions": ("WorkflowDefinition",),
     "GET /workflow/claims": ("LinePathClaim",),
     "GET /workflow/runs": ("WorkflowRun",),

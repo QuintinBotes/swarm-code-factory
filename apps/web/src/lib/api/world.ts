@@ -45,6 +45,8 @@ import type {
   WorldProposalQuery,
   WorldRelationOut,
   WorldTimeQuery,
+  WorldVocabularyImportsOut,
+  WorldVocabularyPackOut,
   WorldVocabularyProblemOut,
 } from "./types";
 
@@ -65,6 +67,8 @@ export const worldKeys = {
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
   vocabulary: () => ["world", "vocabulary"] as const,
+  vocabularyImports: () => ["world", "vocabulary-imports"] as const,
+  vocabularyPacks: () => ["world", "vocabulary-packs"] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -232,6 +236,26 @@ export function useWorldVocabulary(
         problems: check.items,
       };
     },
+  });
+}
+
+/** The vocabularies that were imported, newest first. */
+export function useWorldVocabularyImports(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldVocabularyImportsOut> {
+  return useQuery({
+    queryKey: worldKeys.vocabularyImports(),
+    queryFn: () => client.listWorldVocabularyImports(),
+  });
+}
+
+/** The vocabularies that ship with SCF. */
+export function useWorldVocabularyPacks(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldVocabularyPackOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.vocabularyPacks(),
+    queryFn: () => client.listWorldVocabularyPacks(),
   });
 }
 

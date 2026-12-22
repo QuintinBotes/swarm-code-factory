@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scf_world import (
     ClassDef,
@@ -19,6 +19,7 @@ from scf_world import (
 )
 from scf_world.removal import MAX_OPTIONAL
 from scf_world.service import MAX_INGEST_CHARS
+from scf_world.vocabulary_file import MAX_BYTES, MAX_ENTRIES
 
 
 class StatementIn(BaseModel):
@@ -578,6 +579,103 @@ class RelationOut(BaseModel):
 
 class RelationsOut(BaseModel):
     items: list[RelationOut]
+
+
+class EntryRef(BaseModel):
+    """A kind (``class``) or a relation, by its key."""
+
+    entry: Literal["class", "relation"]
+    key: str = Field(max_length=40)
+
+
+class VocabularyFileIn(BaseModel):
+    """A file a person chose. Its text goes to the file reader, and isn't kept."""
+
+    name: str = Field(min_length=1, max_length=255)
+    format: Literal["turtle", "xml", "json-ld"]
+    content: str = Field(min_length=1, max_length=MAX_BYTES)
+
+
+class VocabularyPreviewIn(BaseModel):
+    """What to import: a pack by its key, or a file."""
+
+    pack: str | None = None
+    file: VocabularyFileIn | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if (self.pack is None) == (self.file is None):
+            raise ValueError("give a pack or a file")
+        return self
+
+
+class VocabularyImportIn(VocabularyPreviewIn):
+    #: The preview's ``version``. When the vocabulary changed since, nothing is imported.
+    version: str = Field(max_length=64)
+    #: The entries that differ and that a person wants as the file has them.
+    use_theirs: list[EntryRef] = Field(default_factory=list, max_length=MAX_ENTRIES)
+
+
+class NewEntryOut(BaseModel):
+    entry: Literal["class", "relation"]
+    theirs: ClassOut | RelationOut
+
+
+class DifferentEntryOut(NewEntryOut):
+    mine: ClassOut | RelationOut
+
+
+class UnusedOut(BaseModel):
+    what: str
+    count: int
+
+
+class VocabularyPreviewOut(BaseModel):
+    """What an import would do. Nothing has changed yet."""
+
+    name: str
+    source: str | None
+    licence: str | None
+    version: str
+    #: Whether this same file was imported before; then there is nothing to do.
+    already_imported: bool
+    new: list[NewEntryOut]
+    different: list[DifferentEntryOut]
+    #: What the file says that SCF has no place for.
+    unused: list[UnusedOut]
+    #: The other files it builds on. SCF doesn't fetch them.
+    imports: list[str]
+
+
+class VocabularyImportOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    source: str | None
+    licence: str | None
+    created_by: uuid.UUID | None
+    created_at: datetime
+    #: How many of the kinds and relations it added are still here.
+    entries: int
+
+
+class VocabularyImportsOut(BaseModel):
+    items: list[VocabularyImportOut]
+    #: Whether a person's own file can be imported here, or only a pack.
+    files: bool
+
+
+class VocabularyPackOut(BaseModel):
+    key: str
+    name: str
+    source: str | None
+    licence: str | None
+    kinds: list[str]
+    relations: list[str]
+    imported: bool
+
+
+class VocabularyPacksOut(BaseModel):
+    items: list[VocabularyPackOut]
 
 
 class LogicRuleOut(BaseModel):

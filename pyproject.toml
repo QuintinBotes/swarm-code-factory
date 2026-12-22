@@ -57,8 +57,6 @@ dev = [
     # SemVer bump + CHANGELOG generation. `uv run cz …` works with no global
     # install. Drives `make bump` / `make changelog` / the CI commit-lint step.
     "commitizen>=3.29",
-    # Reads the world model's export back in the tests (#776).
-    "rdflib>=7.6.0",
 ]
 # The SAST analyser the worker's SAST gate runs (#187); the worker image syncs it.
 sast = [

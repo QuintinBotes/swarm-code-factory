@@ -3395,6 +3395,77 @@ export interface WorldVocabularyProblemOut {
   detail: string;
 }
 
+/** A vocabulary that ships with SCF (GET /world/ontology/packs). */
+export interface WorldVocabularyPackOut {
+  key: string;
+  name: string;
+  source: string | null;
+  licence: string | null;
+  kinds: string[];
+  relations: string[];
+  imported: boolean;
+}
+
+/** One vocabulary someone imported (GET /world/ontology/imports). */
+export interface WorldVocabularyImportOut {
+  id: string;
+  name: string;
+  source: string | null;
+  licence: string | null;
+  created_by: string | null;
+  created_at: string;
+  /** How many of the kinds and relations it added are still here. */
+  entries: number;
+}
+
+export interface WorldVocabularyImportsOut {
+  items: WorldVocabularyImportOut[];
+  /** Whether a person's own file can be imported here, or only a pack. */
+  files: boolean;
+}
+
+/** What to import (POST /world/ontology/imports/preview): a pack or a file. */
+export type WorldVocabularySource =
+  | { pack: string }
+  | {
+      file: {
+        name: string;
+        format: "turtle" | "xml" | "json-ld";
+        content: string;
+      };
+    };
+
+export interface WorldVocabularyNewOut {
+  entry: "class" | "relation";
+  theirs: WorldClassOut | WorldRelationOut;
+}
+
+export interface WorldVocabularyDifferentOut extends WorldVocabularyNewOut {
+  mine: WorldClassOut | WorldRelationOut;
+}
+
+/** What an import would do. Nothing has changed yet. */
+export interface WorldVocabularyPreviewOut {
+  name: string;
+  source: string | null;
+  licence: string | null;
+  /** Sent back with the import, which is refused when the vocabulary changed. */
+  version: string;
+  already_imported: boolean;
+  new: WorldVocabularyNewOut[];
+  different: WorldVocabularyDifferentOut[];
+  /** What the file says that SCF has no place for. */
+  unused: { what: string; count: number }[];
+  /** The other files it builds on, which aren't fetched. */
+  imports: string[];
+}
+
+/** Body for POST /world/ontology/imports. */
+export type WorldVocabularyImportIn = WorldVocabularySource & {
+  version: string;
+  use_theirs: { entry: "class" | "relation"; key: string }[];
+};
+
 /** Query parameters accepted by GET /world/proposals (all optional). */
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";

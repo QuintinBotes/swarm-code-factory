@@ -30,6 +30,7 @@ from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.world import get_export_session_factory
+from scf_api.routers.world_vocabulary import get_vocabulary_reader
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -52,6 +53,7 @@ from scf_db.models.world import WorldDocument
 from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
 from scf_world.documents import document_ref
+from scf_world.vocabulary_file import read_vocabulary
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -1564,3 +1566,163 @@ def test_an_export_that_fails_half_way_does_not_look_whole(factory, monkeypatch)
     assert "# Complete" not in received
     [(result, details)] = _exports(factory)
     assert (result, details["facts"], details["things"]) == ("failure", 0, 1)
+
+
+# --- vocabulary imports (#787) ----------------------------------------------- #
+
+IMPORTS = "/world/ontology/imports"
+PACK = {"pack": "software_teams"}
+A_FILE = """
+@prefix : <https://vocab.test/> . @prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+:Team a owl:Class ; rdfs:label "Crew" .
+:Guild a owl:Class ; rdfs:label "Guild" .
+"""
+
+
+def _vocabulary(client: TestClient) -> dict:
+    return {
+        item["key"]: item["label"]
+        for path in ("classes", "relations")
+        for item in client.get(f"/world/ontology/{path}").json()["items"]
+    }
+
+
+def _look(client: TestClient, body: dict) -> dict:
+    resp = client.post(f"{IMPORTS}/preview", json=body)
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def _import(client: TestClient, body: dict, **more: object):
+    version = _look(client, body)["version"]
+    return client.post(IMPORTS, json={**body, "version": version, **more})
+
+
+def test_a_pack_is_previewed_imported_and_taken_out(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    before = _vocabulary(client)
+    listed = client.get("/world/ontology/packs").json()["items"]
+    assert [pack["key"] for pack in listed] == ["organisation_suppliers", "software_teams"]
+    assert all(
+        pack["source"] and pack["licence"] == "Apache-2.0" and not pack["imported"]
+        for pack in listed
+    )
+
+    preview = _look(client, PACK)
+    assert {"service", "repository", "team"} <= {
+        item["theirs"]["key"] for item in preview["new"] if item["entry"] == "class"
+    }
+    assert (preview["different"], preview["already_imported"]) == ([], False)
+    assert _vocabulary(client) == before  # A preview changes nothing.
+
+    resp = _import(client, PACK)
+    assert resp.status_code == 201, resp.text
+    row = resp.json()
+    assert (row["entries"], row["licence"]) == (len(preview["new"]), "Apache-2.0")
+    assert len(_vocabulary(client)) == len(before) + len(preview["new"])
+    assert {
+        pack["key"]: pack["imported"]
+        for pack in client.get("/world/ontology/packs").json()["items"]
+    } == {"organisation_suppliers": False, "software_teams": True}
+
+    # The same again: an empty preview, and the import that is there.
+    again = _look(client, PACK)
+    assert (again["new"], again["different"], again["already_imported"]) == ([], [], True)
+    assert _import(client, PACK).json() == row
+
+    other = _client(factory, clock, _principal(workspace_id=WS2))
+    assert other.get(IMPORTS).json()["items"] == []
+    assert other.delete(f"{IMPORTS}/{row['id']}").status_code == 404
+
+    client.post(
+        "/world/facts",
+        json={"subject": "Blue", "subject_type": "team", "phrase": "sells", "value": "w"},
+    )
+    refused = client.delete(f"{IMPORTS}/{row['id']}")
+    assert refused.status_code == 409
+    assert "team" in refused.json()["detail"].lower()
+    assert len(client.get(IMPORTS).json()["items"]) == 1
+
+    with factory() as session:
+        audited = session.scalars(
+            select(AuditLog.action).where(AuditLog.target_type == "world_vocabulary_import")
+        ).all()
+    assert audited == ["world.vocabulary_imported"]
+
+
+def test_taking_an_unused_import_out_leaves_the_vocabulary_as_it_was(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    before = _vocabulary(client)
+    row = _import(client, {"pack": "organisation_suppliers"}).json()
+    assert client.delete(f"{IMPORTS}/{row['id']}").status_code == 204
+    assert _vocabulary(client) == before
+    assert client.get(IMPORTS).json()["items"] == []
+
+
+def test_an_import_is_refused_when_the_vocabulary_changed_since_the_look(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    version = _look(client, PACK)["version"]
+    client.post("/world/ontology/classes", json={"key": "guild", "label": "Guild"})
+    before = _vocabulary(client)
+    assert client.post(IMPORTS, json={**PACK, "version": version}).status_code == 409
+    assert _vocabulary(client) == before
+
+
+def test_a_file_goes_to_the_file_reader_and_changes_only_what_is_chosen(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    client.post("/world/ontology/classes", json={"key": "team", "label": "Team"})
+    body = {"file": {"name": "crew.ttl", "format": "turtle", "content": A_FILE}}
+    assert client.get(IMPORTS).json()["files"] is False
+    assert client.post(f"{IMPORTS}/preview", json=body).status_code == 503
+
+    client.app.dependency_overrides[get_vocabulary_reader] = lambda: read_vocabulary
+    assert client.get(IMPORTS).json()["files"] is True
+    preview = _look(client, body)
+    assert [item["theirs"]["label"] for item in preview["new"]] == ["Guild"]
+    assert [(i["mine"]["label"], i["theirs"]["label"]) for i in preview["different"]] == [
+        ("Team", "Crew")
+    ]
+    row = _import(client, body).json()
+    assert row["name"] == "crew.ttl"
+    assert _vocabulary(client)["team"] == "Team"  # Kept, for nobody chose theirs.
+    client.delete(f"{IMPORTS}/{row['id']}")
+    _import(client, body, use_theirs=[{"entry": "class", "key": "team"}])
+    assert _vocabulary(client)["team"] == "Crew"
+
+    broken = {"file": {**body["file"], "content": A_FILE + ":X a ] .\n"}}
+    refused = client.post(f"{IMPORTS}/preview", json=broken)
+    assert refused.status_code == 422
+    assert "line" in refused.json()["detail"]
+
+
+def test_only_these_routes_take_a_body_larger_than_the_rest(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    large = "x" * (create_app().state.settings.max_body_bytes + 1)
+    assert client.post(f"{IMPORTS}/preview", json={"pack": large}).status_code == 404
+    entry = {"key": "a", "label": large}
+    assert client.post("/world/ontology/classes", json=entry).status_code == 413
+
+
+@pytest.mark.parametrize("body", [{}, {**PACK, "file": {"name": "a", "format": "turtle"}}])
+def test_an_import_names_a_pack_or_a_file(factory, clock, body) -> None:
+    client = _client(factory, clock, _principal())
+    assert client.post(f"{IMPORTS}/preview", json=body).status_code == 422
+
+
+@pytest.mark.parametrize("who", ["viewer", "key", "agent"])
+def test_only_a_person_signed_in_with_write_access_imports(factory, clock, auth, who) -> None:
+    _add_member(factory)
+    client = _client(factory, clock, None)
+    token = {
+        "viewer": lambda: _jwt(MEMBER2, role=UserRole.VIEWER),
+        "key": lambda: _key(auth, "person-bound"),
+        "agent": lambda: _key(auth, "agent"),
+    }[who]()
+    for method, path, body in (
+        ("POST", f"{IMPORTS}/preview", PACK),
+        ("POST", IMPORTS, {**PACK, "version": "x"}),
+        ("DELETE", f"{IMPORTS}/{uuid.uuid4()}", None),
+    ):
+        resp = client.request(method, path, json=body, headers=_bearer(token))
+        assert resp.status_code == 403, f"{method} {path}: {resp.text}"
