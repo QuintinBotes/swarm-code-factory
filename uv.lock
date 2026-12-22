@@ -3941,6 +3941,7 @@ version = "0.1.0"
 source = { editable = "apps/worker" }
 dependencies = [
     { name = "celery" },
+    { name = "packaging" },
     { name = "redis" },
     { name = "scf-agent" },
     { name = "scf-api" },
@@ -3963,6 +3964,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "celery", specifier = ">=5.3" },
+    { name = "packaging", specifier = ">=24.0" },
     { name = "redis", specifier = ">=5.0" },
     { name = "scf-agent", editable = "packages/agent-runtime" },
     { name = "scf-api", editable = "apps/api" },

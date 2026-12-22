@@ -627,6 +627,8 @@ class DiffGateRules(_Model):
 
     ``min_dependency_age_days`` is the youngest a dependency the change adds may be;
     ``allowed_packages`` names packages exempt from that age (they must still exist).
+    ``vulnerability_severity`` is the mildest known vulnerability that fails a version
+    the change adds (#945); one its advisory does not rate fails it at any setting.
 
     ``secret_allowed_files`` names files whose secret-scan matches are allowed, and
     recorded as allowed. Each is one file path relative to the repository root,
@@ -642,6 +644,7 @@ class DiffGateRules(_Model):
     min_dependency_age_days: int = Field(default=MIN_DEPENDENCY_AGE_DAYS, ge=0)
     allowed_packages: list[str] = Field(default_factory=list)
     secret_allowed_files: list[str] = Field(default_factory=list)
+    vulnerability_severity: Literal["low", "medium", "high", "critical"] = "high"
     sast_analyzer: Literal["bandit"] = "bandit"
     sast_severity: Literal["low", "medium", "high"] = "high"
     test_integrity: Literal["hold", "report"] = "hold"
