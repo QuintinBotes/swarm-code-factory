@@ -447,6 +447,9 @@ def sync(
                 detail="incremental sync requires 'root' and 'base_ref'",
             )
     elif request.files is not None:
+        with factory() as session:  # inline files are no commit, also when this fails halfway
+            session.get_one(KnowledgeSource, source.id).last_synced_commit = None
+            session.commit()
         result = full_sync(svc, request.source_id, request.files, prune=request.prune)
         if not result.errors:  # a sync that reported errors is not fresh
             _record_sync(factory, source.id)
@@ -591,6 +594,7 @@ def _summary(source: KnowledgeSource, now: datetime) -> KnowledgeSourceSummary:
         syncable=is_tracker_source(source) or _local_root(source) is not None,
         sync_mode=source.sync_mode.value,
         last_synced_at=_utc(source.last_synced_at),
+        last_synced_commit=source.last_synced_commit,
         freshness_sla_minutes=freshness_sla_minutes(source),
         stale=is_stale(source, now),
         chunk_count=source.chunk_count,

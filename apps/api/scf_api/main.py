@@ -163,6 +163,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         app.include_router(public_leaderboard_router)
 
+    # #208: the external runner protocol, off by default.
+    if cfg.runner_protocol_enabled:
+        from scf_api.routers.runner import router as runner_router
+
+        app.include_router(runner_router, prefix=prefix)
+
     @app.get("/", response_model=ServiceInfo, tags=["health"], summary="Service info")
     def root() -> ServiceInfo:
         return ServiceInfo(

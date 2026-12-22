@@ -393,8 +393,7 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
                 held.setdefault(_said(fact.to_statement()), fact)
     pairs = {(link.open_fact_id, link.typed_fact_id) for link in repo.fact_links_of(workspace_id)}
 
-    created: list[FactData] = []
-    wanted: set[tuple[uuid.UUID, uuid.UUID]] = set()
+    given: dict[str, tuple[Statement, list[tuple[FactData, WorldPhraseLink]]]] = {}
     for fact in repo.open_facts(workspace_id, written) if written else ():
         link = links["relation", normalise_phrase(fact.phrase)]
         statement = _in_vocabulary(fact, relations[link.target_key], inverse=link.inverse)
@@ -402,8 +401,18 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
             continue
         try:
             statement, _ = world._validate_statement(workspace_id, statement)
-            typed = held.get(_said(statement))
-            if typed is None:
+        except WorldValidationError:
+            continue  # a target the relation doesn't take
+        first, words = given.setdefault(_said(statement), (statement, []))
+        words.append((fact, link))
+        given[_said(statement)] = (replace(first, known_on=_earlier(first, statement)), words)
+
+    created: list[FactData] = []
+    wanted: set[tuple[uuid.UUID, uuid.UUID]] = set()
+    for key, (statement, words) in given.items():
+        typed = held.get(key)
+        if typed is None:
+            try:
                 typed, _ = repo.insert_fact(
                     workspace_id,
                     statement,
@@ -411,19 +420,30 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
                     actor=LINK_ACTOR,
                     now=now,
                 )
-                created.append(typed)
-                held[_said(statement)] = typed
-        except (RemovedError, WorldValidationError):
-            continue  # removed for good, or a target the relation doesn't take
-        wanted.add((fact.id, typed.id))
-        if (fact.id, typed.id) not in pairs:
-            repo.insert_fact_link(
-                workspace_id,
-                open_fact_id=fact.id,
-                typed_fact_id=typed.id,
-                phrase_link_id=link.id,
-                now=now,
-            )
+            except RemovedError:
+                continue
+            created.append(typed)
+        elif typed.known_on != statement.known_on.instant:
+            before = typed
+            if typed.source_kind is SourceKind.RULE and not repo.evidence_for(
+                workspace_id, [typed.id]
+            ):
+                typed = world._known_from(workspace_id, typed, statement.known_on, now=now)
+            else:
+                # shortcut: a fact that is stated itself too keeps the earlier day when the link
+                # goes; read its own day from its quotes if that ever matters.
+                typed = world._known_since(workspace_id, typed, statement.known_on, now=now)
+            pairs |= {(open_id, typed.id) for open_id, old in pairs if old == before.id}
+        for fact, link in words:
+            wanted.add((fact.id, typed.id))
+            if (fact.id, typed.id) not in pairs:
+                repo.insert_fact_link(
+                    workspace_id,
+                    open_fact_id=fact.id,
+                    typed_fact_id=typed.id,
+                    phrase_link_id=link.id,
+                    now=now,
+                )
     gone = _withdraw(world, workspace_id, keep={typed for _, typed in wanted}, now=now)
     for key in sorted({fact.predicate_key for fact in [*created, *gone] if fact.predicate_key}):
         world._close_after(workspace_id, relations.get(key), now=now)
@@ -470,6 +490,12 @@ def _said(statement: Statement) -> str:
     if statement.end_derived:
         statement = replace(statement, valid_to=WorldBound.unknown(), end_derived=False)
     return dedup_key(statement)
+
+
+def _earlier(one: Statement, other: Statement) -> WorldBound:
+    """The day from which either holds: no day holds always."""
+    days = [one.known_on, other.known_on]
+    return min(days, key=lambda day: (day.instant is not None, day.instant))
 
 
 def _in_vocabulary(fact: FactData, relation: RelationDef, *, inverse: bool) -> Statement | None:

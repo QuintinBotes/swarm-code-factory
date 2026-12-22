@@ -8,6 +8,10 @@ decided X*.
   with per-bound precision) and a record interval (`created_at`/
   `invalidated_at`). `holds_at`/`held_at` exist exactly once in Python
   (`scf_world.time`) and once as SQL (the repository).
+- **Known true on.** A statement read from a dated document that gives no start
+  is `known_on` that date: it holds from then on, and before it SCF doesn't
+  know. Words like "last year" are worked out from the document's own date, and
+  stay unknown without one.
 - **Append-only with a one-way tombstone.** Facts are never updated except the
   single `invalidated_at` stamp; a correction is invalidate + insert. A
   partial unique index makes duplicate live facts impossible.

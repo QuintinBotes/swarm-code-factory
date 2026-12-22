@@ -16,7 +16,13 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { WorldDocumentOut } from "@/lib/api/types";
 
 import { DocumentActions } from "./document-actions";
-import { documentName, errorDetail, findQuote, formatTimestamp } from "./world-format";
+import {
+  documentName,
+  errorDetail,
+  findQuote,
+  formatTimestamp,
+  formatValidBound,
+} from "./world-format";
 
 const onHashChange = (changed: () => void) => {
   window.addEventListener("hashchange", changed);
@@ -137,7 +143,11 @@ export function DocumentView({
 
 function describe(document: WorldDocumentOut): string {
   const status = document.status === "done" ? "read" : document.status;
-  return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}`;
+  const dated = formatValidBound(
+    document.doc_date,
+    document.doc_date_precision ?? "unknown",
+  );
+  return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}${dated ? `, dated ${dated}` : ""}`;
 }
 
 function Text({ text, quote }: { text: string | null; quote: string }) {
