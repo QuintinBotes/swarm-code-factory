@@ -2735,14 +2735,20 @@ class WorldModelService:
         an unchanged base changes nothing.
 
         Others can write while it is worked out. What then rests on a fact that went is
-        left out; the change itself has the next refresh put the rest right.
+        left out; the change itself has the next refresh put the rest right. When a rule
+        changed, all that the rules give waits for that: its words may have been removed, and
+        others may have read what it gave.
         """
         now = self._now()
         derived, violations, capped = self._consequences(workspace_id, now=now)
         run = rules.apply_rules(self, workspace_id, derived, now=now)
         self._repo.lock_names(workspace_id)
         now = self._now()
-        rules.keep_problems(self, workspace_id, run.problems)
+        rules_changed = rules.versions_now(self, workspace_id) != run.versions
+        if rules_changed:
+            run = rules.RuleRun()
+        else:
+            rules.keep_problems(self, workspace_id, run.problems)
         founded = self._repo.live_ids(workspace_id)
         kept: list[DerivedFact] = []
         for item in (*derived, *run.derived):  # premises come before what follows from them
@@ -2767,6 +2773,7 @@ class WorldModelService:
             # What a rule gave that could not run this time stays while its facts do.
             if (
                 rule.startswith(rules.PREFIX)
+                and not rules_changed
                 and key not in wanted
                 and rule.removeprefix(rules.PREFIX) not in run.problems
             ):

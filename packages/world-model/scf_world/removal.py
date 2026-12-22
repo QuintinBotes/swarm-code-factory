@@ -58,7 +58,7 @@ from scf_world.ledger import (
     normalise_value,
 )
 from scf_world.repository import _fact_data
-from scf_world.rules import PREFIX
+from scf_world.rules import PREFIX, REPEATED
 from scf_world.service import WorldModelService
 
 #: Why words are removed; the only reason that is kept.
@@ -167,8 +167,10 @@ class _Planner:
             ),
             needles=[needle(row.quote) for row in own],
         )
+        repeated = self._repeated(stated, names, match)
+        rules = self._rules(repeated)
+        covered |= self._given_with(repeated)
         proposals = self._proposals(covered, match)
-        rules = self._rules(stated, names, match)
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
             "world_evidence": self._evidence(own, match),
@@ -367,7 +369,8 @@ class _Planner:
             for entity_id, ids in same.items()
         }
 
-    def _targets(self, fact: FactData, names: dict[uuid.UUID, set[str]]) -> set[str]:
+    @staticmethod
+    def _targets(fact: FactData, names: dict[uuid.UUID, set[str]]) -> set[str]:
         return names[fact.object_id] if fact.object_id is not None else {fact.value or ""}
 
     def _statement(self, fact: FactData, names: dict[uuid.UUID, set[str]]) -> list[str]:
@@ -501,26 +504,41 @@ class _Planner:
             or (not things.isdisjoint((row.survivor_id, row.merged_id)) and match.says_any(free))
         ]
 
-    def _rules(
-        self,
-        stated: dict[uuid.UUID, FactData],
-        names: dict[uuid.UUID, set[str]],
-        match: _Match,
-    ) -> dict[uuid.UUID, tuple[str, dict[str, Any]]]:
-        """The rules that repeat a quote or a value, and what they are left with.
+    @staticmethod
+    def _repeated(
+        stated: dict[uuid.UUID, FactData], names: dict[uuid.UUID, set[str]], match: _Match
+    ) -> _Match:
+        """What a rule, or what it gave, may not repeat: a quote or a value.
 
         Not for a label, or a value that was read as a number, a date or a choice: a rule
         that has the same one says nothing of whose it is.
         """
-        said = match._replace(
+        return match._replace(
             values=frozenset(
                 words(text)
                 for fact in stated.values()
                 if fact.predicate_key != LABEL_KEY
                 and (fact.value_norm is None or fact.value_norm["type"] == "unread")
-                for text in self._targets(fact, names)
+                for text in _Planner._targets(fact, names)
             )
         )
+
+    def _given_with(self, said: _Match) -> dict[uuid.UUID, FactData]:
+        """What people's rules gave, of anything, that repeats it."""
+        given = select(WorldDerivation.fact_id).where(
+            WorldDerivation.workspace_id == self.workspace_id,
+            WorldDerivation.rule.startswith(PREFIX),
+        )
+        return {
+            fact.id: fact
+            for fact in self._facts(
+                WorldFact.id.in_(given), holds_any(said.all_needles, WorldFact.value)
+            )
+            if said.holds(fact.value) or said.says_any(fact.value)
+        }
+
+    def _rules(self, said: _Match) -> dict[uuid.UUID, tuple[str, dict[str, Any]]]:
+        """The rules that repeat it, and what they are left with."""
 
         def left(text: str) -> str:
             return REMOVED_TEXT if said.holds(text) or said.says_any(text) else text
@@ -734,9 +752,11 @@ def remove_fact(
         merge.revert_reason = merge.revert_reason and REMOVED_TEXT
     for rule in session.scalars(select(WorldRule).where(WorldRule.id.in_(plan.rows["world_rule"]))):
         name, definition = plan.rules[rule.id]
-        if definition != rule.definition:
-            rule.enabled = False  # it no longer says what its writer meant
-        rule.name, rule.definition, rule.problem = name, definition, None
+        blocks = not rule.enabled and rule.problem is not None
+        if definition != rule.definition:  # it no longer says what its writer meant
+            blocks, rule.enabled = blocks or rule.enabled, False
+        rule.name, rule.definition = name, definition
+        rule.problem = REPEATED if blocks else None
         rule.version += 1
         note_change(session, workspace_id)
     for entity in session.scalars(
