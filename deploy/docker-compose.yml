@@ -1178,6 +1178,70 @@ services:
         max-size: 100m
         max-file: "5"
 
+  # Backs up the databases, the volumes and the encryption keys, on a schedule
+  # (docs/self-hosting/backup.md). deploy/scripts/{backup,restore}.sh run it once,
+  # without the profile.
+  backup:
+    image: pgvector/pgvector:pg16@sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
+    profiles: [backup]
+    restart: unless-stopped
+    init: true
+    # Root, for the files of every service, with no more than reading and restoring
+    # them takes.
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    entrypoint: ["/bin/bash", "/etc/scf/backup/scf-backup.sh"]
+    command: ["schedule"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-scf}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-scf}
+      BACKUP_DATABASES: ${POSTGRES_DB:-scf} temporal temporal_visibility
+      BACKUP_VOLUMES: specs=/srv/scf/specs repositories=/srv/scf/worktrees minio=/data
+      BACKUP_INTERVAL_HOURS: ${SCF_BACKUP_INTERVAL_HOURS:-24}
+      # ScfBackupOverdue fires this long after the last good one.
+      BACKUP_DUE_HOURS: ${SCF_BACKUP_DUE_HOURS:-26}
+      BACKUP_KEEP_DAYS: ${SCF_BACKUP_KEEP_DAYS:-14}
+      # The public half of the key only you hold: the keys below are encrypted to it.
+      BACKUP_CERTIFICATE: /run/secrets/backup-certificate.pem
+      BACKUP_WITHOUT_KEYS: ${SCF_BACKUP_WITHOUT_KEYS:-false}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:-}}
+      TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
+    volumes:
+      - ./backup:/etc/scf/backup:ro
+      - ./secrets:/run/secrets:ro
+      - scf-specs:/srv/scf/specs
+      - scf_repos:/srv/scf/worktrees
+      - minio-data:/data
+      - ${SCF_BACKUP_DIR:-../backups}:/backups
+    # In memory: the keys pass through it before they are encrypted.
+    tmpfs:
+      - /tmp
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - data
+    healthcheck:
+      test: ["CMD", "test", "!", "-e", "/tmp/backup-failed"]
+      interval: 60s
+      timeout: 5s
+      retries: 1
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: 100m
+        max-file: "5"
+
 networks:
   edge:
     driver: bridge

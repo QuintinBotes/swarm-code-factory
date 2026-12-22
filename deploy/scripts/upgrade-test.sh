@@ -38,6 +38,7 @@ export DOMAIN=localhost
 # One key for the whole run: the restore must decrypt the vault with it.
 SCF_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export SCF_SECRET_KEY
+export SCF_BACKUP_WITHOUT_KEYS=true # this script keeps the key itself
 API="https://localhost:${CADDY_HTTPS_PORT}/api"
 SCRATCH="$(mktemp -d)"
 WORK="$SCRATCH/checkout"

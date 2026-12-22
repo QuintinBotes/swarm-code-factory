@@ -148,7 +148,18 @@ class HealthSampler:
                     )
                 ).scalar_one()
                 self._set("scf_database_connections_ratio", used)
+                self._backups(session)
             self._runs(session, datetime.now(UTC))
+
+    def _backups(self, session: Session) -> None:
+        """What deploy/backup/scf-backup.sh left as settings of the database, if it ran."""
+        for setting, gauge in (
+            ("scf.backup_ok", "scf_backup_ok"),
+            ("scf.backup_due", "scf_backup_due_timestamp_seconds"),
+        ):
+            value = session.scalar(select(func.current_setting(setting, True)))
+            if value:
+                self._set(gauge, float(value))
 
     def _runs(self, session: Session, now: datetime) -> None:
         since = max(self._since, now - _WINDOW)

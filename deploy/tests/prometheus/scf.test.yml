@@ -40,6 +40,10 @@ tests:
     values: 3600x1500
   - series: scf_database_connections_ratio{instance="a"}
     values: 0.3x1500
+  - series: scf_backup_ok{instance="a"}
+    values: 1x1500
+  - series: scf_backup_due_timestamp_seconds{instance="a"}
+    values: 93600x1500
   alert_rule_test:
   - eval_time: 24h
     alertname: ScfHealthNotSampled
@@ -55,6 +59,12 @@ tests:
     exp_alerts: []
   - eval_time: 24h
     alertname: ScfTaskQueueDeep
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfBackupFailed
+    exp_alerts: []
+  - eval_time: 24h
+    alertname: ScfBackupOverdue
     exp_alerts: []
   - eval_time: 24h
     alertname: ScfRunQueueStalled
@@ -430,6 +440,40 @@ tests:
         summary: A run is stuck
         description: The oldest workflow run has gone 4h 0m 0s without ending or moving on.
         runbook: docs/self-hosting/observability.md#stuck-run
+- name: the last backup failed and no later one came
+  interval: 1m
+  input_series:
+  - series: scf_backup_ok{instance="a"}
+    values: 1x10 0x50
+  - series: scf_backup_due_timestamp_seconds{instance="a"}
+    values: 1200x60
+  alert_rule_test:
+  - eval_time: 8m
+    alertname: ScfBackupFailed
+    exp_alerts: []
+  - eval_time: 20m
+    alertname: ScfBackupFailed
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: platform
+      exp_annotations:
+        summary: The last backup failed
+        description: The last backup did not finish, or it is not complete.
+        runbook: docs/self-hosting/observability.md#backups
+  - eval_time: 20m
+    alertname: ScfBackupOverdue
+    exp_alerts: []
+  - eval_time: 40m
+    alertname: ScfBackupOverdue
+    exp_alerts:
+    - exp_labels:
+        severity: critical
+        component: platform
+      exp_annotations:
+        summary: The scheduled backup is late
+        description: No backup has succeeded in the time the schedule allows for it.
+        runbook: docs/self-hosting/observability.md#backups
 - name: half of a few runs an hour fail
   interval: 1m
   input_series:

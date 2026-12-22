@@ -241,6 +241,17 @@ minutes after it is gone.
 More than 100 background tasks wait in Redis. Either the workers are down or stuck on long
 tasks, or there are too few: raise `SCF_WORKER_CONCURRENCY`.
 
+### Backups
+
+The last backup failed or is not complete, or no scheduled one has succeeded in time. Read
+its log: `docker compose -f deploy/docker-compose.yml --profile backup logs backup`, or in
+Kubernetes that of the last `backup` Job. The usual causes are a full disk, a missing
+certificate for the [encryption keys](backup.md#encryption-keys) and a database that does
+not answer. Compose tries again every hour. The alert stops with the next good backup. If
+you stopped scheduled backups on purpose, clear what the last one left:
+`ALTER DATABASE scf RESET scf.backup_ok; ALTER DATABASE scf RESET scf.backup_due`, and
+restart `api`.
+
 ### Run queue
 
 An agent run has waited over 15 minutes for a worker. See Workers down and Task queue above.
