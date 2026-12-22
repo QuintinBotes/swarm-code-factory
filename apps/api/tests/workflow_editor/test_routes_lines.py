@@ -190,7 +190,7 @@ def test_v2_diff_reports_the_changed_station(admin_client: TestClient) -> None:
     assert admin_client.post(f"{BASE}/definitions/mine/publish").status_code == 200
     graph = admin_client.get(f"{BASE}/definitions/mine").json()["current_published"]["graph"]
     push = next(n for n in graph["nodes"] if n["id"] == "push")
-    push["station"]["service"] = "forge.mark_pr_ready"
+    push["station"]["service"] = "scf.mark_pr_ready"
     push["station"].pop("retry")
     saved = admin_client.put(f"{BASE}/definitions/mine/draft", json={"graph": graph})
     assert saved.json()["validation_issues"] == []

@@ -12,7 +12,7 @@ ordering, ``update`` (status transition, escalation flag, unknown-id
 ``uq_pending_gate`` storage-boundary constraint, durability across repository
 instances, and structural conformance to the same protocol the in-memory store
 implements. Skips cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 
 Each behaviour mirrors the in-memory contract, so both backends are proven to
 satisfy the same protocol identically.

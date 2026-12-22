@@ -43,12 +43,12 @@ Fused recall - best single leg = **+0.056** (hybrid >= each leg: fusion adds rec
 
 - RRF fusion (no rerank): recall@5 = 0.903
 - + **fixture** reranker (BETA stand-in): recall@5 = 0.889  →  **delta -0.014**
-- The fixture reranker is a deterministic token-overlap placeholder; on short/identifier queries it can demote good fused results (a negative delta is expected). The **learned Jina/Cohere cross-encoder** delta is the creds-gated measurement (AC9): set `FORGE_EVAL_RERANKER=jina` with a BYOK key in `.env.integration` — PARKED until creds exist.
+- The fixture reranker is a deterministic token-overlap placeholder; on short/identifier queries it can demote good fused results (a negative delta is expected). The **learned Jina/Cohere cross-encoder** delta is the creds-gated measurement (AC9): set `SCF_EVAL_RERANKER=jina` with a BYOK key in `.env.integration` — PARKED until creds exist.
 
 ## Regression gate (committed baseline)
 
-- `FORGE_EVAL_RECALL_FLOOR` = 0.700 (recall@5 floor)
-- `FORGE_EVAL_NDCG_FLOOR` = 0.600 (nDCG@10 floor)
+- `SCF_EVAL_RECALL_FLOOR` = 0.700 (recall@5 floor)
+- `SCF_EVAL_NDCG_FLOOR` = 0.600 (nDCG@10 floor)
 - Current run vs floors: **PASS**
 
 ## Track 1.4 adversarial refutation — resolution

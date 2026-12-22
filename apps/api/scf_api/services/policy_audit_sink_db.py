@@ -4,7 +4,7 @@
 :class:`~scf_api.services.policy_service.InMemoryPolicyAuditSink` that satisfies
 the **same** :class:`~scf_api.services.policy_service.PolicyAuditSink` seam
 (``emit(PolicyDecisionEvent)``) — so the F29 composition root swaps it in behind
-``FORGE_POLICY_AUDIT_BACKEND=db`` with no behavioural change. The default stays
+``SCF_POLICY_AUDIT_BACKEND=db`` with no behavioural change. The default stays
 ``memory`` and the in-memory sink remains the unit-test default.
 
 Where the in-memory sink appends each emitted ``policy.decision`` event to a
@@ -81,7 +81,7 @@ class DbPolicyAuditSink:
 
 
 def build_policy_audit_sink() -> PolicyAuditSink:
-    """Return the process-wide policy-audit sink selected by ``FORGE_POLICY_AUDIT_BACKEND``.
+    """Return the process-wide policy-audit sink selected by ``SCF_POLICY_AUDIT_BACKEND``.
 
     ``memory`` (default) → the hermetic
     :class:`~scf_api.services.policy_service.InMemoryPolicyAuditSink` (unit-test

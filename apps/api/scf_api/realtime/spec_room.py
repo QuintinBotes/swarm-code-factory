@@ -472,7 +472,7 @@ class SpecCollabRoom:
 
     def _persist(self, text: str, editor: uuid.UUID | None) -> None:
         """Save materialised ``spec.md`` and append one SpecVersion (sync path)."""
-        manifest = self._engine.save_spec_md(text)
+        manifest = self._engine.save_spec_md(text, self.spec_id)
         session = self._session_factory()
         try:
             spec_version_service.record_version(

@@ -21,14 +21,13 @@ Run locally:
     make build-images  # produce swarm-code-factory/{api,worker,web,mcp-gateway}:<ver>
     uv run pytest deploy/helm/tests/e2e -m kind
 Reuse an existing cluster (skip create/delete):
-    FORGE_KIND_CLUSTER=my-cluster uv run pytest deploy/helm/tests/e2e -m kind
+    SCF_KIND_CLUSTER=my-cluster uv run pytest deploy/helm/tests/e2e -m kind
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -40,6 +39,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from scf_contracts.env import getenv
+
 pytestmark = pytest.mark.kind
 
 E2E_DIR = Path(__file__).resolve().parent
@@ -47,8 +48,8 @@ CHART_DIR = E2E_DIR.parents[1] / "swarm-code-factory"
 VALUES_KIND = CHART_DIR / "tests" / "e2e" / "values.kind.yaml"
 DATASTORES = CHART_DIR / "tests" / "e2e" / "datastores.yaml"
 
-NAMESPACE = "forge"
-RELEASE = "forge"
+NAMESPACE = "scf"
+RELEASE = "scf"
 
 KIND = shutil.which("kind")
 HELM = shutil.which("helm")
@@ -61,7 +62,7 @@ SCF_IMAGES = [
 ]
 # Datastore + test images pre-loaded so the cluster never has to pull them.
 DATASTORE_IMAGES = ["pgvector/pgvector:pg16", "redis:7-alpine", "curlimages/curl:8.11.1"]
-DEPLOYMENTS = ["forge-api", "forge-worker", "forge-web", "forge-mcp-gateway"]
+DEPLOYMENTS = ["scf-api", "scf-worker", "scf-web", "scf-mcp-gateway"]
 
 
 def _image_present(image: str) -> bool:
@@ -125,8 +126,8 @@ def _load_image(cluster_name: str, image: str, tmp: Path) -> None:
 @pytest.fixture(scope="module")
 def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """Provide a ready kind context: cluster + loaded images + external datastores."""
-    reuse = os.environ.get("FORGE_KIND_CLUSTER")
-    name = reuse or f"forge-e2e-{uuid.uuid4().hex[:8]}"
+    reuse = getenv("SCF_KIND_CLUSTER")
+    name = reuse or f"scf-e2e-{uuid.uuid4().hex[:8]}"
     ctx = f"kind-{name}"
     created = False
     try:
@@ -143,7 +144,7 @@ def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         _kubectl(ctx, "create", "namespace", NAMESPACE)  # ignore "already exists"
         apply = _run([KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", str(DATASTORES)])
         assert apply.returncode == 0, apply.stderr
-        for dep in ("forge-ext-postgres", "forge-ext-redis"):
+        for dep in ("scf-ext-postgres", "scf-ext-redis"):
             wait = _kubectl(ctx, "rollout", "status", f"deploy/{dep}", "--timeout=180s")
             assert wait.returncode == 0, wait.stderr
         yield ctx
@@ -159,7 +160,7 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
     ctx = cluster
     # Idempotent for a reused cluster: clear any prior release + lingering hooks.
     _helm(ctx, "uninstall", RELEASE, "--wait")
-    for kind_, obj in (("configmap", "forge-env"), ("secret", "forge-secret"), ("sa", "forge")):
+    for kind_, obj in (("configmap", "scf-env"), ("secret", "scf-secret"), ("sa", "scf")):
         _kubectl(ctx, "delete", kind_, obj, "--ignore-not-found")
 
     install = _helm(
@@ -194,7 +195,7 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
         "get",
         "pod",
         "-l",
-        "app=forge-ext-postgres",
+        "app=scf-ext-postgres",
         "-o",
         "jsonpath={.items[0].metadata.name}",
     ).stdout.strip()
@@ -205,9 +206,9 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
         "--",
         "psql",
         "-U",
-        "forge",
+        "scf",
         "-d",
-        "forge",
+        "scf",
         "-tAc",
         "SELECT extname FROM pg_extension WHERE extname='vector';",
     )
@@ -215,7 +216,7 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
 
     # `helm test --logs` races the connection pod's `hook-delete-policy:
     # ...,hook-succeeded`: on success the pod is deleted the instant it finishes,
-    # so --logs then 404s ("pods forge-test-connection not found") and helm exits
+    # so --logs then 404s ("pods scf-test-connection not found") and helm exits
     # non-zero even though the test passed. Drop --logs — `helm test` still
     # returns non-zero iff a hook actually fails, and a *failed* pod is retained
     # (hook-succeeded only deletes on success) for inspection.
@@ -247,7 +248,7 @@ def test_state_survives_api_restart(cluster: str, tmp_path: Path) -> None:
     worker = f"deploy/{RELEASE}-worker"
     _kubectl(ctx, "rollout", "status", worker, "--timeout=180s")
     for _ in range(12):
-        found = _kubectl(ctx, "exec", worker, "--", "grep", "-rlF", spec_name, "/srv/forge/specs")
+        found = _kubectl(ctx, "exec", worker, "--", "grep", "-rlF", spec_name, "/srv/scf/specs")
         if found.returncode == 0 or "container not found" not in found.stderr:
             break
         time.sleep(5)
@@ -268,7 +269,7 @@ def test_upgrade_runs_migration_and_rollback(cluster: str) -> None:
         "-f",
         str(VALUES_KIND),
         "--set",
-        "forge.logLevel=debug",
+        "scf.logLevel=debug",
         "--wait",
         "--timeout",
         "10m",
@@ -344,7 +345,7 @@ def _admin_token(ctx: str) -> str:
     """Mint an admin API key inside the API pod and return it."""
     minted = _kubectl(
         ctx, "exec", f"deploy/{RELEASE}-api", "--",
-        "env", "FORGE_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
+        "env", "SCF_SEED_ADMIN_KEY=1", "python", "-m", "scf_api.scripts.seed",
     )  # fmt: skip
     assert minted.returncode == 0, minted.stdout + minted.stderr
     lines = minted.stdout.splitlines()
@@ -383,9 +384,9 @@ def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) 
 
     # A fresh install on an empty database (the datastore pod keeps data in emptyDir).
     _helm(ctx, "uninstall", RELEASE, "--wait")
-    assert _kubectl(ctx, "rollout", "restart", "deploy/forge-ext-postgres").returncode == 0
+    assert _kubectl(ctx, "rollout", "restart", "deploy/scf-ext-postgres").returncode == 0
     assert (
-        _kubectl(ctx, "rollout", "status", "deploy/forge-ext-postgres", "--timeout=180s").returncode
+        _kubectl(ctx, "rollout", "status", "deploy/scf-ext-postgres", "--timeout=180s").returncode
         == 0
     )
 

@@ -226,9 +226,9 @@ async def test_network_error_is_wrapped() -> None:
 
 def test_from_env_loads_only_fully_configured_providers() -> None:
     env = {
-        "FORGE_OAUTH_GOOGLE_CLIENT_ID": "g-id",
-        "FORGE_OAUTH_GOOGLE_CLIENT_SECRET": "g-sec",
-        "FORGE_OAUTH_GITHUB_CLIENT_ID": "gh-id-only",  # secret missing -> skipped
+        "SCF_OAUTH_GOOGLE_CLIENT_ID": "g-id",
+        "SCF_OAUTH_GOOGLE_CLIENT_SECRET": "g-sec",
+        "SCF_OAUTH_GITHUB_CLIENT_ID": "gh-id-only",  # secret missing -> skipped
     }
     client = OAuthClient.from_env(env)
     assert set(client.credentials) == {"google"}

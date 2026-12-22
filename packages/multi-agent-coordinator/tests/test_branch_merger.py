@@ -38,13 +38,13 @@ def _make_branch(ws: SubAgentWorkspaceManager, integration: str, aid: str, rel: 
 
 def test_disjoint_files_merge_clean(tmp_git_repo: Path) -> None:
     ws = SubAgentWorkspaceManager(tmp_git_repo)
-    base = ws.ensure_integration_branch(base_branch="main", integration_branch="forge/int")
-    h1 = _make_branch(ws, "forge/int", "sa-implementer-1", "app/a.py", "A=1\n")
-    h2 = _make_branch(ws, "forge/int", "sa-implementer-2", "app/b.py", "B=2\n")
+    base = ws.ensure_integration_branch(base_branch="main", integration_branch="scf/int")
+    h1 = _make_branch(ws, "scf/int", "sa-implementer-1", "app/a.py", "A=1\n")
+    h2 = _make_branch(ws, "scf/int", "sa-implementer-2", "app/b.py", "B=2\n")
 
     result = BranchMerger().merge(
         repo=tmp_git_repo,
-        integration_branch="forge/int",
+        integration_branch="scf/int",
         results=[
             _impl_result("sa-implementer-1", h1.branch_name),
             _impl_result("sa-implementer-2", h2.branch_name),
@@ -57,19 +57,19 @@ def test_disjoint_files_merge_clean(tmp_git_repo: Path) -> None:
     assert "app/a.py" in result.changed_files
     assert "app/b.py" in result.changed_files
     # Integration branch advanced past base.
-    assert rev_parse(tmp_git_repo, "forge/int") != base
+    assert rev_parse(tmp_git_repo, "scf/int") != base
     ws.cleanup()
 
 
 def test_same_line_edits_conflict_and_nothing_committed(tmp_git_repo: Path) -> None:
     ws = SubAgentWorkspaceManager(tmp_git_repo)
-    base = ws.ensure_integration_branch(base_branch="main", integration_branch="forge/int")
-    h1 = _make_branch(ws, "forge/int", "sa-implementer-1", "app/__init__.py", "VALUE = 'one'\n")
-    h2 = _make_branch(ws, "forge/int", "sa-implementer-2", "app/__init__.py", "VALUE = 'two'\n")
+    base = ws.ensure_integration_branch(base_branch="main", integration_branch="scf/int")
+    h1 = _make_branch(ws, "scf/int", "sa-implementer-1", "app/__init__.py", "VALUE = 'one'\n")
+    h2 = _make_branch(ws, "scf/int", "sa-implementer-2", "app/__init__.py", "VALUE = 'two'\n")
 
     result = BranchMerger().merge(
         repo=tmp_git_repo,
-        integration_branch="forge/int",
+        integration_branch="scf/int",
         results=[
             _impl_result("sa-implementer-1", h1.branch_name),
             _impl_result("sa-implementer-2", h2.branch_name),
@@ -80,13 +80,13 @@ def test_same_line_edits_conflict_and_nothing_committed(tmp_git_repo: Path) -> N
     assert result.conflicts, "expected a merge conflict"
     assert result.merged_assignments == []
     # All-or-nothing: integration branch was reset to base; nothing committed.
-    assert rev_parse(tmp_git_repo, "forge/int") == base
+    assert rev_parse(tmp_git_repo, "scf/int") == base
     ws.cleanup()
 
 
 def test_read_only_results_produce_no_merge(tmp_git_repo: Path) -> None:
     ws = SubAgentWorkspaceManager(tmp_git_repo)
-    base = ws.ensure_integration_branch(base_branch="main", integration_branch="forge/int")
+    base = ws.ensure_integration_branch(base_branch="main", integration_branch="scf/int")
     reviewer = SubAgentResult(
         assignment_id="sa-reviewer-1",
         role=SubAgentRole.REVIEWER,
@@ -96,7 +96,7 @@ def test_read_only_results_produce_no_merge(tmp_git_repo: Path) -> None:
     )
     result = BranchMerger().merge(
         repo=tmp_git_repo,
-        integration_branch="forge/int",
+        integration_branch="scf/int",
         results=[reviewer],
         base_sha=base,
         strategy="read_only",

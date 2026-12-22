@@ -11,7 +11,7 @@ from scf_db.base import WorkspaceScopedModel, json_type
 
 
 class PolicyProfile(WorkspaceScopedModel):
-    """A reusable ``.forge/policy.yaml``-shaped policy template."""
+    """A reusable ``.scf/policy.yaml``-shaped policy template."""
 
     __tablename__ = "policy_profile"
     __table_args__ = (UniqueConstraint("workspace_id", "name"),)

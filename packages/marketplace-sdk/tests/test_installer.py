@@ -93,7 +93,7 @@ def test_build_install_plan_verified(make_mcp_package: Callable[..., Package]) -
         manifest=pkg.manifest,
         version=pkg.manifest.version,
         verification=_VERIFIED,
-        forge_version="3.0.0",
+        scf_version="3.0.0",
     )
     assert plan.blocked is False
     assert plan.resolved_config["allow_write"] is False
@@ -109,7 +109,7 @@ def test_build_install_plan_blocks_on_verification(
         manifest=pkg.manifest,
         version=pkg.manifest.version,
         verification=blocked,
-        forge_version="3.0.0",
+        scf_version="3.0.0",
     )
     assert plan.blocked is True
     assert plan.block_reason
@@ -124,7 +124,7 @@ def test_build_install_plan_scf_incompatible(
         manifest=pkg.manifest,
         version=pkg.manifest.version,
         verification=_VERIFIED,
-        forge_version="3.0.0",
+        scf_version="3.0.0",
     )
     assert plan.blocked is True
     assert "requires Forge" in (plan.block_reason or "")
@@ -136,7 +136,7 @@ def test_build_install_plan_override_name(make_skill_package: Callable[..., Pack
         manifest=pkg.manifest,
         version=pkg.manifest.version,
         verification=_VERIFIED,
-        forge_version="3.0.0",
+        scf_version="3.0.0",
         override_name="renamed-profile",
     )
     assert plan.resolved_config["name"] == "renamed-profile"

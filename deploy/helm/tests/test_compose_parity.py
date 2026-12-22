@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 import yaml
 from helm_chart_lib import render_docs
+from rename_env_prefix import without_fallbacks
 
 COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.yml"
 #: ``${VAR:-default}`` -> ``default``; a literal value is used as is.
@@ -22,7 +23,9 @@ _INTERPOLATED = re.compile(r"^\$\{[A-Z0-9_]+:-(?P<default>[^}]*)\}$")
 
 
 def _compose_persistence_env() -> dict[str, str]:
-    block = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["x-persistence-env"]
+    block = yaml.safe_load(without_fallbacks(COMPOSE.read_text(encoding="utf-8")))[
+        "x-persistence-env"
+    ]
     out = {}
     for key, value in block.items():
         match = _INTERPOLATED.match(str(value))
@@ -32,8 +35,8 @@ def _compose_persistence_env() -> dict[str, str]:
 
 def test_the_compose_block_is_read() -> None:
     env = _compose_persistence_env()
-    assert env["FORGE_BOARD_BACKEND"] == "db"
-    assert env["FORGE_SPEC_ROOT"] == "/srv/forge/specs"
+    assert env["SCF_BOARD_BACKEND"] == "db"
+    assert env["SCF_SPEC_ROOT"] == "/srv/scf/specs"
 
 
 @pytest.mark.parametrize("profile", ["default", "example", "production"])
@@ -41,10 +44,10 @@ def test_the_chart_configmap_matches_the_compose_persistence_env(profile: str) -
     configmap = next(
         d
         for d in render_docs(profile)
-        if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "forge-env"
+        if d.get("kind") == "ConfigMap" and d["metadata"]["name"] == "scf-env"
     )
     data = configmap["data"]
-    expected = {**_compose_persistence_env(), "FORGE_ENVIRONMENT": "production"}
+    expected = {**_compose_persistence_env(), "SCF_ENVIRONMENT": "production"}
 
     mismatched = {k: (v, data.get(k)) for k, v in expected.items() if data.get(k) != v}
 

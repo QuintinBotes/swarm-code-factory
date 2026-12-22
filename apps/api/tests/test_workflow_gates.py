@@ -64,6 +64,7 @@ GATE_EVENTS = (
     "spec_approved_by_human",
     "plan_approved_by_human",
     "review_approved_by_human",
+    "approved_by_policy",  # nor may a caller say policy approved (#608)
     "spec_changes_requested",
 )
 
@@ -212,7 +213,7 @@ def make_harness(factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
     # factory; point it at this database. No signing key is configured, as on
     # a deployment without one (the signer falls back to an ephemeral key).
     monkeypatch.setattr(scf_api.db, "get_session_factory", lambda: factory)
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
 
     def _make(
         authorizer: ApprovalAuthorizer | None = None, audit: ApprovalAuditSink | None = None
@@ -496,9 +497,8 @@ def test_the_runs_agent_identity_cannot_approve_its_own_gate(
     h: Harness, member: TestClient, decider: TestClient
 ) -> None:
     """The gate is requested by ``agent:<run id>``, so the authorizer's
-    agent-author rule refuses that identity even as a member. (The opt-in
-    ``forbid_self_approval`` rule keys on ``user:<id>`` requesters and cannot
-    match an engine-opened gate.)"""
+    agent-author rule refuses that identity even as a member. (The requester
+    rule keys on ``user:<id>`` requesters and cannot match an engine-opened gate.)"""
     run_id = _to_gate(h, member, decider, "spec")
     request = _the_pending(h, run_id, "spec")
     as_run_agent = h.client(_principal(user_id=uuid.UUID(run_id)))
@@ -548,6 +548,7 @@ _GATE_FOR_EVENT = {
     "spec_changes_requested": "spec",
     "plan_approved_by_human": "plan",
     "review_approved_by_human": "pr",
+    "approved_by_policy": "pr",
 }
 
 

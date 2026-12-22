@@ -39,6 +39,8 @@ EVENT_REVIEW_APPROVED = "review_approved_by_human"
 EVENT_CHANGES_REQUESTED = "changes_requested"
 EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
+#: The control event of a run whose pull request was integrated outside its gate (#614).
+EVENT_CHANGE_INTEGRATED = "change_integrated"
 
 
 @dataclass
@@ -71,7 +73,7 @@ class WorkflowParams:
     # names them. Defaulted, so histories recorded before it replay unchanged.
     started_by: str = "system"
     # The check activity's time limit (#172); defaulted so recorded histories replay.
-    checks_timeout_seconds: int = 1_800
+    checks_timeout_seconds: int = 7_200
     # How many times a reviewer's requested changes send the run back to work (#387).
     max_revisions: int = 2
 
@@ -98,7 +100,7 @@ class StationParams:
 
 @dataclass
 class ServiceStationInput:
-    """Argument to ``forge.run_service_station``: one service station visit."""
+    """Argument to ``scf.run_service_station``: one service station visit."""
 
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -118,7 +120,7 @@ class ServiceStationResult:
 
 @dataclass
 class StationGateInput:
-    """Argument to ``forge.open_station_gate`` and ``forge.read_station_gate`` (spec K §4.2).
+    """Argument to ``scf.open_station_gate`` and ``scf.read_station_gate`` (spec K §4.2).
 
     It names the visit; the activities find its gate by the visit, never by an id
     a Signal carried.
@@ -234,10 +236,18 @@ class StationCarry:
 
 
 @dataclass
+class FactoryGateInput:
+    """Ask whether the factory lets this run enter its next station (#610)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+
+
+@dataclass
 class GuardInputsRequest:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
-    phase: str  # "plan" | "execute" | "merge"
+    phase: str  # "admission" | "plan" | "execute" | "merge"
 
 
 @dataclass
@@ -248,6 +258,8 @@ class GuardInputs:
     preconditions: dict[str, bool] = field(default_factory=dict)
     ci_status_green: bool | None = None
     spec_validated: bool | None = None
+    #: What the run's repository lacks for an unattended run, each ``{code, detail}`` (#609).
+    gaps: list[dict[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -299,6 +311,8 @@ class AgentRunResultDTO:
     decision: str | None = None
     #: The agent station's ``summary_ref`` output (spec K §4.1); absent from older histories.
     summary_ref: str | None = None
+    #: The ``RunStopReason`` of a run that did not succeed (#625); absent from older histories.
+    stop_reason: str | None = None
 
 
 @dataclass
@@ -349,6 +363,26 @@ class ApprovalInput:
     idempotency_key: str = ""
 
 
+@dataclass
+class WithdrawGateInput:
+    """A gate request the run no longer waits for, and why (#614)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    gate: str
+    reason: str
+    actor: str = "system"
+
+
+@dataclass
+class ChangeIntegrated:
+    """A run's pull request was integrated outside its ``pr`` gate (#614)."""
+
+    reason: str  # integrated_by_policy | integrated_by_person | integrated_on_host
+    actor: str = "system"
+    details: dict[str, Any] = field(default_factory=dict)
+
+
 # (RedTeamInput / RedTeamResult / REDTEAM_* are re-exported from the
 # engine-agnostic ``scf_workflow.red_team_gate`` — see the import block.)
 
@@ -384,6 +418,24 @@ class DraftScenariosResult:
 
 
 @dataclass
+class ClarifyInput:
+    """Argument to the clarifier, which reads the question an attempt stopped on (#625)."""
+
+    workflow_run_id: uuid.UUID
+    workspace_id: uuid.UUID
+    agent_run_id: uuid.UUID
+    attempt: int
+    idempotency_key: str
+
+
+@dataclass
+class ClarifyResult:
+    """Whether it found an answer; the answer itself stays out of the workflow history."""
+
+    answered: bool = False
+
+
+@dataclass
 class CleanupInput:
     workflow_run_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -396,6 +448,7 @@ class CleanupInput:
 __all__ = [
     "EVENT_CANCEL",
     "EVENT_CHANGES_REQUESTED",
+    "EVENT_CHANGE_INTEGRATED",
     "EVENT_PLAN_APPROVED",
     "EVENT_RESUME",
     "EVENT_REVIEW_APPROVED",
@@ -406,11 +459,15 @@ __all__ = [
     "REDTEAM_SURVIVED",
     "AgentRunResultDTO",
     "ApprovalInput",
+    "ChangeIntegrated",
     "ChecksResult",
+    "ClarifyInput",
+    "ClarifyResult",
     "CleanupInput",
     "DraftScenariosInput",
     "DraftScenariosResult",
     "EscalationPolicyDTO",
+    "FactoryGateInput",
     "GuardInputs",
     "GuardInputsRequest",
     "NotifyInput",
@@ -430,6 +487,7 @@ __all__ = [
     "StationParams",
     "StationVisitRecord",
     "TransitionRecord",
+    "WithdrawGateInput",
     "WorkflowEventPayload",
     "WorkflowParams",
     "WorkflowResult",

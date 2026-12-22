@@ -30,6 +30,7 @@ import {
 
 import { apiClient, type ScfApiClient } from "./client";
 import type {
+  AgentRunResult,
   CostSummary,
   CostSummaryQuery,
   CostTimeseries,
@@ -42,6 +43,7 @@ import type {
 export const observabilityKeys = {
   all: () => ["observability"] as const,
   runTrace: (runId: string) => ["observability", "run-trace", runId] as const,
+  agentRun: (runId: string) => ["observability", "agent-run", runId] as const,
   costSummary: (query?: CostSummaryQuery) =>
     ["observability", "cost", "summary", query ?? {}] as const,
   costTimeseries: (query?: CostTimeseriesQuery) =>
@@ -58,6 +60,18 @@ export function useRunTrace(
     queryKey: observabilityKeys.runTrace(runId ?? ""),
     queryFn: () => client.getRunTrace(runId as string),
     enabled: Boolean(runId),
+    retry: false,
+  });
+}
+
+/** The run itself, read when it has no trace: whether its agent has started (#793). */
+export function useAgentRun(
+  runId: string,
+  client: ScfApiClient = apiClient,
+): UseQueryResult<AgentRunResult> {
+  return useQuery({
+    queryKey: observabilityKeys.agentRun(runId),
+    queryFn: () => client.getAgentRun(runId),
     retry: false,
   });
 }

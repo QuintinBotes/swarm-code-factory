@@ -60,7 +60,7 @@ def test_every_optional_image_is_listed(switch: str, listed: set[str]) -> None:
 
 def _compose_config(path: Path) -> dict:
     """``docker compose config``, with a dummy for each required variable it names."""
-    env = {**os.environ, "FORGE_VERSION": "9.9.9"}
+    env = {**os.environ, "SCF_VERSION": "9.9.9"}
     for _ in range(20):
         config = subprocess.run(
             ["docker", "compose", "-f", str(path), "config"],
@@ -84,7 +84,7 @@ def test_every_compose_image_is_listed(listed: set[str]) -> None:
             _name(v)
             for s in services
             for k, v in (s.get("environment") or {}).items()
-            if k.startswith("FORGE_SANDBOX_IMAGE_")
+            if k.startswith("SCF_SANDBOX_IMAGE_")
         }
     assert pulled <= listed, f"images.txt misses {sorted(pulled - listed)}"
 

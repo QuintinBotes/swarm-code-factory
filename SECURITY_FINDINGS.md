@@ -106,7 +106,7 @@ allowlisted narrowly in [`.gitleaks.toml`](.gitleaks.toml):
   since removed from the working tree) that pattern-match the generic-api-key
   rule but contain no real value; the allowlist is retained for the full-history
   scan.
-- 1 is `deploy/.env.dev:22` — a documented **DEV-ONLY** `FORGE_SECRET_KEY` whose
+- 1 is `deploy/.env.dev:22` — a documented **DEV-ONLY** `SCF_SECRET_KEY` whose
   file header states it must never be used in production; the production
   compose/helm paths require an operator-provided secret, and the API refuses to
   boot in a non-development environment without one

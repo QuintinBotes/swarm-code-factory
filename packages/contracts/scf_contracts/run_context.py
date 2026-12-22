@@ -14,7 +14,11 @@ __all__ = [
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
     "INSTRUCTION_FILES_KEY",
+    "KNOWLEDGE_FAILED_KEY",
     "MERGE_GUARD_KEY",
+    "PLAN_KEY",
+    "POLICY_HELD_KEY",
+    "PRECONDITIONS_UNMET_KEY",
     "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
@@ -29,6 +33,15 @@ CHECKS_KEY = "checks"
 #: The merge guard's last read of CI and the spec on the head commit (#280): the one
 #: place the CI verdict is kept, for the guard and the attestation alike (#394).
 MERGE_GUARD_KEY = "merge_guard"
+#: The plan its plan gate asks a person to approve (#727): steps, decisions and the
+#: hash the approval's audit entry names; or ``{"missing"}``, why none was written.
+PLAN_KEY = "plan"
+#: Why ``policy_loaded`` is unmet, or null when it is met (#272).
+POLICY_HELD_KEY = "policy_not_loaded"
+#: The preconditions that keep an agent from running, as last read (#793).
+PRECONDITIONS_UNMET_KEY = "preconditions_unmet"
+#: The names of the knowledge sources that have never synced because their syncs fail (#830).
+KNOWLEDGE_FAILED_KEY = "knowledge_failed"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
 #: Every pull request a run opened when it opened more than one, a list shaped

@@ -9,7 +9,7 @@ the vault's read-time ``SecretExpiredError``, ``SecretNotFoundError`` for a miss
 id, the workspace foreign-key constraint, durability across independent store
 instances, ``all_records`` for cross-workspace rotation, and structural conformance
 to the same frozen protocol the in-memory store implements. Skips cleanly (parked)
-when no Postgres is reachable; runs under ``FORGE_TEST_DATABASE_URL`` (pgvector
+when no Postgres is reachable; runs under ``SCF_TEST_DATABASE_URL`` (pgvector
 :5433) in the gate.
 
 Security: the plaintext is never persisted and is never emitted by this module —

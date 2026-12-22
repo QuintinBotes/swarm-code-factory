@@ -1,6 +1,6 @@
 """Context assembly + outcome feedback (spec J): REST, MCP, webhook e2e.
 
-Harness mirrors the world-router tests: hermetic SQLite, principal and
+Harness mirrors the world-router tests: both databases, principal and
 services injected via dependency overrides, a fake clock for the world
 service. The knowledge service is built with no embedder and no reranker,
 so every bundle must honestly report BM25-only legs (ADR-0018). One spec
@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
@@ -39,17 +39,17 @@ from scf_api.services.context_service import _spec_candidates
 from scf_api.services.world_service import get_world_service, make_world_service
 from scf_contracts import Chunk, Requirement, SpecManifest, UserRole
 from scf_contracts.enums import ChunkType, SpecStatus
-from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     KnowledgeSource,
     RetrievalChunk,
+    User,
     Workspace,
     WorldEntity,
     WorldFactFeedback,
 )
 from scf_integrations import sign_github_payload
-from scf_knowledge import KnowledgeService
+from scf_knowledge import KnowledgeService, SearchTimeoutError
 from scf_spec import FileSpecEngine
 from scf_world import WorldModelService
 
@@ -77,16 +77,13 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as session:
         session.add(Workspace(id=WS, name="Acme WS", slug="acme-ws"))
         session.add(Workspace(id=WS2, name="Other WS", slug="other-ws"))
         session.flush()
+        session.add(User(id=MEMBER, workspace_id=WS, email="context@test.local"))
         session.add(
             KnowledgeSource(
                 id=_source_id(WS), workspace_id=WS, kind="repo", name="api", uri="github.com/o/a"
@@ -102,8 +99,7 @@ def factory() -> Iterator[sessionmaker[Session]]:
             )
         )
         session.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 def _source_id(workspace_id: uuid.UUID) -> uuid.UUID:
@@ -207,6 +203,15 @@ def _based_in(
         valid_to=valid_to,
         confidence=confidence,
     )
+
+
+@pytest.mark.parametrize("mood", ["plan", "requirement", "condition", None])
+def test_a_fact_says_so_when_it_is_not_how_things_are(client: TestClient, mood: str | None) -> None:
+    _fact(client, subject="Acme", phrase="moves to", value="Berlin", mood=mood)
+    bundle = _assemble(client, task="Where is Acme?")
+    [item] = [item for item in bundle["items"] if item["kind"] == "fact"]
+    expected = f"{mood.upper()}, not how things are: Acme moves to" if mood else "Acme moves to"
+    assert item["text"].startswith(expected)
 
 
 def _memory(client: TestClient, phrase: str, value: str, *, confidence: float) -> dict:
@@ -491,7 +496,7 @@ def _record_pr(
 
 
 def _pr_webhook(
-    client: TestClient, *, number: int, merged: bool, head_ref: str = "forge/run-000000000000"
+    client: TestClient, *, number: int, merged: bool, head_ref: str = "scf/run-000000000000"
 ) -> int:
     body = json.dumps(
         {
@@ -604,7 +609,7 @@ def test_branch_fallback_and_unknown_pr_ignored(factory, clock, knowledge, engin
         assert run is not None
         run.inputs = {"context": {"repo_full_name": "org/api"}}
         session.commit()
-    _pr_webhook(member, number=404, merged=True, head_ref=f"forge/run-{run_id.hex[:12]}")
+    _pr_webhook(member, number=404, merged=True, head_ref=f"scf/run-{run_id.hex[:12]}")
     rows = _feedback_rows(factory)
     assert [(str(row.fact_id), row.outcome) for row in rows] == [(fact["id"], "reinforced")]
 
@@ -934,6 +939,24 @@ def test_knowledge_search_matches_rest_and_caps_k(factory, clock, knowledge, eng
     assert url_only["result"]["structuredContent"]["results"] == []
 
 
+def test_a_search_timeout_is_a_503_and_a_tool_error(factory, clock, knowledge, engine, monkeypatch):
+    def _timed_out(*_args: object, **_kwargs: object) -> None:
+        raise SearchTimeoutError("knowledge search took longer than 5000 ms")
+
+    monkeypatch.setattr(knowledge, "search", _timed_out)
+    member = _client(factory, clock, knowledge, engine, _principal())
+
+    rest = member.post("/knowledge/search", json={"query": "walrus"})
+    assert rest.status_code == 503, rest.text
+    assert "longer than 5000 ms" in rest.json()["detail"]
+    assembled = member.post("/context/assemble", json={"task": "walrus"})
+    assert assembled.status_code == 503, assembled.text
+
+    result = _tool(member, "knowledge_search", {"query": "walrus"})["result"]
+    assert result["isError"] is True
+    assert "longer than 5000 ms" in result["content"][0]["text"]
+
+
 def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     factory, clock, knowledge, engine
 ):
@@ -957,7 +980,9 @@ def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     assert mcp["isError"] is False
     assert mcp["structuredContent"]["passages"] == body["passages"]
 
-    cap = sum(math.ceil(len(c.content) / 4) for c in chunks[:2])
+    # Each passage costs its serialized size, metadata included (#671).
+    compact = {"separators": (",", ":"), "ensure_ascii": False}
+    cap = sum(math.ceil(len(json.dumps(p, **compact)) / 4) for p in body["passages"][:2])
     capped = _tool(member, "knowledge_document", {**params, "max_tokens": cap})["result"]
     capped_body = capped["structuredContent"]
     assert [p["content"] for p in capped_body["passages"]] == [c.content for c in chunks[:2]]
@@ -971,6 +996,45 @@ def test_knowledge_document_matches_rest_caps_tokens_and_is_workspace_scoped(
     assert "not found" in refused["structuredContent"]["error"]
     over = _tool(member, "knowledge_document", {**params, "max_tokens": 64_001})
     assert over["error"]["code"] == -32602
+
+
+def test_knowledge_document_counts_metadata_against_max_tokens(factory, clock, knowledge, engine):
+    """#671: per-passage metadata and labels count, so the response stays near the budget."""
+    member = _client(factory, clock, knowledge, engine, _principal())
+    meta = {"heading_path": "Guide > " + "Section > " * 60, "note": "x" * 600}
+    _index(
+        knowledge,
+        WS,
+        [
+            Chunk(content=f"line {i}", path="docs/big.md", start_line=i, end_line=i, metadata=meta)
+            for i in range(1, 201)
+        ],
+    )
+    params = {"source": str(_source_id(WS)), "path": "docs/big.md", "max_tokens": 2_000}
+
+    rest = member.get("/knowledge/document", params=params).json()
+    mcp = _tool(member, "knowledge_document", params)["result"]["structuredContent"]
+
+    for body in (rest, mcp):
+        assert body["truncated"] is True
+        assert 0 < len(body["passages"]) < 200
+        assert len(json.dumps(body["passages"], separators=(",", ":"))) <= 4 * 2_000
+        assert body["tokens"] <= 2_000
+
+
+def test_assemble_lists_a_few_dropped_items_per_kind_and_counts_them_all(client, knowledge):
+    """#671: a flood of instruction files no longer fills ``dropped``."""
+    _index(
+        knowledge,
+        WS,
+        [Chunk(content=f"Rules {i}. " + _FILLER, path=f"pkg{i}/AGENTS.md") for i in range(30)],
+    )
+    bundle = _assemble(client, task="rules", budget_tokens=1_000)
+
+    kinds = [d["kind"] for d in bundle["dropped"]]
+    assert kinds.count("instruction") == 5
+    assert all(kinds.count(kind) <= 5 for kind in kinds)
+    assert bundle["dropped_total"] >= 29 > len(bundle["dropped"])
 
 
 def test_knowledge_document_takes_the_source_name_the_sources_list_shows(

@@ -15,8 +15,12 @@ import shutil
 import subprocess
 import textwrap
 from pathlib import Path
+from typing import get_args
 
 import pytest
+from rename_env_prefix import without_fallbacks
+
+from scf_contracts import PolicySetup
 
 yaml = pytest.importorskip("yaml")
 
@@ -26,7 +30,7 @@ PREFLIGHT = DEPLOY / "scripts" / "preflight.sh"
 
 
 def _compose() -> dict:
-    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    return yaml.safe_load(without_fallbacks(COMPOSE.read_text(encoding="utf-8")))
 
 
 def _service(name: str) -> dict:
@@ -49,7 +53,7 @@ def test_worker_uses_socket_proxy() -> None:
     for name in ("worker", "temporal-worker"):
         worker = _service(name)
         assert worker["environment"]["DOCKER_HOST"] == "tcp://docker-proxy:2375", name
-        assert worker["environment"]["FORGE_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+        assert worker["environment"]["SCF_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
         assert "sandbox_ctl" in worker["networks"], name
         assert "docker-proxy" in worker["depends_on"], name
 
@@ -58,8 +62,43 @@ def test_workers_default_to_the_container_tier() -> None:
     """#184 — with shipped defaults every agent command runs in the container tier."""
     for name in ("worker", "temporal-worker"):
         env = _service(name)["environment"]
-        assert env["FORGE_ENVIRONMENT"] == "production", name
-        assert env["FORGE_SANDBOX_KIND"] == "${FORGE_SANDBOX_KIND:-container}", name
+        assert env["SCF_ENVIRONMENT"] == "production", name
+        assert env["SCF_SANDBOX_KIND"] == "${SCF_SANDBOX_KIND:-container}", name
+
+
+@pytest.mark.parametrize("file", sorted(DEPLOY.glob("docker-compose*.yml")), ids=lambda f: f.name)
+def test_every_setting_a_service_gets_is_one_the_code_reads(file: Path) -> None:
+    """#867 — a name nothing reads is a switch that does nothing."""
+    from scf_api.settings import Settings
+
+    code = "\n".join(
+        path.read_text(encoding="utf-8")
+        for pattern in ("apps/*/scf_*/**/*.py", "packages/*/scf_*/**/*.py")
+        for path in DEPLOY.parent.glob(pattern)
+    )
+    environments = [
+        s.get("environment") for s in yaml.safe_load(file.read_text())["services"].values()
+    ]
+    names = {
+        n for env in environments if isinstance(env, dict) for n in env if n.startswith("SCF_")
+    }
+    unread = {
+        name
+        for name in names
+        if name.removeprefix("SCF_").lower() not in Settings.model_fields
+        and not re.search(rf"\b{name}\b", code)
+    }
+    assert not unread
+
+
+def test_the_api_gets_every_rate_limit_setting() -> None:
+    """#905 — the limit, its burst and the per-route overrides could not be set."""
+    from scf_api.settings import Settings
+
+    env = _service("api")["environment"]
+    for field in Settings.model_fields:
+        if field.startswith("ratelimit_"):
+            assert f"SCF_{field.upper()}" in env, field
 
 
 def test_docker_proxy_is_sole_socket_holder_and_readonly() -> None:
@@ -103,6 +142,24 @@ def test_sandbox_proxy_hardened() -> None:
     assert "sandbox_egress" in proxy["networks"]
 
 
+def test_the_egress_proxy_holds_a_setup_to_its_registries() -> None:
+    """#693 — every registry a policy can name has its hosts in the proxy, and nothing else."""
+    lines = (DEPLOY / "sandbox" / "squid.conf").read_text(encoding="utf-8").splitlines()
+    access = [line for line in lines if line.startswith("http_access")]
+    registry = PolicySetup.model_fields["registries"].annotation
+    names = get_args(get_args(registry)[0])
+    for name in names:
+        assert f"http_access allow localnet setup_{name} {name}_hosts" in access
+        assert any(line.startswith(f"acl {name}_hosts dstdomain ") for line in lines)
+    # A setup its own rules refused is never judged by the sandboxes' wider list.
+    assert access[-3:] == [
+        "http_access deny setup",
+        "http_access allow localnet sandbox allowed_dstdomain",
+        "http_access deny all",
+    ]
+    assert len(access) == 2 + len(names) + 3
+
+
 def test_docker_proxy_hardened() -> None:
     """AC17 — socket-proxy: no published ports, healthcheck, capped logs, limits."""
     proxy = _service("docker-proxy")
@@ -115,26 +172,26 @@ def test_docker_proxy_hardened() -> None:
 def test_worktree_volume_declared_and_mounted() -> None:
     """The worktree named volume exists and the worker mounts it."""
     compose = _compose()
-    assert "forge_repos" in compose["volumes"]
-    assert any("forge_repos" in m for m in _volume_mounts(_service("worker")))
+    assert "scf_repos" in compose["volumes"]
+    assert any("scf_repos" in m for m in _volume_mounts(_service("worker")))
 
 
 def test_worktree_volume_has_the_name_the_workers_pass_to_the_daemon() -> None:
     """A sandbox mounts the volume by name; Compose would otherwise prefix the project."""
-    name = _compose()["volumes"]["forge_repos"]["name"]
+    name = _compose()["volumes"]["scf_repos"]["name"]
     for service in ("worker", "temporal-worker"):
-        assert _service(service)["environment"]["FORGE_SANDBOX_WORKTREE_VOLUME"] == name, service
+        assert _service(service)["environment"]["SCF_SANDBOX_WORKTREE_VOLUME"] == name, service
 
 
 def test_run_checkouts_and_mirrors_live_on_the_worktree_volume() -> None:
     """#237: a container sandbox can mount a run's checkout only from that volume."""
     for name in ("worker", "temporal-worker"):
         service = _service(name)
-        [mount] = [v for v in service["volumes"] if v.startswith("forge_repos:")]
+        [mount] = [v for v in service["volumes"] if v.startswith("scf_repos:")]
         target = mount.split(":")[1]
         env = service["environment"]
-        assert env["FORGE_SANDBOX_WORKTREE_ROOT"] == target
-        assert env["FORGE_REPO_MIRRORS_DIR"].startswith(f"{target}/")
+        assert env["SCF_SANDBOX_WORKTREE_ROOT"] == target
+        assert env["SCF_REPO_MIRRORS_DIR"].startswith(f"{target}/")
 
 
 def test_preflight_engine_version_gate() -> None:
@@ -224,8 +281,8 @@ def test_the_server_keeps_the_existing_cluster_settings() -> None:
     env = _service("temporal")["environment"]
     assert env["NUM_HISTORY_SHARDS"] == "4"
     assert (env["DBNAME"], env["VISIBILITY_DBNAME"]) == ("temporal", "temporal_visibility")
-    assert env["DYNAMIC_CONFIG_FILE_PATH"] == "/etc/forge/temporal/dynamicconfig.yaml"
-    assert "./temporal:/etc/forge/temporal:ro" in _service("temporal")["volumes"]
+    assert env["DYNAMIC_CONFIG_FILE_PATH"] == "/etc/scf/temporal/dynamicconfig.yaml"
+    assert "./temporal:/etc/scf/temporal:ro" in _service("temporal")["volumes"]
     assert (TEMPORAL_DIR / "dynamicconfig.yaml").is_file()
 
 
@@ -269,10 +326,10 @@ def test_temporal_worker_runs_temporal_entrypoint() -> None:
 
 def test_temporal_worker_has_the_master_key_the_api_has() -> None:
     """#175: the worker signs pull-request attestations with the stored key, which is
-    encrypted under FORGE_SECRET_KEY."""
+    encrypted under SCF_SECRET_KEY."""
     worker = _service("temporal-worker")["environment"]
     api = _service("api")["environment"]
-    assert worker["FORGE_SECRET_KEY"] == api["FORGE_SECRET_KEY"]
+    assert worker["SCF_SECRET_KEY"] == api["SCF_SECRET_KEY"]
 
 
 def test_the_api_and_celery_worker_see_the_engine_the_temporal_worker_runs() -> None:
@@ -398,9 +455,9 @@ def _run_preflight(env: dict[str, str]) -> subprocess.CompletedProcess:
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
 def test_preflight_gvisor_runtime_check(tmp_path: Path) -> None:
-    """AC12 — FORGE_SANDBOX_KIND=gvisor fails without runsc, with the hint."""
+    """AC12 — SCF_SANDBOX_KIND=gvisor fails without runsc, with the hint."""
     env = _stub_docker_with_runtimes(tmp_path, '{"runc":{"path":"runc"}}')
-    env["FORGE_SANDBOX_KIND"] = "gvisor"
+    env["SCF_SANDBOX_KIND"] = "gvisor"
     proc = _run_preflight(env)
     assert proc.returncode != 0
     assert "runsc" in proc.stderr
@@ -412,16 +469,16 @@ def test_preflight_gvisor_passes_when_registered(tmp_path: Path) -> None:
     env = _stub_docker_with_runtimes(
         tmp_path, '{"runc":{"path":"runc"},"runsc":{"path":"/usr/local/bin/runsc"}}'
     )
-    env["FORGE_SANDBOX_KIND"] = "gvisor"
+    env["SCF_SANDBOX_KIND"] = "gvisor"
     assert _run_preflight(env).returncode == 0
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
 def test_preflight_microvm_kvm_check(tmp_path: Path) -> None:
-    """AC13 — FORGE_SANDBOX_KIND=microvm fails when /dev/kvm is absent."""
+    """AC13 — SCF_SANDBOX_KIND=microvm fails when /dev/kvm is absent."""
     env = _stub_docker_with_runtimes(tmp_path, '{"runc":{"path":"runc"},"kata-fc":{"path":"kata"}}')
-    env["FORGE_SANDBOX_KIND"] = "microvm"
-    env["FORGE_KVM_DEVICE"] = str(tmp_path / "no-such-kvm")
+    env["SCF_SANDBOX_KIND"] = "microvm"
+    env["SCF_KVM_DEVICE"] = str(tmp_path / "no-such-kvm")
     proc = _run_preflight(env)
     assert proc.returncode != 0
     assert "kvm" in proc.stderr.lower()
@@ -432,15 +489,15 @@ def test_preflight_microvm_passes_with_runtime_and_kvm(tmp_path: Path) -> None:
     env = _stub_docker_with_runtimes(tmp_path, '{"runc":{"path":"runc"},"kata-fc":{"path":"kata"}}')
     kvm = tmp_path / "kvm"
     kvm.write_bytes(b"")
-    env["FORGE_SANDBOX_KIND"] = "microvm"
-    env["FORGE_KVM_DEVICE"] = str(kvm)
+    env["SCF_SANDBOX_KIND"] = "microvm"
+    env["SCF_KVM_DEVICE"] = str(kvm)
     assert _run_preflight(env).returncode == 0
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="bash not available")
 def test_preflight_microvm_missing_runtime_names_installer(tmp_path: Path) -> None:
     env = _stub_docker_with_runtimes(tmp_path, '{"runc":{"path":"runc"}}')
-    env["FORGE_SANDBOX_KIND"] = "microvm"
+    env["SCF_SANDBOX_KIND"] = "microvm"
     proc = _run_preflight(env)
     assert proc.returncode != 0
     assert "kata-fc" in proc.stderr
@@ -456,10 +513,10 @@ def test_install_runtimes_merges_daemon_json(tmp_path: Path) -> None:
     daemon_json.write_text('{"log-driver": "json-file"}')
     env = dict(
         os.environ,
-        FORGE_DAEMON_JSON=str(daemon_json),
-        FORGE_SKIP_INSTALL="1",
-        FORGE_SKIP_RESTART="1",
-        FORGE_SKIP_VERIFY="1",
+        SCF_DAEMON_JSON=str(daemon_json),
+        SCF_SKIP_INSTALL="1",
+        SCF_SKIP_RESTART="1",
+        SCF_SKIP_VERIFY="1",
     )
     proc = subprocess.run(
         ["bash", str(INSTALL_RUNTIMES), "--gvisor", "--firecracker"],
@@ -489,7 +546,7 @@ def test_install_runtimes_merges_daemon_json(tmp_path: Path) -> None:
 def test_install_runtimes_requires_a_flag(tmp_path: Path) -> None:
     proc = subprocess.run(
         ["bash", str(INSTALL_RUNTIMES)],
-        env=dict(os.environ, FORGE_DAEMON_JSON=str(tmp_path / "d.json")),
+        env=dict(os.environ, SCF_DAEMON_JSON=str(tmp_path / "d.json")),
         capture_output=True,
         text=True,
     )
@@ -510,30 +567,30 @@ def test_shipped_daemon_json_documents_runtimes() -> None:
 def test_worker_env_carries_f34_sandbox_settings() -> None:
     """F34 — compose passes the kernel-runtime settings through to the worker."""
     env = _service("worker")["environment"]
-    assert "FORGE_SANDBOX_GVISOR_RUNTIME" in env
-    assert "FORGE_SANDBOX_MICROVM_RUNTIME" in env
-    assert "FORGE_SANDBOX_REQUIRE_KVM" in env
-    assert "FORGE_SANDBOX_JAILER_ROOT" in env
+    assert "SCF_SANDBOX_GVISOR_RUNTIME" in env
+    assert "SCF_SANDBOX_MICROVM_RUNTIME" in env
+    assert "SCF_SANDBOX_REQUIRE_KVM" in env
+    assert "SCF_SANDBOX_JAILER_ROOT" in env
 
 
 # --------------------------------------------------------------------------- #
 # HARD-02 — BYOK model provider + F27 multi-agent env contract                 #
 # The app services use explicit `environment:` maps with no env_file, so a     #
-# quickstart operator's FORGE_MODEL_* / provider keys reach the container ONLY #
+# quickstart operator's SCF_MODEL_* / provider keys reach the container ONLY #
 # if the var is listed here; otherwise the scripted offline client is forced.  #
 # --------------------------------------------------------------------------- #
 
 _MODEL_ENV_KEYS = (
-    "FORGE_MODEL_PROVIDER",
-    "FORGE_MODEL_NAME",
-    "FORGE_MODEL_API_KEY",
+    "SCF_MODEL_PROVIDER",
+    "SCF_MODEL_NAME",
+    "SCF_MODEL_API_KEY",
     "ANTHROPIC_API_KEY",
     "OPENAI_API_KEY",
 )
 
 
 def test_worker_env_carries_model_provider_contract() -> None:
-    """The worker's agent runtime reads FORGE_MODEL_* / provider keys from env."""
+    """The worker's agent runtime reads SCF_MODEL_* / provider keys from env."""
     env = _service("worker")["environment"]
     for key in _MODEL_ENV_KEYS:
         assert key in env, f"worker env missing {key}"
@@ -552,18 +609,18 @@ def test_api_env_carries_model_provider_contract() -> None:
 # --------------------------------------------------------------------------- #
 # Spec J — production embedder env contract (ADR-0018)                         #
 # The api embeds queries and the worker embeds chunks; both read             #
-# FORGE_EMBEDDING_* from env, and the services use explicit `environment:`    #
+# SCF_EMBEDDING_* from env, and the services use explicit `environment:`    #
 # maps with no env_file, so the keys reach the containers ONLY if listed in   #
 # both maps. They must match, or stored vectors and query vectors come from   #
 # different models. Empty-default == unset == honest BM25-only search.        #
 # --------------------------------------------------------------------------- #
 
 _EMBEDDING_ENV_KEYS = (
-    "FORGE_EMBEDDING_PROVIDER",
-    "FORGE_EMBEDDING_MODEL",
-    "FORGE_EMBEDDING_BASE_URL",
-    "FORGE_EMBEDDING_DIMENSION",
-    "FORGE_EMBEDDING_API_KEY",
+    "SCF_EMBEDDING_PROVIDER",
+    "SCF_EMBEDDING_MODEL",
+    "SCF_EMBEDDING_BASE_URL",
+    "SCF_EMBEDDING_DIMENSION",
+    "SCF_EMBEDDING_API_KEY",
 )
 
 
@@ -607,30 +664,37 @@ def _on_network(network: str) -> set[str]:
 
 
 def test_the_worker_runs_each_run_in_its_own_container_unless_inline_is_set() -> None:
-    """#240 AC6: docker is the default; inline only when FORGE_RUN_EXECUTOR says so."""
+    """#240 AC6: docker is the default; inline only when SCF_RUN_EXECUTOR says so."""
     worker = _service("worker")
     env = worker["environment"]
-    assert env["FORGE_RUN_EXECUTOR"] == "${FORGE_RUN_EXECUTOR:-docker}"
+    # A workflow's agent step, which changes repositories, runs in temporal-worker.
+    workflows = _service("temporal-worker")
+    shared = {
+        k: v for k, v in env.items() if k.startswith(("SCF_RUN_", "SCF_SANDBOX_", "SCF_MODEL_"))
+    }
+    assert shared.items() <= workflows["environment"].items()
+    assert env["SCF_RUN_EXECUTOR"] == "${SCF_RUN_EXECUTOR:-docker}"
     # The run image is the worker image: it holds the one-run entry point.
-    assert env["FORGE_RUN_IMAGE"] == f"${{FORGE_RUN_IMAGE:-{worker['image']}}}"
-    assert env["FORGE_RUN_API_URL"] == "http://api:8000"
-    assert env["FORGE_RUN_NETWORK"] == "${FORGE_RUN_NETWORK:-scf_run_units}"
-    assert env["FORGE_RUN_UNIT_DOCKER_HOST"] == "tcp://run-docker-proxy:2375"
+    assert env["SCF_RUN_IMAGE"] == f"${{SCF_RUN_IMAGE:-{worker['image']}}}"
+    assert env["SCF_RUN_API_URL"] == "http://api:8000"
+    assert env["SCF_RUN_NETWORK"] == "${SCF_RUN_NETWORK:-scf_run_units}"
+    assert env["SCF_RUN_UNIT_DOCKER_HOST"] == "tcp://run-docker-proxy:2375"
     for name, default in (
-        ("FORGE_RUN_TIME_LIMIT", "3600"),
-        ("FORGE_RUN_CPUS", "2.0"),
-        ("FORGE_RUN_MEMORY_MB", "2048"),
-        ("FORGE_RUN_PIDS_LIMIT", "512"),
-        ("FORGE_RUN_TMPFS_MB", "512"),
+        ("SCF_RUN_TIME_LIMIT", "3600"),
+        ("SCF_RUN_CPUS", "2.0"),
+        ("SCF_RUN_MEMORY_MB", "2048"),
+        ("SCF_RUN_PIDS_LIMIT", "512"),
+        ("SCF_RUN_TMPFS_MB", "512"),
     ):
         assert env[name] == f"${{{name}:-{default}}}", name
-    assert "run-docker-proxy" in worker["depends_on"]
+    for service in (worker, workflows):
+        assert "run-docker-proxy" in service["depends_on"]
 
 
 def test_run_containers_reach_only_the_api_and_their_own_daemon_endpoint() -> None:
     """#240 AC3: one named network, shared with the API and the unit proxy alone."""
     network = _compose()["networks"]["run_units"]
-    assert network["name"] == "${FORGE_RUN_NETWORK:-scf_run_units}"
+    assert network["name"] == "${SCF_RUN_NETWORK:-scf_run_units}"
     assert not network.get("internal"), "a run reaches its model provider"
     # Not the worker, docker-proxy, the database or the broker.
     assert _on_network("run_units") == {"api", "run-docker-proxy"}
@@ -641,7 +705,7 @@ def test_run_containers_get_a_daemon_endpoint_that_serves_only_sandboxes() -> No
     proxy = _service("run-docker-proxy")
     assert proxy["image"] == _service("worker")["image"]  # no new image
     assert proxy["command"] == ["python", "-m", "scf_worker.run_unit_proxy"]
-    assert proxy["environment"]["FORGE_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+    assert proxy["environment"]["SCF_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
     assert set(proxy["networks"]) == {"sandbox_ctl", "run_units"}
     assert proxy["user"] == "1000:1000" and proxy["read_only"] is True
     assert proxy["cap_drop"] == ["ALL"]
@@ -650,8 +714,53 @@ def test_run_containers_get_a_daemon_endpoint_that_serves_only_sandboxes() -> No
     assert "healthcheck" in proxy and "limits" in proxy["deploy"]["resources"]
     worker = _service("worker")["environment"]
     for name in (
-        "FORGE_SANDBOX_WORKTREE_VOLUME",
-        "FORGE_SANDBOX_IMAGE_PYTHON",
-        "FORGE_RUN_NETWORK",
+        "SCF_SANDBOX_WORKTREE_VOLUME",
+        "SCF_SANDBOX_IMAGE_PYTHON",
+        "SCF_RUN_NETWORK",
     ):
         assert proxy["environment"][name] == worker[name], name
+
+
+# --------------------------------------------------------------------------- #
+# #657 — the migrate one-shot                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_migrate_applies_the_migrations_once_the_database_is_healthy() -> None:
+    migrate = _service("migrate")
+    assert migrate["command"] == ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
+    assert migrate["restart"] == "no"
+    assert migrate["image"] == _service("api")["image"]
+    assert (
+        migrate["environment"]["SCF_DATABASE_URL"]
+        == (_service("api")["environment"]["SCF_DATABASE_URL"])
+    )
+    assert migrate["depends_on"] == {"db": {"condition": "service_healthy"}}
+
+
+def test_every_service_that_uses_the_database_waits_for_the_migrations() -> None:
+    users = [
+        name
+        for name, svc in _compose()["services"].items()
+        if name != "migrate" and "SCF_DATABASE_URL" in (svc.get("environment") or {})
+    ]
+    assert {"api", "worker"} <= set(users)
+    for name in users:
+        assert _service(name)["depends_on"]["migrate"] == {
+            "condition": "service_completed_successfully"
+        }, name
+
+
+def test_the_deploy_provider_e2e_names_every_fixed_name_volume_and_network_after_its_project() -> (
+    None
+):
+    # Its `down -v` must not remove the volumes and networks of another stack on the machine.
+    # Only the top-level volumes and networks: the services use Compose's own !override tag.
+    text = (DEPLOY / "e2e" / "deploy-provider.yml").read_text(encoding="utf-8")
+    e2e = yaml.safe_load(text[text.index("\nnetworks:") :])
+    compose = _compose()
+    for kind in ("volumes", "networks"):
+        fixed = {key for key, spec in compose[kind].items() if spec and "name" in spec}
+        assert fixed <= set(e2e[kind]), kind
+        for key in fixed:
+            assert e2e[kind][key]["name"].startswith("${COMPOSE_PROJECT_NAME}_"), key

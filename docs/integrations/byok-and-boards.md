@@ -25,10 +25,10 @@ text.
 Set the provider and key in `.env` for a quick local run:
 
 ```bash
-FORGE_MODEL_PROVIDER=anthropic     # anthropic or openai (unset -> offline scripted model)
-FORGE_MODEL_API_KEY=<your-api-key> # e.g. sk-ant-... or sk-...; or set ANTHROPIC_API_KEY / OPENAI_API_KEY
+SCF_MODEL_PROVIDER=anthropic     # anthropic or openai (unset -> offline scripted model)
+SCF_MODEL_API_KEY=<your-api-key> # e.g. sk-ant-... or sk-...; or set ANTHROPIC_API_KEY / OPENAI_API_KEY
 # For OpenAI also set the model name:
-# FORGE_MODEL_NAME=gpt-4.1
+# SCF_MODEL_NAME=gpt-4.1
 ```
 
 For a deployed instance, add the key through the vault instead of the
@@ -36,7 +36,7 @@ environment so it is encrypted at rest — the API exposes a secrets endpoint, a
 the **Models & Effort** settings screen manages provider configuration per
 workspace. The runtime resolves credentials in this order: an explicit vault
 secret under `MODEL_PROVIDER`, then the `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` /
-`FORGE_MODEL_API_KEY` environment fallbacks.
+`SCF_MODEL_API_KEY` environment fallbacks.
 
 ### Embeddings & reranker
 
@@ -45,10 +45,10 @@ Hybrid retrieval can use a hosted embedding model and an optional reranker:
 ```bash
 EMBEDDING_MODEL=<model>
 # Optional reranker (Jina / Cohere / a self-hosted endpoint):
-FORGE_RERANK_ENABLED=true
-FORGE_RERANK_PROVIDER=jina        # jina | cohere | selfhosted
-FORGE_RERANK_MODEL=<model>
-FORGE_RERANK_BASE_URL=<url>       # for a self-hosted reranker
+SCF_RERANK_ENABLED=true
+SCF_RERANK_PROVIDER=jina        # jina | cohere | selfhosted
+SCF_RERANK_MODEL=<model>
+SCF_RERANK_BASE_URL=<url>       # for a self-hosted reranker
 JINA_API_KEY=<key>                # or COHERE_API_KEY
 ```
 
@@ -93,8 +93,10 @@ up a tool that doesn't have a dedicated adapter without writing code.
 
 ### Who may start a run with a label
 
-A connection's `dispatch` settings let a label (`forge:run` by default) on a
-tracker issue start a run. Each label event is checked against the person who
+A connection's `dispatch` settings let a label (`scf:run` by default) on a
+tracker issue start a run. While the label is the default, the label used before
+the rename, `forge:run`, also starts a run until 0.2.0, so issues already labelled
+keep working; rename the label in your tracker before then. Each label event is checked against the person who
 added it:
 
 - **GitHub Issues.** SCF asks GitHub what permission that person has on the
@@ -113,6 +115,73 @@ added it:
 Each decision is written to the audit log with its reason (for example
 `sender_permission_insufficient` or `sender_permission_unknown`) and, on GitHub
 Issues, the permission GitHub reported.
+
+### Starting work without the run label
+
+Intake is off by default. A workspace admin can enable it with
+`PUT /autonomy/intake`. Use `GET /autonomy/intake` to read the current settings.
+For example, this body allows up to three intake runs per repository each UTC day.
+
+```json
+{
+  "sources": ["tracker_ready", "dependency_update", "flaky_check"],
+  "daily_cap": 3
+}
+```
+
+The default cap is one. Set it to zero to hold all intake starts, or set
+`sources` to an empty list to turn intake off. The allowance is shared across
+boards that route to the same repository. Applying a run label still uses the
+sender checks above and does not consume this allowance.
+
+SCF checks eligible tasks every five minutes. Each task needs one link to an
+open issue on a connected, dispatch-enabled tracker with inbound sync and a
+route to a connected repository. SCF re-reads the issue before starting work.
+
+| Source | Evidence |
+| --- | --- |
+| `tracker_ready` | Triage moved the board task to `ready_for_agent`. Ordinary sync can set `ready` on any open issue, so that status alone is insufficient. |
+| `dependency_update` | The synced task and the re-fetched issue both carry the same `dependencies` or `dependency-update` label. |
+| `flaky_check` | The latest workflow succeeded or failed and its last check attempt recorded a flaky gate check. SCF requests a fix for the named checks and excludes recursive flaky-check follow-ups. |
+| `repair` | A failed verdict or an incident linked to the deployment of a landed change. The original issue can already be closed. |
+
+A saved automation can request the same evaluation for its triggering task
+with `{"type": "dispatch_run", "source": "tracker_ready"}`. The workspace must
+enable that source. The rule cannot supply the evidence, repository or objective.
+
+Only `exception_only` and `dark` repositories can start this way. A pause,
+stop or autonomy override blocks intake. SCF checks the automatic spend budget
+and daily allowance before starting a run. At `max_active_runs`, items wait in
+the existing dispatch queue in priority order, oldest first within a priority.
+SCF rechecks eligibility when a slot opens. A ready dependency update consumes
+one start even when both sources are enabled.
+
+Look in `context.trigger.intake` on a workflow run or `inputs.context.intake`
+on a direct agent run for the source, trigger and repository. The audit event
+`autonomy.intake_refused` records policy refusals, including
+`repository_daily_cap_reached`. Eligible work can start on a later sweep once
+the hold clears.
+
+### Repairing a shipped change
+
+SCF keeps one repair item on the original change outcome. A linked incident
+records the incident ID, deployment and failure. The outcome sweep adds failed
+verdicts and their signals. Repeated deliveries reuse that item. A change
+without a linked board task still retains its evidence.
+
+Enable `repair` in the workspace intake sources to let SCF propose changes
+through the original task. Its tracker route must still lead to the affected
+repository. If the deployment provider supports restoration and the change
+has not already been reverted, the first run proposes a revert PR. The PR
+uses the ordinary review, risk, attestation and integration queue rules.
+
+An open revert waits for a decision. After the revert lands, fails or is
+closed, SCF can try one forward fix. Both runs count against the daily cap,
+so a cap of one can defer the fix until the next UTC day. The signed
+attestation and change outcome identify the original change with
+`original_change_id`. If the fix fails, including after shipping, SCF records
+`repair_limit` on the run for the inbox. Further evidence stays on the same
+item and cannot start another fix.
 
 ### Adding a provider SCF doesn't ship
 

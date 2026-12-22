@@ -68,13 +68,13 @@ waivers:
     tool: gitleaks
     rule: generic-api-key
     location: deploy/.env.dev:22
-    finding: FORGE_SECRET_KEY committed in the dev compose env file.
+    finding: SCF_SECRET_KEY committed in the dev compose env file.
     justification: >
       Deliberate DEV-ONLY default so the one-command dev bring-up works with
       zero setup; the file header states it must never be used in production
       and the production compose/helm paths require an operator-provided
       secret (the API refuses to boot in non-development environments without
-      FORGE_SECRET_KEY — see tests/security/test_crypto_defaults.py).
+      SCF_SECRET_KEY — see tests/security/test_crypto_defaults.py).
     owner: forge-security
     created: 2026-07-04
     expires: 2027-01-04
@@ -105,7 +105,7 @@ waivers:
       credential path: the UI has no password login, OIDC has not landed, and
       only the token's HMAC is stored, so the plaintext is unrecoverable after
       the mint — it must be shown once or it is lost. The print is gated behind
-      FORGE_SEED_ADMIN_KEY, which is unset by default and set only by
+      SCF_SEED_ADMIN_KEY, which is unset by default and set only by
       deploy/docker-compose.dev.yml; a production seed emits nothing unless an
       operator opts in explicitly. The emitted text says the key is
       local-development only, docs/self-hosting/quickstart.md tells operators to
@@ -116,3 +116,67 @@ waivers:
     owner: forge-security
     created: 2026-09-17
     expires: 2027-03-17
+
+  - id: W-008
+    tool: pip-audit
+    rule: PYSEC-2026-4403
+    location: uv.lock (orjson 3.13.0)
+    finding: 'Hash collisions in orjson.loads() can substitute one JSON object key for another.'
+    justification: >
+      No fixed orjson release exists: 3.13.0 is the newest and is still
+      affected. orjson comes in only through langsmith and langgraph-sdk, which
+      require it; SCF's own code never imports it, and SCF calls neither
+      langsmith's tracing client nor langgraph's remote client. The pip-audit
+      steps skip this ID by name; remove the flag and this entry once orjson
+      ships a fix.
+    owner: forge-security
+    created: 2026-12-13
+    expires: 2027-03-13
+
+  - id: W-009
+    tool: pip-audit
+    rule: PYSEC-2026-4404
+    location: uv.lock (orjson 3.13.0)
+    finding: 'Heap buffer overflow in orjson.dumps() when serializing strings followed by numbers.'
+    justification: >
+      No fixed orjson release exists: 3.13.0 is the newest and is still
+      affected. orjson comes in only through langsmith and langgraph-sdk, which
+      require it; SCF's own code never imports it, and SCF calls neither
+      langsmith's tracing client nor langgraph's remote client. The pip-audit
+      steps skip this ID by name; remove the flag and this entry once orjson
+      ships a fix.
+    owner: forge-security
+    created: 2026-12-13
+    expires: 2027-03-13
+
+  - id: W-010
+    tool: pip-audit
+    rule: PYSEC-2026-4405
+    location: uv.lock (orjson 3.13.0)
+    finding: 'Use-after-free in orjson.loads() when decoding a released memoryview.'
+    justification: >
+      No fixed orjson release exists: 3.13.0 is the newest and is still
+      affected. orjson comes in only through langsmith and langgraph-sdk, which
+      require it; SCF's own code never imports it, and SCF calls neither
+      langsmith's tracing client nor langgraph's remote client. The pip-audit
+      steps skip this ID by name; remove the flag and this entry once orjson
+      ships a fix.
+    owner: forge-security
+    created: 2026-12-13
+    expires: 2027-03-13
+
+  - id: W-011
+    tool: pip-audit
+    rule: PYSEC-2026-4406
+    location: uv.lock (orjson 3.13.0)
+    finding: 'Heap buffer overflow in orjson.dumps() when closing nested arrays.'
+    justification: >
+      No fixed orjson release exists: 3.13.0 is the newest and is still
+      affected. orjson comes in only through langsmith and langgraph-sdk, which
+      require it; SCF's own code never imports it, and SCF calls neither
+      langsmith's tracing client nor langgraph's remote client. The pip-audit
+      steps skip this ID by name; remove the flag and this entry once orjson
+      ships a fix.
+    owner: forge-security
+    created: 2026-12-13
+    expires: 2027-03-13

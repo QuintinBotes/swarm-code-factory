@@ -43,7 +43,7 @@ def make_test_principal(
         user_id=TEST_USER_ID,
         workspace_id=workspace_id,
         role=role,
-        email="test-principal@forge.local",
+        email="test-principal@scf.local",
         auth_method="test",
         scopes=["*"],
     )

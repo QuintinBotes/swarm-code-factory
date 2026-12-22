@@ -25,7 +25,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from scf_agent.replay import RunCassette
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS
 from scf_contracts import AgentObjective
+from scf_contracts.env import getenv
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -43,14 +45,13 @@ def _read_source(path: str) -> str:
 
 
 def _session_factory(database_url: str | None) -> sessionmaker[Session] | None:
-    import os
 
     from scf_db.session import create_db_engine, create_session_factory
 
-    url = database_url or os.environ.get("FORGE_DATABASE_URL")
+    url = database_url or getenv("SCF_DATABASE_URL")
     if not url:
         print(
-            "no database configured: pass --database-url or set FORGE_DATABASE_URL",
+            "no database configured: pass --database-url or set SCF_DATABASE_URL",
             file=sys.stderr,
         )
         return None
@@ -131,10 +132,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--database-url",
         dest="database_url",
-        help="database URL to load the recording from (else FORGE_DATABASE_URL)",
+        help="database URL to load the recording from (else SCF_DATABASE_URL)",
     )
     parser.add_argument("--workspace", help="workspace UUID to scope the lookup")
-    parser.add_argument("--max-iterations", dest="max_iterations", type=int, default=12)
+    parser.add_argument(
+        "--max-iterations", dest="max_iterations", type=int, default=DEFAULT_MAX_ITERATIONS
+    )
     return parser
 
 

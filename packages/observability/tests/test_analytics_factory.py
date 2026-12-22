@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.base import Base
@@ -19,6 +19,7 @@ from scf_db.models import (
     ApprovalRequest,
     ApprovalStatus,
     ChangeOutcome,
+    ChangeVerdict,
     CostEvent,
     CostEventKind,
     ModelPrice,
@@ -154,6 +155,23 @@ def test_no_landed_change_reports_not_available_with_a_reason_never_zero() -> No
     # The rates over settled attempts stay defined.
     assert report.autonomous_merge_rate.value == 0.0
     assert report.autonomous_merge_rate.available is True
+
+
+def test_cost_per_worked_change_divides_the_same_cost_by_the_changes_that_worked() -> None:
+    """#626 criterion 5: beside cost per merged change."""
+    attempts = [
+        replace(_attempt(landed_after_hours=1, cost="2.00"), worked=True),
+        _attempt(landed_after_hours=1, cost="3.00"),
+        _attempt(cost="1.00"),
+    ]
+    report = compute_factory_metrics(attempts, since=SINCE, until=UNTIL, now=NOW)
+    assert report.cost_per_merged_change.value == pytest.approx(3.0)
+    worked = report.cost_per_worked_change
+    assert (worked.value, worked.numerator, worked.denominator) == (6.0, 6.0, 1)
+
+    none = compute_factory_metrics(attempts[1:], since=SINCE, until=UNTIL, now=NOW)
+    assert none.cost_per_worked_change.value is None
+    assert none.cost_per_worked_change.reason == "no landed change in the window has worked"
 
 
 def test_an_empty_window_reports_every_metric_not_available() -> None:
@@ -388,3 +406,33 @@ def test_reports_never_include_another_workspace_and_filter_by_repo_and_source(
     assert by_repo.repository == "org/web"
     assert _report(factory, source="tracker").autonomous_merge_rate.denominator == 1
     assert _report(factory, source="api").autonomous_merge_rate.numerator == 1
+
+
+def test_a_change_worked_when_its_current_verdict_says_so(factory) -> None:
+    with factory() as session:
+        price = ModelPrice(provider="anthropic", model="m", effective_from=T0)
+        session.add(price)
+        for verdict in ("worked", "failed", "pending", None):
+            run = _run(session, landed=True)
+            _cost(session, run, "3", price=price)
+            session.flush()
+            change = session.scalars(
+                select(ChangeOutcome).where(ChangeOutcome.agent_run_id == run.id)
+            ).one()
+            if verdict is not None:
+                session.add(
+                    ChangeVerdict(
+                        workspace_id=WS,
+                        change_outcome_id=change.id,
+                        verdict=verdict,
+                        decided_at=NOW,
+                    )
+                )
+        session.commit()
+
+    report = _report(factory)
+    assert report.cost_per_merged_change.value == pytest.approx(3.0)
+    assert (
+        report.cost_per_worked_change.value,
+        report.cost_per_worked_change.denominator,
+    ) == (pytest.approx(12.0), 1)

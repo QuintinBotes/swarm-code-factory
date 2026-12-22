@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import subprocess
 import threading
@@ -7,9 +8,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from scf_agent.providers.bridge_client import LocalCliBridgeClient
 from scf_agent.providers.local_cli.detect import CliName
 from scf_cli_bridge.app import create_app
 from scf_cli_bridge.settings import BridgeSettings
+from scf_contracts import ModelMessage, ModelRequest, TokenUsage
 
 ENVELOPE = '{"content": "ok", "tool_calls": [], "stop_reason": "end_turn"}'
 
@@ -241,14 +244,14 @@ async def test_completion_concurrency_is_bounded():
 
 
 def test_bind_guard_allows_loopback(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
     from scf_cli_bridge.main import _guard_non_loopback_bind
 
     _guard_non_loopback_bind(is_loopback=True, allow_non_loopback=False)  # must not raise
 
 
 def test_bind_guard_allows_explicit_override(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
     from scf_cli_bridge.main import _guard_non_loopback_bind
 
     _guard_non_loopback_bind(is_loopback=False, allow_non_loopback=True)  # must not raise
@@ -263,7 +266,7 @@ def test_bind_guard_raises_for_non_loopback_without_override(monkeypatch):
     nothing about `-O`, but a plain `if not raised: fail` inside
     pytest.raises does not depend on assertions being enabled at all.
     """
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
     from scf_cli_bridge.main import _guard_non_loopback_bind
 
     with pytest.raises(RuntimeError):
@@ -273,12 +276,12 @@ def test_bind_guard_raises_for_non_loopback_without_override(monkeypatch):
 def test_main_module_refuses_to_build_without_a_token(monkeypatch):
     import importlib
 
-    monkeypatch.delenv("FORGE_CLI_BRIDGE_TOKEN", raising=False)
+    monkeypatch.delenv("SCF_CLI_BRIDGE_TOKEN", raising=False)
     with pytest.raises(ValueError):
         importlib.reload(importlib.import_module("scf_cli_bridge.main"))
 
 
-# -- FORGE_LOCAL_CLI_PREFERENCE (final review, I3) -------------------------- #
+# -- SCF_LOCAL_CLI_PREFERENCE (final review, I3) -------------------------- #
 #
 # The bridge is the process that actually spawns a CLI, so it is the only
 # place the operator's preference can be acted on. It used to re-run
@@ -356,16 +359,101 @@ def test_health_reports_clis_in_the_configured_preference_order():
 
 
 def test_settings_from_env_reads_the_preference(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
-    monkeypatch.setenv("FORGE_LOCAL_CLI_PREFERENCE", "codex,claude")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.setenv("SCF_LOCAL_CLI_PREFERENCE", "codex,claude")
     from scf_cli_bridge.main import _settings_from_env
 
     assert _settings_from_env().preference == (CliName.codex, CliName.claude)
 
 
 def test_settings_from_env_without_a_preference_is_none(monkeypatch):
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "t0ken")
-    monkeypatch.delenv("FORGE_LOCAL_CLI_PREFERENCE", raising=False)
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "t0ken")
+    monkeypatch.delenv("SCF_LOCAL_CLI_PREFERENCE", raising=False)
     from scf_cli_bridge.main import _settings_from_env
 
     assert _settings_from_env().preference is None
+
+
+def test_a_bridge_run_reports_the_tokens_the_cli_spent(monkeypatch):
+    """#653: claude's own usage crosses the bridge to the worker's client, cache included."""
+    monkeypatch.setenv("PATH", "")
+    result = {
+        "type": "result",
+        "result": ENVELOPE,
+        "total_cost_usd": 0.3,
+        "usage": {
+            "input_tokens": 2,
+            "cache_creation_input_tokens": 300,
+            "cache_read_input_tokens": 700,
+            "output_tokens": 40,
+        },
+    }
+
+    def runner(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(result), stderr="")
+
+    app_client = _client()
+    app_client.app.state.runner = runner
+    app_client.app.state.which = _which_only_claude
+
+    def forward(request: httpx.Request) -> httpx.Response:
+        reply = app_client.post("/v1/complete", content=request.content, headers=request.headers)
+        return httpx.Response(reply.status_code, content=reply.content)
+
+    client = LocalCliBridgeClient(
+        base_url="http://bridge", token="t0ken", transport=httpx.MockTransport(forward)
+    )
+    response = client.complete(
+        ModelRequest(model="claude", messages=[ModelMessage(role="user", content="hi")])
+    )
+    assert response.content == "ok"
+    assert response.model == "local-cli:claude"
+    assert response.usage == TokenUsage(input_tokens=1002, output_tokens=40)
+
+
+# -- a CLI asked for by name (#840) ------------------------------------------ #
+
+
+def _complete_by_name(app_client, cli: str, token: str = "t0ken"):
+    return app_client.post(
+        f"/v1/complete/{cli}", json=_body(), headers={"Authorization": f"Bearer {token}"}
+    )
+
+
+def test_a_named_cli_runs_whatever_the_preference_puts_first(monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    calls: list[list[str]] = []
+    app_client = _client(cli_model="claude-opus-5-5")
+    app_client.app.state.runner = _capturing_runner(calls)
+    app_client.app.state.which = _which_both
+
+    response = _complete_by_name(app_client, "codex")
+
+    assert response.json()["model"] == "local-cli:codex"
+    assert {call[0] for call in calls} == {"codex"}
+    assert "claude-opus-5-5" not in calls[0], "that model is the preferred CLI's"
+
+    calls.clear()
+    assert _complete_by_name(app_client, "claude").json()["model"] == "local-cli:claude"
+    assert "claude-opus-5-5" in calls[0]
+
+
+@pytest.mark.parametrize("preference", [None, (CliName.claude,)], ids=["absent", "left out"])
+def test_a_named_cli_the_bridge_does_not_have_runs_nothing(monkeypatch, preference):
+    monkeypatch.setenv("PATH", "")
+    calls: list[list[str]] = []
+    app_client = _client(preference=preference)
+    app_client.app.state.runner = _capturing_runner(calls)
+    app_client.app.state.which = _which_both if preference else _which_only_claude
+
+    body = _complete_by_name(app_client, "codex").json()
+
+    assert calls == []
+    assert (body["stop_reason"], body["model"]) == ("provider_unavailable", "local-cli:codex")
+    assert "codex" in body["content"]
+
+
+def test_naming_a_cli_takes_the_token_and_a_known_name():
+    assert _complete_by_name(_client(), "codex", token="wrong").status_code == 401
+    assert _complete_by_name(_client(), "bash").status_code == 422
+    assert _client().get("/health").json()["cli_by_name"] is True

@@ -13,6 +13,7 @@ from scf_db.models.attestation import Attestation
 from scf_db.models.attestation_key import AttestationSigningKey
 from scf_db.models.audit import AuditChainHead, AuditLog, AuditLogImmutableError
 from scf_db.models.automation import AutomationExecution, AutomationRule, HeldAutomationAction
+from scf_db.models.autonomy import RepositoryAutonomy
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
 from scf_db.models.change_audit import ChangeAudit
 from scf_db.models.connections import MCPConnection, RepositoryConnection
@@ -36,6 +37,7 @@ from scf_db.models.enums import (
     AutomationExecutionStatus,
     AutomationTriggerSource,
     AutomationTriggerType,
+    BudgetBreach,
     BudgetPeriod,
     BudgetScope,
     ChunkType,
@@ -89,6 +91,7 @@ from scf_db.models.enums import (
     WorkflowState,
 )
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
+from scf_db.models.factory_pause import FactoryPause, FactoryStop
 from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
@@ -128,6 +131,7 @@ from scf_db.models.observability_audit import (
     ObservabilityAuditChainHead,
     ObservabilityAuditEntry,
 )
+from scf_db.models.paging import Page, PagingSetting
 from scf_db.models.planning import (
     Epic,
     Incident,
@@ -203,17 +207,21 @@ from scf_db.models.workflow_editor import (
 )
 from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
 from scf_db.models.world import (
+    WorldAllowance,
     WorldClass,
     WorldDecision,
     WorldDerivation,
+    WorldDocument,
     WorldEntity,
     WorldEntityMerge,
+    WorldEntityPast,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
     WorldFactFeedback,
     WorldProposal,
     WorldRelation,
+    WorldRemoval,
 )
 
 __all__ = [
@@ -249,6 +257,7 @@ __all__ = [
     "BoardRoute",
     "BoardRouteTarget",
     "Budget",
+    "BudgetBreach",
     "BudgetPeriod",
     "BudgetScope",
     "ChangeAudit",
@@ -277,6 +286,8 @@ __all__ = [
     "ExecutionMode",
     "ExternalIdentity",
     "ExternalIdentityProvider",
+    "FactoryPause",
+    "FactoryStop",
     "FeatureFlag",
     "FxRate",
     "GateCheckName",
@@ -329,6 +340,8 @@ __all__ = [
     "PRGroup",
     "PRGroupStatus",
     "PRMergeState",
+    "Page",
+    "PagingSetting",
     "PlatformAPIKey",
     "PlatformKeyKind",
     "PolicyOverrideGrant",
@@ -345,6 +358,7 @@ __all__ = [
     "RemediationPlan",
     "RepoProvider",
     "RepoRole",
+    "RepositoryAutonomy",
     "RepositoryConnection",
     "RetrievalChunk",
     "RetrievalTermStat",
@@ -407,16 +421,20 @@ __all__ = [
     "WorkflowState",
     "WorkflowStationVisit",
     "Workspace",
+    "WorldAllowance",
     "WorldClass",
     "WorldDecision",
     "WorldDerivation",
+    "WorldDocument",
     "WorldEntity",
     "WorldEntityMerge",
+    "WorldEntityPast",
     "WorldEvidence",
     "WorldExtractionDrop",
     "WorldFact",
     "WorldFactFeedback",
     "WorldProposal",
     "WorldRelation",
+    "WorldRemoval",
     "enums",
 ]

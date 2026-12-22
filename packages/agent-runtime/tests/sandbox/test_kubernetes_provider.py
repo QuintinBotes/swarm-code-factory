@@ -41,10 +41,11 @@ from scf_contracts import (
     SandboxNetwork,
     SandboxResourceLimits,
     SandboxSpec,
+    legacy_names,
 )
 
-NAMESPACE = "forge-sandbox"
-RUNTIME_CLASSES = {SandboxKind.GVISOR: "forge-gvisor", SandboxKind.MICROVM: "forge-kata-fc"}
+NAMESPACE = "scf-sandbox"
+RUNTIME_CLASSES = {SandboxKind.GVISOR: "scf-gvisor", SandboxKind.MICROVM: "scf-kata-fc"}
 POD_KINDS = [SandboxKind.CONTAINER, SandboxKind.GVISOR, SandboxKind.MICROVM]
 
 
@@ -58,7 +59,7 @@ class FakeApiError(Exception):
 
 @dataclass
 class FakeExec:
-    exit_code: int = 0
+    exit_code: int | None = 0
     stdout: bytes = b""
     stderr: bytes = b""
 
@@ -137,10 +138,15 @@ class FakeKubernetes:
     namespaces: set[str] = field(default_factory=lambda: {NAMESPACE})
     runtime_classes: set[str] = field(default_factory=lambda: set(RUNTIME_CLASSES.values()))
     reachable: bool = True
+    #: What a name outside ``namespaces`` and ``runtime_classes`` answers (403: the
+    #: worker's role names only its own objects).
+    missing_status: int = 404
     start_phase: str = "Running"
     start_waiting_reason: str | None = None
     exec_results: list[FakeExec] = field(default_factory=list)
     pods: dict[str, SimpleNamespace] = field(default_factory=dict)
+    #: The namespace of each pod that is not in NAMESPACE.
+    pod_namespaces: dict[str, str] = field(default_factory=dict)
     created: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
@@ -152,13 +158,13 @@ class FakeKubernetes:
     def read_namespace(self, name: str) -> Any:
         self._api()
         if name not in self.namespaces:
-            raise FakeApiError(404)
+            raise FakeApiError(self.missing_status)
         return SimpleNamespace(metadata=SimpleNamespace(name=name))
 
     def read_runtime_class(self, name: str) -> Any:
         self._api()
         if name not in self.runtime_classes:
-            raise FakeApiError(404)
+            raise FakeApiError(self.missing_status)
         return SimpleNamespace(handler=name)
 
     def create_namespaced_pod(self, namespace: str, body: dict[str, Any]) -> Any:
@@ -166,6 +172,7 @@ class FakeKubernetes:
         assert namespace == body["metadata"]["namespace"]
         self.created.append(body)
         name = body["metadata"]["name"]
+        self.pod_namespaces[name] = namespace
         self.pods[name] = _pod(
             name,
             labels=body["metadata"]["labels"],
@@ -182,12 +189,21 @@ class FakeKubernetes:
 
     def delete_namespaced_pod(self, name: str, namespace: str, **kwargs: Any) -> None:
         self._api()
+        assert self.pod_namespaces.get(name, NAMESPACE) == namespace
         self.deleted.append(name)
         self.pods.pop(name, None)
 
     def list_namespaced_pod(self, namespace: str, *, label_selector: str = "") -> Any:
+        if namespace not in self.namespaces and self.missing_status == 403:
+            raise FakeApiError(403)  # a missing namespace lists empty, a forbidden one fails
         # Ignores the selector on purpose: the provider must not rely on it alone.
-        return SimpleNamespace(items=list(self.pods.values()))
+        return SimpleNamespace(
+            items=[
+                pod
+                for name, pod in self.pods.items()
+                if self.pod_namespaces.get(name, NAMESPACE) == namespace
+            ]
+        )
 
     def pod_exec(self, name: str, namespace: str, **kwargs: Any) -> FakeWS:
         self.exec_calls.append({"name": name, "namespace": namespace, **kwargs})
@@ -215,7 +231,7 @@ def _spec(kind: SandboxKind = SandboxKind.CONTAINER, **overrides: Any) -> Sandbo
         "agent_run_id": uuid.uuid4(),
         "workspace_id": uuid.uuid4(),
         "kind": kind,
-        "host_worktree_path": "/srv/forge/worktrees/runA/tree",
+        "host_worktree_path": "/srv/scf/worktrees/runA/tree",
         "worktree_volume": "forge-worktrees",
         "worktree_subpath": "runA/tree",
         "image": "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
@@ -232,11 +248,11 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
     assert SandboxSettings.from_env({}).backend == "docker"
     settings = SandboxSettings.from_env(
         {
-            "FORGE_SANDBOX_BACKEND": "kubernetes",
-            "FORGE_SANDBOX_K8S_NAMESPACE": "sbx",
-            "FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
-            "FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
-            "FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
+            "SCF_SANDBOX_BACKEND": "kubernetes",
+            "SCF_SANDBOX_K8S_NAMESPACE": "sbx",
+            "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
+            "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
+            "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
         }
     )
     assert settings.backend == "kubernetes"
@@ -248,7 +264,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
 
 def test_an_unknown_backend_is_refused() -> None:
     with pytest.raises(ValueError, match="backend"):
-        SandboxSettings.from_env({"FORGE_SANDBOX_BACKEND": "podman"})
+        SandboxSettings.from_env({"SCF_SANDBOX_BACKEND": "podman"})
 
 
 @pytest.mark.parametrize("kind", POD_KINDS)
@@ -282,7 +298,7 @@ async def test_gvisor_and_microvm_map_to_the_configured_runtime_class(
 
 
 def test_the_worktree_tier_is_unaffected_by_the_backend(monkeypatch) -> None:
-    monkeypatch.setenv("FORGE_ENVIRONMENT", "development")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "development")
     settings = SandboxSettings(kind=SandboxKind.WORKTREE, backend="kubernetes")
     assert isinstance(build_sandbox_provider(settings), LocalSandboxProvider)
 
@@ -314,11 +330,14 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
     body = kube.created[0]
     meta, pod = body["metadata"], body["spec"]
     assert meta["namespace"] == NAMESPACE
-    assert meta["name"] == f"forge-sbx-{spec.agent_run_id}" == session.sandbox_id
-    assert meta["labels"]["forge.sandbox"] == "true"
-    assert meta["labels"]["forge.agent_run_id"] == str(spec.agent_run_id)
-    assert meta["labels"]["forge.workspace_id"] == str(spec.workspace_id)
-    assert meta["labels"]["forge.sandbox_network"] == "none"
+    assert meta["name"] == f"scf-sbx-{spec.agent_run_id}" == session.sandbox_id
+    # Each label also under its pre-rename key until 0.2.0, so network policies an
+    # operator wrote against forge.sandbox_network keep selecting the pod.
+    for prefix in ("scf", "forge"):
+        assert meta["labels"][f"{prefix}.sandbox"] == "true"
+        assert meta["labels"][f"{prefix}.agent_run_id"] == str(spec.agent_run_id)
+        assert meta["labels"][f"{prefix}.workspace_id"] == str(spec.workspace_id)
+        assert meta["labels"][f"{prefix}.sandbox_network"] == "none"
 
     assert pod["automountServiceAccountToken"] is False
     assert pod["restartPolicy"] == "Never"
@@ -340,12 +359,23 @@ async def test_create_starts_one_hardened_pod_in_the_namespace() -> None:
         "name": "workspace",
         "mountPath": "/workspace",
         "subPath": "runA/tree",
+        "readOnly": False,
     }
     volumes = {v["name"]: v for v in pod["volumes"]}
     assert volumes["workspace"]["persistentVolumeClaim"] == {"claimName": "forge-worktrees"}
     assert volumes["tmp"]["emptyDir"] == {"medium": "Memory", "sizeLimit": "256Mi"}
+    # Kubelet makes an emptyDir 1777, so HOME stays writable by the sandbox user (#660).
+    assert volumes["home"]["emptyDir"]["medium"] == "Memory"
     assert all(set(v) <= {"name", "emptyDir", "persistentVolumeClaim"} for v in pod["volumes"])
     assert "hostNetwork" not in pod and "hostPID" not in pod
+
+
+async def test_a_read_only_checkout_is_mounted_read_only() -> None:
+    kube = FakeKubernetes()
+    await _provider(kube).create(_spec(read_only_workspace=True))
+    (container,) = kube.created[0]["spec"]["containers"]
+    [workspace] = [m for m in container["volumeMounts"] if m["name"] == "workspace"]
+    assert workspace["readOnly"] is True
 
 
 @pytest.mark.parametrize("subpath", ["", "/", "../other", "runA/../.."])
@@ -358,7 +388,7 @@ async def test_a_pod_never_mounts_more_than_the_run_checkout(subpath: str) -> No
 
 async def test_the_pod_carries_no_credential(monkeypatch) -> None:
     """FR-010: no secret reference or value reaches the pod spec."""
-    monkeypatch.setenv("FORGE_GITHUB_APP_ID", "99")
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "99")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-secret")
     kube = FakeKubernetes()
     await _provider(kube).create(_spec(env={"CI": "true"}))
@@ -367,7 +397,7 @@ async def test_the_pod_carries_no_credential(monkeypatch) -> None:
     assert container["env"] == [{"name": "CI", "value": "true"}]
     assert "envFrom" not in container
     blob = repr(body)
-    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "FORGE_GITHUB", "hostPath"):
+    for marker in ("valueFrom", "secret", "Secret", "sk-ant", "SCF_GITHUB", "hostPath"):
         assert marker not in blob
 
 
@@ -397,6 +427,13 @@ async def test_run_command_shape_and_timeout() -> None:
     assert out.exit_code == 124
     assert out.sandbox_kind is SandboxKind.CONTAINER
     assert out.container_id == session.sandbox_id
+
+
+async def test_a_command_with_no_exit_status_is_an_error() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=None)])
+    session = await _provider(kube).create(_spec())
+    with pytest.raises(SandboxExecError, match="exit status is unknown"):
+        await session.run("make test", cwd="/workspace", timeout_s=30)
 
 
 async def test_run_demux_stdout_stderr_and_exit_code() -> None:
@@ -462,15 +499,17 @@ async def test_teardown_deletes_the_pod() -> None:
 
 async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None:
     kube = FakeKubernetes()
-    label = {"forge.sandbox": "true"}
+    label = {"scf.sandbox": "true"}
+    old = {"forge.sandbox": "true"}  # pods a worker started before the rename
     kube.pods = {
         p.metadata.name: p
         for p in [
-            _pod("live", labels={**label, "forge.agent_run_id": "run-live"}),
-            _pod("terminal", labels={**label, "forge.agent_run_id": "run-done"}),
-            _pod("ended", labels={**label, "forge.agent_run_id": "run-x"}, phase="Failed"),
+            _pod("live", labels={**label, "scf.agent_run_id": "run-live"}),
+            _pod("old-live", labels={**old, "forge.agent_run_id": "run-live"}),
+            _pod("terminal", labels={**old, "forge.agent_run_id": "run-done"}),
+            _pod("ended", labels={**old, "forge.agent_run_id": "run-x"}, phase="Failed"),
             _pod("no-run", labels=label),
-            _pod("expired", labels={**label, "forge.agent_run_id": "run-old"}, age_s=10_000),
+            _pod("expired", labels={**label, "scf.agent_run_id": "run-old"}, age_s=10_000),
             _pod("someone-else", labels={"app": "web"}, phase="Succeeded"),
             _pod("unlabelled", labels=None, age_s=10_000),
         ]
@@ -481,7 +520,7 @@ async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None
 
     assert removed == 4
     assert sorted(kube.deleted) == ["ended", "expired", "no-run", "terminal"]
-    assert sorted(kube.pods) == ["live", "someone-else", "unlabelled"]
+    assert sorted(kube.pods) == ["live", "old-live", "someone-else", "unlabelled"]
 
 
 # -- 5. preflight fails closed --------------------------------------------------- #
@@ -493,7 +532,7 @@ async def test_preflight_fails_when_the_api_is_unreachable() -> None:
 
 
 async def test_preflight_fails_when_the_namespace_is_missing() -> None:
-    with pytest.raises(SandboxStartupError, match=r"forge-sandbox.*does not exist"):
+    with pytest.raises(SandboxStartupError, match=r"scf-sandbox.*does not exist"):
         await _provider(FakeKubernetes(namespaces=set())).preflight()
 
 
@@ -563,7 +602,7 @@ def test_the_lattice_gives_the_same_answers_on_both_backends(
             language="python",
             agent_run_id=uuid.uuid4(),
             workspace_id=uuid.uuid4(),
-            host_worktree_path="/srv/forge/worktrees/run/tree",
+            host_worktree_path="/srv/scf/worktrees/run/tree",
         )
         provider = build_sandbox_provider(
             settings.model_copy(update={"kind": spec.kind}),
@@ -574,3 +613,84 @@ def test_the_lattice_gives_the_same_answers_on_both_backends(
     assert answers[0] == answers[1]
     assert SANDBOX_KIND_RANK[answers[0][0]] >= SANDBOX_KIND_RANK[workspace_min]
     assert answers[0][1] is SandboxNetwork.NONE
+
+
+# -- 7. a cluster set up before the rename ---------------------------------------- #
+
+OLD_NAMES = {"forge-sandbox", "forge-gvisor", "forge-kata-fc"}
+
+
+@pytest.mark.parametrize("missing_status", [404, 403])
+@pytest.mark.parametrize("kind", POD_KINDS)
+async def test_a_cluster_from_before_the_rename_keeps_its_namespace_and_runtime_classes(
+    kind: SandboxKind,
+    missing_status: int,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(legacy_names, "_warned", set())
+    kube = FakeKubernetes(
+        namespaces={"forge-sandbox"}, runtime_classes=OLD_NAMES, missing_status=missing_status
+    )
+    settings = SandboxSettings(kind=kind, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    await provider.create(_spec(kind))
+
+    body = kube.created[0]
+    assert body["metadata"]["namespace"] == "forge-sandbox"
+    expected = {SandboxKind.GVISOR: "forge-gvisor", SandboxKind.MICROVM: "forge-kata-fc"}
+    assert body["spec"].get("runtimeClassName") == expected.get(kind)
+    assert "use 'scf-sandbox'" in caplog.text
+
+
+async def test_the_new_names_win_once_they_exist() -> None:
+    kube = FakeKubernetes(
+        namespaces={NAMESPACE, "forge-sandbox"},
+        runtime_classes=set(RUNTIME_CLASSES.values()) | OLD_NAMES,
+    )
+    settings = SandboxSettings(kind=SandboxKind.GVISOR, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    await provider.create(_spec(SandboxKind.GVISOR))
+
+    assert kube.created[0]["metadata"]["namespace"] == NAMESPACE
+    assert kube.created[0]["spec"]["runtimeClassName"] == "scf-gvisor"
+
+
+async def test_a_configured_namespace_never_falls_back_to_the_old_one() -> None:
+    kube = FakeKubernetes(namespaces={"forge-sandbox"})
+    settings = SandboxSettings(
+        kind=SandboxKind.CONTAINER, backend="kubernetes", k8s_namespace="mine"
+    )
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+    with pytest.raises(SandboxStartupError, match=r"'mine' does not exist"):
+        await provider.preflight()
+
+
+async def test_the_reaper_also_sweeps_the_namespace_from_before_the_rename() -> None:
+    kube = FakeKubernetes(namespaces={NAMESPACE, "forge-sandbox"})
+    old = {"forge.sandbox": "true", "forge.agent_run_id": "run-done"}
+    kube.pods = {
+        "old-ns": _pod("old-ns", labels=old),
+        "new-ns": _pod("new-ns", labels={"scf.sandbox": "true"}),
+    }
+    kube.pod_namespaces = {"old-ns": "forge-sandbox"}
+    settings = SandboxSettings(kind=SandboxKind.CONTAINER, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    removed = await reap_orphans(provider, terminal_run_ids=["run-done"])
+
+    assert removed == 2
+    assert sorted(kube.deleted) == ["new-ns", "old-ns"]
+
+
+async def test_the_reaper_works_when_the_role_covers_only_the_old_namespace() -> None:
+    kube = FakeKubernetes(namespaces={"forge-sandbox"}, missing_status=403)
+    kube.pods = {"old-ns": _pod("old-ns", labels={"forge.sandbox": "true"})}
+    kube.pod_namespaces = {"old-ns": "forge-sandbox"}
+    settings = SandboxSettings(kind=SandboxKind.CONTAINER, backend="kubernetes")
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+
+    assert await reap_orphans(provider) == 1
+    assert kube.deleted == ["old-ns"]

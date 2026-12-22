@@ -14,7 +14,7 @@ start, sign in, and drive work through the UI and the API.
 |---|----------|
 | F1 | Seed prints a dev admin API key; UI gains an API-key field. Token in `sessionStorage`, opt-in `localStorage` via "remember on this browser". |
 | F2 | Repin MinIO to `quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z@sha256:14cea493…` (arm64+amd64+ppc64le, verified). |
-| F3 | Forward **all nine** `FORGE_*_BACKEND` selectors, defaulted to `db`, in **both** the dev and the production compose. |
+| F3 | Forward **all nine** `SCF_*_BACKEND` selectors, defaulted to `db`, in **both** the dev and the production compose. |
 | F4 | Docs + `scripts/dev.sh` lead with the Caddy port (8080); web calls the API through Caddy; Offline indicator names the URL it failed to reach. |
 | F5 | `/spec/specs/{id}` accepts **either** the uuid or the human key. No change to `SpecManifest`. |
 | F6 | `POST /spec/specs` accepts an optional client-supplied `key`; the key regex relaxes to `<PREFIX>-<n>` so auto-numbering stays per-prefix. |
@@ -30,8 +30,8 @@ start, sign in, and drive work through the UI and the API.
 ## Acceptance criteria
 
 1. `deploy/scripts/pin-digests.sh --check` passes; no compose ref resolves 401.
-2. Both compose files set all nine `FORGE_*_BACKEND` vars on every Python service.
-3. `make seed` prints a usable admin API key when `FORGE_SEED_PRINT_API_KEY=1`,
+2. Both compose files set all nine `SCF_*_BACKEND` vars on every Python service.
+3. `make seed` prints a usable admin API key when `SCF_SEED_PRINT_API_KEY=1`,
    and that key authenticates `GET /auth/me`; it survives a restart.
 4. Pasting the key into the UI authenticates every board screen.
 5. `GET /spec/specs/SPEC-1` and `GET /spec/specs/<uuid5>` both return the spec.

@@ -38,7 +38,9 @@ from scf_worker.agent_runner import (
 from scf_worker.review import (
     HomogeneousReviewerError,
     ReviewerRefused,
+    builder_that_runs,
     ensure_heterogeneous,
+    metered_check_client,
     reviewer_client,
     reviewer_model,
 )
@@ -138,12 +140,22 @@ def draft_scenarios_service(
                 model = reviewer_model(
                     session, workspace_id=inp.workspace_id, project_id=task.project_id
                 )
-                builder = configured_model()
+                builder = builder_that_runs(configured_model())
                 try:
                     ensure_heterogeneous(builder, model)
                 except HomogeneousReviewerError as exc:
                     raise HomogeneousVerifierError(str(exc)) from exc
-                client = verifier(model)  # no key for its provider: not configured
+                target = AgentObjective(
+                    objective="draft", repo_targets=task.repo_targets or []
+                ).primary_repo_target
+                client = metered_check_client(  # no key for its provider: not configured
+                    verifier,
+                    factory,
+                    workspace_id=inp.workspace_id,
+                    workflow_run_id=inp.workflow_run_id,
+                    task=task,
+                    repository=target.repo if target is not None else None,
+                )(model)
             except ReviewerRefused as refused:
                 reason = refused.reason.replace("reviewer_", "verifier_")
                 return _record(factory, inp, [], reason)

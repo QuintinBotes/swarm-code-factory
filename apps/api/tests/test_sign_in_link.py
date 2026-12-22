@@ -206,7 +206,7 @@ def test_the_command_prints_a_link_from_the_public_url_and_when_it_expires(
 def test_the_link_keeps_the_path_prefix_of_the_public_url(
     cli: Callable[..., tuple[int, str, str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_PUBLIC_URL", "https://scf.example/api/")
+    monkeypatch.setenv("SCF_PUBLIC_URL", "https://scf.example/api/")
     get_settings.cache_clear()
     try:
         code, out, err = cli()
@@ -320,7 +320,7 @@ def test_redeeming_signs_the_administrator_in_with_the_sso_session_cookie(
     assert {"httponly", "path", "samesite"} <= attributes and "secure" not in attributes
     assert "samesite=lax" in resp.headers["set-cookie"].lower()
     assert f"max-age={int(SESSION_TTL.total_seconds())}" in resp.headers["set-cookie"].lower()
-    principal = auth.authenticate(resp.cookies["forge_session"])
+    principal = auth.authenticate(resp.cookies["scf_session"])
     assert (principal.user_id, principal.workspace_id, principal.role) == (
         admin,
         WS,
@@ -419,7 +419,7 @@ def test_the_lifetime_is_fifteen_minutes_by_default_and_at_most_an_hour(
         Settings(sign_in_link_ttl_seconds=3601)
     with pytest.raises(ValidationError):
         Settings(sign_in_link_ttl_seconds=0)
-    monkeypatch.setenv("FORGE_SIGN_IN_LINK_TTL_SECONDS", "7200")
+    monkeypatch.setenv("SCF_SIGN_IN_LINK_TTL_SECONDS", "7200")
     with pytest.raises(ValidationError):
         Settings()
 
@@ -648,8 +648,8 @@ def test_the_cookie_the_link_set_alone_gets_200_from_auth_me(
     cli: Callable[..., tuple[int, str, str]], client: TestClient
 ) -> None:
     token = issue(cli)
-    cookie = redeem(client, token).cookies["forge_session"]
+    cookie = redeem(client, token).cookies["scf_session"]
     client.cookies.clear()
-    resp = client.get("/auth/me", headers={"cookie": f"forge_session={cookie}"})
+    resp = client.get("/auth/me", headers={"cookie": f"scf_session={cookie}"})
     assert resp.status_code == 200, resp.text
     assert (resp.json()["workspace_id"], resp.json()["role"]) == (str(WS), "admin")

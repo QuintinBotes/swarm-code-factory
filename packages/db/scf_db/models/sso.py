@@ -54,7 +54,7 @@ class SsoConfiguration(WorkspaceScopedModel):
         nullable=False,
     )
     sp_entity_id: Mapped[str] = mapped_column(Text, nullable=False)
-    #: SP signing key, encrypted at rest (Fernet under FORGE_SECRET_KEY subkey).
+    #: SP signing key, encrypted at rest (Fernet under SCF_SECRET_KEY subkey).
     sp_private_key_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     sp_cert_pem: Mapped[str] = mapped_column(Text, nullable=False)
     allow_idp_initiated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -105,7 +105,7 @@ class OidcConfiguration(WorkspaceScopedModel):
     client_id: Mapped[str] = mapped_column(Text, nullable=False)
     #: Opaque vault handle for the client secret (never the plaintext).
     client_secret_ref: Mapped[str] = mapped_column(Text, nullable=False)
-    #: Client secret, encrypted at rest (Fernet under a FORGE_SECRET_KEY subkey).
+    #: Client secret, encrypted at rest (Fernet under a SCF_SECRET_KEY subkey).
     client_secret_encrypted: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     authorization_endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)
     token_endpoint: Mapped[str | None] = mapped_column(Text, nullable=True)

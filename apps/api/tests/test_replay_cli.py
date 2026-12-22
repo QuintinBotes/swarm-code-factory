@@ -28,7 +28,7 @@ from scf_db.models import RunRecording, Workspace
 
 
 def _objective(text: str = "edit main") -> AgentObjective:
-    return AgentObjective(objective=text, allowed_actions=["read_repo"])
+    return AgentObjective(objective=text, allowed_actions=["read_file"])
 
 
 def _record() -> RunCassette:
@@ -36,7 +36,7 @@ def _record() -> RunCassette:
     model = RecordingModelClient(
         ScriptedModelClient(
             [
-                tool_response("read_file", {"path": "app/main.py", "action": "read_repo"}),
+                tool_response("read_file", {"path": "app/main.py"}),
                 finish_response("done", confidence=0.9),
             ]
         ),
@@ -138,7 +138,7 @@ def test_replay_missing_recording_errors(tmp_path: Path) -> None:
 
 
 def test_replay_without_database_url_parks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
     objective_file = _write_objective(tmp_path, _objective())
     rc = main(["--recording", str(uuid.uuid4()), "--objective", str(objective_file)])
     assert rc == 3

@@ -1,8 +1,8 @@
 """Each acceptance criterion is proven by a test that fails before and passes after (#384).
 
 On local git repositories and the worktree sandbox (tests only). The run-level tests go
-through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset; the builder's
-run is seeded as ``forge.run_agent`` records it, with its ``criterion_proof`` map. Each
+through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset; the builder's
+run is seeded as ``scf.run_agent`` records it, with its ``criterion_proof`` map. Each
 test is a shell script the repository's ``tests_command`` (``sh``) runs.
 """
 
@@ -12,7 +12,7 @@ import functools
 import subprocess
 import sys
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +25,9 @@ from temporalio.testing import ActivityEnvironment
 from scf_agent.context import build_system_prompt
 from scf_agent.runtime import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_api.routers.spec import SpecEngineRegistry
 from scf_api.services.attestation_service import AttestationService
-from scf_contracts import AcceptanceCriterion, AgentObjective, Policy
+from scf_contracts import AcceptanceCriterion, AgentObjective, ModelResponse, Policy
 from scf_contracts.attestation import decode_statement
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
@@ -40,14 +41,14 @@ from scf_db.models import (
 )
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
-from scf_worker import criterion_audit, temporal_main
+from scf_worker import criterion_audit, temporal_main, temporal_services
 from scf_worker.agent_runner import with_tests_command
 from scf_worker.criterion_audit import audit_criteria
 from scf_worker.criterion_proof import prove_criteria, single_test_command
 from scf_worker.review import ensure_heterogeneous
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, run_checks_service
-from scf_workflow.temporal.payloads import ChecksResult, RunChecksInput
+from scf_workflow.temporal.payloads import ChecksResult, GuardInputsRequest, RunChecksInput
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000000384")
 REPO = "acme/app"
@@ -82,16 +83,16 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture(autouse=True)
 def sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    for name in ("FORGE_ALLOW_FAKE_ACTIVITIES", "FORGE_GITHUB_APP_ID", "FORGE_RECORD_RUNS"):
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID", "SCF_RECORD_RUNS"):
         monkeypatch.delenv(name, raising=False)
 
 
 def _work(tmp_path: Path, *, policy: str = POLICY, change: dict[str, str] = CHANGE) -> Path:
     """A clone whose ``main`` declares ``policy`` and whose run branch commits ``change``."""
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(policy)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(policy)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -244,7 +245,7 @@ def test_tests_that_cannot_run_leave_the_criterion_unproven_never_proven(
 ) -> None:
     work = _work(tmp_path)
     many = {"tests": ["tests/health_ok.sh"] * 11}
-    monkeypatch.setenv("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "0")
+    monkeypatch.setenv("SCF_CRITERION_PROOF_BUDGET_SECONDS", "0")
 
     results = _prove(
         work,
@@ -314,7 +315,7 @@ def reviews(monkeypatch: pytest.MonkeyPatch, verifier: Verifier) -> list[str]:
 
 def _mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kw: Any) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
     work = _work(tmp_path, **kw)
     mirror = root / str(WS) / "acme" / "app"
     mirror.parent.mkdir(parents=True)
@@ -423,6 +424,65 @@ async def test_proof_is_one_more_check_after_the_declared_ones_and_before_the_re
         "waiting_for_person_ids": ["AC-4"],
         "audit": {"source": "model", "passed": 2, "failed": 0, "failed_ids": []},
     }
+
+
+async def test_a_task_whose_spec_is_in_the_spec_engine_passes_its_checks_and_merge_guard(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    approved_spec: Callable[..., uuid.UUID],
+) -> None:
+    """#820: no ``spec_document`` row exists; specs live in the spec engine's files."""
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, {**PROVING, "AC-4": PROVING["AC-3"]})
+    spec_id = approved_spec(WS, CRITERIA)
+    with factory() as s:
+        [task] = s.query(Task).all()
+        task.spec_id = spec_id
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.all_passed, result
+    [attempt] = _context(factory, run_id)["checks"]
+    assert attempt["spec_version"] == 0  # saved through the engine alone: no version row
+
+    monkeypatch.setattr(temporal_services, "commit_ci", lambda *a, **kw: (True, "ci_green", []))
+    req = GuardInputsRequest(workflow_run_id=run_id, workspace_id=WS, phase="merge")
+    guard = await ActivityEnvironment().run(build_activities(factory).load_guard_inputs, req)
+
+    assert _context(factory, run_id)["merge_guard"]["spec_source"] == "spec_rollup"
+    assert guard.spec_validated is True
+
+
+async def test_a_spec_that_cannot_be_read_fails_its_check_by_name(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    specs: SpecEngineRegistry,
+    approved_spec: Callable[..., uuid.UUID],
+) -> None:
+    """#820: the stage records the failure, and nothing after it runs."""
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, PROVING)
+    spec_id = approved_spec(WS, CRITERIA)
+    stored = specs.for_workspace(WS).spec_path(spec_id) / "manifest.yaml"
+    stored.write_text("- not\n- a spec\n")
+    with factory() as s:
+        [task] = s.query(Task).all()
+        task.spec_id = spec_id
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["spec_readable"] is False
+    assert "criterion_proof" not in result.results
+    assert reviews == []
+    [failing] = _failing_checks(_context(factory, run_id), 1)
+    assert failing["id"] == "spec_readable"
+    assert failing["output_tail"].startswith("spec_unreadable: ")
 
 
 async def test_an_unproven_criterion_fails_the_check_and_the_builder_is_told_why(
@@ -707,6 +767,38 @@ async def test_no_verifier_of_another_family_pauses_and_audits_nothing(
     [attempt] = _context(factory, run_id)["checks"]
     assert all("audit" not in c for c in attempt["criteria"])
     assert "criterion_audit" not in result.results
+
+
+async def test_a_codex_cli_that_gives_no_answer_pauses_and_fails_no_criterion(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#840: not signed in or out of quota is no judgement on the tests."""
+    failed = ModelResponse(
+        content="You've hit your usage limit.",
+        model="local-cli:codex",
+        stop_reason="provider_error",
+    )
+    monkeypatch.setattr(
+        temporal_main,
+        "run_checks_service",
+        functools.partial(run_checks_service, verifier=lambda _: ScriptedModelClient([failed])),
+    )
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, _ = _seed(factory, mirror, PROVING)
+    with factory() as s:
+        [config] = s.query(AgentRoleConfig).filter_by(role=AgentRole.REVIEWER).all()
+        config.model_or_tier = "local-cli:codex"
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason is not None
+    assert result.pause_reason.startswith("verifier_unavailable: local-cli:codex")
+    assert "usage limit" in result.pause_reason
+    assert "criterion_audit" not in result.results
+    assert _verifier_runs(factory) == []
 
 
 # --------------------------------------------------------------------------- #

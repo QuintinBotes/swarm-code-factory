@@ -1,4 +1,4 @@
-# Example .forge/policy.yaml — Next.js / TypeScript frontend application.
+# Example .scf/policy.yaml — Next.js / TypeScript frontend application.
 #
 # Frontend repos let agents touch UI code and tests but never CI, infra, or
 # environment files. The default skill profile enforces accessibility checks.

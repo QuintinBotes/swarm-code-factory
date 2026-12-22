@@ -39,15 +39,15 @@ cp .env.example .env
 
 Edit `.env` and set, at minimum:
 
-- `FORGE_SECRET_KEY` and `AUTH_SECRET` — long random strings
+- `SCF_SECRET_KEY` and `AUTH_SECRET` — long random strings
   (`openssl rand -hex 32`).
 - `POSTGRES_PASSWORD` and `MINIO_ROOT_PASSWORD` — strong unique secrets.
 - `DOMAIN` — `localhost` for a local run.
 
 To run agent work, also set your model provider:
 
-- `FORGE_MODEL_PROVIDER=anthropic` and a BYOK key (`ANTHROPIC_API_KEY` /
-  `OPENAI_API_KEY`, or `FORGE_MODEL_API_KEY`) — or configure it later through the
+- `SCF_MODEL_PROVIDER=anthropic` and a BYOK key (`ANTHROPIC_API_KEY` /
+  `OPENAI_API_KEY`, or `SCF_MODEL_API_KEY`) — or configure it later through the
   encrypted vault (see [BYOK](./integrations/byok-and-boards.md)). Left unset, the
   worker runs an offline scripted model and logs a warning.
 
@@ -96,8 +96,11 @@ print a single-use sign-in link on the server and open it:
 
 ```bash
 docker compose -f deploy/docker-compose.dev.yml exec \
-  api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+  api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
 ```
+
+That address is the account the seed creates: use it, not your own. The sign-in page
+cannot sign it in, so open the printed link instead.
 
 The link sets a session cookie; the browser stores no key. See
 [signing in](./self-hosting/security.md#signing-in-to-the-web-app) and
@@ -165,9 +168,16 @@ tells you exactly why:
 
 The statuses are set by **explicit transitions**, not inferred from the
 document's contents: `POST /spec/specs/{id}/clarify` moves a spec to
-`clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. Unresolved
-`open_questions` do **not** move a spec to `clarifying` on their own — a spec
-with open questions sits at `draft`, which the gate blocks just the same. The
+`clarifying`, and `POST /spec/specs/{id}/approve` to `approved`. `clarify` and
+`plan` write **templates** (a question, and an ADR of `TODO:` fields) and analyse
+nothing: you answer the question and write the decision in the spec. `approve`
+refuses (409) while an open question has no resolution or a decision still holds
+`TODO:` text. Unresolved `open_questions` do **not** move a spec to `clarifying` on their own — a spec
+with open questions sits at `draft`, which the gate blocks just the same. A
+save never sets the status: the `status` in a saved document is ignored, and
+saving a changed `approved` spec sends it back to `draft` for re-approval. Only
+a person (a session, or an API key bound to a person) can approve, reject or
+request changes. The
 **[Specs dashboard](http://localhost:8080/specs)** shows each spec's validation
 state.
 
@@ -187,7 +197,8 @@ curl -fsS -X PUT -H "Authorization: Bearer $KEY" -H "Content-Type: text/plain" \
 ```
 
 A manifest that fails validation comes back as a 422 naming the field, not a
-500. `{"content": "<yaml>"}` still works if your client prefers JSON, and
+500, and so does one whose `id` names a spec other than the one in the URL.
+`{"content": "<yaml>"}` still works if your client prefers JSON, and
 `{spec_id}` accepts either the key (`SPEC-1`) or its uuid.
 
 See [`examples/specs/`](../examples/specs) for complete, schema-validated
@@ -198,13 +209,126 @@ manifests you can copy.
 Once a spec is `approved`, start a run against it. The **agent runtime** — a
 LangGraph plan → execute → verify loop — picks up the work inside a sandbox
 (a per-task Docker container by default; git-worktree host processes in development only), grounds itself in your codebase through
-the hybrid knowledge pipeline, and opens a pull request for the change.
+the hybrid knowledge pipeline, and commits the change to a run branch,
+`<prefix>/run-<id>` (the prefix is `scf` unless the repository target sets
+`branch_prefix`). The run's result names the branch (`artifacts.branch`) and its
+commit (`artifacts.head_commit`).
+
+Whether that branch leaves the stack as a pull request depends on the stack:
+
+| Stack | Repository runs | Delivery |
+|---|---|---|
+| Production compose (`deploy/docker-compose.yml`), and Helm with `temporal.enabled` | Governed: a workflow run with its spec, plan, diff and scope gates | A pull request, then the `pr` approval gate |
+| Dev stack (`make dev`), default | Ungoverned (`governance: "none"`): no workflow engine runs | A pull request, labelled ungoverned, if the run succeeded and the stack or the workspace holds GitHub App credentials |
+| Dev stack with `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` | Governed, as in production | A pull request, then the `pr` approval gate |
+| [Single-user profile](./self-hosting/single-user.md) | Refused: it runs no workflow engine and is not a development stack | None |
+
+A pull request needs a GitHub App, installed on the repository. [The live GitHub
+runbook](./runbooks/live-github.md) creates one. To give it to the dev stack:
+
+```bash
+cp ~/Downloads/your-app.*.private-key.pem deploy/secrets/github-app.pem
+chmod 600 deploy/secrets/github-app.pem
+export SCF_GITHUB_APP_ID=123456 SCF_GITHUB_INSTALLATION_ID=7890123
+make dev
+```
+
+On Linux the containers read the key as uid 1000. In place of the exports, set the
+ids on the `api` and `worker` services in `deploy/docker-compose.dev.local.yml`:
+`make dev` adds that file to the stack when it exists, and Git ignores it. Any
+other stack stores the App in the workspace
+([GitHub App credentials per workspace](./self-hosting/security.md#github-app-credentials-per-workspace)).
+`GET /api/integration/github/health` says which App a stack uses and whether GitHub
+accepts it.
+
+A run that cannot open a pull request says why in
+`artifacts.pull_request.status`: `not_configured` (no credentials), `no_changes`, or `ungoverned_refused` (a run outside a workflow run on a stack
+that runs the engine). A run that ended `escalated` is not delivered.
+
+To push the branch without opening a pull request, set `"delivery": "branch"` on
+the run's repository target (`repo_targets`). The run then pushes
+`<prefix>/run-<id>` with the workspace's GitHub App and records
+`artifacts.delivery` with the branch, the commit and `pushed`. This applies to
+ungoverned runs; a governed run always opens its pull request.
 
 Follow it live in the **[run-trace viewer](http://localhost:8080/runs)**: every
 step, tool call, and decision is recorded, so you can see exactly what the agent
 did and why. Sensitive actions pause at the
 **[approvals](http://localhost:8080/approvals)** queue for a human decision
 before they proceed.
+
+### Getting a run's branch out without push credentials
+
+A run's commits stay on its branch in the worker's mirror until something pushes
+them. When nothing does (a stack with no GitHub App, or a run that ended
+`escalated` and so was not delivered), download the branch as a git bundle.
+Anyone who may read the run may download it:
+
+```bash
+curl -fsS -D headers.txt -o run.bundle \
+  -H "Authorization: Bearer $KEY" \
+  http://localhost:8080/api/agent/runs/<run-id>/branch-bundle
+grep -i '^x-scf-' headers.txt        # X-SCF-Branch and X-SCF-Commit name what you got
+
+# In your clone of the repository, with the run's base commit fetched:
+git fetch run.bundle "scf/run-<id>:scf/run-<id>"
+```
+
+The bundle holds the run's commits only, so `git fetch` needs the commit the run
+started from; `git fetch origin` first if your clone is behind. The answer is
+404 for a run that committed nothing, 409 when the worker's mirror no longer has
+the branch at the run's commit (a later run moved it), and 503 when no worker
+answered within a minute.
+
+### Asking for a report instead of a change
+
+To have a repository read and measured, start a report run on a connected repository:
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"objective": "Report the slowest tests and why they are slow",
+       "run_kind": "report",
+       "repo_targets": [{"repo": "<owner>/<name>"}]}' \
+  http://localhost:8080/api/agent/runs
+```
+
+When it succeeds, `GET /api/agent/runs/<run-id>` holds the report in
+`artifacts.report`: its `markdown`, and the `commit` it describes. A report run makes
+no branch, commit or pull request, so none of the gates on a change apply to it.
+
+The agent can read and search the repository, and run the commands in `commands` in
+`.scf/policy.yaml`; it picks one by name and cannot write its own. They run in the
+sandbox image for the repository's `languages`, always in a container or stronger,
+with the checkout mounted read-only. A command that writes to the checkout fails:
+point it at `/tmp` instead. With no `commands` declared the agent only reads.
+
+A report run takes one repository target, and refuses (422) a `task_id`,
+`acceptance_criteria`, a `tracker_ref` or the `supervised_multi_agent` mode.
+
+#### On a local checkout
+
+A report run can read a checkout on the server instead of a connected repository: name
+it with `local_root`, relative to the workspace's sync directory
+(`SCF_KNOWLEDGE_SYNC_ROOT/<workspace-id>`, the one a knowledge sync reads; see
+[Knowledge sync](./self-hosting/knowledge-sync.md)). It needs no GitHub App.
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"objective": "Time a cold and a warm build", "run_kind": "report",
+       "local_root": "example-app"}' \
+  http://localhost:8080/api/agent/runs
+```
+
+The run reads the checkout's files as they are on disk, committed or not, leaving out
+what its `.gitignore` names. The worker only reads the checkout: it records the files
+as a commit in a repository of its own, under the workspace's mirrors, and the run goes
+on from that commit as above. The report's `commit` names that snapshot. A nested
+repository (a submodule) comes without its files.
+
+The API refuses a `local_root` with `403` when no sync directory is configured or the
+path is outside it (links and `..` are resolved first), and with `422` when it is
+missing or not a directory, or given with `repo_targets` or on a run that is not a
+report run. The worker checks the path again before it reads it.
 
 ## Where to go next
 

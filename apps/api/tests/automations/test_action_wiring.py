@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from scf_api.observability.audit import AuditCategory, AuditLog
@@ -28,7 +28,6 @@ from scf_api.services.automation_actions import (
     PmConnectionDisabledError,
     SprintServiceAutoStarter,
 )
-from scf_api.services.incident_service import IncidentService
 from scf_approval import NullAuditSink
 from scf_approval.models import (
     ApprovalAction,
@@ -51,7 +50,7 @@ from scf_contracts.automation import (
 from scf_contracts.enums import IncidentSeverity, SprintState
 from scf_contracts.pm import ExternalTask, PMProvider, ScfTask
 from scf_db.base import Base
-from scf_db.models import Project, Sprint, Workspace
+from scf_db.models import Incident, Project, Sprint, Workspace
 
 WS_ID = uuid.uuid4()
 
@@ -117,15 +116,23 @@ def test_audit_sink_records_agent_action_category_for_internal_actions() -> None
 # --------------------------------------------------------------------------- #
 
 
-def test_incident_declarer_declares_a_real_incident() -> None:
+def test_incident_declarer_declares_a_real_incident(session_factory) -> None:
     project_id = uuid.uuid4()
-    declarer = IncidentServiceDeclarer(IncidentService(), project_id=project_id)
+    with session_factory() as session:
+        session.add(Workspace(id=WS_ID, name="Acme", slug="acme"))
+        session.flush()
+        session.add(Project(id=project_id, workspace_id=WS_ID, name="Core", key="CORE"))
+        session.commit()
+    declarer = IncidentServiceDeclarer(session_factory, workspace_id=WS_ID, project_id=project_id)
 
     key = declarer.declare_incident(
         title="SLA breach", severity=IncidentSeverity.HIGH, ctx=_ctx(project_id=project_id)
     )
 
-    assert key.startswith("INC-")
+    assert key == "INC-1"
+    with session_factory() as session:
+        row = session.scalars(select(Incident)).one()
+        assert (row.key, row.workspace_id, row.title) == (key, WS_ID, "SLA breach")
 
 
 # --------------------------------------------------------------------------- #

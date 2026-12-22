@@ -61,14 +61,16 @@ def names_match(a: str, b: str) -> bool:
     return bool(stripped_a) and stripped_a == stripped_b
 
 
-def _ancestors(key: str, classes: Mapping[str, ClassDef]) -> set[str]:
-    """``key`` plus its ``parent_key`` chain (cycle-safe)."""
+def ancestors(key: str, classes: Mapping[str, ClassDef]) -> set[str]:
+    """``key`` plus its parents, theirs, and so on (cycle-safe)."""
     seen: set[str] = set()
-    current: str | None = key
-    while current is not None and current not in seen:
-        seen.add(current)
-        entry = classes.get(current)
-        current = entry.parent_key if entry is not None else None
+    left = [key]
+    while left:
+        current = left.pop()
+        if current not in seen:
+            seen.add(current)
+            entry = classes.get(current)
+            left.extend(entry.parent_keys if entry is not None else ())
     return seen
 
 
@@ -76,7 +78,7 @@ def classes_disjoint(a: str, b: str, classes: Mapping[str, ClassDef]) -> bool:
     """True iff ``a`` and ``b`` (or their ancestors) are declared disjoint."""
     if a == b:
         return False
-    a_chain, b_chain = _ancestors(a, classes), _ancestors(b, classes)
+    a_chain, b_chain = ancestors(a, classes), ancestors(b, classes)
     for key in a_chain:
         entry = classes.get(key)
         if entry is not None and b_chain & set(entry.disjoint_with):
@@ -98,11 +100,12 @@ def types_compatible(a: str | None, b: str | None, classes: Mapping[str, ClassDe
         return True
     if classes_disjoint(a, b, classes):
         return False
-    return a == b or a in _ancestors(b, classes) or b in _ancestors(a, classes)
+    return a == b or a in ancestors(b, classes) or b in ancestors(a, classes)
 
 
 __all__ = [
     "NAME_SUFFIXES",
+    "ancestors",
     "classes_disjoint",
     "names_match",
     "normalise_name",

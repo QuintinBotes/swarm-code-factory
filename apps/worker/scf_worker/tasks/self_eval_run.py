@@ -6,8 +6,8 @@ Self-Eval Gate (A1) blocks regressions against. It runs in the worker (never a
 request path) because a real run is minutes-long and agent-driven.
 
 It is an honest no-op until an operator has provisioned the prerequisites — a
-published private suite, its on-disk case dir (``FORGE_BENCHMARK_DIR``), a local
-git clone of its source repo (``FORGE_SELF_EVAL_REPO_ROOT/<repo_id>``), and a
+published private suite, its on-disk case dir (``SCF_BENCHMARK_DIR``), a local
+git clone of its source repo (``SCF_SELF_EVAL_REPO_ROOT/<repo_id>``), and a
 BYOK model — because the foundation ships no repo-clone manager. Every missing
 piece resolves to ``None`` and the task returns a ``scored: false`` reason
 rather than fabricating a score. The live branches below need that provisioned
@@ -18,11 +18,12 @@ from coverage — only the no-op path is exercised offline.
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from scf_contracts.env import getenv
+from scf_contracts.sandbox import SandboxProvider
 from scf_worker.celery_app import celery_app
 from scf_worker.self_eval_run import (
     ProductionEvalRunner,
@@ -34,7 +35,7 @@ __all__ = ["self_eval_run_task"]
 
 _NO_SUITE_REASON = (
     "no runnable private suite (needs a published private suite + "
-    "FORGE_BENCHMARK_DIR + FORGE_SELF_EVAL_REPO_ROOT/<repo_id> clone)"
+    "SCF_BENCHMARK_DIR + SCF_SELF_EVAL_REPO_ROOT/<repo_id> clone)"
 )
 
 
@@ -44,8 +45,8 @@ def _resolve_private_suite(workspace_id: uuid.UUID) -> SelfEvalSuiteHandle | Non
     ``None`` (the offline default) whenever the provisioning env vars are unset;
     otherwise delegates to the DB-backed resolver.
     """
-    repo_root = os.environ.get("FORGE_SELF_EVAL_REPO_ROOT")
-    benchmark_root = os.environ.get("FORGE_BENCHMARK_DIR")
+    repo_root = getenv("SCF_SELF_EVAL_REPO_ROOT")
+    benchmark_root = getenv("SCF_BENCHMARK_DIR")
     if not repo_root or not benchmark_root:
         return None
     return _query_private_suite(workspace_id, repo_root, benchmark_root)  # pragma: no cover
@@ -99,20 +100,30 @@ def _model_client_for(_config: Any) -> Any | None:  # pragma: no cover - needs B
         return None
 
 
+def _sandbox_provider() -> SandboxProvider:
+    """The configured sandbox, resolved as agent runs resolve it.
+
+    Raises ``SandboxTierNotAllowed`` for the ``worktree`` tier outside development.
+    """
+    from scf_agent.sandbox import SandboxSettings, build_sandbox_provider
+
+    # The provider union widens ``create``'s result; every provider is a SandboxProvider.
+    return cast(SandboxProvider, build_sandbox_provider(SandboxSettings.from_env()))
+
+
 def _run_and_record(  # pragma: no cover - live run needs repo clone + BYOK model
     handle: SelfEvalSuiteHandle,
     workspace_id: uuid.UUID,
     proposed_config: dict[str, Any],
     recorded_by: str | None,
 ) -> dict[str, Any]:
-    from scf_agent.sandbox import LocalSandboxProvider
     from scf_api.db import get_session_factory
     from scf_api.services.self_eval_service import SelfEvalService
 
     runner = ProductionEvalRunner(
         resolve_suite=lambda _ws: handle,
         model_client_for=_model_client_for,
-        sandbox_provider=LocalSandboxProvider(),
+        sandbox_provider=_sandbox_provider(),
     )
     service = SelfEvalService(session_factory=get_session_factory())
     scorecard = asyncio.run(
@@ -135,7 +146,7 @@ def _run_and_record(  # pragma: no cover - live run needs repo clone + BYOK mode
     }
 
 
-@celery_app.task(name="forge.self_eval.run", queue="self_eval")
+@celery_app.task(name="scf.self_eval.run")
 def self_eval_run_task(
     workspace_id: str,
     proposed_config: dict[str, Any],

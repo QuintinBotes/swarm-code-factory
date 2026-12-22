@@ -47,6 +47,7 @@ from scf_contracts import (
     PolicyViolationError,
 )
 from scf_contracts.enums import MCPIndexStrategy
+from scf_contracts.env import getenv
 from scf_mcp import (
     AuditSink,
     MCPConnectionManager,
@@ -123,18 +124,18 @@ def _mcp_token_resolver(conn: MCPConnection) -> str | None:
 
 
 def _mcp_audit_sink() -> AuditSink | None:
-    """Build the durable MCP audit bridge when ``FORGE_MCP_AUDIT_BACKEND=db``.
+    """Build the durable MCP audit bridge when ``SCF_MCP_AUDIT_BACKEND=db``.
 
     The bridge forwards every ``MCPAuditEntry`` to the platform
     :class:`~scf_api.observability.AuditLog` (redacted, hash-chained). When the
     backend is ``memory`` (default) the manager keeps only its in-memory trail.
     """
-    if os.environ.get("FORGE_MCP_AUDIT_BACKEND", "memory").strip().lower() != "db":
+    if getenv("SCF_MCP_AUDIT_BACKEND", "memory").strip().lower() != "db":
         return None
     from scf_api.observability import MCPAuditSink
     from scf_api.observability.audit_db import default_audit_log
 
-    # ``default_audit_log`` selects the store via ``FORGE_AUDIT_BACKEND`` (default
+    # ``default_audit_log`` selects the store via ``SCF_AUDIT_BACKEND`` (default
     # ``memory``); set it to ``db`` for the entries to land in durable Postgres.
     return MCPAuditSink(default_audit_log())
 
@@ -446,11 +447,7 @@ def update_connection(
 
     if request.index_strategy is MCPIndexStrategy.SYNC_AND_INDEX:
         source_id = mcp_index_service.ensure_indexed_source(
-            factory,
-            slug=updated.id,
-            workspace_id=principal.workspace_id,
-            allowed_namespaces=updated.allowed_namespaces,
-            freshness_sla_minutes=updated.freshness_sla_minutes,
+            factory, updated, workspace_id=principal.workspace_id
         )
         mcp_index_service.enqueue_full_sync(source_id)
     elif request.index_strategy is MCPIndexStrategy.QUERY_THROUGH:
@@ -479,11 +476,7 @@ def reindex_connection(
             detail="connection is not in sync_and_index mode",
         )
     source_id = mcp_index_service.ensure_indexed_source(
-        factory,
-        slug=connection.id,
-        workspace_id=principal.workspace_id,
-        allowed_namespaces=connection.allowed_namespaces,
-        freshness_sla_minutes=connection.freshness_sla_minutes,
+        factory, connection, workspace_id=principal.workspace_id
     )
     mcp_index_service.enqueue_full_sync(source_id)
     return {"status": "enqueued", "source_id": str(source_id)}

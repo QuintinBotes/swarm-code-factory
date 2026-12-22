@@ -1,13 +1,13 @@
 """The ``docker`` run executor: one locked-down container per agent run (#240).
 
 The worker launches each run's unit through the container daemon proxy it already
-uses for sandboxes (``FORGE_SANDBOX_DOCKER_HOST``). A unit runs
+uses for sandboxes (``SCF_SANDBOX_DOCKER_HOST``). A unit runs
 ``python -m scf_worker.run_main RUN_ID WORKSPACE_ID`` from the worker image
-(``FORGE_RUN_IMAGE``), with the hardening the sandbox containers get
+(``SCF_RUN_IMAGE``), with the hardening the sandbox containers get
 (``scf_agent.sandbox.container._build_create_kwargs``): a non-root user, a read-only
 root with tmpfs scratch, every capability dropped, no new privileges, and memory,
-CPU and process limits (``FORGE_RUN_*``). It is attached to one network
-(``FORGE_RUN_NETWORK``) that reaches SCF's API, the model provider and the run units'
+CPU and process limits (``SCF_RUN_*``). It is attached to one network
+(``SCF_RUN_NETWORK``) that reaches SCF's API, the model provider and the run units'
 own daemon endpoint.
 
 Of the worktree volume (#237) a unit mounts two directories, at the paths the worker
@@ -16,8 +16,8 @@ run's repository, ``mirrors/<workspace>/<owner>/<name>`` (read-only; none for a 
 without a repository). Before the unit starts the worker clears any area an earlier
 launch of the run left and clones that mirror into it (``--shared``: the objects
 stay in the mirror; never a hardlinked clone, whose object files the unit would own),
-and the unit works there: its ``FORGE_REPO_MIRRORS_DIR`` and
-``FORGE_SANDBOX_WORKTREE_ROOT`` point into the area, and its daemon endpoint mounts
+and the unit works there: its ``SCF_REPO_MIRRORS_DIR`` and
+``SCF_SANDBOX_WORKTREE_ROOT`` point into the area, and its daemon endpoint mounts
 a sandbox only inside it. The unit leaves the commits it added to its branch in one
 ``git bundle`` file in the area; at close-out the worker copies that file out,
 verifies it and fetches the branch from the copy into its mirror, fast-forward only.
@@ -27,8 +27,8 @@ and the reconciler sweeps areas no open run owns. No unit can write a mirror, re
 another repository's, or reach another run's checkout or another workspace's files.
 
 That endpoint is never the worker's: the worker's proxy allows exec into any
-container, the worker included. A unit's ``FORGE_SANDBOX_DOCKER_HOST`` is
-``FORGE_RUN_UNIT_DOCKER_HOST`` (``scf_worker.run_unit_proxy``, which serves only
+container, the worker included. A unit's ``SCF_SANDBOX_DOCKER_HOST`` is
+``SCF_RUN_UNIT_DOCKER_HOST`` (``scf_worker.run_unit_proxy``, which serves only
 sandbox containers), or absent when that is unset. Spec 011 FR-010, FR-020.
 """
 
@@ -51,6 +51,8 @@ import docker
 from docker.errors import ImageNotFound, NotFound
 
 from scf_agent.sandbox import SandboxSettings
+from scf_agent.sandbox.container import RUN_ID_LABEL as RUN_LABEL
+from scf_contracts import env as scf_env
 from scf_worker.dispatch import mirrors_dir, split_repo_name
 from scf_worker.run_executor import ExecutorUnavailable, UnitState
 from scf_worker.run_main import RUN_BUNDLE_ENV, RUN_PROCESS_ALLOWED_ENV
@@ -64,13 +66,12 @@ __all__ = [
     "unit_create_kwargs",
 ]
 
-#: Distinct from the sandbox label (``forge.sandbox``): neither reaper touches the other's.
-RUN_UNIT_LABEL = "forge.run_unit"
-RUN_LABEL = "forge.agent_run_id"
-SANDBOX_DOCKER_HOST_ENV = "FORGE_SANDBOX_DOCKER_HOST"
+#: Distinct from the sandbox label (``scf.sandbox``): neither reaper touches the other's.
+RUN_UNIT_LABEL = "scf.run_unit"
+SANDBOX_DOCKER_HOST_ENV = "SCF_SANDBOX_DOCKER_HOST"
 #: The process settings the image sets for its own user; the worker's would override them.
 IMAGE_ENV = frozenset({"PATH", "HOME", "LANG", "TMPDIR"})
-#: The worker image's non-root ``forge`` user (``deploy/docker/worker.Dockerfile``).
+#: The worker image's non-root ``scf`` user (``deploy/docker/worker.Dockerfile``).
 UNIT_USER = "1000:1000"
 #: Each run's area of the worktree volume (``scf_worker.run_unit_proxy.RUNS_DIR``).
 RUNS_DIR = "runs"
@@ -134,7 +135,7 @@ def _number(env: Mapping[str, str], name: str, default: float) -> float:
 
 @dataclass(frozen=True)
 class DockerExecutorSettings:
-    """``FORGE_RUN_*``: the unit's image, network, daemon endpoint and limits."""
+    """``SCF_RUN_*``: the unit's image, network, daemon endpoint and limits."""
 
     image: str
     network: str
@@ -148,15 +149,15 @@ class DockerExecutorSettings:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> DockerExecutorSettings:
         """``ValueError`` naming a limit that is not a positive number."""
-        e = os.environ if env is None else env
+        e = scf_env.environ(env)
         return cls(
-            image=e.get("FORGE_RUN_IMAGE", "").strip(),
-            network=e.get("FORGE_RUN_NETWORK", "").strip() or "scf_run_units",
-            unit_docker_host=e.get("FORGE_RUN_UNIT_DOCKER_HOST", "").strip(),
-            cpus=_number(e, "FORGE_RUN_CPUS", 2.0),
-            memory_mb=int(_number(e, "FORGE_RUN_MEMORY_MB", 2048)),
-            pids_limit=int(_number(e, "FORGE_RUN_PIDS_LIMIT", 512)),
-            tmpfs_mb=int(_number(e, "FORGE_RUN_TMPFS_MB", 512)),
+            image=e.get("SCF_RUN_IMAGE", "").strip(),
+            network=e.get("SCF_RUN_NETWORK", "").strip() or "scf_run_units",
+            unit_docker_host=e.get("SCF_RUN_UNIT_DOCKER_HOST", "").strip(),
+            cpus=_number(e, "SCF_RUN_CPUS", 2.0),
+            memory_mb=int(_number(e, "SCF_RUN_MEMORY_MB", 2048)),
+            pids_limit=int(_number(e, "SCF_RUN_PIDS_LIMIT", 512)),
+            tmpfs_mb=int(_number(e, "SCF_RUN_TMPFS_MB", 512)),
             sandbox=SandboxSettings.from_env(e),
         )
 
@@ -175,14 +176,17 @@ def unit_create_kwargs(
     refused = sorted(set(env) - RUN_PROCESS_ALLOWED_ENV)
     if refused:  # names only: the values may be secrets
         raise ValueError(f"a run unit may not hold {', '.join(refused)}")
-    dropped = IMAGE_ENV | {SANDBOX_DOCKER_HOST_ENV}
-    environment = {k: v for k, v in env.items() if k not in dropped}
-    if settings.unit_docker_host:
-        environment[SANDBOX_DOCKER_HOST_ENV] = settings.unit_docker_host
     area = run_area(settings.sandbox.worktree_root, run_id)
-    environment["FORGE_SANDBOX_WORKTREE_ROOT"] = str(area)
-    environment["FORGE_REPO_MIRRORS_DIR"] = str(area / "mirrors")
-    environment[RUN_BUNDLE_ENV] = str(area / BUNDLE_NAME)
+    own = {
+        "SCF_SANDBOX_WORKTREE_ROOT": str(area),
+        "SCF_REPO_MIRRORS_DIR": str(area / "mirrors"),
+        RUN_BUNDLE_ENV: str(area / BUNDLE_NAME),
+        SANDBOX_DOCKER_HOST_ENV: settings.unit_docker_host,
+    }
+    # Under both prefixes: the worker's value under an old name would conflict with the unit's.
+    dropped = IMAGE_ENV | scf_env.aliases(own)
+    environment = {k: v for k, v in env.items() if k not in dropped}
+    environment |= {k: v for k, v in own.items() if v}
     mounts = [_volume_mount(settings, area, read_only=False)]
     if repository:
         mirror = repository_mirror(workspace_id, repository)
@@ -194,14 +198,14 @@ def unit_create_kwargs(
         "labels": {
             RUN_UNIT_LABEL: "true",
             RUN_LABEL: str(run_id),
-            "forge.workspace_id": str(workspace_id),
+            "scf.workspace_id": str(workspace_id),
         },
         "user": UNIT_USER,
         "environment": environment,
         "mounts": mounts,
         "network_mode": settings.network,
         "read_only": True,
-        "tmpfs": {"/tmp": f"size={settings.tmpfs_mb}m", "/home/forge": "size=64m"},
+        "tmpfs": {"/tmp": f"size={settings.tmpfs_mb}m", "/home/scf": "size=64m"},
         "mem_limit": f"{settings.memory_mb}m",
         "nano_cpus": int(settings.cpus * 1_000_000_000),
         "pids_limit": settings.pids_limit,
@@ -247,15 +251,15 @@ class DockerRunExecutor:
     def preflight(self) -> None:
         settings = self._settings
         if not settings.image:
-            raise ExecutorUnavailable("FORGE_RUN_IMAGE is not set: no image to run units from")
+            raise ExecutorUnavailable("SCF_RUN_IMAGE is not set: no image to run units from")
         root = settings.sandbox.worktree_root
         if not root:
             raise ExecutorUnavailable(
-                "FORGE_SANDBOX_WORKTREE_ROOT is unset: a run unit mounts the worktree volume there"
+                "SCF_SANDBOX_WORKTREE_ROOT is unset: a run unit mounts the worktree volume there"
             )
         if not mirrors_dir().is_relative_to(root):
             raise ExecutorUnavailable(
-                f"FORGE_REPO_MIRRORS_DIR is not under {root}: a run unit would not see the mirrors"
+                f"SCF_REPO_MIRRORS_DIR is not under {root}: a run unit would not see the mirrors"
             )
         host = settings.sandbox.docker_host
         try:

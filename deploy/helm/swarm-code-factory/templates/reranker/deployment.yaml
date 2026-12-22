@@ -47,7 +47,7 @@ spec:
             - name: tmp
               mountPath: /tmp
             - name: cache
-              mountPath: /home/forge/.cache
+              mountPath: /home/scf/.cache
       volumes:
         - name: tmp
           emptyDir: {}

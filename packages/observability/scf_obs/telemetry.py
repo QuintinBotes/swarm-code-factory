@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
+from http.server import ThreadingHTTPServer
 
 from scf_obs.logging import configure_logging
 from scf_obs.metrics import (
@@ -29,6 +30,7 @@ from scf_obs.metrics import (
     set_metrics,
 )
 from scf_obs.otel_export import OtelProviders, install_otel, shutdown_otel
+from scf_obs.scrape import start_scrape_server
 from scf_obs.settings import ObsSettings
 
 __all__ = ["Telemetry", "setup_telemetry", "shutdown_telemetry"]
@@ -43,6 +45,7 @@ class Telemetry:
     metrics: ScfMetrics
     enabled: bool = False
     otel: OtelProviders | None = None
+    scrape: ThreadingHTTPServer | None = None
     _shutdown: bool = field(default=False, repr=False)
 
     @property
@@ -51,7 +54,11 @@ class Telemetry:
         return self.otel is not None
 
     def shutdown(self) -> None:
-        """Flush + close the real exporters (no-op for the in-process registry)."""
+        """Flush + close the real exporters, and close the scrape port."""
+        if self.scrape is not None:
+            self.scrape.shutdown()
+            self.scrape.server_close()
+            self.scrape = None
         shutdown_otel(self.otel)
         self.otel = None
         self._shutdown = True
@@ -101,6 +108,8 @@ def setup_telemetry(service_name: str, settings: ObsSettings | None = None) -> T
             metrics=metrics,
             enabled=enabled,
             otel=otel,
+            # Open even when disabled (an empty page), so a scrape target is not down.
+            scrape=start_scrape_server(cfg.metrics_port) if cfg.metrics_port else None,
         )
         return _current
 

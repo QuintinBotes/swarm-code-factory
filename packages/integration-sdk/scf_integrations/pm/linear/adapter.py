@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any, ClassVar
 
 from scf_contracts.enums import Direction
+from scf_contracts.legacy_names import RUN_LABEL
 from scf_contracts.pm import (
     AdapterContext,
     ExternalTask,
@@ -151,7 +152,7 @@ class LinearAdapter(BaseAdapter):
 
     def render_run_comment(self, body: str, run_id: object) -> str:
         """Linear drops HTML comments from markdown: the marker is a visible code span."""
-        return f"{body}\n\n`forge:run:{run_id}`"
+        return f"{body}\n\n`{RUN_LABEL}:{run_id}`"
 
     async def comment_external(self, external_id: str, body: str) -> str:
         created = await self.client.create_comment(external_id, body)

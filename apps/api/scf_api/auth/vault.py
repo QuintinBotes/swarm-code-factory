@@ -278,7 +278,7 @@ class SecretVault:
         if not isinstance(cipher, EnvelopeCipher):
             raise TypeError(
                 "rewrap_all requires an EnvelopeCipher-backed vault "
-                "(FORGE_ENVELOPE_ENCRYPTION must be enabled)."
+                "(SCF_ENVELOPE_ENCRYPTION must be enabled)."
             )
         target = keyring.current_version if to_version is None else to_version  # type: ignore[attr-defined]
         rewrapped = 0

@@ -1,4 +1,4 @@
-"""Shared fixtures for the scf_world tests (pure + SQLite + fake model)."""
+"""Shared fixtures for the scf_world tests (pure + both databases + fake model)."""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401  (registers all models)
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
-from scf_db.base import Base
 from scf_db.models import Workspace
 from scf_world import (
     FactData,
@@ -124,18 +123,13 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-def factory() -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    sf: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    sf: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False, class_=Session)
     with sf() as session:
         session.add(Workspace(id=WS, name="Acme WS", slug="acme-ws"))
         session.add(Workspace(id=WS2, name="Other WS", slug="other-ws"))
         session.commit()
-    yield sf
-    engine.dispose()
+    return sf
 
 
 @pytest.fixture

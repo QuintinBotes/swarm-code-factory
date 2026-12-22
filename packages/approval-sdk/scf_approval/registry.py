@@ -3,8 +3,8 @@
 Gate owners (F08 pr, F02 spec/plan, F17 incident, F36 deploy/policy_override)
 register a :class:`GateContextProvider` (builds the nine "must-show" items) and
 optionally a :class:`GateResolutionHook` (the side effect on resolve) at the
-composition root. A gate with no provider degrades to a read-only fallback
-context; a gate with no hook resolves with a ``not_implemented`` outcome —
+composition root. A gate with no provider degrades to its request alone, said
+to be missing its details; a gate with no hook resolves with a ``not_implemented`` outcome —
 never a crash (slice risk #3).
 """
 
@@ -108,6 +108,26 @@ def default_actions(gate_type: GateType) -> list[ApprovalAction]:
     return actions
 
 
+def bare_context(request: ApprovalRequest) -> ApprovalContext:
+    """What every gate's request itself says, for a provider to add its details to."""
+    run, agent = request.workflow_run_id, request.agent_run_id
+    return ApprovalContext(
+        approval_id=request.id,
+        gate_type=request.gate_type,
+        goal=request.title or f"{request.gate_type.value} approval",
+        run_trace_ref=(
+            {
+                "workflow_run_id": str(run) if run else None,
+                "agent_run_id": str(agent) if agent else None,
+            }
+            if run or agent
+            else None
+        ),
+        available_actions=default_actions(request.gate_type),
+        gate_payload=dict(request.gate_payload),
+    )
+
+
 __all__ = [
     "BASE_ACTIONS",
     "ESCALATABLE_GATES",
@@ -115,5 +135,6 @@ __all__ = [
     "GateRegistry",
     "GateResolutionHook",
     "MissingProviderError",
+    "bare_context",
     "default_actions",
 ]

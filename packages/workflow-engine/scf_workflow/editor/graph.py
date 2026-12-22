@@ -38,6 +38,7 @@ from scf_contracts import (
     WorkflowTransition,
     parse_line,
 )
+from scf_contracts.autonomy import AutonomyPolicy
 from scf_workflow.dsl import _V2_ONLY_KEYS
 from scf_workflow.exceptions import WorkflowDefinitionError
 
@@ -122,6 +123,8 @@ class WorkflowGraph(BaseModel):
     escalation_policy: EscalationPolicy = Field(default_factory=EscalationPolicy)
     nodes: list[StateNode] = Field(default_factory=list)
     edges: list[TransitionEdge] = Field(default_factory=list)
+    #: Left out of the dump when absent, as the v2 header is (#608).
+    autonomy_policy: AutonomyPolicy | None = Field(default=None, exclude_if=_is_none)
     # DSL v2 line header (spec K §4.1); all None on a v1 graph.
     dsl_version: Literal["2"] | None = Field(default=None, exclude_if=_is_none)
     initial: str | None = Field(default=None, exclude_if=_is_none)
@@ -281,6 +284,7 @@ def definition_to_graph(
         modes=dict(defn.modes) or {"default": "single_agent"},
         retry_policy=defn.retry_policy,
         escalation_policy=defn.escalation_policy,
+        autonomy_policy=defn.autonomy_policy,
         nodes=nodes,
         edges=edges,
     )
@@ -336,6 +340,7 @@ def _line_to_graph(
         description=description,
         nodes=nodes,
         edges=edges,
+        autonomy_policy=defn.autonomy_policy,
         dsl_version="2",
         initial=defn.initial,
         terminals=doc.get("terminals"),
@@ -356,6 +361,8 @@ def _line_document(graph: WorkflowGraph) -> dict[str, Any]:
         value = getattr(graph, key)
         if value is not None:
             document[key] = value
+    if graph.autonomy_policy is not None:
+        document["autonomy_policy"] = graph.autonomy_policy.model_dump()
     document["stations"] = {n.id: n.station for n in graph.nodes if n.station is not None}
     document["transitions"] = [_transition_to_dict(e) for e in graph.edges]
     return document
@@ -425,6 +432,7 @@ def graph_to_definition(graph: WorkflowGraph) -> WorkflowDefinition:
         transitions=transitions,
         retry_policy=graph.retry_policy,
         escalation_policy=graph.escalation_policy,
+        autonomy_policy=graph.autonomy_policy,
     )
 
 
@@ -467,6 +475,8 @@ def graph_to_yaml(graph: WorkflowGraph) -> str:
     document["transitions"] = [_transition_to_dict(t) for t in defn.transitions]
     document["retry_policy"] = defn.retry_policy.model_dump()
     document["escalation_policy"] = defn.escalation_policy.model_dump()
+    if defn.autonomy_policy is not None:
+        document["autonomy_policy"] = defn.autonomy_policy.model_dump()
     return yaml.safe_dump(document, sort_keys=True, default_flow_style=False)
 
 

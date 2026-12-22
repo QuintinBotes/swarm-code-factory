@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.observability.audit import AuditLog
 from scf_api.observability.audit_db import build_audit_store
+from scf_api.schemas.automations import ActionSpec, AutomationRuleCreate
 from scf_api.services.automation_actions import (
     ApprovalActionHolder,
     AutomationActionAuditSink,
@@ -45,14 +46,11 @@ from scf_api.services.automation_actions import (
     PmAdapterIssueCreator,
     SprintServiceAutoStarter,
 )
-from scf_api.services.incident_service import IncidentService
 from scf_api.services.pm_service import PMConnectionService
 from scf_board.automation import (
     ActionContext,
     ActionResult,
-    ActionSpec,
     AutomationEngine,
-    AutomationRuleSpec,
     AutomationRuleSpecWithMeta,
     ConditionGroup,
     EntitySnapshot,
@@ -84,6 +82,7 @@ from scf_contracts.automation import (
     AutomationTriggerEnvelope,
     AutomationTriggerSource,
     AutomationTriggerType,
+    DispatchRunAction,
 )
 from scf_contracts.enums import TaskKind, TaskStatus
 from scf_contracts.pm import PMAdapter
@@ -99,9 +98,9 @@ from scf_worker.tasks.integration_queue import (
     repository_policy,
 )
 
-EVALUATE_TASK = "forge.automations.evaluate_trigger"
-SWEEP_TASK = "forge.automations.sweep_unprocessed_triggers"
-SCHEDULED_DISPATCH_TASK = "forge.automations.dispatch_due_scheduled"
+EVALUATE_TASK = "scf.automations.evaluate_trigger"
+SWEEP_TASK = "scf.automations.sweep_unprocessed_triggers"
+SCHEDULED_DISPATCH_TASK = "scf.automations.dispatch_due_scheduled"
 
 #: Deterministic namespace for a scheduled tick's ``trigger_event_id`` — stable
 #: per (rule, entity, minute) so a re-run of the same Beat minute dedupes via the
@@ -125,14 +124,42 @@ _MUTATING = frozenset(
 class DbActionExecutor:
     """Performs automation actions against the real ``scf_db`` tables."""
 
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, factory: sessionmaker[Session] | None = None) -> None:
         self._session = session
+        self._factory = factory
 
     def execute(self, action: ActionSpec, ctx: ActionContext) -> ActionResult:
         task = self._session.get(Task, ctx.snapshot.entity_id)
         if task is None:
             return ActionResult(type=action.type, status="error", detail={"error": "task_missing"})
 
+        if isinstance(action, DispatchRunAction):
+            from scf_worker.tasks.pm_dispatch import dispatch_run
+
+            if (
+                ctx.envelope.entity_type != AutomationEntityType.TASK
+                or task.workspace_id != ctx.envelope.workspace_id
+            ):
+                return ActionResult(
+                    type=action.type, status="forbidden", detail={"reason": "task_missing"}
+                )
+            factory = self._factory or sessionmaker(bind=self._session.get_bind())
+            outcome = dispatch_run(
+                factory,
+                task.workspace_id,
+                task.id,
+                action.source,
+                connections=_pm_connection_service(),
+            )
+            return ActionResult(
+                type=action.type,
+                status="ok"
+                if outcome.action == "dispatched"
+                else "queued"
+                if outcome.action == "queued"
+                else "forbidden",
+                detail={"reason": outcome.reason, "run_id": outcome.run_id},
+            )
         if isinstance(action, SetStatusAction):
             return self._set_status(task, action.status, action.type)
         if isinstance(action, SetPriorityAction):
@@ -255,23 +282,6 @@ def _render_template(template: str, task: Task, ctx: ActionContext) -> str:
 # F40-AUT-ACTIONS: composing ExternalActionExecutor onto DbActionExecutor      #
 # --------------------------------------------------------------------------- #
 
-#: Process-wide, per-workspace in-memory incident service. Mirrors the API's
-#: ``IncidentServiceRegistry`` (``scf_api/routers/incidents.py``) — F17's
-#: incident service has no DB persistence in this foundation (see its module
-#: docstring), so incidents the worker declares live only in *this* worker
-#: process's memory, separate from the API process's registry. A pre-existing
-#: foundation limitation (not introduced by this wiring); a DB-backed
-#: ``IncidentService`` would close it for both call sites at once.
-_INCIDENT_SERVICES: dict[uuid.UUID, IncidentService] = {}
-
-
-def _incident_service_for(workspace_id: uuid.UUID) -> IncidentService:
-    service = _INCIDENT_SERVICES.get(workspace_id)
-    if service is None:
-        service = IncidentService()
-        _INCIDENT_SERVICES[workspace_id] = service
-    return service
-
 
 @lru_cache(maxsize=1)
 def _pm_connection_service() -> PMConnectionService:  # pragma: no cover - prod seam
@@ -295,7 +305,7 @@ def _automation_audit_log() -> AuditLog:  # pragma: no cover - prod seam
     Cached (not rebuilt per envelope) so the ``memory`` backend's entries
     actually accumulate for the life of the worker process instead of each
     evaluation writing to a throwaway store that is immediately discarded —
-    the ``db`` backend (``FORGE_AUDIT_BACKEND=db``) is durable across
+    the ``db`` backend (``SCF_AUDIT_BACKEND=db``) is durable across
     processes either way.
     """
     return AuditLog(build_audit_store())
@@ -325,7 +335,7 @@ def _build_executor(
         lambda provider: _resolve_pm_adapter(envelope.workspace_id, project_id, provider)
     )
     incidents = IncidentServiceDeclarer(
-        _incident_service_for(envelope.workspace_id), project_id=project_id
+        session_factory, workspace_id=envelope.workspace_id, project_id=project_id
     )
     sprints = SprintServiceAutoStarter(
         SprintService(session_factory), workspace_id=envelope.workspace_id
@@ -345,7 +355,7 @@ def _build_executor(
         ),
     )
     return ExternalActionExecutor(
-        fallback=DbActionExecutor(session),
+        fallback=DbActionExecutor(session, session_factory),
         policy=policy,
         webhook=HttpxWebhookSender(),
         issues=issues,
@@ -367,7 +377,9 @@ def _task_policy(session: Session, envelope: AutomationTriggerEnvelope) -> Polic
         return None
     target = AgentObjective(objective="automation", repo_targets=task.repo_targets)
     repo = target.primary_repo_target
-    return repository_policy(envelope.workspace_id, repo.repo) if repo is not None else None
+    if repo is None:
+        return None
+    return repository_policy(envelope.workspace_id, repo.repo, repo.base_branch)
 
 
 def _load_entity(
@@ -399,16 +411,13 @@ def _load_entity(
 
 
 def _meta_from_row(row: AutomationRule) -> AutomationRuleSpecWithMeta:
-    from pydantic import TypeAdapter
-
-    actions = TypeAdapter(list[ActionSpec]).validate_python(row.actions or [])
-    spec = AutomationRuleSpec(
+    spec = AutomationRuleCreate(
         name=row.name,
         description=row.description,
         enabled=row.enabled,
         trigger=TriggerSpec(type=row.trigger_type, config=dict(row.trigger_config or {})),
         condition=ConditionGroup.model_validate(row.condition or {}),
-        actions=actions,
+        actions=row.actions or [],
         run_order=row.run_order,
     )
     return AutomationRuleSpecWithMeta(

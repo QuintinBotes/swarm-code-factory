@@ -12,6 +12,7 @@ import { resolveApiBaseUrl, toAbsoluteApiBase } from "./api-url";
 import { deriveOnboardingProgress } from "./onboarding-progress";
 import type {
   AgentRole,
+  AgentRunResult,
   AgentRunSummary,
   AoSettingsOut,
   AoSettingsUpdateRequest,
@@ -22,6 +23,7 @@ import type {
   InboxPage,
   BoardMap,
   BoardRouteOut,
+  RepositoryAutonomy,
   RepositoryConnection,
   RepositoryCreate,
   ResolveOut,
@@ -38,7 +40,10 @@ import type {
   AuditListResponse,
   AuditQuery,
   AuditVocabulary,
+  AutonomyLevel,
+  BudgetStatus,
   BulkUpdate,
+  ChangeList,
   CapacityReport,
   CFDSeries,
   ChainVerifyResult,
@@ -56,8 +61,12 @@ import type {
   CostTimeseries,
   CostTimeseriesQuery,
   EpicDTO,
+  FactoryMetricsReport,
+  FactoryPauseScope,
+  FactoryStatus,
   GoalAlignment,
   HealthResponse,
+  HeldOutScenario,
   IncidentDeclareRequest,
   IncidentDetailView,
   IncidentDTO,
@@ -71,6 +80,7 @@ import type {
   KnowledgeDocumentResponse,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
+  KnowledgeReading,
   KnowledgeSourceSummary,
   Listing,
   ListingDetail,
@@ -91,6 +101,7 @@ import type {
   PortfolioVelocity,
   Principal,
   ProjectAccess,
+  ProjectSummary,
   ProjectTeamAccess,
   ProjectTeamAccessInput,
   ProjectVisibilityInput,
@@ -113,6 +124,8 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
   RunTrace,
+  RunEvidence,
+  StationVisit,
   StartRunResult,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
@@ -135,7 +148,9 @@ import type {
   ChangesOut,
   ConflictsOut,
   EntityListOut,
+  EntityOut,
   EntityProfileOut,
+  FactOut,
   ProposalDecisionIn,
   ProposalDecisionOut,
   ProposalListOut,
@@ -143,9 +158,23 @@ import type {
   TaskStatus,
   ValidationReport,
   WorldChangeQuery,
+  WorldClassEditIn,
+  WorldClassIn,
+  WorldClassOut,
+  WorldDocumentOut,
+  WorldDocumentPageOut,
+  WorldDropsOut,
   WorldEntityQuery,
+  WorldMergeOut,
+  WorldMergesOut,
   WorldProposalQuery,
+  WorldRelationEditIn,
+  WorldRelationIn,
+  WorldRelationOut,
   WorldTimeQuery,
+  WorldStatementIn,
+  WorldVocabularyProblemOut,
+  WorldWithdrawReason,
   VelocityDashboard,
   HrdDiscoverRequest,
   HrdDiscoverResponse,
@@ -163,7 +192,10 @@ import type {
   WorkflowDefinitionSummary,
   WorkflowRevisionDetail,
   WorkflowRevisionSummary,
+  WorkflowRunPage,
   WorkflowValidationIssue,
+  WorldRemovalIn,
+  WorldRemovalPreviewOut,
 } from "./types";
 
 /**
@@ -464,11 +496,80 @@ export class ScfApiClient {
     return this.request<KnowledgeSourceSummary[]>("/knowledge/sources");
   }
 
+  /** Create a source for a checkout under the workspace's sync directory (`root`). */
+  createLocalKnowledgeSource(root: string, name?: string): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: name ? { root, name } : { root },
+    });
+  }
+
   /** Sync one source now (a tracker source is enqueued for the worker). */
   syncKnowledgeSource(sourceId: string): Promise<unknown> {
     return this.request<unknown>("/knowledge/sync", {
       method: "POST",
       body: { source_id: sourceId },
+    });
+  }
+
+  /** Delete a source and its chunks; the worker does it, so the source stays listed until then. */
+  deleteKnowledgeSource(sourceId: string): Promise<unknown> {
+    return this.request<unknown>(`/knowledge/sources/${encodeURIComponent(sourceId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** Whether a source's documents are read for facts, with today's use and the cost. */
+  getSourceReading(sourceId: string): Promise<KnowledgeReading> {
+    return this.request<KnowledgeReading>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
+    );
+  }
+
+  /**
+   * Set how many pages of a source are read a day, 0 switching it off, and how many
+   * versions of each document are kept (admin).
+   */
+  setSourceReading(
+    sourceId: string,
+    pagesPerDay: number,
+    versionsKept: number,
+  ): Promise<KnowledgeReading> {
+    return this.request<KnowledgeReading>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
+      { method: "PUT", body: { pages_per_day: pagesPerDay, versions_kept: versionsKept } },
+    );
+  }
+
+  /** The documents read for facts, newest first; with `latest`, one version of each. */
+  listWorldDocuments(query: {
+    source?: string;
+    status?: string;
+    latest?: boolean;
+    limit?: number;
+  }): Promise<{ items: WorldDocumentOut[] }> {
+    return this.request("/world/documents", { query });
+  }
+
+  /** One version of a document, with its text. */
+  getWorldDocument(id: string): Promise<WorldDocumentPageOut> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}`);
+  }
+
+  /** Every version of a document, newest first. */
+  listWorldDocumentVersions(id: string): Promise<{ items: WorldDocumentOut[] }> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}/versions`);
+  }
+
+  /** Take a document out of search, with the facts that only it states. */
+  deleteWorldDocument(id: string): Promise<unknown> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  /** Undo deleting a document. */
+  restoreWorldDocument(id: string): Promise<unknown> {
+    return this.request(`/world/documents/${encodeURIComponent(id)}/restore`, {
+      method: "POST",
     });
   }
 
@@ -510,12 +611,50 @@ export class ScfApiClient {
     return this.request<InboxCount>("/inbox/count");
   }
 
-  /** Mark an inbox item done or dismissed for the member only. */
+  /** Mark an inbox item for the member only; `open` takes the mark back. */
   setInboxItemState(itemId: string, state: InboxItemState): Promise<void> {
     return this.request<void>(
       `/inbox/items/${encodeURIComponent(itemId)}/state`,
       { method: "PUT", body: { state } },
     );
+  }
+
+  // --- Governed runs (#616, #619) ------------------------------------------ //
+
+  /** The workspace's governed runs, newest first. */
+  listWorkflowRuns(query?: RequestOptions["query"]): Promise<WorkflowRunPage> {
+    return this.request<WorkflowRunPage>("/workflow/runs", { query });
+  }
+
+  /** The trust marks of one governed run's change. */
+  getRunEvidence(workflowRunId: string): Promise<RunEvidence> {
+    return this.request<RunEvidence>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/evidence`,
+    );
+  }
+
+  /** The stations a line run visited, in order; none for any other run. */
+  listRunStations(workflowRunId: string): Promise<StationVisit[]> {
+    return this.request<StationVisit[]>(
+      `/workflow/runs/${encodeURIComponent(workflowRunId)}/stations`,
+    );
+  }
+
+  // --- Factory pause (#610) ------------------------------------------------ //
+
+  /** Whether the factory runs for the caller's workspace, and what is paused. */
+  factoryStatus(): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/status");
+  }
+
+  /** Pause the workspace: no new runs, and runs in flight park (admin). */
+  pauseFactory(reason: string): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/pause", { method: "POST", body: { reason } });
+  }
+
+  /** Lift the pause at exactly this scope (admin). */
+  resumeFactory(scope: FactoryPauseScope): Promise<FactoryStatus> {
+    return this.request<FactoryStatus>("/factory/resume", { method: "POST", body: scope });
   }
 
   // --- Repositories and board routes (#427 / #373) ----------------------- //
@@ -573,6 +712,23 @@ export class ScfApiClient {
   /** The nine "must-show" review items, built by the gate's provider. */
   getApprovalContext(approvalId: string): Promise<ApprovalContext> {
     return this.request<ApprovalContext>(`/approvals/${approvalId}/context`);
+  }
+
+  /** A task's held-out scenarios, for people with write access. */
+  listHeldOutScenarios(taskId: string): Promise<HeldOutScenario[]> {
+    return this.request<HeldOutScenario[]>(`/tasks/${taskId}/held-out-scenarios`);
+  }
+
+  /** Approve or reject a drafted held-out scenario. */
+  decideHeldOutScenario(
+    taskId: string,
+    scenarioId: string,
+    decision: "approve" | "reject",
+  ): Promise<HeldOutScenario> {
+    return this.request<HeldOutScenario>(
+      `/tasks/${taskId}/held-out-scenarios/${scenarioId}/${decision}`,
+      { method: "POST" },
+    );
   }
 
   /** The immutable per-approver decision trail. */
@@ -644,7 +800,31 @@ export class ScfApiClient {
     }
   }
 
+  // --- Autonomy per repository (#624) -------------------------------------- //
+
+  getRepositoryAutonomy(repositoryId: string): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+    );
+  }
+
+  /** Lower the level, or confirm the raise the factory proposes (admin). */
+  setRepositoryAutonomy(
+    repositoryId: string,
+    level: AutonomyLevel,
+  ): Promise<RepositoryAutonomy> {
+    return this.request<RepositoryAutonomy>(
+      `/repositories/${encodeURIComponent(repositoryId)}/autonomy`,
+      { method: "PUT", body: { level } },
+    );
+  }
+
   // --- Spec engine / SDD lifecycle (F02 /spec + F23 dashboard) ------------ //
+
+  /** One page of the workspace's specs. */
+  listSpecs(query?: RequestOptions["query"]): Promise<SpecManifest[]> {
+    return this.request<SpecManifest[]>("/spec/specs", { query });
+  }
 
   /**
    * The spec-validation dashboard projection for a project: the constitution
@@ -754,7 +934,7 @@ export class ScfApiClient {
     );
   }
 
-  /** Run the clarification pass: surface + resolve open questions. */
+  /** Add a question template for a person to answer. */
   clarifySpec(specId: string): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/clarify`,
@@ -762,7 +942,7 @@ export class ScfApiClient {
     );
   }
 
-  /** Generate the technical plan + ADRs. */
+  /** Write a plan template + placeholder ADR for a person to fill in. */
   planSpec(specId: string): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/plan`,
@@ -894,6 +1074,10 @@ export class ScfApiClient {
   // --- Agent runs ---------------------------------------------------------- //
 
   /** The workspace's runs, newest first. */
+  getAgentRun(runId: string): Promise<AgentRunResult> {
+    return this.request<AgentRunResult>(`/agent/runs/${encodeURIComponent(runId)}`);
+  }
+
   listAgentRuns(query?: { limit?: number; offset?: number }): Promise<AgentRunSummary[]> {
     return this.request<AgentRunSummary[]>("/agent/runs", { query });
   }
@@ -994,7 +1178,7 @@ export class ScfApiClient {
   }
 
   /**
-   * Enqueue the worker-owned `forge.self_eval.run` task for this workspace
+   * Enqueue the worker-owned `scf.self_eval.run` task for this workspace
    * (admin, 202). The run itself is minutes-long and agent-driven — it scores
    * the private suite and records the baseline; this call only queues it.
    */
@@ -1011,6 +1195,21 @@ export class ScfApiClient {
    */
   getMetricsExposition(): Promise<string> {
     return this.request<string>("/observability/metrics");
+  }
+
+  /** The factory metrics, over the last 30 days unless the query says otherwise (#196). */
+  getFactoryMetrics(): Promise<FactoryMetricsReport> {
+    return this.request<FactoryMetricsReport>("/observability/analytics/factory");
+  }
+
+  /** The workspace's budgets and what is spent of each. */
+  listBudgets(): Promise<BudgetStatus[]> {
+    return this.request<BudgetStatus[]>("/observability/analytics/budgets");
+  }
+
+  /** The landed and closed changes of the last 30 days, newest first (#618). */
+  listChanges(query?: RequestOptions["query"]): Promise<ChangeList> {
+    return this.request<ChangeList>("/changes", { query });
   }
 
   // --- Marketplace (F32 integration marketplace) -------------------------- //
@@ -1078,7 +1277,7 @@ export class ScfApiClient {
 
   // --- Public benchmark leaderboard (F35 /public router) ------------------ //
   // Unauthenticated, read-only, payload-free. 404s (not disabled/enabled) when
-  // `FORGE_PUBLIC_LEADERBOARD_ENABLED` is off, same as every other route here.
+  // `SCF_PUBLIC_LEADERBOARD_ENABLED` is off, same as every other route here.
 
   /** Every published benchmark suite, most recent first server-side. */
   listPublicBenchmarks(): Promise<PublicBenchmark[]> {
@@ -1537,6 +1736,11 @@ export class ScfApiClient {
     );
   }
 
+  /** The projects the caller can see, oldest first. */
+  listProjects(): Promise<ProjectSummary[]> {
+    return this.request<ProjectSummary[]>("/projects");
+  }
+
   /** A project's visibility + per-team access (404 when invisible/foreign). */
   getProjectAccess(projectId: string): Promise<ProjectAccess> {
     return this.request<ProjectAccess>(
@@ -1689,10 +1893,91 @@ export class ScfApiClient {
     );
   }
 
+  /** Rename a thing or change its kind. */
+  changeWorldEntity(
+    entityId: string,
+    body: { label?: string; type_key?: string },
+  ): Promise<EntityOut> {
+    return this.request(`/world/entities/${encodeURIComponent(entityId)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  /** Correct a fact: another takes its place. */
+  correctWorldFact(factId: string, body: WorldStatementIn): Promise<FactOut> {
+    return this.request(
+      `/world/facts/${encodeURIComponent(factId)}/supersede`,
+      { method: "POST", body },
+    );
+  }
+
+  withdrawWorldFact(
+    factId: string,
+    body: { reason: WorldWithdrawReason },
+  ): Promise<FactOut> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/retract`, {
+      method: "POST",
+      body,
+    });
+  }
+
+  /** Who merged what, when and why, newest first. */
+  listWorldMerges(query?: { offset?: number }): Promise<WorldMergesOut> {
+    return this.request<WorldMergesOut>("/world/merges", {
+      query: { ...query },
+    });
+  }
+
+  /** Make one thing part of another. */
+  mergeWorldEntities(body: {
+    survivor_id: string;
+    merged_id: string;
+    reason: string;
+  }): Promise<WorldMergeOut> {
+    return this.request("/world/merges", { method: "POST", body });
+  }
+
+  undoWorldMerge(
+    mergeId: string,
+    body: { reason: string | null },
+  ): Promise<WorldMergeOut> {
+    return this.request(
+      `/world/merges/${encodeURIComponent(mergeId)}/revert`,
+      { method: "POST", body },
+    );
+  }
+
+  /** What was read in documents and thrown out, newest first. */
+  listWorldDrops(query?: { offset?: number }): Promise<WorldDropsOut> {
+    return this.request<WorldDropsOut>("/world/drops", {
+      query: { ...query },
+    });
+  }
+
   /** Functional conflicts and reasoning violations at a world time. */
   listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** What removing a fact for good takes with it (admin, signed in). */
+  previewWorldRemoval(
+    factId: string,
+    alsoFactIds: string[] = [],
+  ): Promise<WorldRemovalPreviewOut> {
+    const also = alsoFactIds.map((id) => `also_fact_ids=${encodeURIComponent(id)}`);
+    return this.request(
+      `/world/facts/${encodeURIComponent(factId)}/removal?${also.join("&")}`,
+    );
+  }
+
+  /** Remove a fact's content for good; 409 when what would go has changed. */
+  removeWorldFact(factId: string, body: WorldRemovalIn): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/removal`, {
+      method: "POST",
+      body,
     });
   }
 
@@ -1712,6 +1997,62 @@ export class ScfApiClient {
       `/world/proposals/${encodeURIComponent(proposalId)}/decision`,
       { method: "POST", body },
     );
+  }
+
+  /** The vocabulary's kinds of things. */
+  listWorldClasses(): Promise<{ items: WorldClassOut[] }> {
+    return this.request("/world/ontology/classes");
+  }
+
+  createWorldClass(body: WorldClassIn): Promise<WorldClassOut> {
+    return this.request("/world/ontology/classes", { method: "POST", body });
+  }
+
+  updateWorldClass(key: string, body: WorldClassEditIn): Promise<WorldClassOut> {
+    return this.request(`/world/ontology/classes/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  /** Remove a kind; one in use is refused (409) unless another replaces it. */
+  deleteWorldClass(key: string, replaceWith?: string): Promise<void> {
+    return this.request(`/world/ontology/classes/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+      query: { replace_with: replaceWith },
+    });
+  }
+
+  /** The vocabulary's relations. */
+  listWorldRelations(): Promise<{ items: WorldRelationOut[] }> {
+    return this.request("/world/ontology/relations");
+  }
+
+  createWorldRelation(body: WorldRelationIn): Promise<WorldRelationOut> {
+    return this.request("/world/ontology/relations", { method: "POST", body });
+  }
+
+  updateWorldRelation(
+    key: string,
+    body: WorldRelationEditIn,
+  ): Promise<WorldRelationOut> {
+    return this.request(
+      `/world/ontology/relations/${encodeURIComponent(key)}`,
+      { method: "PUT", body },
+    );
+  }
+
+  /** Remove a relation; one in use is refused (409) unless another replaces it. */
+  deleteWorldRelation(key: string, replaceWith?: string): Promise<void> {
+    return this.request(
+      `/world/ontology/relations/${encodeURIComponent(key)}`,
+      { method: "DELETE", query: { replace_with: replaceWith } },
+    );
+  }
+
+  /** What is wrong with the vocabulary as a whole. */
+  checkWorldVocabulary(): Promise<{ items: WorldVocabularyProblemOut[] }> {
+    return this.request("/world/ontology/check");
   }
 }
 

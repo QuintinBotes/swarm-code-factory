@@ -1,7 +1,7 @@
 suite: Gateway API edge (#409)
 release:
-  name: forge
-  namespace: forge
+  name: scf
+  namespace: scf
 templates:
   - templates/gateway.yaml
 set:
@@ -19,7 +19,7 @@ tests:
       - equal:
           path: spec.parentRefs
           value: [{name: shared, namespace: gateway-system, sectionName: https}]
-      - equal: {path: "spec.hostnames", value: [forge.example.com]}
+      - equal: {path: "spec.hostnames", value: [scf.example.com]}
   - it: strips /api with a URLRewrite and gives the streaming routes a long timeout
     set:
       ingress.gateway.parentRefs: [{name: shared}]
@@ -31,24 +31,24 @@ tests:
             filters:
               - type: URLRewrite
                 urlRewrite: {path: {type: ReplacePrefixMatch, replacePrefixMatch: /}}
-            backendRefs: [{name: forge-api, port: 8000}]
+            backendRefs: [{name: scf-api, port: 8000}]
             timeouts: {request: 3600s}
       - contains:
           path: spec.rules
           content:
             matches: [{path: {type: PathPrefix, value: /ws}}]
-            backendRefs: [{name: forge-api, port: 8000}]
+            backendRefs: [{name: scf-api, port: 8000}]
             timeouts: {request: 3600s}
       - contains:
           path: spec.rules
           content:
             matches: [{path: {type: PathPrefix, value: /}}]
-            backendRefs: [{name: forge-web, port: 3000}]
+            backendRefs: [{name: scf-web, port: 3000}]
   - it: renders a Gateway with an HTTPS listener and attaches to it
     set:
       ingress.gateway.create: true
       ingress.gateway.gatewayClassName: eg
-      ingress.tls.secretName: forge-cert
+      ingress.tls.secretName: scf-cert
     asserts:
       - hasDocuments: {count: 2}
       - isKind: {of: Gateway}
@@ -57,11 +57,11 @@ tests:
         documentIndex: 0
       - equal:
           path: spec.listeners[0].tls.certificateRefs
-          value: [{kind: Secret, name: forge-cert}]
+          value: [{kind: Secret, name: scf-cert}]
         documentIndex: 0
       - equal: {path: "spec.listeners[0].port", value: 443}
         documentIndex: 0
-      - equal: {path: spec.parentRefs, value: [{name: forge}]}
+      - equal: {path: spec.parentRefs, value: [{name: scf}]}
         documentIndex: 1
   - it: renders nothing on the classic Ingress path
     set:

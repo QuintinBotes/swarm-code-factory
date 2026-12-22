@@ -23,6 +23,8 @@
     {"id": "ret-019", "query": "evaluate a policy tool call allow or deny write rules", "expected_ids": ["policy/evaluator.py"], "tags": ["semantic", "code"]},
     {"id": "ret-020", "query": "serialize the spec manifest yaml requirements acceptance", "expected_ids": ["spec/manifest.py"], "tags": ["semantic", "code"]},
     {"id": "ret-021", "query": "langgraph state graph plan act observe agent loop", "expected_ids": ["agent/loop.py"], "tags": ["semantic", "code"]},
-    {"id": "ret-022", "query": "what is forge engineering orchestration platform", "expected_ids": ["docs/README.md"], "tags": ["semantic", "doc"]}
+    {"id": "ret-022", "query": "what is forge engineering orchestration platform", "expected_ids": ["docs/README.md"], "tags": ["semantic", "doc"]},
+    {"id": "ret-023", "query": "retry a failing call with exponential backoff", "expected_ids": ["infra/retry.py"], "tags": ["cross-file", "code", "test-demotion"]},
+    {"id": "ret-024", "query": "tests for retry with backoff", "expected_ids": ["tests/test_retry.py"], "tags": ["cross-file", "code", "test-query"]}
   ]
 }

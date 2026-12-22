@@ -161,7 +161,7 @@ def client_factory(cost_service: CostService) -> Iterator[Callable[..., TestClie
                 user_id=uuid.uuid4(),
                 workspace_id=workspace_id,
                 role=role,
-                email="cost-test@forge.local",
+                email="cost-test@scf.local",
                 auth_method="test",
                 scopes=["*"],
             )

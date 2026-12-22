@@ -13,8 +13,10 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Callable, Iterator
+from functools import cache
 from typing import Any
 
+import fastapi.routing
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import StaticPool, create_engine
@@ -24,7 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 # ephemeral fallback). Provide a stable, obviously-fake test key so the default
 # ``AuthService()`` constructs deterministically; tests that exercise the
 # missing-key / dev-insecure paths override this via ``monkeypatch``.
-os.environ.setdefault("FORGE_SECRET_KEY", "test-forge-master-secret-0123456789")
+os.environ.setdefault("SCF_SECRET_KEY", "test-forge-master-secret-0123456789")
 
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
@@ -32,10 +34,30 @@ from scf_contracts import UserRole
 from scf_db.base import Base
 from scf_db.models import Project, Task, Workspace
 
+# FastAPI works out the dependencies of all 240 routes again for each app, about a
+# second every time. They depend only on the route, so the tests' apps share them.
+_build_dependant = fastapi.routing._build_dependant_with_parameterless_dependencies
+_shared_dependant = cache(
+    lambda path, call, dependencies: _build_dependant(
+        path=path, call=call, dependencies=dependencies
+    )
+)
+fastapi.routing._build_dependant_with_parameterless_dependencies = (
+    lambda *, path, call, dependencies: _shared_dependant(path, call, tuple(dependencies))
+)
+
 #: Deterministic identities used by tests (the knowledge tests seed a workspace
 #: with this id so the principal-scoped search returns the seeded source).
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+@pytest.fixture(autouse=True)
+def _whole_rate_limit() -> None:
+    """The shared app's whole rate limit, however many tests called it before this one (#908)."""
+    from scf_api.main import app
+
+    app.middleware_stack = None  # rebuilt at the next request, with no one counted yet
 
 
 def make_test_principal(
@@ -48,7 +70,7 @@ def make_test_principal(
         user_id=TEST_USER_ID,
         workspace_id=workspace_id,
         role=role,
-        email="test-principal@forge.local",
+        email="test-principal@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -63,6 +85,8 @@ class FakeTemporalClient:
 
     Like Temporal under ``REJECT_DUPLICATE``, it refuses a workflow id it started.
     """
+
+    namespace = "scf"
 
     def __init__(self) -> None:
         self.started: list[Any] = []

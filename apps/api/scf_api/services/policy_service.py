@@ -8,7 +8,7 @@ the persistence + audit side effects the API needs:
   ≥1 conditional rule contributed and a run/step id is supplied, write exactly
   one append-only ``policy_rule_evaluation`` row **and** emit a compact
   ``policy.decision`` event through the injected :class:`PolicyAuditSink`.
-* :meth:`run_tests` — run a ``.forge/policy.tests.yaml`` assertion suite.
+* :meth:`run_tests` — run a ``.scf/policy.tests.yaml`` assertion suite.
 * :meth:`list_rule_evaluations` — workspace-scoped audit query (newest first).
 
 Foundation deviation (see slice notes): the central F39 ``AuditSink`` /

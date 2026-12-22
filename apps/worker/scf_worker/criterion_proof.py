@@ -15,7 +15,6 @@ Anything else, including an error, leaves the criterion unproven with its reason
 from __future__ import annotations
 
 import functools
-import os
 import shlex
 import subprocess  # nosec B404  # runs the declared test command as an argv list, never a shell
 import time
@@ -27,6 +26,7 @@ from typing import Any
 
 from scf_agent.sandbox import SandboxError
 from scf_contracts import Policy, SandboxNetwork
+from scf_contracts.env import getenv
 from scf_worker.held_out_check import _overlay
 from scf_worker.run_workspace import _git_out, _sandbox_commands, detached_worktree, file_at
 
@@ -50,7 +50,7 @@ TEST_GLOBS = ("tests/**", "**/test_*.py", "**/*_test.*", "**/*.test.*", "**/*.sp
 KINDS = frozenset({"change", "keep", "check", "person"})
 #: The most tests one criterion may map; more leaves it ``could_not_run``.
 MAX_TESTS_PER_CRITERION = 10
-#: The whole proof's time limit when ``FORGE_CRITERION_PROOF_BUDGET_SECONDS`` is unset.
+#: The whole proof's time limit when ``SCF_CRITERION_PROOF_BUDGET_SECONDS`` is unset.
 DEFAULT_BUDGET_SECONDS = 900
 
 #: A criterion's verdict.
@@ -75,8 +75,8 @@ _CANNOT_START = frozenset({126, 127})
 
 
 def proof_budget() -> int:
-    """``FORGE_CRITERION_PROOF_BUDGET_SECONDS`` — the most the whole proof may run."""
-    raw = os.environ.get("FORGE_CRITERION_PROOF_BUDGET_SECONDS", "").strip()
+    """``SCF_CRITERION_PROOF_BUDGET_SECONDS`` — the most the whole proof may run."""
+    raw = getenv("SCF_CRITERION_PROOF_BUDGET_SECONDS", "").strip()
     return int(raw) if raw else DEFAULT_BUDGET_SECONDS
 
 
@@ -191,18 +191,14 @@ def _run_tests(
 ) -> dict[str, int | None]:
     """Each test's exit status on a fresh worktree of ``commit``; ``None`` when it did not run.
 
-    With ``overlay_from``, that commit's test files are laid over the worktree first.
+    With ``overlay_from``, that commit's test files are laid over the worktree once its
+    sandbox is set up.
     """
     codes: dict[str, int | None] = dict.fromkeys(tests)
     try:
-        with detached_worktree(repo, commit) as worktree:
-            if overlay_from is not None:
-                files = changed_test_files(repo, commit, overlay_from)
-                _overlay(
-                    worktree,
-                    [{"path": p, "content": file_at(repo, overlay_from, p)} for p in files],
-                )
-            with _sandbox_commands(
+        with (
+            detached_worktree(repo, commit) as worktree,
+            _sandbox_commands(
                 worktree,
                 policy,
                 run_id=run_id,
@@ -210,12 +206,19 @@ def _run_tests(
                 settings=None,
                 network=SandboxNetwork.NONE,  # whatever the policy asks for
                 timeout_s=max(1, int(deadline - time.monotonic())),
-            ) as (_, run_command):
-                for test in tests:
-                    if time.monotonic() >= deadline:
-                        break  # the rest stay unrun: could_not_run, never proven
-                    output = run_command(single_test_command(tests_command, test))
-                    codes[test] = None if output.timed_out else output.exit_code
+            ) as (_, run_command, _),
+        ):
+            if overlay_from is not None:
+                files = changed_test_files(repo, commit, overlay_from)
+                _overlay(
+                    worktree,
+                    [{"path": p, "content": file_at(repo, overlay_from, p)} for p in files],
+                )
+            for test in tests:
+                if time.monotonic() >= deadline:
+                    break  # the rest stay unrun: could_not_run, never proven
+                output = run_command(single_test_command(tests_command, test))
+                codes[test] = None if output.timed_out else output.exit_code
     except (SandboxError, OSError, ValueError, subprocess.SubprocessError):
         pass  # what did not run stays None
     return codes
@@ -291,7 +294,7 @@ def prove_criteria(
             tests_command=tests_command,
             run_id=run_id,
             workspace_id=workspace_id,
-            deadline=time.monotonic() + proof_budget(),
+            deadline=time.monotonic() + (policy.proof_timeout_seconds or proof_budget()),
         )
         before = run(merge_base, overlay_from=head)
         after = run(head, overlay_from=None)

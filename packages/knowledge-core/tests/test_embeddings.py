@@ -212,14 +212,14 @@ def test_builder_openai_compatible_builds_http_client_with_ssrf_seam() -> None:
 
 
 def test_builder_openai_compatible_requires_model() -> None:
-    with pytest.raises(ValueError, match="FORGE_EMBEDDING_MODEL"):
+    with pytest.raises(ValueError, match="SCF_EMBEDDING_MODEL"):
         build_embedding_client("openai-compatible")
 
 
 def test_builder_openai_compatible_requires_dimension() -> None:
     # Guessing 1536 built a 1536-wide client for 3072-wide models and failed
     # on first insert; the width must be stated explicitly.
-    with pytest.raises(ValueError, match="FORGE_EMBEDDING_DIMENSION"):
+    with pytest.raises(ValueError, match="SCF_EMBEDDING_DIMENSION"):
         build_embedding_client("openai-compatible", model="text-embedding-3-large")
 
 

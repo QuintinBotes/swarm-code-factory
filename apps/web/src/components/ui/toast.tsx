@@ -11,6 +11,13 @@ export interface ToastItem {
   id: string;
   message: string;
   variant: ToastVariant;
+  action?: ToastAction;
+}
+
+/** One button on a toast, such as Undo; pressing it also dismisses the toast. */
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
 }
 
 let items: ToastItem[] = [];
@@ -35,9 +42,14 @@ function dismissToast(id: string) {
   emit();
 }
 
-function pushToast(message: string, variant: ToastVariant, durationMs: number): string {
+function pushToast(
+  message: string,
+  variant: ToastVariant,
+  durationMs: number,
+  action?: ToastAction,
+): string {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  items = [...items, { id, message, variant }];
+  items = [...items, { id, message, variant, action }];
   emit();
   if (typeof window !== "undefined") {
     window.setTimeout(() => dismissToast(id), durationMs);
@@ -52,8 +64,13 @@ function pushToast(message: string, variant: ToastVariant, durationMs: number): 
  * the single {@link Toaster} the app shell mounts is on screen to render it, so
  * it never throws in tests that render a component in isolation.
  */
-export function toast(message: string, variant: ToastVariant = "success", durationMs = 4000): string {
-  return pushToast(message, variant, durationMs);
+export function toast(
+  message: string,
+  variant: ToastVariant = "success",
+  durationMs = 4000,
+  action?: ToastAction,
+): string {
+  return pushToast(message, variant, durationMs, action);
 }
 
 toast.success = (message: string, durationMs = 4000) => toast(message, "success", durationMs);
@@ -106,6 +123,18 @@ export function Toaster() {
           >
             <Icon className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             <span className="flex-1">{item.message}</span>
+            {item.action ? (
+              <button
+                type="button"
+                onClick={() => {
+                  item.action?.onClick();
+                  dismissToast(item.id);
+                }}
+                className="shrink-0 rounded px-1 font-medium underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {item.action.label}
+              </button>
+            ) : null}
             <button
               type="button"
               aria-label="Dismiss notification"

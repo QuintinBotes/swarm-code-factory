@@ -1,0 +1,90 @@
+{
+  "spec_version": "0.1",
+  "claimed_level": "contained",
+  "factory": {
+    "name": "Example Factory",
+    "version": "1.0.0"
+  },
+  "work_item": {
+    "source": "https://tracker.example.com/acme",
+    "id": "WID-42",
+    "revision": "3"
+  },
+  "change": {
+    "repository": "https://git.example.com/acme/widgets",
+    "base_revision": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "head_revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e"
+  },
+  "evidence": [
+    {
+      "type": "run-record",
+      "path": "evidence/run-record.json",
+      "digest": {
+        "sha256": "aa2ad639133d83c03a9ba3161c81b4d3286392636eed2b01350d77ef2e0e581a"
+      }
+    },
+    {
+      "type": "attestation",
+      "path": "evidence/attestation.json",
+      "digest": {
+        "sha256": "385cfb26345c3631765b13dc209d405e6a74990b9574660b8e6590b25fab19ac"
+      }
+    },
+    {
+      "type": "check-results",
+      "path": "evidence/check-results.json",
+      "digest": {
+        "sha256": "127d1f9131956351031e2d817328a350a6ddcfcf870cd3912c6af1fdf8ca1289"
+      }
+    },
+    {
+      "type": "criterion-proof",
+      "path": "evidence/criterion-proof.json",
+      "digest": {
+        "sha256": "962fdde080335e2c4ef946d489dbaf84d28c0561fcd0ce4818e0d9394a8d8766"
+      }
+    },
+    {
+      "type": "review-verdict",
+      "path": "evidence/review-verdict.json",
+      "digest": {
+        "sha256": "dedafd4cf6e67bc57180d93f75e01dd2299bf428152462e0660ff4f21c29ae58"
+      }
+    },
+    {
+      "type": "isolation-declaration",
+      "path": "evidence/isolation-declaration.json",
+      "digest": {
+        "sha256": "6b3204b1e1b2154dc1535dfb4fc38e97bfc6da2eb060a90862e5d99b5afe8d45"
+      }
+    },
+    {
+      "type": "credential-scope",
+      "path": "evidence/credential-scope.json",
+      "digest": {
+        "sha256": "c9ba6e26babac3ec8c67ba90758d5057c452b07e4e69679f8d37860403c585ea"
+      }
+    },
+    {
+      "type": "decision-record",
+      "path": "evidence/decision-record.json",
+      "digest": {
+        "sha256": "7b250b7384caf973bb773689a81ff7dee9f54287e16fead5674c6b2f9840b72b"
+      }
+    },
+    {
+      "type": "metrics",
+      "path": "evidence/metrics.json",
+      "digest": {
+        "sha256": "9869b212f868132fe010c155780f56c7c68beeae91fa2fbe65c6ad5228755585"
+      }
+    },
+    {
+      "type": "outcome-verdict",
+      "path": "evidence/outcome-verdict.json",
+      "digest": {
+        "sha256": "2ded3c1c2dfc7e366759a48e24f41fec4c57b4d043ca4ab5a5dd5856b1243cff"
+      }
+    }
+  ]
+}

@@ -7,7 +7,7 @@
   "changelog": {
     "id": "10401",
     "items": [
-      {"field": "labels", "fieldtype": "jira", "fieldId": "labels", "from": null, "fromString": "bug forge:run", "to": null, "toString": "bug"}
+      {"field": "labels", "fieldtype": "jira", "fieldId": "labels", "from": null, "fromString": "bug scf:run", "to": null, "toString": "bug"}
     ]
   }
 }

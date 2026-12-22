@@ -18,6 +18,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -80,6 +81,18 @@ class KnowledgeSource(WorkspaceScopedModel):
     last_synced_at: Mapped[datetime | None] = mapped_column(nullable=True)
     freshness_sla_minutes: Mapped[int | None] = mapped_column(nullable=True)
     config: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+    # What the source holds, stored when a sync ends (#675): listing sources
+    # must not aggregate every chunk. ``file_count`` is its distinct paths.
+    chunk_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    embedded_chunk_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    file_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    newest_chunk_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     workspace: Mapped[Workspace] = relationship(back_populates="knowledge_sources")
     chunks: Mapped[list[RetrievalChunk]] = relationship(

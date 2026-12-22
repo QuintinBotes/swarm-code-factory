@@ -59,8 +59,46 @@ def test_verify_good_bad_and_missing_signature(adapter, fixture: str, severity, 
     assert adapter.verify(secret=secret, body=body + b" ", headers={header_name: good}) is False
 
 
+def test_alertmanager_verifies_a_bearer_token() -> None:
+    adapter = get_alert_adapter("alertmanager")
+    for value, accepted in (("Bearer s3cret", True), ("Bearer other", False), ("s3cret", False)):
+        headers = {"authorization": value}
+        assert adapter.verify(secret="s3cret", body=b"{}", headers=headers) is accepted
+    assert adapter.verify(secret="s3cret", body=b"{}", headers={}) is False
+    assert adapter.verify(secret="", body=b"{}", headers={"authorization": "Bearer "}) is False
+
+
 def test_registry_lookup() -> None:
     assert isinstance(get_alert_adapter(AlertProvider.SENTRY), SentryAlertAdapter)
     assert isinstance(get_alert_adapter("datadog"), DatadogAlertAdapter)
     with pytest.raises(KeyError):
         get_alert_adapter(AlertProvider.MANUAL)
+
+
+def test_a_resolved_alert_says_so() -> None:
+    # #901: a resolved alert opened a new incident; a mixed group was named after either.
+    import json
+
+    def body(path: str, **changes: object) -> bytes:
+        return json.dumps({**json.loads((FIXTURES / path).read_bytes()), **changes}).encode()
+
+    firing = {"status": "firing", "fingerprint": "still", "labels": {"alertname": "Firing"}}
+    done = {"status": "resolved", "fingerprint": "done", "labels": {"alertname": "Done"}}
+    grafana = GrafanaAlertAdapter()
+    mixed = grafana.normalize(body=body("grafana.json", alerts=[done, firing]), headers={})
+    assert (mixed.resolved, mixed.dedup_key) == (False, "still")
+    over = grafana.normalize(
+        body=body("grafana.json", status="resolved", alerts=[done]), headers={}
+    )
+    assert over.resolved
+
+    pd = json.loads((FIXTURES / "pagerduty.json").read_bytes())
+    pd["event"]["event_type"] = "incident.resolved"
+    assert PagerDutyAlertAdapter().normalize(body=json.dumps(pd).encode(), headers={}).resolved
+    assert (
+        SentryAlertAdapter()
+        .normalize(body=body("sentry.json", action="resolved"), headers={})
+        .resolved
+    )
+    for adapter, fixture, *_ in CASES:
+        assert not adapter.normalize(body=(FIXTURES / fixture).read_bytes(), headers={}).resolved

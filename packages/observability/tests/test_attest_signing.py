@@ -97,16 +97,16 @@ def test_provider_refuses_an_ephemeral_key_without_the_development_opt_in() -> N
 
 
 def test_provider_generates_ephemeral_key_with_warning_under_the_opt_in() -> None:
-    with pytest.warns(UserWarning, match="FORGE_DEV_INSECURE"):
-        provider = EnvSigningKeyProvider({"FORGE_DEV_INSECURE": "1"})
+    with pytest.warns(UserWarning, match="SCF_DEV_INSECURE"):
+        provider = EnvSigningKeyProvider({"SCF_DEV_INSECURE": "1"})
     assert len(provider.keyid) == 64  # sha256 hex digest
 
 
 def test_provider_ephemeral_keys_differ_per_instance() -> None:
     with pytest.warns(UserWarning):
-        first = EnvSigningKeyProvider({"FORGE_DEV_INSECURE": "1"})
+        first = EnvSigningKeyProvider({"SCF_DEV_INSECURE": "1"})
     with pytest.warns(UserWarning):
-        second = EnvSigningKeyProvider({"FORGE_DEV_INSECURE": "1"})
+        second = EnvSigningKeyProvider({"SCF_DEV_INSECURE": "1"})
     assert first.keyid != second.keyid
 
 

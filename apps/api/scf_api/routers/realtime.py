@@ -17,7 +17,7 @@ spec's WS-auth contract requires.
 
 Non-browser clients (tervin, spec L §6a) send ``Authorization: Bearer`` or
 ``X-API-Key`` instead. A browser that signed in through SSO is authenticated by
-its ``forge_session`` cookie alone, and only when the handshake comes from SCF's
+its ``scf_session`` cookie alone, and only when the handshake comes from SCF's
 own origin: a browser attaches the cookie to a socket any page opens. A socket
 opened with a narrowed key, with a key sent in a header, or with the session
 cookie (whose key sign-out revokes) closes after a bounded lifetime (never past
@@ -29,7 +29,6 @@ has no lifetime.
 from __future__ import annotations
 
 import math
-import os
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated
@@ -48,9 +47,10 @@ from scf_api.auth.service import (
     is_own_origin,
 )
 from scf_api.db import get_db
-from scf_api.deps import SESSION_COOKIE, Principal
+from scf_api.deps import Principal, session_cookie_of
 from scf_api.realtime.manager import ConnectionManager, get_connection_manager
 from scf_api.realtime.spec_room import SpecRoomRegistry, get_spec_room_registry
+from scf_contracts.env import getenv
 from scf_spec import SpecNotFoundError
 
 router = APIRouter(tags=["realtime"])
@@ -67,12 +67,12 @@ DEFAULT_API_KEY_SOCKET_SECONDS = 1800.0
 def get_api_key_socket_lifetime() -> float:
     """Seconds a socket opened with a token (see :func:`_socket_lifetime`) stays open.
 
-    ``FORGE_WS_API_KEY_LIFETIME_SECONDS`` overrides the 30-minute default (an
+    ``SCF_WS_API_KEY_LIFETIME_SECONDS`` overrides the 30-minute default (an
     unparseable or non-positive value keeps it); tests override this dependency.
     """
     try:
-        seconds = float(os.environ["FORGE_WS_API_KEY_LIFETIME_SECONDS"])
-    except (KeyError, ValueError):
+        seconds = float(getenv("SCF_WS_API_KEY_LIFETIME_SECONDS", ""))
+    except ValueError:
         return DEFAULT_API_KEY_SOCKET_SECONDS
     return seconds if seconds > 0 else DEFAULT_API_KEY_SOCKET_SECONDS
 
@@ -103,7 +103,7 @@ def _extract_ws_token(websocket: WebSocket) -> tuple[str | None, str]:
         if candidate:
             return candidate, "url"
     if is_own_origin(headers.get("origin"), headers.get("sec-fetch-site")):
-        return _extract_token(None, None, websocket.cookies.get(SESSION_COOKIE)), "cookie"
+        return _extract_token(None, None, session_cookie_of(websocket.cookies)), "cookie"
     return None, "cookie"
 
 

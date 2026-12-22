@@ -1,7 +1,7 @@
 """Celery beat schedule for the SCF worker (F19 sandbox reaper).
 
 Registers the periodic ``sandbox.reap_orphans`` beat entry on the shared
-``celery_app``. The cadence comes from ``FORGE_SANDBOX_REAP_INTERVAL_SECONDS``
+``celery_app``. The cadence comes from ``SCF_SANDBOX_REAP_INTERVAL_SECONDS``
 (default 300s). Imported via the app ``include`` so the schedule is present
 whenever the app is loaded for ``celery beat``.
 """
@@ -12,12 +12,13 @@ import os
 
 from celery.schedules import crontab
 
+from scf_contracts.env import getenv
 from scf_worker.celery_app import celery_app
 
 SANDBOX_REAP_TASK = "sandbox.reap_orphans"
-MCP_REFRESH_TASK = "forge.knowledge.refresh_stale_mcp_sources"
+MCP_REFRESH_TASK = "scf.knowledge.refresh_stale_mcp_sources"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
-AUTOMATION_SCHEDULED_TASK = "forge.automations.dispatch_due_scheduled"
+AUTOMATION_SCHEDULED_TASK = "scf.automations.dispatch_due_scheduled"
 # F26: daily burndown snapshot for every active sprint (workspace-naive UTC).
 SPRINT_SNAPSHOT_TASK = "sprint.snapshot_burndown"
 # F30: purge expired role grants every 5m (hygiene + audit; expiry is
@@ -47,19 +48,33 @@ RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
 # #395: post each workspace's daily Slack digest once its local time has passed
 # (default every 5m; the once-a-day key lives in the database, not the beat).
 SLACK_DIGEST_TASK = "slack.post_daily_digests"
+# #625: send the pages that are due (every minute).
+PAGING_TASK = "paging.deliver"
 # #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
-PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
-PM_POLL_TASK = "forge.pm.poll_connections"
+PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
+PM_POLL_TASK = "scf.pm.poll_connections"
 # #514: fail inline runs left open past a staleness timeout (every 5m).
 STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 # #195: resume every automatic integration queue with an active entry (default 5m).
-INTEGRATION_SWEEP_TASK = "forge.integration.sweep_queues"
+INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #760: queue synced documents and start reading them for facts (every minute).
+WORLD_SWEEP_TASK = "scf.world.sweep"
+# #612: poll every deployment that waits for its deploy, health or rollback (every 30s).
+DEPLOYMENT_RESUME_TASK = "scf.deployments.resume_waiting"
+# #615: judge each decided pr gate again, now that its checks have run (every 5m).
+AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
+# #624: drop a repository whose policy-approved changes went bad (every 5m), and
+# propose the promotions the evidence supports (hourly).
+AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
+AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
+# #627: queue the benchmark checks now due in workspaces that have them on (hourly).
+BENCHMARK_CHECK_TASK = "scf.benchmark.check"
 
 
 def reap_interval_seconds() -> float:
-    return float(os.environ.get("FORGE_SANDBOX_REAP_INTERVAL_SECONDS", "300"))
+    return float(getenv("SCF_SANDBOX_REAP_INTERVAL_SECONDS", "300"))
 
 
 def marketplace_sync_seconds() -> float:
@@ -68,13 +83,13 @@ def marketplace_sync_seconds() -> float:
 
 
 def authz_purge_seconds() -> float:
-    """Beat cadence for the F30 expired-grant purge (``FORGE_AUTHZ_PURGE_INTERVAL_SECONDS``)."""
-    return float(os.environ.get("FORGE_AUTHZ_PURGE_INTERVAL_SECONDS", "300"))
+    """Beat cadence for the F30 expired-grant purge (``SCF_AUTHZ_PURGE_INTERVAL_SECONDS``)."""
+    return float(getenv("SCF_AUTHZ_PURGE_INTERVAL_SECONDS", "300"))
 
 
 def auth_purge_keys_seconds() -> float:
     """Beat cadence for the F37 expired-platform-key purge (default 15m)."""
-    return float(os.environ.get("FORGE_AUTH_PURGE_KEYS_INTERVAL_SECONDS", "900"))
+    return float(getenv("SCF_AUTH_PURGE_KEYS_INTERVAL_SECONDS", "900"))
 
 
 def mcp_index_poll_seconds() -> float:
@@ -84,52 +99,52 @@ def mcp_index_poll_seconds() -> float:
 
 def sso_metadata_refresh_seconds() -> float:
     """Beat cadence for the F33 IdP metadata refresh (default 6h)."""
-    return float(os.environ.get("FORGE_SSO_METADATA_REFRESH_SECONDS", str(6 * 3600)))
+    return float(getenv("SCF_SSO_METADATA_REFRESH_SECONDS", str(6 * 3600)))
 
 
 def sso_replay_cleanup_seconds() -> float:
     """Beat cadence for the F33 saml_replay eviction (default 15m)."""
-    return float(os.environ.get("FORGE_SSO_REPLAY_CLEANUP_SECONDS", "900"))
+    return float(getenv("SCF_SSO_REPLAY_CLEANUP_SECONDS", "900"))
 
 
 def approval_expire_seconds() -> float:
     """Beat cadence for the F36 approval-SLA sweep (default 60s)."""
-    return float(os.environ.get("FORGE_APPROVAL_EXPIRE_INTERVAL_SECONDS", "60"))
+    return float(getenv("SCF_APPROVAL_EXPIRE_INTERVAL_SECONDS", "60"))
 
 
 def obs_freshness_seconds() -> float:
     """Beat cadence for the F38 MCP freshness-lag gauge sample (default 60s)."""
-    return float(os.environ.get("FORGE_OBS_FRESHNESS_INTERVAL_SECONDS", "60"))
+    return float(getenv("SCF_OBS_FRESHNESS_INTERVAL_SECONDS", "60"))
 
 
 def outcome_sweep_seconds() -> float:
     """Beat cadence for the change-verdict sweep (default hourly)."""
-    return float(os.environ.get("FORGE_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
+    return float(getenv("SCF_OUTCOME_SWEEP_INTERVAL_SECONDS", "3600"))
 
 
 def audit_verify_seconds() -> float:
     """Beat cadence for the F39 audit chain verifier (default daily)."""
-    return float(os.environ.get("FORGE_AUDIT_VERIFY_INTERVAL_SECONDS", str(24 * 3600)))
+    return float(getenv("SCF_AUDIT_VERIFY_INTERVAL_SECONDS", str(24 * 3600)))
 
 
 def run_reconcile_seconds() -> float:
     """Beat cadence for the launched-run reconciler (default 60s)."""
-    return float(os.environ.get("FORGE_RUN_RECONCILE_INTERVAL_SECONDS", "60"))
+    return float(getenv("SCF_RUN_RECONCILE_INTERVAL_SECONDS", "60"))
 
 
 def slack_digest_seconds() -> float:
     """Beat cadence for the #395 daily-digest check (default 5m)."""
-    return float(os.environ.get("FORGE_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
+    return float(getenv("SCF_SLACK_DIGEST_INTERVAL_SECONDS", "300"))
 
 
 def pm_reprocess_seconds() -> float:
     """Beat cadence for the stuck tracker delivery sweep (default 5m)."""
-    return float(os.environ.get("FORGE_PM_REPROCESS_INTERVAL_SECONDS", "300"))
+    return float(getenv("SCF_PM_REPROCESS_INTERVAL_SECONDS", "300"))
 
 
 def pm_poll_seconds() -> float:
     """Beat cadence for the tracker board poll (default 15m)."""
-    return float(os.environ.get("FORGE_PM_POLL_INTERVAL_SECONDS", "900"))
+    return float(getenv("SCF_PM_POLL_INTERVAL_SECONDS", "900"))
 
 
 def configure_beat(app: object) -> dict[str, object]:
@@ -187,7 +202,7 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": APPROVAL_EXPIRE_TASK,
             "schedule": approval_expire_seconds(),
         },
-        # F38: sample forge_mcp_freshness_lag_seconds per MCP connection.
+        # F38: sample scf_mcp_freshness_lag_seconds per MCP connection.
         "obs-refresh-freshness-gauges": {
             "task": OBS_FRESHNESS_TASK,
             "schedule": obs_freshness_seconds(),
@@ -209,6 +224,10 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SLACK_DIGEST_TASK,
             "schedule": slack_digest_seconds(),
         },
+        "paging-deliver": {
+            "task": PAGING_TASK,
+            "schedule": 60.0,
+        },
         "pm-reprocess-stuck-deliveries": {
             "task": PM_REPROCESS_TASK,
             "schedule": pm_reprocess_seconds(),
@@ -225,9 +244,37 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": INTEGRATION_SWEEP_TASK,
             "schedule": 300.0,
         },
+        "deployments-resume-waiting": {
+            "task": DEPLOYMENT_RESUME_TASK,
+            "schedule": 30.0,
+        },
+        "autonomy-judge-decided-gates": {
+            "task": AUTONOMY_JUDGE_TASK,
+            "schedule": 300.0,
+        },
+        "pm-sweep-intake": {
+            "task": "scf.pm.sweep_intake",
+            "schedule": 300.0,
+        },
+        "autonomy-check-fuses": {
+            "task": AUTONOMY_FUSE_TASK,
+            "schedule": 300.0,
+        },
+        "autonomy-propose-promotions": {
+            "task": AUTONOMY_PROPOSE_TASK,
+            "schedule": 3600.0,
+        },
+        "benchmark-check": {
+            "task": BENCHMARK_CHECK_TASK,
+            "schedule": 3600.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
+        },
+        "world-sweep": {
+            "task": WORLD_SWEEP_TASK,
+            "schedule": 60.0,
         },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
@@ -244,13 +291,19 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTONOMY_FUSE_TASK",
+    "AUTONOMY_JUDGE_TASK",
+    "AUTONOMY_PROPOSE_TASK",
     "BEAT_SCHEDULE",
+    "BENCHMARK_CHECK_TASK",
+    "DEPLOYMENT_RESUME_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
     "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
     "OUTCOME_SWEEP_TASK",
+    "PAGING_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
     "RUN_RECONCILE_TASK",
@@ -261,6 +314,7 @@ __all__ = [
     "SSO_REPLAY_CLEANUP_TASK",
     "STALE_INLINE_SWEEP_TASK",
     "SYNC_RUN_SWEEP_TASK",
+    "WORLD_SWEEP_TASK",
     "approval_expire_seconds",
     "audit_verify_seconds",
     "auth_purge_keys_seconds",

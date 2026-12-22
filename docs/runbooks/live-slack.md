@@ -54,12 +54,12 @@ cp .env.integration.example .env.integration    # then fill in the SLACK_* block
 | `SLACK_BOT_TOKEN` | live SDK lane | `xoxb-…` bot token (scopes `chat:write`, `commands`). |
 | `SLACK_SIGNING_SECRET` | live SDK lane (AC11) | App signing secret for inbound v0 verification. |
 | `SLACK_TEST_CHANNEL` | live SDK lane | Disposable channel the live post lane targets. |
-| `FORGE_SLACK_TOKEN` | apps/api Settings | Same bot token, FORGE_-prefixed for the running service. |
-| `FORGE_SLACK_SIGNING_SECRET` | apps/api Settings | Same signing secret; **unset ⇒ inbound routes 501**. |
-| `FORGE_SLACK_DEFAULT_CHANNEL` | apps/api Settings | Default approval channel (e.g. `#approvals`). |
+| `SCF_SLACK_TOKEN` | apps/api Settings | Same bot token, SCF_-prefixed for the running service. |
+| `SCF_SLACK_SIGNING_SECRET` | apps/api Settings | Same signing secret; **unset ⇒ inbound routes 501**. |
+| `SCF_SLACK_DEFAULT_CHANNEL` | apps/api Settings | Default approval channel (e.g. `#approvals`). |
 
 The SDK live tests read the **native** Slack names; the API service reads the
-**FORGE_-prefixed** forms (its Settings carry the `FORGE_` prefix). Set both when
+**SCF_-prefixed** forms (its Settings carry the `SCF_` prefix). Set both when
 running the app against a real workspace. `.env`/`.env.*` (except `*.example`)
 are gitignored (verified).
 
@@ -80,7 +80,7 @@ Each live post is cleaned up best-effort via `chat.delete`.
 
 ## 4. Prove the inbound routes against the running API (optional)
 
-With `FORGE_SLACK_SIGNING_SECRET` set and the API deployed, point the Slack app's
+With `SCF_SLACK_SIGNING_SECRET` set and the API deployed, point the Slack app's
 slash-command + interactivity Request URLs (step 1.5) at the API and click
 **Verify** in the Slack UI, then run `/forge help` and an Approve button:
 
@@ -102,7 +102,7 @@ signature ⇒ **401**, with no state change.
 - No bot token, signing secret, `Authorization` header, or signature value is ever
   logged, audited, or committed — everything passes the shared `redact_*` filter,
   and `SlackNotifier.__repr__` is secret-safe.
-- Outbound retries are bounded (`FORGE_SLACK_MAX_RETRIES`, cap) and honour
+- Outbound retries are bounded (`SCF_SLACK_MAX_RETRIES`, cap) and honour
   `Retry-After` / `5xx` backoff; a delivery failure degrades gracefully (the gate
   still lives in the API + web UI).
 

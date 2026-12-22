@@ -20,6 +20,7 @@ from scf_eval.sweval.bench import (
     Solver,
     empty_solver,
     reference_solver,
+    run_case,
     run_suite,
 )
 from scf_eval.sweval.gate import SelfEvalGate, SelfEvalRegressionError, SelfEvalRequiredError
@@ -42,6 +43,7 @@ __all__ = [
     "SweCaseResult",
     "empty_solver",
     "reference_solver",
+    "run_case",
     "run_self_eval",
     "run_suite",
     "run_swe_case",

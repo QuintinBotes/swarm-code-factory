@@ -26,6 +26,14 @@ describe("GuidedMode", () => {
     expect(screen.getByTestId("guided-constraints")).toBeInTheDocument();
   });
 
+  it("shows the status without a control to change it (#680)", () => {
+    render(<Harness initial={{ ...baseManifest, status: "approved" }} />);
+    const status = screen.getByTestId("guided-status");
+    expect(status).toHaveTextContent("approved");
+    expect(status.tagName).not.toBe("SELECT");
+    expect(screen.queryByRole("combobox", { name: /status/i })).not.toBeInTheDocument();
+  });
+
   it("auto-numbers a newly added requirement without a text input for its id", () => {
     render(<Harness initial={{ id: "s1", name: "x" }} />);
     fireEvent.click(screen.getByTestId("guided-add-requirement"));

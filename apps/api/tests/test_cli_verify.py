@@ -40,7 +40,7 @@ _SEED_B64 = base64.b64encode(bytes(range(1, 33))).decode("ascii")
 
 @pytest.fixture
 def signer() -> DsseSigner:
-    return DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": _SEED_B64}))
+    return DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": _SEED_B64}))
 
 
 def _signed_statement(signer: DsseSigner) -> tuple[DsseEnvelope, bytes, str]:
@@ -90,7 +90,7 @@ def test_attestation_wrong_key_rejected(tmp_path: Path, signer: DsseSigner) -> N
     path.write_text(envelope.model_dump_json(), encoding="utf-8")
 
     other_seed = base64.b64encode(bytes(range(33, 65))).decode("ascii")
-    other = DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": other_seed}))
+    other = DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": other_seed}))
     rc = main(["--attestation", str(path), "--public-key", other.public_key_b64])
     assert rc == 1
 
@@ -212,7 +212,7 @@ def test_run_missing_attestation_errors(tmp_path: Path, signer: DsseSigner) -> N
 
 
 def test_run_without_database_url_parks(monkeypatch: pytest.MonkeyPatch) -> None:
-    # No --database-url and no FORGE_DATABASE_URL → "can't check" exit 3.
-    monkeypatch.delenv("FORGE_DATABASE_URL", raising=False)
+    # No --database-url and no SCF_DATABASE_URL → "can't check" exit 3.
+    monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
     rc = main(["--run", str(uuid.uuid4())])
     assert rc == 3

@@ -41,7 +41,7 @@ const CONNECTION = {
 
 const RUN_ID = "00000000-0000-4000-8000-0000000000e1";
 
-function json(route: Route, body: unknown, status = 200) {
+export function json(route: Route, body: unknown, status = 200) {
   return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 }
 
@@ -59,9 +59,11 @@ function sse(events: { seq: number; type: string; summary: string; enforcement: 
     .join("");
 }
 
-export async function stubApi(page: Page, { sso = true }: { sso?: boolean } = {}): Promise<StubApi> {
+export async function stubApi(
+  page: Page,
+  { sso = true, signedIn = false }: { sso?: boolean; signedIn?: boolean } = {},
+): Promise<StubApi> {
   const stub: StubApi = { startedRuns: [] };
-  let signedIn = false;
   const runs: Record<string, unknown>[] = [];
 
   // Registered first so it matches last: anything not stubbed below is refused, not sent on.

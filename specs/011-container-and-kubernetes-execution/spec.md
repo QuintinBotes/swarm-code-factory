@@ -173,7 +173,7 @@ command.
 - A run exceeds its wall-clock limit: the unit is stopped and the run is recorded as escalated.
 - The worker restarts while units are running: runs continue, and the reconciler closes them out.
 - Port 5432 or 6379 is already in use on the contributor's machine: the start command says which port is taken and how to choose another.
-- `FORGE_TEST_DATABASE_URL` points at a database that is not the disposable test database: the documentation warns that fixtures drop tables; the start command only ever prints its own loopback address.
+- `SCF_TEST_DATABASE_URL` points at a database that is not the disposable test database: the documentation warns that fixtures drop tables; the start command only ever prints its own loopback address.
 
 ## Requirements *(mandatory)*
 
@@ -272,7 +272,7 @@ their repository.
 
 ## Assumptions
 
-- Runs driven by the Temporal worker (`apps/worker/scf_worker/temporal_main.py`) are out of scope. This spec covers the Celery task `forge.agent.run`.
+- Runs driven by the Temporal worker (`apps/worker/scf_worker/temporal_main.py`) are out of scope. This spec covers the Celery task `scf.agent.run`.
 - The delegated executor of ADR-0012 (third-party command-line agents inside the sandbox) is out of scope. "Executor" here means where SCF's own loop runs.
 - The run process is SCF's own code and is trusted to the same degree as the worker. It is isolated to bound resources and to hold fewer credentials, not because it is treated as hostile. Agent commands are the untrusted part and stay in a sandbox session.
 - The worker image is reused for run units with a different entry point. No new image is published.

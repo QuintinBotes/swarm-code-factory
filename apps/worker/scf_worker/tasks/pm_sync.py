@@ -1,4 +1,4 @@
-"""PM webhook board-write task (F18): ``forge.pm.process_webhook``.
+"""PM webhook board-write task (F18): ``scf.pm.process_webhook``.
 
 Completes the inbound half of the F18 sync loop that ``pm_service`` parked
 before the F01 Postgres board substrate existed. The API side verifies,
@@ -26,9 +26,9 @@ resolution) is bound to the connection's ``workspace_id`` — a delivery can
 never write outside its own tenant.
 
 Recovery (#380): each run claims its row with a compare-and-set on status, so
-a delivery is never processed twice; ``forge.pm.reprocess_stuck_deliveries``
+a delivery is never processed twice; ``scf.pm.reprocess_stuck_deliveries``
 re-enqueues rows left ``received`` (the enqueue failed); and
-``forge.pm.poll_connections`` syncs items changed since each board's cursor,
+``scf.pm.poll_connections`` syncs items changed since each board's cursor,
 recording trigger labels nothing answered as missed triggers. Polling never
 starts a run.
 
@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -59,6 +58,7 @@ from scf_api.services.pm_service import PMConnectionService
 from scf_board import EntityNotFoundError, SqlAlchemyBoardService
 from scf_contracts import AgentObjective, TaskDTO
 from scf_contracts.enums import Priority, TaskStatus
+from scf_contracts.env import getenv
 from scf_contracts.pm import (
     ConflictPolicy,
     ScfPriority,
@@ -76,7 +76,7 @@ from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask as ScfReliableTask
 from scf_worker.reliability import TransientError
 
-# Importing pm_dispatch registers ``forge.pm.dispatch_issue`` (this module is
+# Importing pm_dispatch registers ``scf.pm.dispatch_issue`` (this module is
 # in the Celery ``include`` list; pm_dispatch rides the import).
 from scf_worker.tasks.pm_dispatch import (
     DispatchOutcome,
@@ -95,11 +95,11 @@ logger = logging.getLogger(__name__)
 
 #: Enqueued by name from ``scf_api.services.pm_service`` (the API cannot
 #: import ``scf_worker``; the dependency runs the other way).
-PM_SYNC_TASK = "forge.pm.process_webhook"
+PM_SYNC_TASK = "scf.pm.process_webhook"
 #: Periodic (beat): re-enqueue deliveries left ``received`` (#380).
-PM_REPROCESS_TASK = "forge.pm.reprocess_stuck_deliveries"
+PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
 #: Periodic (beat): poll boards for items changed since their cursor (#380).
-PM_POLL_TASK = "forge.pm.poll_connections"
+PM_POLL_TASK = "scf.pm.poll_connections"
 
 # StatusCategory <-> board TaskStatus: the sync grain is the *category*; the
 # reverse map collapses the richer board states onto their category.
@@ -184,9 +184,9 @@ class SqlBoardWriter:
     def __init__(self, session_factory: sessionmaker[Session], workspace_id: uuid.UUID) -> None:
         self._board = SqlAlchemyBoardService(session_factory, workspace_id)
 
-    def get(self, forge_task_id: uuid.UUID) -> ScfTask | None:
+    def get(self, scf_task_id: uuid.UUID) -> ScfTask | None:
         try:
-            dto = self._board.get_task(forge_task_id)
+            dto = self._board.get_task(scf_task_id)
         except EntityNotFoundError:
             return None
         return _dto_to_scf_task(dto)
@@ -204,13 +204,13 @@ class SqlBoardWriter:
 
     def update(
         self,
-        forge_task_id: uuid.UUID,
+        scf_task_id: uuid.UUID,
         patch: ScfTaskPatch,
         *,
         expected_version: int | None,
         source: dict,
     ) -> ScfTask:
-        current = self._board.get_task(forge_task_id)
+        current = self._board.get_task(scf_task_id)
         updated = current.model_copy(
             update={
                 "title": patch.title,
@@ -220,7 +220,7 @@ class SqlBoardWriter:
                 "labels": list(patch.label_names),
             }
         )
-        return _dto_to_scf_task(self._board.update_task(forge_task_id, updated))
+        return _dto_to_scf_task(self._board.update_task(scf_task_id, updated))
 
 
 class _EngineAuditSink:
@@ -475,7 +475,7 @@ def process_webhook(
     return _result(
         outcome.action,
         delivery_row_id,
-        forge_task_id=str(outcome.forge_task_id) if outcome.forge_task_id else None,
+        scf_task_id=str(outcome.scf_task_id) if outcome.scf_task_id else None,
         external_id=outcome.external_id,
         dispatch_action=dispatch.action if dispatch else None,
         dispatch_reason=dispatch.reason if dispatch else None,
@@ -521,7 +521,7 @@ def sync_external_task(
     governed run always has the task a workflow run needs (#171).
     """
     _, engine = _sync_engine(session_factory, connections, connection, audit or AuditLog())
-    return asyncio.run(engine.sync_in(external)).forge_task_id
+    return asyncio.run(engine.sync_in(external)).scf_task_id
 
 
 def _sync_engine(
@@ -643,7 +643,7 @@ def _missed_triggers(
         return []
     known = {m.get("external_id") for m in connection.missed_triggers or []}
     labelled = {
-        i.external_id: i for i in items if config.label in i.labels and i.external_id not in known
+        i.external_id: i for i in items if config.label_in(i.labels) and i.external_id not in known
     }
     if not labelled:
         return []
@@ -658,7 +658,7 @@ def _missed_triggers(
                 select(PMWebhookDelivery.external_id).where(
                     PMWebhookDelivery.connection_id == connection.id,
                     PMWebhookDelivery.external_id.in_(ids),
-                    PMWebhookDelivery.hint["label"].as_string() == config.label,
+                    PMWebhookDelivery.hint["label"].as_string().in_(config.labels),
                 )
             )
         )
@@ -833,8 +833,8 @@ def reprocess_stuck_deliveries_task() -> int:  # pragma: no cover - prod seam
         reprocess_stuck_deliveries(
             _session_factory(),
             enqueue=_enqueue,
-            older_than_s=float(os.environ.get("FORGE_PM_REPROCESS_AFTER_SECONDS", "300")),
-            limit=int(os.environ.get("FORGE_PM_REPROCESS_BATCH", "100")),
+            older_than_s=float(getenv("SCF_PM_REPROCESS_AFTER_SECONDS", "300")),
+            limit=int(getenv("SCF_PM_REPROCESS_BATCH", "100")),
         )
     )
 

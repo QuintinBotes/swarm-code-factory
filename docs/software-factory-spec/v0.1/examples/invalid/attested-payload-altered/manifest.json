@@ -27,7 +27,7 @@
       "type": "attestation",
       "path": "evidence/attestation.json",
       "digest": {
-        "sha256": "27bc89ac481bc4b38b0f18d2250792117805519a2c61750e4c614772651fc297"
+        "sha256": "e08199b2933f025b80fb2d7e6796617eacae70ec1590ec9216bdaed3f29e1899"
       }
     }
   ]

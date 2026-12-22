@@ -35,6 +35,7 @@ class IncidentAlert(WorkspaceScopedModel):
     __table_args__ = (
         Index(
             "uq_incident_alert_delivery",
+            "workspace_id",
             "provider",
             "delivery_id",
             unique=True,
@@ -100,6 +101,10 @@ class RemediationPlan(WorkspaceScopedModel):
     max_blast_radius: Mapped[str] = mapped_column(String(16), nullable=False, default="low")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="proposed")
     steps: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
+    #: The steps over the allowed blast radius, as found when the plan was proposed (#613).
+    offending_step_ids: Mapped[list[Any]] = mapped_column(
+        json_type(), default=list, server_default=text("'[]'"), nullable=False
+    )
 
 
 class Postmortem(WorkspaceScopedModel):

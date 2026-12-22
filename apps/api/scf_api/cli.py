@@ -19,7 +19,7 @@ import sys
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from scf_api import cli_ctxbench, cli_remote
+from scf_api import cli_ctxbench, cli_factory, cli_github, cli_migrate_env, cli_remote
 from scf_workflow.temporal.config import TemporalSettings
 
 if TYPE_CHECKING:
@@ -76,12 +76,13 @@ async def _replay(settings: TemporalSettings, workflow_id: str) -> int:
 
     from scf_workflow.temporal.client import build_data_converter, get_temporal_client
     from scf_workflow.temporal.worker import feature_workflow_runner
-    from scf_workflow.temporal.workflows import FeatureWorkflow
+    from scf_workflow.temporal.workflows import FeatureWorkflow, LegacyFeatureWorkflow
 
     client = await get_temporal_client(settings)
     history = await client.get_workflow_handle(workflow_id).fetch_history()
     replayer = Replayer(
-        workflows=[FeatureWorkflow],
+        # The legacy type replays a run started before the rename (until 0.2.0).
+        workflows=[FeatureWorkflow, LegacyFeatureWorkflow],
         workflow_runner=feature_workflow_runner(),
         data_converter=build_data_converter(settings.temporal_codec_key),
     )
@@ -253,7 +254,7 @@ def _policy_simulate(args: argparse.Namespace) -> int:
 
 
 def _policy_test(path: str) -> int:
-    """Run a repo's ``.forge/policy.tests.yaml`` suite; exit 0 (pass) / 1 (fail)."""
+    """Run a repo's ``.scf/policy.tests.yaml`` suite; exit 0 (pass) / 1 (fail)."""
     from scf_policy import load_policy, load_test_suite, run_policy_tests, suite_path_for
     from scf_policy.loader import resolve_policy_path
 
@@ -327,7 +328,7 @@ def build_parser() -> argparse.ArgumentParser:
     simulate.add_argument("--skill-profile", default=None, dest="skill_profile")
     simulate.add_argument("--execution-mode", default=None, dest="execution_mode")
     simulate.add_argument("--now", default=None, help="UTC ISO-8601 eval clock")
-    test = psub.add_parser("test", help="run .forge/policy.tests.yaml (exit 0/1)")
+    test = psub.add_parser("test", help="run .scf/policy.tests.yaml (exit 0/1)")
     test.add_argument("path", help="repo directory or a policy .yaml file path")
 
     knowledge = sub.add_parser("knowledge", help="Knowledge/BM25 maintenance commands")
@@ -344,7 +345,9 @@ def build_parser() -> argparse.ArgumentParser:
     sign.add_argument(
         "--key-file", required=True, help="Ed25519 private key: PEM or raw 32-byte base64"
     )
-    sign.add_argument("--manifest", required=True, help="forge-package manifest (YAML or JSON)")
+    sign.add_argument("--manifest", required=True, help="scf-package manifest (YAML or JSON)")
+
+    cli_factory.add_parser(sub)
 
     admin = sub.add_parser(ADMIN_GROUP, help="Workspace administrator commands")
     asub = admin.add_subparsers(dest="command", required=True)
@@ -355,9 +358,15 @@ def build_parser() -> argparse.ArgumentParser:
     link.add_argument(
         "--email", required=True, help="an active administrator, or the first one to create"
     )
+    migrate = asub.add_parser(
+        cli_migrate_env.COMMAND,
+        help="rename an env file's old-prefix keys to SCF_* in place, keeping a .bak copy",
+    )
+    migrate.add_argument("file", help="the env file, for example deploy/.env")
 
     cli_remote.add_parsers(sub)
     cli_ctxbench.add_parsers(sub)
+    cli_github.add_parsers(sub)
     return parser
 
 
@@ -385,12 +394,18 @@ def main(argv: list[str] | None = None) -> int:
         return _marketplace_sign(args.key_file, args.manifest)
     if args.group == ADMIN_GROUP and args.command == SIGN_IN_LINK_COMMAND:
         return _admin_sign_in_link(args.workspace, args.email)
+    if args.group == ADMIN_GROUP and args.command == cli_migrate_env.COMMAND:
+        return cli_migrate_env.run(args.file)
     if args.group == cli_remote.LOGIN:
         return cli_remote.login(args)
     if args.group in cli_remote.REMOTE_GROUPS:
         return cli_remote.run(args)
+    if args.group == cli_factory.GROUP:
+        return cli_factory.run(args)
     if args.group == cli_ctxbench.GROUP:
         return cli_ctxbench.run(args)
+    if args.group == cli_github.GROUP:
+        return cli_github.create_app(args)
     return 2  # pragma: no cover
 
 

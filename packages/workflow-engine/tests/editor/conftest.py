@@ -67,7 +67,7 @@ stations:
     objective: "Draft {{task.title}}"
     max_visits: 4
   checks:
-    {kind: service, service: forge.run_checks, timeout_seconds: 600, retry: {max_attempts: 2}}
+    {kind: service, service: scf.run_checks, timeout_seconds: 600, retry: {max_attempts: 2}}
   review:
     {kind: human, gate: pr, sla_seconds: 3600, required_approvals: 2, summary: "Hi {{task.key}}"}
 transitions:

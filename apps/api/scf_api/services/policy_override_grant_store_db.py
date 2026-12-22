@@ -5,7 +5,7 @@
 satisfies the **same** ``GrantStore`` seam (``mint`` / async ``consume`` /
 ``all``) the ``policy_override`` resolution hook + F06/F29 resume path depend on
 — so the F36 composition root swaps it in behind
-``FORGE_OVERRIDE_GRANT_BACKEND=db`` with no behavioural change. The default stays
+``SCF_OVERRIDE_GRANT_BACKEND=db`` with no behavioural change. The default stays
 ``memory`` and the in-memory store remains the unit-test default.
 
 It lives in ``apps/api`` (not the frozen, DB-free ``scf_approval`` SDK), exactly

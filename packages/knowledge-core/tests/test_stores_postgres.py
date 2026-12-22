@@ -7,7 +7,7 @@ with exact Okapi BM25 — spec J §2.5, ADR-0017), including the proof that
 SQLite and Postgres rank the same corpus identically and that migration
 ``0042_retrieval_bm25_stats`` backfills statistics for pre-existing chunks.
 They use the shared ``pg_engine`` fixture (root ``conftest.py``), which yields
-a pgvector-enabled Postgres from ``FORGE_TEST_DATABASE_URL`` or a
+a pgvector-enabled Postgres from ``SCF_TEST_DATABASE_URL`` or a
 ``testcontainers`` container, and otherwise **skips** with a parked reason —
 never faked. This is the Phase-2 / CI verification of the live retrieval path.
 """
@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable, Iterator
 
 import pytest
-from sqlalchemy import create_engine, inspect, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -27,6 +27,8 @@ from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
+    KnowledgeSyncRun,
+    MCPIndexedResource,
     RetrievalChunk,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
@@ -34,7 +36,7 @@ from scf_db.models import (
 )
 from scf_db.session import create_session_factory
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
-from scf_knowledge.stores import Bm25Store, PgVectorStore
+from scf_knowledge.stores import Bm25Store, PgVectorStore, SearchTimeoutError
 
 # pg_engine is a session-scoped Engine; importing the fixture name is enough.
 pytestmark = pytest.mark.usefixtures("pg_engine")
@@ -330,6 +332,22 @@ def test_parity_dotted_names_and_identifiers(
     )
 
 
+def test_parity_accented_words(pg_session_factory: sessionmaker[Session]) -> None:
+    # #835: "café" was searched as "caf", "İ" lower-cases to two characters.
+    corpus = [
+        Chunk(content="le café est ouvert", path="cafe.md"),
+        Chunk(content="caf naming of the r sum module", path="caf.md"),
+        Chunk(content="İstanbul office", path="office.md"),
+    ]
+    workspace_id, source_id = _seed(pg_session_factory)
+    PgVectorStore(pg_session_factory, DeterministicEmbeddingClient()).index(
+        source_id=str(source_id), chunks=corpus
+    )
+    hits = Bm25Store(pg_session_factory).search("café", KnowledgeScope(workspace_id=workspace_id))
+    assert [hit.path for hit in hits] == ["cafe.md"]
+    _assert_parity(pg_session_factory, corpus, [("café", True), ("İstanbul", True)])
+
+
 def test_parity_symbol_definition_outranks_its_users(
     pg_session_factory: sessionmaker[Session],
 ) -> None:
@@ -565,7 +583,7 @@ def test_migration_backfills_bm25_stats_for_existing_chunks(
         admin.dispose()
 
     scratch_url = base_url.set(database=scratch_name).render_as_string(hide_password=False)
-    monkeypatch.setenv("FORGE_DATABASE_URL", scratch_url)
+    monkeypatch.setenv("SCF_DATABASE_URL", scratch_url)
     cfg = build_alembic_config(scratch_url)
 
     workspace_id = uuid.uuid4()
@@ -826,6 +844,65 @@ def test_parity_holds_for_queries_beyond_the_term_cap(
     assert MAX_QUERY_TERMS < 20_000
 
 
+def test_rarest_terms_parity_beyond_the_term_cap(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS
+
+    common = [f"c{i}" for i in range(MAX_QUERY_TERMS + 4)]
+    corpus = [
+        *(Chunk(content=" ".join(common), path=f"common{i}.py") for i in range(3)),
+        Chunk(content="zebra crossing", path="rare.py"),
+    ]
+    _assert_parity(pg_session_factory, corpus, [(" ".join([*common, "zebra"]), True)])
+
+
+def test_search_runs_under_a_local_statement_timeout(
+    pg_engine, pg_session_factory: sessionmaker[Session]
+) -> None:
+    workspace_id, source_id = _seed(pg_session_factory)
+    embedder = DeterministicEmbeddingClient()
+    PgVectorStore(pg_session_factory, embedder).index(
+        source_id=str(source_id), chunks=[Chunk(content="retry helper", path="retry.py")]
+    )
+    scope = KnowledgeScope(workspace_id=workspace_id)
+    issued: list[tuple[str, object]] = []
+
+    def _record(_conn, _cursor, statement, parameters, *_args) -> None:
+        issued.append((statement, parameters))
+
+    event.listen(pg_engine, "before_cursor_execute", _record)
+    try:
+        assert Bm25Store(pg_session_factory, search_timeout_ms=2500).search("retry", scope)
+        before = len(issued)
+        PgVectorStore(pg_session_factory, embedder, search_timeout_ms=2500).search("retry", scope)
+    finally:
+        event.remove(pg_engine, "before_cursor_execute", _record)
+    # Each search opens its transaction with the limit, before any query.
+    limit = ("SELECT set_config('statement_timeout', %(ms)s, true)", {"ms": "2500"})
+    assert issued[0] == issued[before] == limit
+    assert issued.count(limit) == 2
+
+
+def test_a_search_past_its_timeout_raises_and_leaves_no_limit_behind(
+    pg_session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace_id, _ = _seed(pg_session_factory)
+    with pg_session_factory() as session:
+        default = session.scalar(text("SHOW statement_timeout"))
+
+    def _slow_stats(session: Session, *_args: object) -> None:
+        session.execute(text("SELECT pg_sleep(2)"))
+
+    monkeypatch.setattr(Bm25Store, "_load_stats", staticmethod(_slow_stats))
+    with pytest.raises(SearchTimeoutError, match="longer than 50 ms"):
+        Bm25Store(pg_session_factory, search_timeout_ms=50).search(
+            "retry", KnowledgeScope(workspace_id=workspace_id)
+        )
+    with pg_session_factory() as session:
+        assert session.scalar(text("SHOW statement_timeout")) == default
+
+
 def test_concurrent_stat_upserts_add_up(pg_session_factory: sessionmaker[Session]) -> None:
     # Forced interleaving: session A holds an uncommitted increment while
     # session B increments the same term and blocks on the row lock. A
@@ -891,3 +968,35 @@ def test_a_nul_chunk_fails_only_its_own_batch_on_postgres(
     assert result.errors and "f000.md" in result.errors[0]
     assert len(paths) == result.indexed > 0
     assert "f299.md" in paths and "f000.md" not in paths
+
+
+def test_delete_source_takes_its_chunks_runs_and_ledger_on_postgres(
+    pg_session_factory: sessionmaker[Session],
+) -> None:
+    """#673: the database cascades to what else names the source."""
+    workspace_id, source_id = _seed(pg_session_factory)
+    store = PgVectorStore(pg_session_factory, DeterministicEmbeddingClient())
+    store.index(str(source_id), [Chunk(content=f"retry {i}", path=f"{i}.py") for i in range(3)])
+    with pg_session_factory() as session:
+        run = KnowledgeSyncRun(workspace_id=workspace_id, knowledge_source_id=source_id)
+        session.add(run)
+        session.flush()
+        session.add(
+            MCPIndexedResource(
+                workspace_id=workspace_id,
+                knowledge_source_id=source_id,
+                connection_slug="docs",
+                resource_uri="docs://a",
+                last_seen_sync_run_id=run.id,
+            )
+        )
+        session.commit()
+
+    assert store.delete_source(str(source_id)) == 3
+
+    with pg_session_factory() as session:
+        for model in (KnowledgeSource, RetrievalChunk, KnowledgeSyncRun, MCPIndexedResource):
+            assert session.scalars(select(model)).all() == [], model
+        assert session.scalars(select(RetrievalTermStat)).all() == []
+        totals = session.scalars(select(RetrievalWorkspaceStat)).one()
+        assert (totals.chunk_count, totals.total_tokens) == (0, 0)

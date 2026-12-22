@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from rename_env_prefix import without_fallbacks
 
 from scf_api.cli_secrets import _check_config
 from scf_api.main import create_app
@@ -39,7 +40,8 @@ async def _no_redis(*_: object) -> None:
 
 
 def _profile_env() -> dict[str, str]:
-    env = yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))["services"]["api"]["environment"]
+    text = without_fallbacks(COMPOSE.read_text(encoding="utf-8"))
+    env = yaml.safe_load(text)["services"]["api"]["environment"]
     return {key: _REFERENCE.sub(_resolve, str(value)) for key, value in env.items()}
 
 

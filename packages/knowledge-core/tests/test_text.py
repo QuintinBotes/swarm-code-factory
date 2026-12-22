@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+
 import pytest
 
 from scf_knowledge.text import (
@@ -10,6 +12,7 @@ from scf_knowledge.text import (
     query_terms,
     strip_uri_credentials,
     tokenize,
+    tsvector_literal,
 )
 
 
@@ -93,9 +96,44 @@ def test_plain_words_get_a_light_plural_stem() -> None:
     assert query_terms("this is the widgets") == ["widgets", "widget"]
 
 
+def test_words_keep_their_accented_letters() -> None:
+    words = ["café", "über", "naïve", "größe", "日本語"]
+    assert tokenize("Café ÜBER naïve Größe 日本語") == words
+    # An accent may also be a character of its own after its letter.
+    assert tokenize(unicodedata.normalize("NFD", "Café ÜBER naïve Größe 日本語")) == words
+    assert query_terms("café") == ["café"]
+    assert identifier_terms(unicodedata.normalize("NFD", "getCafé")) == {"getcafé"}
+
+
+def test_a_stored_vector_stays_under_the_size_postgres_takes() -> None:
+    tokens = [f"{'é' * 190}{n}" for n in range(6_000)]
+    assert len(tsvector_literal(tokens).encode()) < 1_000_000
+
+
 def test_chunk_tokens_include_the_file_name() -> None:
     assert chunk_tokens("x = 1", "src/widgets/ListActive.py") == [
         *tokenize("x = 1"),
         *["listactive", "list", "active", "py"],
     ]
     assert chunk_tokens("x", "src\\win\\Name.cs") == ["x", "name", "cs"]
+
+
+def test_cap_query_terms_keeps_the_rarest_in_query_order() -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS, cap_query_terms
+
+    terms = [f"t{i}" for i in range(MAX_QUERY_TERMS + 4)]
+    # Earlier terms are more common; t0 and t1 match nothing indexed.
+    df = {term: 1000 - i for i, term in enumerate(terms) if i >= 2}
+    kept = cap_query_terms(terms, df)
+    assert kept == terms[4:]  # the 16 rarest counted terms, in query order
+    assert len(kept) == MAX_QUERY_TERMS
+
+
+def test_cap_query_terms_keeps_the_first_without_counts_and_short_queries_whole() -> None:
+    from scf_knowledge.text import MAX_QUERY_TERMS, cap_query_terms
+
+    terms = [f"t{i}" for i in range(40)]
+    assert cap_query_terms(terms, None) == terms[:MAX_QUERY_TERMS]
+    assert cap_query_terms(terms, {}) == terms[:MAX_QUERY_TERMS]
+    assert cap_query_terms(terms[:3], {"t0": 5}) == terms[:3]
+    assert len(query_terms(" ".join(terms))) == 40  # the choice is made from all of them

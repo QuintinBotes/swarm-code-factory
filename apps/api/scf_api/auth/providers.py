@@ -23,6 +23,9 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from scf_contracts.env import lookup
+from scf_contracts.legacy_names import warn_once
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from scf_api.settings import Settings
 
@@ -44,8 +47,9 @@ class EnvSecretProvider:
 
     ``FOO`` resolves from ``os.environ["FOO"]``; if that is absent but
     ``os.environ["FOO_FILE"]`` names a readable file, its (stripped) contents are
-    returned. This makes *any* ``FORGE_*`` var supplyable as a mounted secret
-    (the Docker ``_FILE`` convention) without a bespoke setting.
+    returned. This makes *any* ``SCF_*`` var supplyable as a mounted secret
+    (the Docker ``_FILE`` convention) without a bespoke setting. ``SCF_X`` is read
+    first, then the deprecated ``SCF_X`` (:mod:`scf_contracts.env`).
     """
 
     name = "env"
@@ -60,10 +64,10 @@ class EnvSecretProvider:
 
     def get(self, key: str) -> str | None:
         source = self._source()
-        value = source.get(key)
+        value = lookup(source.get, key)
         if value is not None:
             return value
-        file_path = source.get(f"{key}_FILE")
+        file_path = lookup(source.get, f"{key}_FILE")
         if file_path:
             try:
                 return Path(file_path).read_text(encoding="utf-8").strip()
@@ -76,7 +80,7 @@ class FileSecretProvider:
     """Read a secret from ``root / key`` (default ``/run/secrets`` — Docker/K8s).
 
     An operator mounts each secret as a file named after the config key
-    (``/run/secrets/FORGE_SECRET_KEY``) and the value is the stripped file body.
+    (``/run/secrets/SCF_SECRET_KEY``) and the value is the stripped file body.
     """
 
     name = "file"
@@ -85,6 +89,9 @@ class FileSecretProvider:
         self._root = Path(root)
 
     def get(self, key: str) -> str | None:
+        return lookup(self._read, key)
+
+    def _read(self, key: str) -> str | None:
         path = self._root / key
         try:
             return path.read_text(encoding="utf-8").strip()
@@ -98,7 +105,8 @@ class VaultSecretProvider:
     ``hvac`` is imported lazily inside ``__init__`` so importing this module stays
     dependency-free; an injectable ``client`` keeps the provider unit-testable
     without a live Vault. Reads ``mount``/``path`` once and serves keys from the
-    cached KV-v2 ``data`` map.
+    cached KV-v2 ``data`` map. With ``legacy_path``, a ``path`` that cannot be read
+    falls back to it: the default path before the rename (``forge``), until 0.2.0.
     """
 
     name = "vault"
@@ -110,6 +118,7 @@ class VaultSecretProvider:
         token: str,
         mount: str,
         path: str,
+        legacy_path: str | None = None,
         client: object | None = None,
     ) -> None:
         if client is None:  # pragma: no cover - requires hvac + a live Vault
@@ -119,18 +128,29 @@ class VaultSecretProvider:
         self._client: Any = client
         self._mount = mount
         self._path = path
+        self._legacy_path = legacy_path
         self._cache: dict[str, str] | None = None
+
+    def _read(self, path: str) -> dict[str, str]:
+        read = self._client.secrets.kv.v2.read_secret_version(path=path, mount_point=self._mount)
+        return dict(read["data"]["data"])
 
     def _data(self) -> dict[str, str]:
         if self._cache is None:
-            read = self._client.secrets.kv.v2.read_secret_version(
-                path=self._path, mount_point=self._mount
-            )
-            self._cache = dict(read["data"]["data"])
+            try:
+                self._cache = self._read(self._path)
+            except Exception as exc:
+                if self._legacy_path is None:
+                    raise
+                try:
+                    self._cache = self._read(self._legacy_path)
+                except Exception:
+                    raise exc from None
+                warn_once(f"the Vault path {self._legacy_path!r}", repr(self._path))
         return self._cache
 
     def get(self, key: str) -> str | None:
-        value = self._data().get(key)
+        value = lookup(self._data().get, key)
         return None if value is None else str(value)
 
 
@@ -162,8 +182,8 @@ def build_provider(settings: Settings) -> SecretProvider:
     """Construct the configured secret provider from :class:`Settings`.
 
     ``env`` (default) uses the env-first chain; ``file`` reads from
-    ``FORGE_SECRET_FILE_ROOT``; ``vault`` builds a :class:`VaultSecretProvider`
-    from the ``FORGE_VAULT_*`` knobs (integration-only). Unknown values fall back
+    ``SCF_SECRET_FILE_ROOT``; ``vault`` builds a :class:`VaultSecretProvider`
+    from the ``SCF_VAULT_*`` knobs (integration-only). Unknown values fall back
     to the safe env chain rather than raising at import time.
     """
     kind = (settings.secret_provider or "env").strip().lower()
@@ -174,8 +194,7 @@ def build_provider(settings: Settings) -> SecretProvider:
     if kind == "vault":  # pragma: no cover - requires hvac + a live Vault
         if not (settings.vault_addr and settings.vault_token):
             raise RuntimeError(
-                "FORGE_SECRET_PROVIDER=vault requires FORGE_VAULT_ADDR and "
-                "FORGE_VAULT_TOKEN to be set."
+                "SCF_SECRET_PROVIDER=vault requires SCF_VAULT_ADDR and SCF_VAULT_TOKEN to be set."
             )
         return ChainSecretProvider(
             [
@@ -184,7 +203,8 @@ def build_provider(settings: Settings) -> SecretProvider:
                     addr=settings.vault_addr,
                     token=settings.vault_token,
                     mount=settings.vault_mount,
-                    path=settings.vault_path,
+                    path=settings.vault_path or "scf",
+                    legacy_path=None if settings.vault_path else "forge",
                 ),
             ]
         )

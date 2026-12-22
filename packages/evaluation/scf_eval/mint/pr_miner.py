@@ -313,7 +313,7 @@ class GitWorktreeTestRunner:
         )
 
     def _with_worktree(self, ref: str) -> tuple[str, Callable[[], None]]:
-        tmp = tempfile.mkdtemp(prefix="forge-selfeval-")
+        tmp = tempfile.mkdtemp(prefix="scf-selfeval-")
         added = self._git("worktree", "add", "--detach", "--force", tmp, ref)
         if added.returncode != 0:
             shutil.rmtree(tmp, ignore_errors=True)

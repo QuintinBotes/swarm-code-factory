@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from scf_contracts import AgentObjective, AgentRunResult, SubagentRules
+from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_coordinator.deps import CoordinatorDeps
 from scf_coordinator.gitutil import GitError
 from scf_coordinator.graph import build_resume_graph, build_supervisor_graph
@@ -109,7 +110,7 @@ class Supervisor:
         repo = target.repo if target else None
         integration_branch = str(
             ctx.get("integration_branch")
-            or f"forge/{objective.key or (objective.task_id or 'task')}"
+            or f"{BRANCH_PREFIX}/{objective.key or (objective.task_id or 'task')}"
         )
 
         ws_manager = None

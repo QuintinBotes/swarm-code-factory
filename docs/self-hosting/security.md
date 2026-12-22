@@ -39,13 +39,14 @@ fails authentication. Generate KEKs and peppers with:
 python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
 ```
 
-- `FORGE_VAULT_KEYS` — versioned KEK map, e.g. `1:<base64-32B>`. To rotate,
+- `SCF_VAULT_KEYS` — versioned KEK map, e.g. `1:<base64-32B>`. To rotate,
   append a new version (`1:<old>,2:<new>`), set
-  `FORGE_VAULT_ACTIVE_KEY_VERSION=2`, and re-encrypt existing blobs
+  `SCF_VAULT_ACTIVE_KEY_VERSION=2`, and re-encrypt existing blobs
   (`SecretVault.rotate`); old versions keep decrypting until removed
   (crypto-shred by deleting a retired version).
 - `API_KEY_PEPPER` — HMAC pepper for platform API-key hashing. Platform keys
-  (`forge_pat_*` / `forge_svc_*` / `forge_agt_*`) are one-way hashed and shown
+  (`scf_pat_*` / `scf_svc_*` / `scf_agt_*`; keys minted before the rename as `forge_pat_*`
+  and so on keep working) are one-way hashed and shown
   once at mint; a database dump cannot recover a usable token.
 - Startup is **fail-closed**: missing/malformed key material raises
   immediately rather than falling back to an insecure default.
@@ -55,7 +56,7 @@ python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
 The BYOK vault (the `api_key` table) is protected by **two-tier envelope
 encryption**: every secret is encrypted under a fresh per-secret **data key
 (DEK)**, and the DEK is wrapped under a versioned **key-encryption key (KEK)**.
-The KEK is `FORGE_SECRET_KEY`; the wrapped DEK and its KEK version travel inside
+The KEK is `SCF_SECRET_KEY`; the wrapped DEK and its KEK version travel inside
 the stored blob. This bounds blast radius (one leaked DEK ≠ all secrets) and
 makes KEK rotation an O(rows) re-wrap of small DEKs — **no BYOK plaintext is ever
 decrypted during rotation**.
@@ -64,13 +65,13 @@ Canonical config (12-factor; any key may instead be supplied as `<KEY>_FILE`):
 
 | Env var | Meaning |
 |---|---|
-| `FORGE_ENVIRONMENT` | canonical env; `production` requires a real key (replaces `FORGE_ENV`). |
-| `FORGE_SECRET_KEY` | current master KEK, ≥ 16 bytes (replaces `SECRET_KEY`). |
-| `FORGE_SECRET_KEY_FILE` | path to a mounted Docker/K8s secret holding the KEK. |
-| `FORGE_SECRET_KEY_VERSION` | current KEK version (int). |
-| `FORGE_SECRET_KEY_V<n>` | previous KEK version, kept only during a rotation window. |
-| `FORGE_ENVELOPE_ENCRYPTION` | `true` in prod — envelope vs single-tier cipher. |
-| `FORGE_DEV_INSECURE` | dev-only explicit opt-in to an ephemeral key. **Never in prod.** |
+| `SCF_ENVIRONMENT` | canonical env; `production` requires a real key (replaces `SCF_ENV`). |
+| `SCF_SECRET_KEY` | current master KEK, ≥ 16 bytes (replaces `SECRET_KEY`). |
+| `SCF_SECRET_KEY_FILE` | path to a mounted Docker/K8s secret holding the KEK. |
+| `SCF_SECRET_KEY_VERSION` | current KEK version (int). |
+| `SCF_SECRET_KEY_V<n>` | previous KEK version, kept only during a rotation window. |
+| `SCF_ENVELOPE_ENCRYPTION` | `true` in prod — envelope vs single-tier cipher. |
+| `SCF_DEV_INSECURE` | dev-only explicit opt-in to an ephemeral key. **Never in prod.** |
 
 Preflight your config before every deploy (blocking CI `secrets-config` gate):
 
@@ -81,8 +82,8 @@ python -m scf_api.cli_secrets check-config   # exits non-zero on any violation
 **KEK rotation drill (zero-downtime).** Back up the database first.
 
 1. Generate a new key: `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
-2. Set `FORGE_SECRET_KEY` = the **new** key, `FORGE_SECRET_KEY_V1` = the **old**
-   key, and `FORGE_SECRET_KEY_VERSION=2`.
+2. Set `SCF_SECRET_KEY` = the **new** key, `SCF_SECRET_KEY_V1` = the **old**
+   key, and `SCF_SECRET_KEY_VERSION=2`.
 3. Re-wrap every stored DEK under the new KEK:
    ```bash
    python -m scf_api.cli_secrets rotate-kek   # prints {"rewrapped": N, "skipped": M}
@@ -90,7 +91,7 @@ python -m scf_api.cli_secrets check-config   # exits non-zero on any violation
    Reads during the window transparently unwrap under whichever KEK version each
    row carries, so there is no downtime.
 4. Verify a known BYOK secret still decrypts (`POST /auth/secrets/{id}/check`
-   returns `{"ok": true}`), then **remove `FORGE_SECRET_KEY_V1`** from the env and
+   returns `{"ok": true}`), then **remove `SCF_SECRET_KEY_V1`** from the env and
    recreate `api` + `worker`.
 
 > **Downgrade note:** the additive migration `0023_envelope_key_version` is
@@ -106,7 +107,7 @@ separately audited (`secret.rotated` vs the `rotated_at`/`key_version` trail).
 **Automatic expiry.** Stored BYOK secrets honour `expires_at` at read time (an
 expired credential yields HTTP 409 "rotate this credential", not stale
 plaintext), and minted agent-runner tokens auto-expire after
-`FORGE_AGENT_TOKEN_TTL` (default 24h). A 15-minute sweep flags/purges expired
+`SCF_AGENT_TOKEN_TTL` (default 24h). A 15-minute sweep flags/purges expired
 rows (`secrets sweep-expired`).
 
 ## GitHub App credentials per workspace
@@ -116,8 +117,25 @@ workspace**, stored encrypted in that workspace's vault. A run never borrows
 another workspace's App, installation or token, so one host can serve several
 workspaces without one workspace's run acting with another's access.
 
-**Set them** (a workspace administrator; the route needs the `manage_keys`
-permission):
+**Create an App for your own repository** (one developer on github.com). From the
+checkout on your machine, with an administrator's API key in `SCF_TOKEN`:
+
+```bash
+export SCF_URL=http://localhost:8080/api
+uv run scf-cli github create-app --repo <owner>/<name>   # --org if the owner is an organization
+```
+
+The command opens GitHub in your browser with the App's permissions filled in (contents
+and pull requests read and write, checks read; its webhook is off). Confirm it there, then
+install it on the repository. The command stores the App in the workspace, as below, and
+prints its ids. It also writes the private key and the webhook secret to
+`deploy/secrets/github-app.pem` and `deploy/secrets/github-webhook-secret`, mode 600,
+and prints neither. It refuses to start when either file exists or the workspace already
+has an App. Run it on the host, not in a container: GitHub sends the browser back to a
+port on `127.0.0.1`.
+
+**Set them** by hand for an App you already have (a workspace administrator; the route
+needs the `manage_keys` permission):
 
 ```bash
 curl -X PUT "$SCF_API/integration/github/app-credentials" \
@@ -148,35 +166,42 @@ lists the entry as `github-app`, without its value.
   event or error.
 - **More than one workspace needs a container tier.** On the container tiers
   (`container`, `gvisor`, `microvm`) an agent run's commands start from an
-  environment of their own: no token and no `FORGE_GITHUB_*` variable reaches
+  environment of their own: no token and no `SCF_GITHUB_*` variable reaches
   them. The `worktree` tier is not a boundary. Its commands are host processes
   with the worker's privileges: they inherit the worker's environment, including
-  `FORGE_SECRET_KEY` and `FORGE_DATABASE_URL`, which together open every
+  `SCF_SECRET_KEY` and `SCF_DATABASE_URL`, which together open every
   workspace's stored `github-app` entry, and they can read the worker's own
   process environment. A production install runs a container tier: it is the
   default, and a worker outside development refuses `worktree` (#184). The `worktree` tier
-  drops the `FORGE_GITHUB_*` variables from a command's environment; that is
+  drops the `SCF_GITHUB_*` variables from a command's environment; that is
   defence in depth, not isolation.
 
 **The environment variables are a development fallback only.**
-`FORGE_GITHUB_APP_ID`, `FORGE_GITHUB_INSTALLATION_ID` and
-`FORGE_GITHUB_APP_PRIVATE_KEY_PATH` on the worker are used only when the worker
+`SCF_GITHUB_APP_ID`, `SCF_GITHUB_INSTALLATION_ID` and
+`SCF_GITHUB_APP_PRIVATE_KEY_PATH` on the worker are used only when the worker
 runs as development and the workspace stored no credentials. A worker runs as
-development when `FORGE_ENVIRONMENT=development`, when `FORGE_ENVIRONMENT` is not
+development when `SCF_ENVIRONMENT=development`, when `SCF_ENVIRONMENT` is not
 set at all (development is the default), and with the deprecated
-`FORGE_ENV=development`. **Set `FORGE_ENVIRONMENT=production` on every worker**
+`SCF_ENV=development`. **Set `SCF_ENVIRONMENT=production` on every worker**
 (`deploy/docker-compose.yml` does). In any other environment a workspace without
 stored credentials has none: delivery refuses (`GitHubAppNotConfigured`, or
 `not_configured` on a development run), and a repository with no mirror yet is
 unavailable, even when the variables are set. The API's own GitHub client for
 webhooks and repository sync still reads the API container's variables.
 
+Registering a repository (`POST /integration/repositories`) uses the same App as
+the runs: the workspace's own, else, only in development, the `SCF_GITHUB_*` one.
+`GET /integration/github/health` checks that App (an App JWT on `GET /app`), and
+its `message` names which one it checked. With no App it answers
+`not_configured`, and says so when `SCF_GITHUB_APP_ID` is set outside
+development, where runs do not use it.
+
 **Upgrade in this order**, so delivery never fails in between:
 
 1. Upgrade the API, which adds the route.
 2. Store each workspace's credentials with `PUT /integration/github/app-credentials`.
 3. Upgrade the workers. From now on they use only the stored credentials.
-4. Remove the `FORGE_GITHUB_*` variables and the mounted key from the workers.
+4. Remove the `SCF_GITHUB_*` variables and the mounted key from the workers.
 
 A worker upgraded before a workspace has stored its credentials refuses the
 environment's App, and that workspace's deliveries fail without a retry.
@@ -206,11 +231,14 @@ replaces it; `DELETE` on the same path clears it. `GET /auth/secrets` lists the
 entry as `alert-webhook-<provider>`, without its value.
 
 **The environment variables are a development fallback only.**
-`FORGE_PAGERDUTY_WEBHOOK_SECRET`, `FORGE_DATADOG_WEBHOOK_SECRET`,
-`FORGE_SENTRY_WEBHOOK_SECRET` and `FORGE_GRAFANA_WEBHOOK_SECRET` on the API are
-used only when the API runs as development (`FORGE_ENVIRONMENT=development`, or
+`SCF_PAGERDUTY_WEBHOOK_SECRET`, `SCF_DATADOG_WEBHOOK_SECRET`,
+`SCF_SENTRY_WEBHOOK_SECRET` and `SCF_GRAFANA_WEBHOOK_SECRET` on the API are
+used only when the API runs as development (`SCF_ENVIRONMENT=development`, or
 unset) and the named workspace stored no secret of its own. In any other
 environment they are ignored.
+
+Alertmanager cannot sign a body, so its deliveries carry the workspace's secret as a
+bearer token ([setup](observability.md#sending-alerts-to-scf)).
 
 **Upgrade in this order:**
 
@@ -222,7 +250,7 @@ environment they are ignored.
    provider for that workspace's webhook, and `PUT` the same value straight
    after. Until each workspace has a different secret, one workspace's
    deliveries can still be replayed to another that shares the secret.
-4. Remove the `FORGE_*_WEBHOOK_SECRET` variables from the API.
+4. Remove the `SCF_*_WEBHOOK_SECRET` variables from the API.
 
 ## Credential rotation
 
@@ -253,16 +281,16 @@ The order matters for `SECRET_KEY` (it keys the BYOK vault): rotate the key
 *and* re-encrypt the vault in one maintenance window, or existing secrets become
 undecryptable.
 
-1. **`SECRET_KEY` (`FORGE_SECRET_KEY`)** — the vault master key.
+1. **`SECRET_KEY` (`SCF_SECRET_KEY`)** — the vault master key.
    1. Generate: `python -c 'import secrets; print(secrets.token_urlsafe(32))'`.
    2. Prefer the **envelope** path (F37): add the new key as a new version in
-      `FORGE_VAULT_KEYS` (e.g. `2:<new-b64>,1:<old-b64>`), set the new version as
+      `SCF_VAULT_KEYS` (e.g. `2:<new-b64>,1:<old-b64>`), set the new version as
       active, run `SecretVault.rotate` to re-wrap DEKs, then drop the old version
       once `rotate` completes. Old versions keep decrypting until removed, so
       there is no downtime.
    3. Recreate `api` + `worker`. Verify a known BYOK secret still decrypts
       through the API before removing the old key version.
-   4. **Never** run production without `FORGE_SECRET_KEY` — the API refuses to
+   4. **Never** run production without `SCF_SECRET_KEY` — the API refuses to
       boot outside `development` rather than fall back to an ephemeral key.
 2. **`AUTH_SECRET`** — recreate `api` + `web`; all sessions are invalidated
    (users re-log-in). API keys are unaffected.
@@ -284,13 +312,13 @@ These operator knobs default to the safe value; tune only with intent.
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `FORGE_RATELIMIT_ENABLED` | `true` | per-caller request rate limiting (429 + `Retry-After`) |
-| `FORGE_RATELIMIT_RPM` | `120` | requests/minute per principal (or client IP) |
-| `FORGE_RATELIMIT_BURST` | `60` | token-bucket burst allowance |
-| `FORGE_MAX_BODY_BYTES` | `1048576` | max request body (1 MiB) before 413 |
-| `FORGE_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
-| `FORGE_OUTBOUND_ALLOWLIST` | `[]` | JSON list of exact hostnames always permitted outbound |
-| `FORGE_DOCS_ENABLED` | `true` | OpenAPI docs; forced **off** when `FORGE_ENVIRONMENT=production` unless explicitly set |
+| `SCF_RATELIMIT_ENABLED` | `true` | per-caller request rate limiting (429 + `Retry-After`) |
+| `SCF_RATELIMIT_RPM` | `120` | requests/minute per principal (or client IP) |
+| `SCF_RATELIMIT_BURST` | `60` | token-bucket burst allowance |
+| `SCF_MAX_BODY_BYTES` | `1048576` | max request body (1 MiB) before 413 |
+| `SCF_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (a self-hosted code host, embedder or reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
+| `SCF_OUTBOUND_ALLOWLIST` | `[]` | JSON list of exact hostnames always permitted outbound |
+| `SCF_DOCS_ENABLED` | `true` | OpenAPI docs; forced **off** when `SCF_ENVIRONMENT=production` unless explicitly set |
 
 Notes:
 
@@ -299,9 +327,10 @@ Notes:
   coarse per-instance guard and put a shared limiter / WAF at the edge for hard
   global limits. `/health` is always exempt so liveness probes are unaffected.
 - The **SSRF guard** is defense-in-depth, **not** a replacement for the `data`/
-  `mcp` network segmentation below. If your embedder/reranker/MCP endpoints live
-  on a private network, add their hostnames to `FORGE_OUTBOUND_ALLOWLIST` (narrow)
-  or set `FORGE_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard.
+  `mcp` network segmentation below. If your code host or embedder/reranker/MCP endpoints live
+  on a private network, add their hostnames to `SCF_OUTBOUND_ALLOWLIST` (narrow)
+  or set `SCF_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard. In the
+  Helm chart these are `config.outboundAllowlist` and `config.ssrfAllowPrivate`.
 - The guard **pins the address it approved**: the embedder and the release of a
   held automation webhook connect to the address the guard checked, not to a
   second DNS answer (DNS rebinding). The `Host` header and TLS (SNI and
@@ -333,7 +362,7 @@ the triage of every automated finding is in
 The web app keeps no credential in the browser and has no API-key field. A
 visitor enters a work email; the app asks the API which identity provider owns
 that address (`POST /auth/saml/discover`) and sends the browser to its login
-address. When sign-in completes, the API sets the HTTP-only `forge_session`
+address. When sign-in completes, the API sets the HTTP-only `scf_session`
 cookie, which page scripts cannot read, and every request and WebSocket carries
 it by itself. A sign-in through OIDC that fails sends the browser
 back to the sign-in screen with one of a fixed set of codes (`expired`,
@@ -410,8 +439,13 @@ than weaken them:
   writes disabled.
 - **MCP token binding (RFC 8707).** Tokens are bound to the specific MCP resource
   they were issued for, so a token cannot be replayed against another server.
-- **Repo policy is deny-by-default.** `.forge/policy.yaml` governs what an agent
+- **Repo policy is deny-by-default.** `.scf/policy.yaml` governs what an agent
   may touch; a `deny` glob beats an `allow` glob and unknown actions are denied.
+  A run reads it from its base branch (the task's `base_branch`, which defaults
+  to the repository's registered default branch), at the commit that branch
+  pointed to when the run started. The preflight, the declared checks,
+  `tests_command`, the diff gates and the risk rules all read that one commit,
+  never the run's own branch, so a change cannot loosen its own gates.
   See the examples in [../../examples/policies](../../examples/policies).
 - **RBAC.** Roles are `admin`, `member`, `viewer`, and `agent-runner`; viewers
   cannot perform writes and agent-runners are scoped to automated execution.
@@ -423,15 +457,15 @@ than weaken them:
 ## Container sandboxing (F19)
 
 By default SCF runs a task's verification/build commands inside a per-task,
-locked-down Docker container (`FORGE_SANDBOX_KIND=container`, the default when
+locked-down Docker container (`SCF_SANDBOX_KIND=container`, the default when
 the variable is unset).
 
-The `worktree` tier (`FORGE_SANDBOX_KIND=worktree`) runs those commands as host
+The `worktree` tier (`SCF_SANDBOX_KIND=worktree`) runs those commands as host
 subprocesses of the worker inside a git worktree. A worktree is an isolation
 convenience, **not** a security boundary: untrusted repo code (tests, build
 scripts, transitive deps) runs with the worker's privileges. It is for local
 development only. It must be set explicitly, and a worker whose
-`FORGE_ENVIRONMENT` is not a development name (unset, `development`, `dev`,
+`SCF_ENVIRONMENT` is not a development name (unset, `development`, `dev`,
 `local`, `test`, `testing`) refuses to start with it. Building its settings or
 provider raises `SandboxTierNotAllowed`. Each run records the tier its commands
 ran in as `agent_run.sandbox_kind`.
@@ -450,10 +484,10 @@ ran in as `agent_run.sandbox_kind`.
   `preflight.sh` and the worker's sandbox preflight refuse an older engine). No
   other task's worktree or host path is mounted.
 - **Where checkouts and mirrors live.** Each run's checkout is a directory of its
-  own under `FORGE_SANDBOX_WORKTREE_ROOT`, the path where the worker mounts the
-  worktree volume (`/srv/forge/worktrees` in Compose and Helm). Repository mirrors
-  live on the same volume, under `FORGE_REPO_MIRRORS_DIR`
-  (`/srv/forge/worktrees/mirrors`), and are never mounted into a sandbox. With a
+  own under `SCF_SANDBOX_WORKTREE_ROOT`, the path where the worker mounts the
+  worktree volume (`/srv/scf/worktrees` in Compose and Helm). Repository mirrors
+  live on the same volume, under `SCF_REPO_MIRRORS_DIR`
+  (`/srv/scf/worktrees/mirrors`), and are never mounted into a sandbox. With a
   container tier, a run whose checkout root is unset, or whose checkout is not
   under it, fails before any container is created; SCF never mounts the whole
   volume. The worker opens only that run's checkout to the sandbox user (uid
@@ -462,27 +496,146 @@ ran in as `agent_run.sandbox_kind`.
   mirror by an absolute path that is not mounted, so git commands fail inside the
   sandbox. A declared command that needs repository history fails visibly. The
   worker reads and commits the result outside the sandbox.
-- **No network by default.** `FORGE_SANDBOX_NETWORK=none`. `egress` mode routes
+- **No network by default.** `SCF_SANDBOX_NETWORK=none`. `egress` mode routes
   the container's only path out through an allow-listing forward proxy
   (`sandbox-proxy`) on the `internal` `sandbox_egress` network, with a domain
-  allowlist (`FORGE_SANDBOX_EGRESS_ALLOWLIST`).
+  allowlist (`SCF_SANDBOX_EGRESS_ALLOWLIST`). The container joins that network
+  alone, never Docker's default `bridge`, and gets `HTTP_PROXY` and `HTTPS_PROXY`
+  (and their lowercase forms) set to `SCF_SANDBOX_EGRESS_PROXY`
+  (`http://sandbox-proxy:3128`), with `NO_PROXY=localhost,127.0.0.1`. A sandbox
+  spec's own environment cannot override them. A policy's `setup` reaches only the
+  package registries it names ([dependencies](#dependencies)).
 - **Curated image allowlist.** The sandbox image must be on
-  `FORGE_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
+  `SCF_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
   arbitrary image.
+- **Toolchain images.** See [toolchain images](#toolchain-images) below.
 - **Secrets never enter a container sandbox.** The BYOK model key and GitHub App
   credentials are never placed in a container sandbox's environment or any
   persisted `sandbox_instance` row. The `worktree` tier is no sandbox: its
   commands inherit the worker's environment and can reach the worker's secrets.
-  It drops only the `FORGE_GITHUB_*` variables, as defence in depth.
+  It drops only the `SCF_GITHUB_*` variables, as defence in depth.
 - **No silent downgrade.** If `container` is requested but the daemon/proxy is
   unreachable, the run fails loudly — SCF never quietly executes untrusted code
   on the host when the operator asked for containment.
 - **Orphan reaping.** A `sandbox.reap_orphans` beat task and a worker-boot pass
-  remove any `forge.sandbox=true` container whose run is terminal or older than
-  `FORGE_SANDBOX_MAX_TTL_SECONDS`.
+  remove any `scf.sandbox=true` container (or `forge.sandbox=true`, its label
+  before the rename, until 0.2.0) whose run is terminal or older than
+  `SCF_SANDBOX_MAX_TTL_SECONDS`.
 
 > Future hardening (V3): Sysbox/gVisor runtimes and Firecracker microVMs plug in
 > behind the same `SandboxProvider` seam — shipped as F34, below.
+
+### Toolchain images
+
+A container sandbox runs one curated image (`deploy/sandbox/`), chosen by the
+`languages` in the repository's `.forge/policy.yaml`. When the policy names none,
+the image is chosen by the repository's root files (`package.json`, `go.mod`,
+`Cargo.toml`, `*.sln`/`*.csproj`):
+
+| Languages | Image | Setting | Holds |
+|---|---|---|---|
+| python, or none | `sandbox-python` | `SCF_SANDBOX_IMAGE_PYTHON` | python3, uv |
+| typescript, javascript, node | `sandbox-node` | `SCF_SANDBOX_IMAGE_NODE` | Node.js 22, npm, pnpm (corepack) |
+| rust | `sandbox-rust` | `SCF_SANDBOX_IMAGE_RUST` | stable cargo/rustc, rustfmt, clippy |
+| go | `sandbox-go` | `SCF_SANDBOX_IMAGE_GO` | Go |
+| csharp, fsharp, dotnet | `sandbox-dotnet` | `SCF_SANDBOX_IMAGE_DOTNET` | .NET 10 SDK |
+| more than one of these | `sandbox-polyglot` | `SCF_SANDBOX_IMAGE_POLYGLOT` | python, node, rust and go (no .NET) |
+
+For example, `languages: [rust, typescript]` runs in `sandbox-polyglot`. Before
+any model call, the worker checks that every program a declared command starts
+(`cargo` and `pnpm` in `cargo test && pnpm test`) is in the image. A missing one
+fails the run as `toolchain_missing: <program>`, so a run never looks verified
+when its tests could not run.
+
+#### Dependencies
+
+The declared checks and the criterion proof run with no network, whatever the
+policy asks for. A repository whose tests need packages declares a `setup` in its
+policy (#693):
+
+```yaml
+languages: [rust, typescript]
+sandbox:
+  isolation: container
+  exec_timeout_seconds: 2700   # each command after the setup; default 1800
+setup:
+  command: pnpm install --frozen-lockfile && cargo fetch --locked
+  registries: [npm, crates]
+  timeout_seconds: 1800        # the default
+commands:
+  test: pnpm exec vitest run && cargo test --workspace --locked
+tests_command: pnpm exec vitest run
+proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
+```
+
+- **Where it runs.** In a sandbox of its own, over the same checkout, before the
+  sandbox the agent, the checks or the criterion tests get. That sandbox is
+  removed before the next one starts. What the setup leaves is the checkout itself
+  (`node_modules`, for example) and `/deps`, where the toolchains keep their package
+  caches, and cargo its `target/` (`CARGO_TARGET_DIR=/deps/target`). Both are removed with the checkout, so a run repeats the install for its
+  agent, its checks, each side of the criterion proof and each held-out scenario, from
+  the cached packages below.
+- **What it can reach.** The registries it names, and nothing else, through
+  `sandbox-proxy`. With none it has no network. A policy cannot add a host:
+  `deploy/sandbox/squid.conf` holds them.
+
+  | Registry | Hosts |
+  |---|---|
+  | `npm` | `registry.npmjs.org` |
+  | `crates` | `index.crates.io`, `static.crates.io` |
+  | `pypi` | `pypi.org`, `files.pythonhosted.org` |
+  | `nuget` | `api.nuget.org` |
+  | `go` | `proxy.golang.org`, `sum.golang.org` |
+
+  So a dependency from a git repository, or a package whose install script downloads
+  from anywhere else (a prebuilt binary, a browser), fails the setup.
+- **What it need not download again.** When a new run's setup succeeds, on its base
+  commit and before the agent acts, the worker keeps a copy of `/deps` under
+  `deps-cache/` on the worktree volume. An entry is for one workspace, repository,
+  `setup`, sandbox image and set of lockfiles. Every later setup that matches it starts
+  from a copy, and only if the entry's commit is in its own commit's history: packages a
+  branch brought in stay with that branch until it merges. No sandbox can change an
+  entry, the checks keep none, and the setup's recorded output names the commit its
+  packages came from. The last three entries used stay for each repository and `setup`;
+  delete `deps-cache/` at any time. To keep a build too, let the setup make it, for
+  example `cargo fetch --locked && cargo test --no-run --locked`: what the checks build
+  is not kept.
+- **Where it comes from.** The policy at the commit the run pinned on its base
+  branch, like the checks, never the agent's branch. It installs what the checkout it
+  runs on locks: the agent's own lockfile, once the agent has changed it.
+- **Whose code it runs.** A package manager runs install scripts: those of the
+  packages, and those of the branch being checked, so also the agent's. They have the
+  checkout and the public registries the policy names, so a script could send a file of
+  the checkout there. For a private repository, consider a command that runs none, such
+  as `pnpm install --frozen-lockfile --ignore-scripts` or `npm ci --ignore-scripts`.
+  Held-out scenarios and the proof's tests join the checkout after the setup.
+- **What is recorded.** On the agent's run, `artifacts.setup`: exit status, duration
+  and the redacted end of its output. Among a run's checks, `dependency_setup`. A setup
+  that exits non-zero fails the run with `setup_failed`, and one that runs out of time
+  with `setup_timed_out`; no command runs after it.
+- **Where it works.** In the container tiers on Docker (`container`, `gvisor`,
+  `microvm`). The `worktree` tier and the Kubernetes backend refuse a policy with a
+  `setup`, because they cannot hold it to its registries. The single-user stack has
+  no `sandbox-proxy`, so there only a setup with no `registries` runs.
+- **What to ignore.** The agent's commits take everything git does not ignore, so
+  `.gitignore` must cover what the setup installs.
+- **pnpm's version.** The setup fetches the pnpm that `package.json` pins in
+  `packageManager` from the npm registry, so `registries` must hold `npm`.
+
+[Time limits](reliability.md#setup-and-check-time-limits) says what bounds each step.
+
+Without a `setup`, a repository's tests must build from what is in the checkout: for
+Rust, run `cargo vendor` and commit `vendor/` with the `.cargo/config.toml` it prints.
+
+`sandbox.setup_commands` still run at the start of every sandbox, with that sandbox's
+network: none for the checks.
+
+**Development stack.** Its worker runs commands as its own processes (the
+`worktree` tier), and the worker image has only Python. The stack also starts
+`docker-proxy`, so a repository can use the container tier and these images
+instead: run `make dev-sandbox-images`, then set `SCF_SANDBOX_KIND=container`,
+or set `sandbox: {isolation: container}` in the repository's policy. Its
+`sandbox-proxy` serves a policy's `setup` as the production stack's does.
 
 ## Kernel-boundary sandboxing (F34)
 
@@ -491,7 +644,7 @@ rests on namespaces, cgroups and seccomp, so one kernel-level exploit escapes
 every sandbox on the node. For genuinely untrusted, multi-tenant workloads F34
 adds two **kernel-boundary** tiers behind the same `SandboxProvider` seam:
 
-| `FORGE_SANDBOX_KIND` | Runtime | Isolation class | Boundary |
+| `SCF_SANDBOX_KIND` | Runtime | Isolation class | Boundary |
 |---|---|---|---|
 | `worktree` | — | `host_process` | none (development only, set explicitly) |
 | `container` | `runc` | `namespace` | shared host kernel (default) |
@@ -502,8 +655,8 @@ What each tier contains, per PT-02 and PT-03 attempt class and as proven by the
 escape suite, is published in [Sandbox isolation levels](../security/isolation-levels.md).
 
 - **Monotonic isolation lattice.** `worktree < container < gvisor < microvm`.
-  `FORGE_SANDBOX_KIND` is the workspace **minimum**; a repo's
-  `.forge/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
+  `SCF_SANDBOX_KIND` is the workspace **minimum**; a repo's
+  `.scf/policy.yaml` `sandbox.isolation` may *strengthen* it but never weaken
   it. An operator mandate of `microvm` cannot be undercut by a repo policy.
 - **No silent downgrade — ever.** If the resolved kind's runtime is not
   registered (or `/dev/kvm` is missing for `microvm`), worker boot and the run
@@ -513,15 +666,15 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
 - **Enabling gVisor (no special hardware).** Run
   `deploy/scripts/install-runtimes.sh --gvisor` on the daemon host (installs
   `runsc`, merges `runtimes.runsc` into `/etc/docker/daemon.json`, restarts the
-  daemon), then set `FORGE_SANDBOX_KIND=gvisor`. The gVisor platform is
-  selectable via `FORGE_SANDBOX_GVISOR_PLATFORM` (`systrap` default; `kvm`
+  daemon), then set `SCF_SANDBOX_KIND=gvisor`. The gVisor platform is
+  selectable via `SCF_SANDBOX_GVISOR_PLATFORM` (`systrap` default; `kvm`
   fastest but needs `/dev/kvm`; `ptrace` most compatible).
 - **Enabling Firecracker microVMs (KVM required).** On a bare-metal or
   nested-virt-enabled host, run `install-runtimes.sh --firecracker` (Kata
   Containers + Firecracker, registers `kata-fc`), verify `/dev/kvm`, then set
-  `FORGE_SANDBOX_KIND=microvm`. Guest sizing defaults derive from the sandbox
+  `SCF_SANDBOX_KIND=microvm`. Guest sizing defaults derive from the sandbox
   CPU/memory limits and can be overridden per repo (`vm_vcpus`, `vm_memory`) or
-  workspace-wide (`FORGE_SANDBOX_MICROVM_VCPUS` / `_MEMORY_MB`).
+  workspace-wide (`SCF_SANDBOX_MICROVM_VCPUS` / `_MEMORY_MB`).
 - **All F19 controls still apply inside the stronger boundary** — single
   worktree mount, `cap_drop: ALL`, non-root uid, read-only rootfs, limits,
   no-network default, egress allowlist proxy, curated images, output capping,
@@ -539,11 +692,11 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
   On Kubernetes, isolate runtime-capable node pools via the chart's
   `RuntimeClass` scheduling (see [kubernetes.md](kubernetes.md)).
 - **VM artifact hygiene.** The reaper sweeps any orphaned jailer chroot under
-  `FORGE_SANDBOX_JAILER_ROOT` once a run's sandbox container is gone.
+  `SCF_SANDBOX_JAILER_ROOT` once a run's sandbox container is gone.
 
 ## Kubernetes pod backend (#233)
 
-`FORGE_SANDBOX_BACKEND` says where the container-backed tiers run: `docker` (the
+`SCF_SANDBOX_BACKEND` says where the container-backed tiers run: `docker` (the
 default, through the Docker daemon as above) or `kubernetes`, where each sandbox
 session is one pod in a dedicated namespace and the worker needs no container
 daemon. The tier still names the isolation class, the lattice and the
@@ -552,30 +705,31 @@ backend.
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `FORGE_SANDBOX_BACKEND` | `docker` | `docker` or `kubernetes`; any other value stops the worker |
-| `FORGE_SANDBOX_K8S_NAMESPACE` | `forge-sandbox` | the namespace sandbox pods are created in |
-| `FORGE_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `forge-gvisor` | the `runtimeClassName` of the `gvisor` tier |
-| `FORGE_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `forge-kata-fc` | the `runtimeClassName` of the `microvm` tier |
-| `FORGE_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
-| `FORGE_SANDBOX_WORKTREE_VOLUME` | `forge_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
+| `SCF_SANDBOX_BACKEND` | `docker` | `docker` or `kubernetes`; any other value stops the worker |
+| `SCF_SANDBOX_K8S_NAMESPACE` | `scf-sandbox` | the namespace sandbox pods are created in |
+| `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `scf-gvisor` | the `runtimeClassName` of the `gvisor` tier |
+| `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `scf-kata-fc` | the `runtimeClassName` of the `microvm` tier |
+| `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
+| `SCF_SANDBOX_WORKTREE_VOLUME` | `scf_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
 
 The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
 reads in-cluster credentials, or a kubeconfig outside a cluster.
 
 - **Pod hardening.** No service account token (`automountServiceAccountToken:
   false`), no service links, a non-root uid/gid (10001) with `runAsNonRoot`, a
-  read-only root filesystem with in-memory scratch at `/tmp` and `/home/forge`,
+  read-only root filesystem with in-memory scratch at `/tmp` and `/home/scf`
+  (and `/home/forge`, the home of images built before the rename),
   all capabilities dropped, no privilege escalation, the `RuntimeDefault`
   seccomp profile, and CPU and memory limits (requests equal limits) from the
   sandbox limits. Kubernetes has no per-pod process limit in the pod spec, so
-  `FORGE_SANDBOX_PIDS_LIMIT` applies only on Docker; set the kubelet's
+  `SCF_SANDBOX_PIDS_LIMIT` applies only on Docker; set the kubelet's
   `podPidsLimit` on sandbox nodes instead.
 - **The checkout reaches the pod by mount, not by clone.** The pod mounts its
   run's subpath of the worktree claim at `/workspace`, as the Docker backend
   mounts a volume subpath. Nothing is cloned inside the pod, so no
   source-control credential, secret reference or host path appears in the pod
   specification or its environment. The claim must be the volume the worker
-  mounts at `FORGE_SANDBOX_WORKTREE_ROOT`, readable and writable from the
+  mounts at `SCF_SANDBOX_WORKTREE_ROOT`, readable and writable from the
   sandbox nodes.
 - **Kernel tiers map to RuntimeClasses.** `gvisor` and `microvm` set the
   configured `runtimeClassName`; `container` uses the cluster's default runtime.
@@ -585,12 +739,15 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   or still unscheduled at the deadline) fails the run with the reason and is
   deleted. A run never falls back to a weaker tier or to host processes.
 - **Removal and reaping.** Closing a session deletes its pod. The reaper lists
-  only pods labelled `forge.sandbox=true` in the sandbox namespace and deletes
+  only pods labelled `scf.sandbox=true` (or `forge.sandbox=true`) in the sandbox
+  namespace and deletes
   those that have ended, whose run is terminal, that name no run, or that are
-  older than `FORGE_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
-- **Labels.** Each pod carries `forge.agent_run_id`, `forge.workspace_id` and
-  `forge.sandbox_network` (`none` or `egress`), so a network policy can select
-  sandbox pods by their network posture.
+  older than `SCF_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
+- **Labels.** Each pod carries `scf.agent_run_id`, `scf.workspace_id` and
+  `scf.sandbox_network` (`none` or `egress`), so a network policy can select
+  sandbox pods by their network posture. Until 0.2.0 each also carries its old
+  `forge.*` key, so a policy written against `forge.sandbox_network` keeps
+  applying; move policies to the `scf.*` keys before then.
 - **What the worker may do.** In the sandbox namespace: create, get, list and
   delete pods, create `pods/exec`, and get its own namespace object. Cluster-wide:
   get RuntimeClasses, when a kernel tier is used. The Helm chart's role, network
@@ -611,7 +768,7 @@ The command prints one link and the time it expires. Open the link in a browser:
 it sets the same session cookie an SSO sign-in sets (12 hours) and redirects to
 the app.
 
-The link is built from `FORGE_PUBLIC_URL`: the address at which the browser
+The link is built from `SCF_PUBLIC_URL`: the address at which the browser
 reaches the API. The Docker Compose stacks set it for the API. The full stack
 requires it, and behind the edge proxy it ends in the `/api` prefix the proxy
 serves (`https://<DOMAIN>/api`, see
@@ -634,7 +791,7 @@ docker compose -p scf-single-user exec \
   command creates one with the given email. Otherwise the email must name an
   existing, active administrator of that workspace. Anything else is refused and
   nothing is created.
-- **Lifetime.** `FORGE_SIGN_IN_LINK_TTL_SECONDS`, default `900` (15 minutes). A
+- **Lifetime.** `SCF_SIGN_IN_LINK_TTL_SECONDS`, default `900` (15 minutes). A
   value above `3600` (one hour) is refused when the settings load.
 - **Single use.** A link works once. A second use, an expired link and an unknown
   one get the same `401` and no cookie. Printing a new link for the same person
@@ -675,7 +832,7 @@ carries one of three fixed scope sets:
 |---|---|---|
 | `read` | `"decide": false` (the default) | Read what a workspace viewer reads. |
 | `read`, `approvals:decide` | `"decide": true` | Also decide approvals, as its owner with the owner's current role. |
-| `read`, `runs:execute` | `"start_runs": true` | Also what the agent-runner role may do, such as starting and forking agent runs (`POST /agent/runs`), simulating policy, calling the read tools of a connected MCP server, and proposing world-model facts (recorded as an agent's). It cannot record a world-model decision, which would be stored as the person's own. |
+| `read`, `runs:execute` | `"start_runs": true` | Also what the agent-runner role may do, such as starting and forking agent runs (`POST /agent/runs`), simulating policy, calling the read tools of a connected MCP server, and proposing world-model facts (recorded as an agent's, which its owner may then accept or reject in the browser). It cannot record a world-model decision, which would be stored as the person's own. |
 
 ```bash
 curl -fsS -X POST https://<host>/api/auth/personal-tokens \
@@ -711,7 +868,7 @@ token can start runs with it but cannot approve them.
 **Read the token from a named environment variable.** A client stores no secret:
 it reads the token from an environment variable whose name it is given, never
 from a command-line argument or a file it writes. `scf-cli board`, `specs`,
-`approvals` and `runs` read `FORGE_TOKEN`, or the variable `--token-env <NAME>`
+`approvals` and `runs` read `SCF_TOKEN`, or the variable `--token-env <NAME>`
 names (for example `TERVIN_FORGE_TOKEN`), and never print it.
 
 ### Device sign-in: a token for the CLI without pasting a key
@@ -720,14 +877,14 @@ A client with no browser and no stored secret gets a token by showing you a shor
 code to approve (the device authorization flow of RFC 8628):
 
 ```bash
-export FORGE_URL=https://<host>/api
-eval "$(scf-cli login --token-env FORGE_TOKEN)"
+export SCF_URL=https://<host>/api
+eval "$(scf-cli login --token-env SCF_TOKEN)"
 ```
 
 `scf-cli login` prints the code and where to approve it to standard error, waits,
-and prints only `export FORGE_TOKEN=<token>` to standard output. The token lives in
+and prints only `export SCF_TOKEN=<token>` to standard output. The token lives in
 that shell's environment; the command writes it nowhere. The approve address it
-prints is on the server it reached (`FORGE_URL` or `--url`). It keeps polling
+prints is on the server it reached (`SCF_URL` or `--url`). It keeps polling
 through a dropped connection, a `429` (after its `Retry-After`) or a `5xx`, until
 the server gives a final answer or the code expires.
 
@@ -797,7 +954,7 @@ curl -fsS -X POST https://<host>/api/auth/device/approve \
   help you check, but the client name is whatever the requester chose.
 - **Other clients.** The routes follow RFC 8628 with JSON bodies:
   `POST /auth/device/code` with `{"client_name": ...}` returns `device_code`,
-  `user_code`, `verification_uri` (built from `FORGE_PUBLIC_URL`, as for a
+  `user_code`, `verification_uri` (built from `SCF_PUBLIC_URL`, as for a
   [sign-in link](#first-administrator-a-sign-in-link-from-the-cli), so wrong
   where that is unset; `scf-cli login` does not use it),
   `expires_in`, `interval` and `scope`; `POST /auth/device/token` with
@@ -812,7 +969,7 @@ holds the database credential (spec 011, FR-011). It reaches its run record
 through the API with a **run token**: a token that belongs to exactly one run of
 one workspace and expires. The worker issues one with
 `scf_api.auth.run_token.issue_run_token` when it launches the run's unit, hands it
-to that unit alone as `FORGE_RUN_TOKEN`, and revokes it with `revoke_run_token` at
+to that unit alone as `SCF_RUN_TOKEN`, and revokes it with `revoke_run_token` at
 close-out (see [reliability.md](reliability.md#run-executor)). How a token reaches a
 Kubernetes pod is still open (FR-013).
 
@@ -820,6 +977,7 @@ Kubernetes pod is still open (FR-013).
 |---|---|
 | `GET /agent/runs/{run_id}/record/inputs` | The run's stored objective. |
 | `POST /agent/runs/{run_id}/record/events` | Appends one event (`type`, `summary`, `payload`). SCF numbers it, redacts and truncates its text as the worker does, and sets its provenance (`enforcement`, `observed_by`, `enforceable`); the caller's claims are ignored. A type outside the event vocabulary gets `422`. A retry with the same `Idempotency-Key` stores one event. |
+| `POST /agent/runs/{run_id}/record/steps` | Saves one step of the run, so a client following the run sees it, and appends the step's events as the route above does. SCF redacts and truncates its text. |
 | `POST /agent/runs/{run_id}/record/handoff` | Records the run's result for close-out, once: a second attempt gets `409` and the first is kept. |
 | `POST /agent/runs/{run_id}/record/usage` | Records one model call (`request_id`, `provider`, `model`, `kind`, `prompt_tokens`, `completion_tokens`) in the cost ledger, priced. SCF sets the workspace, run, task, project and time; the caller's claims are ignored. A retry with the same `request_id` stores one row; a ledger failure gets `503`. |
 | `GET /agent/runs/{run_id}/record/spend-cap` | Why a hard spend cap over the run's workspace or project stops it (`reason`), or `null`. The run asks before its model calls and stops as an in-process run does; a cap whose ledger cannot be read stops it, and caps that cannot be read at all stop nothing, since admission checked them. |
@@ -833,8 +991,8 @@ Kubernetes pod is still open (FR-013).
   socket closes `1008`, and a public route answers it as it answers no
   credential.
 - **Short-lived.** It lives as long as its run may: the wall-clock limit
-  (`FORGE_RUN_TIME_LIMIT`) plus the reconciler's grace
-  (`FORGE_RUN_RECONCILE_GRACE_SECONDS`), or `FORGE_RUN_TOKEN_TTL_SECONDS` when
+  (`SCF_RUN_TIME_LIMIT`) plus the reconciler's grace
+  (`SCF_RUN_RECONCILE_GRACE_SECONDS`), or `SCF_RUN_TOKEN_TTL_SECONDS` when
   that is shorter. It is refused once it expires, is revoked, is replaced by a
   newer token of the same run, or once its run is closed out.
 - **Never written down.** The plaintext is returned once. The run keeps only its
@@ -855,7 +1013,7 @@ Kubernetes pod is still open (FR-013).
   (Okta / Entra ID / Google Workspace / generic). Responses are validated with
   mandatory XML-DSig signature checks (toolkit-delegated to `signxml` — pure
   Python, no native `xmlsec1` needed), audience restriction, bounded clock
-  skew (`FORGE_SAML_CLOCK_SKEW_SECONDS`), one-time `InResponseTo` consumption,
+  skew (`SCF_SAML_CLOCK_SKEW_SECONDS`), one-time `InResponseTo` consumption,
   and assertion-id replay caching. XML parsing is XXE-hardened (entities, DTD
   loading, and network access disabled; any DOCTYPE is rejected).
 - **SCIM 2.0 provisioning.** `/scim/v2/*` authenticates with a per-workspace
@@ -863,7 +1021,7 @@ Kubernetes pod is still open (FR-013).
   compared, revocable, expirable, and revealed exactly once at mint time.
   `active=false`/`DELETE` deprovisions the user and revokes their sessions and
   agent tokens immediately.
-- **HTTPS is mandatory in production.** `FORGE_PUBLIC_URL` must be the
+- **HTTPS is mandatory in production.** `SCF_PUBLIC_URL` must be the
   externally reachable HTTPS URL — the SP entity id, ACS URL, and SCIM base
   URL derive from it, and SAML requires TLS on the ACS. Caddy must proxy
   `POST /auth/saml/*/acs` and `/scim/v2/*` with bodies untouched.
@@ -879,7 +1037,7 @@ Kubernetes pod is still open (FR-013).
 
 The public evaluation leaderboard (`/public/leaderboard/...`) is **disabled by
 default**: every `/public/*` route returns `404` until you explicitly set
-`FORGE_PUBLIC_LEADERBOARD_ENABLED=true`, so a fresh self-hosted instance never
+`SCF_PUBLIC_LEADERBOARD_ENABLED=true`, so a fresh self-hosted instance never
 accidentally publishes internal benchmark scores. Before opting in:
 
 - Only submissions an **admin explicitly published** appear (moderation gate);
@@ -890,12 +1048,12 @@ accidentally publishes internal benchmark scores. Before opting in:
   models, and submission configs are secret-redacted at ingest before they
   are ever stored.
 - The router is read-only (GET only), per-IP rate-limited
-  (`FORGE_LEADERBOARD_PUBLIC_RATE_LIMIT`, default 60/min), and cache-fronted
-  (`FORGE_LEADERBOARD_CACHE_TTL_SECONDS`).
+  (`SCF_LEADERBOARD_PUBLIC_RATE_LIMIT`, default 60/min), and cache-fronted
+  (`SCF_LEADERBOARD_CACHE_TTL_SECONDS`).
 - Only **verified** entries carry the badge: verification deterministically
   replays each submission's content-hashed bundles offline and rejects any
   claimed score that does not reproduce within
-  `FORGE_BENCHMARK_VERIFY_EPSILON`.
+  `SCF_BENCHMARK_VERIFY_EPSILON`.
 
 ## Operational checklist
 

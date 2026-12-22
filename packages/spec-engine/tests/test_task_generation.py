@@ -14,7 +14,7 @@ import uuid
 import pytest
 import yaml
 
-from scf_contracts import AcceptanceCriterion, Requirement, TaskStatus
+from scf_contracts import AcceptanceCriterion, Constraint, Requirement, TaskStatus
 from scf_spec import FileSpecEngine, spec_id_for_key, task_id_for
 
 
@@ -63,7 +63,7 @@ def test_a_non_goal_does_not_become_a_task(engine: FileSpecEngine) -> None:
     tasks = engine.spec_tasks(spec_id)
 
     assert len(tasks) == 1
-    assert all("out of scope" not in (t.description or "") for t in tasks)
+    assert not any((t.description or "").startswith("Implement N1") for t in tasks)
     assert all("unique index" not in t.title for t in tasks)
 
 
@@ -135,6 +135,88 @@ def test_each_task_targets_the_specs_repositories(engine: FileSpecEngine) -> Non
     [task] = engine.spec_tasks(spec_id)
 
     assert [t.repo for t in task.repo_targets] == ["e2e/greeter", "e2e/client"]
+
+
+def test_a_lone_repository_is_the_primary_target(engine: FileSpecEngine) -> None:
+    """#646: the spec's only repository came out as a secondary target."""
+    [task] = engine.spec_tasks(_approved(engine, uuid.uuid4()))
+
+    assert [(t.repo, t.role) for t in task.repo_targets] == [("acme/api", "primary")]
+
+
+# --- constraints and non-goals reach every task (#646) --------------------- #
+
+
+def test_every_task_carries_the_specs_constraints_and_non_goals(engine: FileSpecEngine) -> None:
+    spec_id = _approved(
+        engine,
+        uuid.uuid4(),
+        requirements=[
+            Requirement(id="R1", text="Reject a duplicate submission."),
+            Requirement(id="R2", text="Log the rejected submission."),
+        ],
+        constraints=[
+            Constraint(id="C1", text="Add a changelog line."),
+            Constraint(id="C2", text="Never open a PR into main."),
+        ],
+        non_goals=[Requirement(id="N1", text="No schema migration.")],
+    )
+
+    tasks = engine.spec_tasks(spec_id)
+
+    assert len(tasks) == 2
+    for task in tasks:
+        description = task.description or ""
+        assert "- C1: Add a changelog line." in description
+        assert "- C2: Never open a PR into main." in description
+        assert "Out of scope for SPEC-1 (do not do):\n- N1: No schema migration." in description
+
+
+def test_a_spec_without_constraints_keeps_the_plain_description(engine: FileSpecEngine) -> None:
+    [task] = engine.spec_tasks(_approved(engine, uuid.uuid4()))
+
+    assert task.description == "Implement R1: Reject a duplicate submission at the API boundary."
+
+
+# --- requirement dependencies become task dependencies (#646) -------------- #
+
+
+def test_a_requirement_dependency_becomes_a_task_dependency(engine: FileSpecEngine) -> None:
+    """The reported spec: R2 extends R1, R3 tests both."""
+    spec_id = _approved(
+        engine,
+        uuid.uuid4(),
+        requirements=[
+            Requirement(id="R1", text="Add the change."),
+            Requirement(id="R2", text="Extend it.", depends_on=["R1"]),
+            Requirement(id="R3", text="Test both.", depends_on=["R1", "R2"]),
+        ],
+    )
+
+    t1, t2, t3 = engine.spec_tasks(spec_id)
+
+    assert t1.depends_on == []
+    assert t2.depends_on == [t1.id]
+    assert t3.depends_on == [t1.id, t2.id]
+    # Regeneration keeps the edges pointing at the kept ids.
+    assert [t.depends_on for t in engine.spec_tasks(spec_id)] == [[], [t1.id], [t1.id, t2.id]]
+
+
+@pytest.mark.parametrize("depends_on", [["R9"], ["R2"], ["R1"]], ids=["unknown", "later", "self"])
+def test_a_requirement_may_only_depend_on_an_earlier_one(depends_on: list[str]) -> None:
+    from pydantic import ValidationError
+
+    from scf_contracts import SpecManifest
+
+    with pytest.raises(ValidationError, match="not a requirement listed before it"):
+        SpecManifest(
+            id="SPEC-1",
+            name="x",
+            requirements=[
+                Requirement(id="R1", text="a", depends_on=depends_on),
+                Requirement(id="R2", text="b"),
+            ],
+        )
 
 
 # --- task ids (#452) --------------------------------------------------------- #

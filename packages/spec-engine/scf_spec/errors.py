@@ -24,6 +24,14 @@ class SpecKeyError(ScfError, ValueError):
     """
 
 
+class SpecIdMismatchError(ScfError, ValueError):
+    """Raised when a saved document's own id names a spec other than the one addressed."""
+
+
+class SpecUnreadableError(ScfError, ValueError):
+    """Raised when a spec's own files can't be read; names the spec's folder."""
+
+
 class SpecReconcileWarning(UserWarning):
     """Emitted when ``spec.md`` and ``manifest.yaml`` diverge out-of-band.
 
@@ -36,4 +44,10 @@ class SpecReconcileWarning(UserWarning):
     """
 
 
-__all__ = ["SpecKeyError", "SpecNotFoundError", "SpecReconcileWarning"]
+__all__ = [
+    "SpecIdMismatchError",
+    "SpecKeyError",
+    "SpecNotFoundError",
+    "SpecReconcileWarning",
+    "SpecUnreadableError",
+]

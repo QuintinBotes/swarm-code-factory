@@ -53,6 +53,7 @@ from scf_approval.registry import (
     GateRegistry,
     GateResolutionHook,
     MissingProviderError,
+    bare_context,
     default_actions,
 )
 from scf_approval.repository import (
@@ -259,17 +260,20 @@ class ApprovalService:
     ) -> ApprovalContext:
         """The nine "must-show" items, built by the registered provider.
 
-        A gate whose provider is not registered degrades to a read-only
-        fallback context (never a crash) — slice risk #3.
+        A gate whose provider is not registered degrades to its request alone, with
+        ``details_missing`` saying so (never a crash) — slice risk #3.
         """
         request = await self.get(approval_id, workspace_id=workspace_id)
         try:
             provider = self._registry.provider(request.gate_type)
         except MissingProviderError:
-            context = self._fallback_context(request)
+            context = bare_context(request)
+            context.details_missing = (
+                "SCF has no details to show for this kind of gate: it recorded only a title."
+            )
         else:
             context = await provider.build_context(request, session=session)
-            context.gate_payload = self._redact(context.gate_payload)
+        context.gate_payload = self._redact(context.gate_payload)
         action_type = request.gate_payload.get("action_type")
         if request.gate_type is GateType.AUTOMATION_ACTION and isinstance(action_type, str):
             context.precedents = await self.precedents(
@@ -453,7 +457,7 @@ class ApprovalService:
             request_id=request.id,
             workspace_id=request.workspace_id,
             detail=decision.note,
-            metadata=_decision_metadata(actor),
+            metadata=_decision_metadata(actor, request),
         )
         self._events.publish(
             APPROVAL_RESOLVED_TOPIC,
@@ -661,27 +665,6 @@ class ApprovalService:
             return False
         return True
 
-    def _fallback_context(self, request: ApprovalRequest) -> ApprovalContext:
-        """Read-only degradation for gates whose provider is not registered."""
-        return ApprovalContext(
-            approval_id=request.id,
-            gate_type=request.gate_type,
-            goal=request.title or f"{request.gate_type.value} approval",
-            risk_flags=[],
-            run_trace_ref=(
-                {
-                    "workflow_run_id": str(request.workflow_run_id)
-                    if request.workflow_run_id
-                    else None,
-                    "agent_run_id": str(request.agent_run_id) if request.agent_run_id else None,
-                }
-                if (request.workflow_run_id or request.agent_run_id)
-                else None
-            ),
-            available_actions=default_actions(request.gate_type),
-            gate_payload=self._redact(request.gate_payload),
-        )
-
     async def _partial_approval(
         self,
         request: ApprovalRequest,
@@ -706,7 +689,7 @@ class ApprovalService:
             request_id=request.id,
             workspace_id=request.workspace_id,
             detail=decision.note,
-            metadata=_decision_metadata(actor),
+            metadata=_decision_metadata(actor, request),
         )
         return ApprovalResolution(
             approval_id=request.id,
@@ -737,7 +720,7 @@ class ApprovalService:
                 workspace_id=request.workspace_id,
                 detail=decision.note,
                 metadata={
-                    **_decision_metadata(actor),
+                    **_decision_metadata(actor, request),
                     "decision": decision.decision.value,
                     "reason": f"already_{exc.status.value}",
                 },
@@ -763,7 +746,7 @@ class ApprovalService:
             request_id=request.id,
             workspace_id=request.workspace_id,
             detail=decision.note,
-            metadata=_decision_metadata(actor),
+            metadata=_decision_metadata(actor, request),
         )
         return ApprovalResolution(
             approval_id=request.id,
@@ -800,10 +783,15 @@ def past_deadline(request: ApprovalRequest) -> bool:
     return request.expires_at is not None and request.expires_at <= datetime.now(UTC)
 
 
-def _decision_metadata(actor: Principal) -> dict[str, Any]:
-    """What a decision's audit row records about the credential (spec L §6a)."""
+def _decision_metadata(actor: Principal, request: ApprovalRequest) -> dict[str, Any]:
+    """What a decision's audit row records: the credential (spec L §6a) and, for a
+    ``plan`` gate, which plan was decided on, or ``None`` when it had none (#727)."""
     key_id = str(actor.credential_id) if actor.credential_id else None
-    return {"surface": actor.surface, "key_id": key_id}
+    metadata: dict[str, Any] = {"surface": actor.surface, "key_id": key_id}
+    if request.gate_type is GateType.PLAN:
+        plan = request.gate_payload.get("plan") or {}
+        metadata["plan"] = plan if plan.get("sha256") else None
+    return metadata
 
 
 def _payload_assignee(request: ApprovalRequest) -> uuid.UUID | None:

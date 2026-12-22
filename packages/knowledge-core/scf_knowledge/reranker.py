@@ -33,7 +33,7 @@ and the top-n survive. Implementations of the frozen
   *quality*, never availability.
 
 The :func:`build_reranker` / :func:`build_reranker_from_settings` factories
-default to **no reranker** (``FORGE_RERANK_PROVIDER=none`` -> ``None``, reported
+default to **no reranker** (``SCF_RERANK_PROVIDER=none`` -> ``None``, reported
 as ``rerank: "off"``; spec J §2.5, ADR-0018) and only build a live, budgeted,
 SSRF-guarded client when an operator opts in (``jina|cohere|selfhosted``). The
 ``fixture`` provider remains selectable by tests only — never a production
@@ -449,7 +449,7 @@ def _guard_base_url(provider: str, base_url: str, *, allow_insecure: bool) -> No
     if not _is_private_host(host):
         raise ValueError(
             f"selfhosted reranker base_url targets a public host {host!r}; set "
-            "FORGE_RERANK_ALLOW_INSECURE_URL=true to allow it (SSRF guard)"
+            "SCF_RERANK_ALLOW_INSECURE_URL=true to allow it (SSRF guard)"
         )
 
 
@@ -465,7 +465,7 @@ def check_rerank_provider(provider: str | None) -> str:
         return "none"
     if key == "fixture":
         raise ValueError(
-            "FORGE_RERANK_PROVIDER=fixture is test-only (ADR-0018); "
+            "SCF_RERANK_PROVIDER=fixture is test-only (ADR-0018); "
             "set none or a real provider. Tests construct "
             "FixtureRerankerClient() directly."
         )
@@ -515,7 +515,7 @@ def build_reranker(
     if not resolved_base:
         raise ValueError(
             f"reranker provider {key!r} requires a base_url "
-            "(set FORGE_RERANK_BASE_URL or JINA_RERANKER_URL)"
+            "(set SCF_RERANK_BASE_URL or JINA_RERANKER_URL)"
         )
     resolved_path = path or defaults["path"] or "/rerank"
     resolved_model = model or defaults["model"] or "jina-reranker-v2-base-multilingual"
@@ -537,7 +537,7 @@ def build_reranker(
 def build_reranker_from_settings(
     settings: object, *, api_key: str | None = None
 ) -> RerankerClient | None:
-    """Build a reranker from a ``FORGE_RERANK_*`` settings-like object.
+    """Build a reranker from a ``SCF_RERANK_*`` settings-like object.
 
     Reads (via ``getattr``, so this pure package stays decoupled from
     ``scf_api``): ``rerank_enabled``, ``rerank_provider``, ``rerank_model``,

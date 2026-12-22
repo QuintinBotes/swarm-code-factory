@@ -139,7 +139,7 @@ def _fernet_key(key: bytes) -> bytes:
     drop-in for :class:`HmacAeadCipher` and interoperable with
     :func:`generate_key` / the service's HMAC-derived subkeys. The 32-byte key is
     derived deterministically with SHA-256, so a stable input key yields a stable
-    cipher (secrets survive a restart when ``FORGE_SECRET_KEY`` is stable).
+    cipher (secrets survive a restart when ``SCF_SECRET_KEY`` is stable).
     """
     if len(key) < _MIN_KEY_SIZE:
         raise ValueError(f"master key must be at least {_MIN_KEY_SIZE} bytes, got {len(key)}")

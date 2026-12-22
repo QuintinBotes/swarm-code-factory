@@ -114,13 +114,18 @@ async def create_published(
 ) -> ApprovalRequest:
     """``ApprovalService.create`` that announces the gate, for processes off the API loop.
 
-    The worker's ``forge.create_approval`` uses it, and station gates (spec K P2
+    The worker's ``scf.create_approval`` uses it, and station gates (spec K P2
     wave 2) reuse it. ``create`` is idempotent while pending, so a retry
     announces the same gate again; clients apply events by id.
     """
     request = await service.create(**fields)
     # publish_sync blocks on Redis; keep it off the caller's event loop.
-    await anyio.to_thread.run_sync(publish_sync, redis_url, requested(request))
+    event = (
+        decided(request, decided_by=request.gate_payload["policy_decider"], surface="system")
+        if request.status is GateStatus.APPROVED
+        else requested(request)
+    )
+    await anyio.to_thread.run_sync(publish_sync, redis_url, event)
     return request
 
 

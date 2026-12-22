@@ -14,7 +14,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/mcp-reference/Dockerfile
-    image: swarm-code-factory/mcp-reference:${FORGE_VERSION:-0.1.0}
+    image: swarm-code-factory/mcp-reference:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"
     ports:

@@ -99,7 +99,7 @@ class MultiRepoWorkspace:
         """Create one worktree per target, all on the same ``branch_name``.
 
         Each worktree branches off *its own* ``base_branch`` of *its own* repo;
-        the branch name is shared across repos so the PRs line up (``forge/...``).
+        the branch name is shared across repos so the PRs line up (``scf/...``).
         Fails fast (named repo) if a target repo has no mirror under the run.
         """
         for target in repo_targets:

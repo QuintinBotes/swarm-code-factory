@@ -163,7 +163,7 @@ class TestScimTokens:
         assert created.status_code == 201
         body = created.json()
         raw = body["token"]
-        assert raw.startswith("forge_scim_")
+        assert raw.startswith("scf_scim_")
         assert body["token_prefix"] == raw[:8]
 
         listed = admin.get(f"/workspaces/{WS_ID}/scim/tokens")

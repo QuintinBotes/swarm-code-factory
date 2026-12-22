@@ -42,7 +42,7 @@ def test_compute_is_pure_and_exact(capsys: pytest.CaptureFixture[str]) -> None:
 def test_db_commands_require_database_url(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
     code = main(["summary", "--workspace", str(uuid.uuid4())])
     assert code == 3
     assert "no database configured" in capsys.readouterr().err

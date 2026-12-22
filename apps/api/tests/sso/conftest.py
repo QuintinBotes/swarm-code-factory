@@ -15,7 +15,7 @@ import uuid
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 
-os.environ.setdefault("FORGE_SECRET_KEY", "sso-suite-master-secret-0123456789")
+os.environ.setdefault("SCF_SECRET_KEY", "sso-suite-master-secret-0123456789")
 
 import pytest
 from cryptography import x509
@@ -100,12 +100,10 @@ def _instant(dt: datetime) -> str:
 
 
 # Frozen once at import so build_saml_response and validate_response share a
-# single clock reference. The full suite runs 20+ minutes, so the default
-# assertion-validity window below is deliberately WIDE (±1h around NOW): a
-# narrow (±5min) window drifts out of range over that runtime and trips the
-# real-clock validator, producing spurious "not_yet_valid" (early) or "expired"
-# (late) failures. Tests that assert on the window itself pass explicit
-# not_before / not_on_or_after values, so widening the default is safe.
+# single clock reference. The flow tests validate against the real clock, which a
+# long run leaves far ahead of it, so the default validity window ends an hour from
+# when the response is built (#908). Tests that assert on the window itself pass
+# explicit not_before / not_on_or_after values.
 NOW = datetime.now(UTC)
 
 
@@ -125,7 +123,7 @@ def build_saml_response(
     """Build an unsigned ``samlp:Response`` element with full control."""
     now = now or NOW
     not_before = not_before or (now - timedelta(hours=1))
-    not_on_or_after = not_on_or_after or (now + timedelta(hours=1))
+    not_on_or_after = not_on_or_after or (datetime.now(UTC) + timedelta(hours=1))
     assertion_id = assertion_id or f"_a{uuid.uuid4().hex}"
     samlp, saml = NS["samlp"], NS["saml"]
 
@@ -330,7 +328,7 @@ def client_factory(
                 user_id=user_id,
                 workspace_id=workspace_id,
                 role=role,
-                email="sso-test@forge.local",
+                email="sso-test@scf.local",
                 auth_method="test",
                 scopes=["*"],
             )

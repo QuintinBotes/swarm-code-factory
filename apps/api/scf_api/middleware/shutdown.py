@@ -183,7 +183,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Startup: mark serving. Shutdown: drain, then tear resources down.
 
     On shutdown the sequence is: flip readiness to 503 (``begin_drain``), wait up
-    to ``FORGE_SHUTDOWN_DRAIN_SECONDS`` for in-flight work, dispose the DB engine,
+    to ``SCF_SHUTDOWN_DRAIN_SECONDS`` for in-flight work, dispose the DB engine,
     close the Redis pool, flush the telemetry exporters.
     """
     from scf_api.realtime.broadcaster import shutdown_realtime, startup_realtime

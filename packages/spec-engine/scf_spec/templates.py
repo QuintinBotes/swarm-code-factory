@@ -41,7 +41,12 @@ def render_constitution_md(constitution: Constitution) -> str:
 
 
 def render_clarify_md(manifest: SpecManifest) -> str:
-    lines = ["# Clarifications", ""]
+    lines = [
+        "# Clarifications",
+        "",
+        "_Template: a person answers each question on the spec before approving it._",
+        "",
+    ]
     if not manifest.open_questions:
         lines += ["_No open questions._", ""]
     for q in manifest.open_questions:
@@ -53,8 +58,8 @@ def render_clarify_md(manifest: SpecManifest) -> str:
 def render_plan_md(manifest: SpecManifest) -> str:
     lines = [f"# Plan — {manifest.id}", "", "## Approach", ""]
     lines += [
-        "Derived from the approved spec. Each requirement maps to one or more "
-        "implementation tasks with explicit acceptance criteria.",
+        "_Template: nothing has analysed the requirements or the repositories. "
+        "Record the plan as decisions on the spec before approving it._",
         "",
         "## Architecture Decisions",
         "",

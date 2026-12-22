@@ -47,6 +47,7 @@ deploy/secrets/*
 
 # Docker / local data
 deploy/docker-compose.override.yml
+deploy/docker-compose.dev.local.yml
 .data/
 data/
 
@@ -68,6 +69,7 @@ deploy/helm/*/charts/*.tgz
 *.swp
 
 # SCF runtime artifacts
+.scf/cache/
 .forge/cache/
 worktrees/
 *.log

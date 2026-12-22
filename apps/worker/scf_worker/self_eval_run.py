@@ -34,7 +34,7 @@ from typing import Any
 
 from scf_agent import AgentRunner, ToolRegistry
 from scf_agent.sandbox import checkout_git, stage_all, worktree_git_dir
-from scf_agent.tools import ToolResult
+from scf_agent.tools import ToolResult, default_tool_registry
 from scf_contracts import AgentObjective, ModelClient
 from scf_contracts.sandbox import SandboxProvider
 from scf_eval.benchmark.manifest import load_manifest
@@ -97,6 +97,9 @@ def build_coder_tools(worktree: Path) -> ToolRegistry:
     registry.add("read_file", read_file, action=_READ, description="Read a repo file")
     registry.add("write_file", write_file, action=_WRITE, description="Create or overwrite a file")
     registry.add("list_files", list_files, action=_READ, description="List repo files under a path")
+    # The runtime's own edit tool, so the eval agent changes files as a run's agent does (#641).
+    if (edit_file := default_tool_registry(worktree).get("edit_file")) is not None:
+        registry.register(edit_file)
     return registry
 
 
@@ -115,7 +118,7 @@ def _add_worktree(repo_path: str, base_commit: str) -> Path:
     ``git worktree add`` must create the leaf itself, so the checkout goes in a
     ``wt`` subdir of a throwaway parent (removed wholesale by ``_remove_worktree``).
     """
-    parent = Path(tempfile.mkdtemp(prefix="forge-selfeval-"))
+    parent = Path(tempfile.mkdtemp(prefix="scf-selfeval-"))
     worktree = parent / "wt"
     _git(repo_path, "worktree", "add", "--detach", str(worktree), base_commit)
     return worktree
@@ -175,7 +178,8 @@ def agent_solve(
             objective=case.query,
             instructions=(
                 "Modify the repository so the described change is fully implemented. "
-                "Read files with read_file/list_files and save every edit with write_file. "
+                "Read files with read_file/list_files. Change existing files with edit_file "
+                "and use write_file only for new files. "
                 "Do not add or edit test files — only the implementation."
             ),
             allowed_actions=[_READ, _WRITE],

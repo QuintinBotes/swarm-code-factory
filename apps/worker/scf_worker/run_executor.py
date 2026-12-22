@@ -1,6 +1,6 @@
 """Where an agent run's loop runs: the run executor setting and seam (#239).
 
-``FORGE_RUN_EXECUTOR`` is ``inline`` (the loop runs inside the worker's Celery
+``SCF_RUN_EXECUTOR`` is ``inline`` (the loop runs inside the worker's Celery
 task), ``docker`` (one container per run) or ``kubernetes`` (one Job per run). A
 non-inline executor launches one unit per run through :class:`RunExecutor`; the
 lifecycle around it (launch, close-out, reconciliation) is in
@@ -18,6 +18,7 @@ from typing import Literal, NoReturn, Protocol
 
 from scf_agent.sandbox import SandboxError, SandboxSettings
 from scf_contracts import SandboxKind
+from scf_contracts import env as scf_env
 
 __all__ = [
     "DEFAULT_RECONCILE_GRACE",
@@ -36,14 +37,14 @@ __all__ = [
     "run_deadline_seconds",
 ]
 
-RUN_EXECUTOR_ENV = "FORGE_RUN_EXECUTOR"
+RUN_EXECUTOR_ENV = "SCF_RUN_EXECUTOR"
 #: Where container-backed sandbox tiers run (#233); absent means the container daemon.
-SANDBOX_BACKEND_ENV = "FORGE_SANDBOX_BACKEND"
+SANDBOX_BACKEND_ENV = "SCF_SANDBOX_BACKEND"
 INLINE = "inline"
 #: Each non-inline executor is named after the platform its sandbox backend must match.
 RUN_EXECUTORS = (INLINE, "docker", "kubernetes")
 #: How long past the wall-clock limit a unit may run before the reconciler stops it.
-RECONCILE_GRACE_ENV = "FORGE_RUN_RECONCILE_GRACE_SECONDS"
+RECONCILE_GRACE_ENV = "SCF_RUN_RECONCILE_GRACE_SECONDS"
 DEFAULT_RECONCILE_GRACE = 300.0
 
 
@@ -138,8 +139,8 @@ def build_executor(name: str) -> RunExecutor:
 
 
 def configured_executor(env: Mapping[str, str] | None = None) -> str:
-    """The executor ``FORGE_RUN_EXECUTOR`` names; ``ValueError`` naming the setting otherwise."""
-    raw = (os.environ if env is None else env).get(RUN_EXECUTOR_ENV, "").strip()
+    """The executor ``SCF_RUN_EXECUTOR`` names; ``ValueError`` naming the setting otherwise."""
+    raw = scf_env.getenv(RUN_EXECUTOR_ENV, "", env).strip()
     # Unset means inline; Compose sets docker (#240), and #242 sets the chart's default.
     name = raw.lower() or INLINE
     if name not in RUN_EXECUTORS:
@@ -157,7 +158,7 @@ def run_deadline_seconds(env: Mapping[str, str] | None = None) -> float:
     # Imported here: run_main imports the agent runner, which imports this module.
     from scf_worker.run_main import DEFAULT_RUN_TIME_LIMIT, MAX_RUN_TIME_LIMIT, RUN_TIME_LIMIT_ENV
 
-    source = os.environ if env is None else env
+    source = scf_env.environ(env)
     limit = _seconds(source, RUN_TIME_LIMIT_ENV, DEFAULT_RUN_TIME_LIMIT)
     grace = _seconds(source, RECONCILE_GRACE_ENV, DEFAULT_RECONCILE_GRACE)
     if not 0 < limit <= MAX_RUN_TIME_LIMIT:  # also refuses inf and nan
@@ -192,7 +193,7 @@ def check_run_executor(env: Mapping[str, str] | None = None) -> str:
     if kind is SandboxKind.WORKTREE:
         raise ValueError(
             f"{RUN_EXECUTOR_ENV}={name} needs a container-backed sandbox tier, "
-            "and FORGE_SANDBOX_KIND is worktree"
+            "and SCF_SANDBOX_KIND is worktree"
         )
     backend = source.get(SANDBOX_BACKEND_ENV) or "docker"
     if backend != name:

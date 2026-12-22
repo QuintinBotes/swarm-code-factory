@@ -10,20 +10,21 @@ a new version directory is written.
 
 The repository owner never appears in a suite file. Questions and gold
 answers carry ``{org}``, replaced at load time with the owner part of the
-subject (``FORGE_CTXBENCH_SUBJECT``, ``<owner>/<repo>``).
+subject (``SCF_CTXBENCH_SUBJECT``, ``<owner>/<repo>``).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
+
+from scf_contracts import env as scf_env
 
 __all__ = [
     "CATEGORIES",
@@ -51,7 +52,7 @@ Category = Literal[
 ]
 CATEGORIES: tuple[Category, ...] = get_args(Category)
 
-SUBJECT_ENV = "FORGE_CTXBENCH_SUBJECT"
+SUBJECT_ENV = "SCF_CTXBENCH_SUBJECT"
 
 #: The frozen suite shipped with scf_eval: SCF's own questions on an invented corpus.
 SUITE_DIR = Path(__file__).resolve().parent.parent / "benchmarks" / "ctxbench-scf" / "1.0.0"
@@ -95,8 +96,8 @@ class Bank:
 
 
 def subject_from_env(env: Mapping[str, str] | None = None) -> str:
-    """``<owner>/<repo>`` from ``FORGE_CTXBENCH_SUBJECT``; refuses when unset or malformed."""
-    subject = (os.environ if env is None else env).get(SUBJECT_ENV, "").strip()
+    """``<owner>/<repo>`` from ``SCF_CTXBENCH_SUBJECT``; refuses when unset or malformed."""
+    subject = scf_env.getenv(SUBJECT_ENV, "", env).strip()
     if not _SUBJECT_RE.fullmatch(subject):
         raise BankError(f"{SUBJECT_ENV} must be set to <owner>/<repo>")
     return subject

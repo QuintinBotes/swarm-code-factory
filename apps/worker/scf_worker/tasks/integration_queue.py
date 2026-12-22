@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
@@ -34,13 +34,18 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.attestation_service import attestation_for
+from scf_api.services.auto_approver import pre_build_estimate
 from scf_api.services.automation_actions import standing_authorisation
+from scf_api.services.change_outcomes import integration_on_host
+from scf_api.services.factory_pause import FACTORY_PAUSED
+from scf_api.services.workflow_engine import select_workflow_engine
 from scf_board.automation import ActionContext, MergeCheck
 from scf_contracts import AgentObjective, GatedChange, Policy, RiskClass, RiskRules
 from scf_contracts.audit import AuditEvent
 from scf_contracts.run_context import PULL_REQUEST_KEY, REVIEWS_KEY
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.base import in_workspace
+from scf_db.factory_pause import autonomy_disabled, pauses_in_force
 from scf_db.models import (
     AgentRun,
     IntegrationQueueEntry,
@@ -58,12 +63,14 @@ from scf_risk.signals import signals_from_changes
 from scf_worker.celery_app import celery_app
 from scf_worker.dispatch import split_repo_name, workspace_mirrors
 from scf_worker.finalizer import mint_token, workspace_credentials
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.review_rules import policy_at
+from scf_workflow.temporal.engine import TemporalWorkflowEngine
+from scf_workflow.temporal.payloads import ChangeIntegrated
 
 logger = logging.getLogger(__name__)
 
-PROCESS_TASK = "forge.integration.process_queue"
-SWEEP_TASK = "forge.integration.sweep_queues"
+PROCESS_TASK = "scf.integration.process_queue"
+SWEEP_TASK = "scf.integration.sweep_queues"
 #: How long an entry waiting on the host (a branch update, pending checks) waits.
 RETRY_SECONDS = 60
 
@@ -112,7 +119,9 @@ class NativeHost(Host, Protocol):
 #: ``(workspace, repository, permissions)`` -> a host client for that repository alone.
 HostFactory = Callable[[uuid.UUID, str, dict[str, str]], Host]
 #: ``(workspace, repository)`` -> the repository policy's ``risk_rules``.
-RulesLoader = Callable[[uuid.UUID, str], RiskRules | None]
+RulesLoader = Callable[[uuid.UUID, str, str], RiskRules | None]
+#: ``(session, workspace, run, change)``: tells a governed run its change is integrated.
+RunTeller = Callable[[Session, uuid.UUID, uuid.UUID, ChangeIntegrated], object]
 
 
 def github_host(
@@ -132,18 +141,18 @@ def github_host(
     return GitHubClient(token=token, base_url=creds.api_base_url)
 
 
-def repository_policy(workspace_id: uuid.UUID, repo: str) -> Policy | None:
-    """The policy at the default branch of the workspace's mirror; ``None`` when unreadable."""
+def repository_policy(workspace_id: uuid.UUID, repo: str, branch: str) -> Policy | None:
+    """The policy on ``branch`` of the workspace's mirror; ``None`` when unreadable."""
     try:
         owner, name = split_repo_name(repo)
-        return default_branch_policy(workspace_mirrors(workspace_id) / owner / name)
+        return policy_at(workspace_mirrors(workspace_id) / owner / name, branch)
     except Exception:  # no mirror, no policy, an invalid one: the secure default applies
         logger.warning("no readable policy for %s in workspace %s", repo, workspace_id)
         return None
 
 
-def repository_rules(workspace_id: uuid.UUID, repo: str) -> RiskRules | None:
-    policy = repository_policy(workspace_id, repo)
+def repository_rules(workspace_id: uuid.UUID, repo: str, branch: str) -> RiskRules | None:
+    policy = repository_policy(workspace_id, repo, branch)
     return policy.risk_rules if policy is not None else None
 
 
@@ -182,6 +191,48 @@ def eligibility_gaps(
     if not attested:
         missing.append("attestation_for_head")
     return missing
+
+
+def change_gaps(
+    session: Session,
+    workspace_id: uuid.UUID,
+    run: WorkflowRun | None,
+    *,
+    repo: str,
+    head: str,
+    rules: RiskRules | None,
+    checks_green: bool,
+) -> tuple[RiskClassification | None, list[str]]:
+    """The classification of ``head``, and what an automatic integration of it lacks.
+
+    ``run`` is the governed run that built, reviewed and attested it, if one did. A
+    change riskier than that run's estimate from before the build waits for a person (#615).
+    """
+    context = run.context if run is not None else {}
+    reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
+    latest = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else {}
+    classification = RiskRepository(session).latest_for(
+        GatedChange(workspace_id=workspace_id, commit_sha=head)
+    )
+    attested = run is not None and (
+        attestation_for(session, workspace_id, run.id, repository=repo, head_commit=head)
+        is not None
+    )
+    missing = eligibility_gaps(
+        rules=rules,
+        classification=classification,
+        checks_green=checks_green,
+        review_passed=latest.get("verdict") == "approve",
+        attested=attested,
+    )
+    estimate = pre_build_estimate(session, workspace_id, run.id) if run is not None else None
+    if (
+        classification is not None
+        and estimate is not None
+        and RiskClass(classification.final_class) > estimate
+    ):
+        missing.append("risk_class_within_estimate")
+    return classification, missing
 
 
 # --------------------------------------------------------------------------- #
@@ -427,25 +478,17 @@ class AutoIntegrationDispatcher:
             green, _, _ = check_runs_verdict(host.check_runs_for_ref(repo, head))
         finally:
             host.close()
-        context = run.context if run is not None else {}
-        reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
-        latest = max(reviews, key=lambda r: r.get("attempt", 0)) if reviews else {}
         with self._sf() as session:
-            classification = RiskRepository(session).latest_for(
-                GatedChange(workspace_id=workspace_id, commit_sha=head)
-            )
-            attested = run is not None and (
-                attestation_for(session, workspace_id, run.id, repository=repo, head_commit=head)
-                is not None
+            classification, missing = change_gaps(
+                session,
+                workspace_id,
+                run,
+                repo=repo,
+                head=head,
+                rules=self._rules,
+                checks_green=green,
             )
             authorisation = standing_authorisation(session, workspace_id, repo)
-        missing = eligibility_gaps(
-            rules=self._rules,
-            classification=classification,
-            checks_green=green,
-            review_passed=latest.get("verdict") == "approve",
-            attested=attested,
-        )
         change = {
             "repository": repo,
             "pull_request": number,
@@ -490,12 +533,20 @@ def process_queue_step(
     *,
     host: HostFactory,
     rules: RulesLoader,
+    tell_run: RunTeller | None = None,
 ) -> Step:
     """Advance the oldest active entry of one repository and target branch by one step.
 
     ``next`` when the entry left the queue (the next one may go now), ``wait`` when it
     waits on the host, ``idle`` when the key has no active entry. Re-running it after a
     restart integrates nothing twice: an entry the host already integrated is done.
+
+    While the factory is paused nothing is integrated (#610): entries wait, or leave when
+    the pause cancels work in flight. ``SCF_AUTONOMY_DISABLED`` takes out every entry no
+    person approved.
+
+    The governed run of an integrated entry hears it through ``tell_run`` before the
+    entry is committed, so a run that could not be told is told by a later step (#614).
     """
     e = IntegrationQueueEntry
     with session_factory() as session:
@@ -515,7 +566,14 @@ def process_queue_step(
             return "idle"
         client = host(workspace_id, repository, INTEGRATION_TOKEN_PERMISSIONS)
         try:
-            if entries[0].queue == NATIVE_QUEUE:
+            pauses = pauses_in_force(session, workspace_id, [repository])
+            policy_only = [x for x in entries if x.authorisation_id is not None]
+            if pauses:
+                leave = FACTORY_PAUSED if any(p.cancel_in_flight for p in pauses) else None
+                step: Step = _hold(session, entries, client, leave)
+            elif autonomy_disabled() and policy_only:
+                step = _hold(session, policy_only, client, "autonomy_disabled")
+            elif entries[0].queue == NATIVE_QUEUE:
                 # The host integrates in its own order: every native entry is followed.
                 native = cast(NativeHost, client)
                 steps = [
@@ -523,13 +581,59 @@ def process_queue_step(
                     for entry in entries
                     if entry.queue == NATIVE_QUEUE
                 ]
-                step: Step = "wait" if "wait" in steps else "next"
+                step = "wait" if "wait" in steps else "next"
             else:
                 step = _advance(session, entries[0], client, rules)
+            for entry in entries:
+                if tell_run and entry.state == "integrated" and entry.workflow_run_id:
+                    change = _integration(entry, client)
+                    tell_run(session, workspace_id, entry.workflow_run_id, change)
         finally:
             client.close()
         session.commit()
         return step
+
+
+def _hold(
+    session: Session, entries: Sequence[IntegrationQueueEntry], host: Host, leave: str | None
+) -> Step:
+    """Integrate none of ``entries``: they wait, or leave the queue with reason ``leave``.
+
+    One in the host's own queue is taken out of it first, since the host would go on
+    integrating it; one it integrated already is done.
+    """
+    for entry in entries:
+        if entry.queue == NATIVE_QUEUE:
+            native = cast(NativeHost, host)
+            pr = native.merge_queue_state(entry.repository, entry.pr_number)
+            if pr["state"] == "integrated":
+                _done(session, entry, "integrated", "integrated", pr["commit"])
+                continue
+            if pr["state"] == "queued":
+                native.dequeue_pr(pr["id"], repo=entry.repository)
+                _audit(session, entry, "auto_integration.dequeued", leave or FACTORY_PAUSED)
+            entry.state = "queued"
+        if leave is not None:
+            _done(session, entry, "left", leave)
+    return "next" if all(entry.state not in ACTIVE_STATES for entry in entries) else "wait"
+
+
+def _integration(entry: IntegrationQueueEntry, host: Host) -> ChangeIntegrated:
+    """How ``entry`` was integrated; the host says who, when this queue did not (#614)."""
+    if entry.reason == "integrated":
+        details = {"pull_request": entry.pr_number, "commit": entry.commit_sha}
+        return ChangeIntegrated("integrated_by_policy", details=details)
+    return integration_on_host(
+        host.get_pull_request(entry.repository, entry.pr_number), queued=True
+    )
+
+
+def tell_run_integrated(
+    session: Session, workspace_id: uuid.UUID, run_id: uuid.UUID, change: ChangeIntegrated
+) -> bool:
+    """Tell a run's workflow; only a run on the durable engine waits for anything."""
+    engine = select_workflow_engine(session=session, workspace_id=workspace_id)
+    return isinstance(engine, TemporalWorkflowEngine) and engine.change_integrated(run_id, change)
 
 
 def _advance(
@@ -619,7 +723,7 @@ def _reclassify(
     session: Session, entry: IntegrationQueueEntry, host: Host, head: str, rules: RulesLoader
 ) -> str | None:
     """Classify the updated head as #193 does; the reason to leave when its class changed."""
-    found = rules(entry.workspace_id, entry.repository)
+    found = rules(entry.workspace_id, entry.repository, entry.target_branch)
     if found is None or found.enforcement != "enforcing":
         return "risk_rules_not_enforcing"
     files = host.list_pr_files(entry.repository, entry.pr_number)
@@ -713,6 +817,7 @@ def process_queue_task(
         target_branch,
         host=partial(github_host, session_factory=factory),
         rules=repository_rules,
+        tell_run=tell_run_integrated,
     )
     if step != "idle":
         _kick(ws, repository, target_branch, countdown=0 if step == "next" else RETRY_SECONDS)
@@ -754,6 +859,7 @@ __all__ = [
     "NativeIntegrationQueue",
     "QueuedChange",
     "ScfIntegrationQueue",
+    "change_gaps",
     "eligibility_gaps",
     "github_host",
     "process_queue_step",

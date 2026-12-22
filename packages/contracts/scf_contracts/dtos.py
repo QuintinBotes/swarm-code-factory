@@ -8,12 +8,14 @@ reference ``scf_db`` rows are ``uuid.UUID``; human-facing identifiers (e.g.
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from scf_contracts.autonomy import AutonomyPolicy
 from scf_contracts.conditions import ConditionGroup
 from scf_contracts.constants import DEFAULT_CONFIDENCE_THRESHOLD, DEFAULT_MAX_RETRIES
 from scf_contracts.enums import (
@@ -33,13 +35,19 @@ from scf_contracts.enums import (
     RepoProvider,
     RuleEffect,
     RunStatus,
+    RunStopReason,
     SpecStatus,
     StepKind,
     SyncMode,
     TaskKind,
     TaskStatus,
 )
+from scf_contracts.legacy_names import AGENT_AUTHOR
 from scf_contracts.risk import RiskRules
+
+#: What git refuses in a branch name (``git check-ref-format --branch``): checked on a
+#: run's ``<branch_prefix>/x`` when the run is created, not when its worktree is made (#597).
+_BAD_BRANCH = re.compile(r"^-|^/|//|\.\.|@\{|[\x00-\x20\x7f~^:?*\[\\]|(^|/)\.|\.lock(/|$)")
 
 #: Severity attached to a policy decision / conditional rule (F29).
 Severity = Literal["info", "warning", "critical"]
@@ -124,7 +132,7 @@ class IndexResult(_Model):
     skipped: int = 0
     errors: list[str] = Field(default_factory=list)
     #: Files a filesystem sync left out, counted by reason (``too_large``,
-    #: ``not_text``, ``encoding``, ``nul``).
+    #: ``not_text``, ``encoding``, ``nul``, ``excluded_dir``, ``link``, ``special``).
     files_skipped: dict[str, int] = Field(default_factory=dict)
     #: A bounded sample of those files, as ``"<path> (<reason>)"``.
     files_skipped_sample: list[str] = Field(default_factory=list)
@@ -209,15 +217,30 @@ class Step(_Model):
     duration_ms: int | None = None
     timestamp: datetime | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    #: ``tool_call.tool``, flat, so a client can count a run's tools (#636).
+    tool: str | None = None
+
+    @model_validator(mode="after")
+    def _flat_tool(self) -> Step:
+        self.tool = self.tool_call.tool if self.tool_call is not None else None
+        return self
+
+
+#: How a criterion is proven (#384); only a person can judge a ``person`` one.
+CriterionKind = Literal["change", "keep", "check", "person"]
 
 
 class AcceptanceCriterion(_Model):
-    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements."""
+    """An acceptance criterion (spec / task schema). ``req_refs`` link requirements.
+
+    ``kind`` is how it is to be proven, when its author says (#615).
+    """
 
     id: str
     text: str
     req_refs: list[str] = Field(default_factory=list)
     spec_ref: str | None = None
+    kind: CriterionKind | None = None
 
 
 class RepoTarget(_Model):
@@ -234,6 +257,10 @@ class RepoTarget(_Model):
     branch_prefix: str | None = None
     base_branch: str = "main"
     worktree: bool = True
+    #: How a run that is not inside a workflow run delivers its commit (#638):
+    #: ``pull_request`` pushes the run branch and opens a pull request; ``branch``
+    #: pushes the run branch and opens none.
+    delivery: Literal["pull_request", "branch"] = "pull_request"
     # --- F22 multi-repo coordination ---------------------------------------- #
     #: Exactly one target in a multi-repo task is ``primary`` (the dependency
     #: root / merge anchor); the rest are ``secondary``.
@@ -245,6 +272,17 @@ class RepoTarget(_Model):
     #: When ``False`` an empty/absent diff for this repo does not block the merge
     #: gate (e.g. a generated-client repo that turned out to need no change).
     required_for_merge: bool = True
+
+    @field_validator("branch_prefix")
+    @classmethod
+    def _valid_branch_prefix(cls, value: str | None) -> str | None:
+        """``scf/`` is ``scf``: the run's branch joins the prefix with its own ``/`` (#597)."""
+        if value is None:
+            return None
+        prefix = value.rstrip("/")
+        if _BAD_BRANCH.search(f"{prefix}/x"):
+            raise ValueError(f"branch_prefix {value!r} does not make a valid git branch name")
+        return prefix
 
 
 class ApprovalPolicy(_Model):
@@ -317,6 +355,12 @@ class AgentObjective(_Model):
     description: str | None = None
     instructions: str | None = None
     execution_mode: ExecutionMode = ExecutionMode.SINGLE_AGENT
+    #: ``report`` reads and measures a repository and writes a report; it changes
+    #: nothing, so it has no branch, commit or pull request (#649).
+    run_kind: Literal["change", "report"] = "change"
+    #: A report run's checkout on the server, relative to the workspace's sync directory
+    #: (``SCF_KNOWLEDGE_SYNC_ROOT/<workspace_id>``), in place of a repository target.
+    local_root: str | None = Field(default=None, min_length=1, max_length=1024)
     skill_profile: SkillProfile | None = None
     repo_targets: list[RepoTarget] = Field(default_factory=list)
     knowledge_scope: KnowledgeScope | None = None
@@ -330,6 +374,24 @@ class AgentObjective(_Model):
     max_retries: int = DEFAULT_MAX_RETRIES
     model: str | None = None
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _valid_report_run(self) -> AgentObjective:
+        if self.run_kind == "change":
+            if self.local_root is not None:
+                raise ValueError("only a report run reads a local_root")
+            return self
+        if len(self.repo_targets) + (self.local_root is not None) != 1:
+            raise ValueError(
+                "a report run reads exactly one repository: name it in repo_targets or local_root"
+            )
+        if self.execution_mode != ExecutionMode.SINGLE_AGENT:
+            raise ValueError("a report run is a single_agent run")
+        if self.task_id is not None or self.acceptance_criteria:
+            raise ValueError(
+                "a report run changes nothing, so it takes no task_id or acceptance_criteria"
+            )
+        return self
 
     @property
     def primary_repo_target(self) -> RepoTarget | None:
@@ -368,6 +430,14 @@ class RepoChangeSet(_Model):
     has_changes: bool = False
 
 
+class UnmetCriterion(_Model):
+    """An acceptance criterion a run ended without meeting, and why (#639)."""
+
+    id: str
+    text: str
+    reason: str
+
+
 class AgentRunResult(_Model):
     """Structured output of ``AgentRuntime.run`` (spec: AgentRun ``steps``/output)."""
 
@@ -382,6 +452,11 @@ class AgentRunResult(_Model):
     acceptance_criteria_satisfied: list[str] = Field(default_factory=list)
     artifacts: dict[str, Any] = Field(default_factory=dict)
     error: str | None = None
+    #: Why the run stopped before it finished its instructions; ``None`` when it did not (#639).
+    stop_reason: RunStopReason | None = None
+    #: The same in a sentence, naming the setting that raises a limit.
+    stop_detail: str | None = None
+    unmet_criteria: list[UnmetCriterion] = Field(default_factory=list)
     # F22: one change set per repo target (empty on the V1 single-repo path).
     repo_change_sets: list[RepoChangeSet] = Field(default_factory=list)
 
@@ -465,7 +540,7 @@ class MergeGroupOutcome(_Model):
 
 
 # --------------------------------------------------------------------------- #
-# Policy (.forge/policy.yaml)                                                  #
+# Policy (.scf/policy.yaml)                                                  #
 # --------------------------------------------------------------------------- #
 
 
@@ -505,7 +580,7 @@ class SubagentRules(_Model):
 
 
 class PolicySandboxBlock(_Model):
-    """The ``sandbox:`` block of ``.forge/policy.yaml`` (F19).
+    """The ``sandbox:`` block of ``.scf/policy.yaml`` (F19).
 
     A repo may *strengthen* isolation above the workspace minimum but never
     weaken it (enforced by ``scf_agent.sandbox.selection.resolve_sandbox_kind``).
@@ -684,8 +759,40 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class PolicySetup(_Model):
+    """The ``setup`` block: installs the repository's dependencies before its checks (#693).
+
+    ``command`` runs in a sandbox of its own, before the sandbox a run's agent, checks or
+    criterion tests get, over the same checkout. It reaches the package ``registries``
+    named here and nothing else; what runs after it has the network it always had.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    #: Their hosts are fixed in ``deploy/sandbox/squid.conf``: a policy cannot add one.
+    registries: list[Literal["npm", "crates", "pypi", "nuget", "go"]] = Field(default_factory=list)
+    timeout_seconds: int = Field(default=1800, gt=0)
+
+
+class CommitIdentity(_Model):
+    """The ``commit_identity`` block: the git author and committer of agent commits (#640)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: One letter or digit at least: git refuses a name made of punctuation alone.
+    name: str = Field(
+        default=AGENT_AUTHOR, max_length=100, pattern=r"^[^<>\x00-\x1f\x7f]*\w[^<>\x00-\x1f\x7f]*$"
+    )
+    email: str = Field(
+        default="agent@scf.local",
+        max_length=254,
+        pattern=r"^[^\s<>@\x00-\x1f]+@[^\s<>@\x00-\x1f]+$",
+    )
+
+
 class Policy(_Model):
-    """Parsed ``.forge/policy.yaml`` (spec: policy.yaml Schema).
+    """Parsed ``.scf/policy.yaml`` (spec: policy.yaml Schema).
 
     F29 adds the optional, schema-versioned ``rules`` block of conditional rules.
     A ``schema_version: 1`` policy (no ``rules``) evaluates byte-for-byte like F04.
@@ -700,11 +807,20 @@ class Policy(_Model):
     commands: dict[str, str] = Field(default_factory=dict)
     #: Runs one test: the criterion-proof gate appends one test path or node id (#384).
     tests_command: str | None = None
+    #: The criterion proof's time limit, setup included; ``None`` keeps the worker's
+    #: ``SCF_CRITERION_PROOF_BUDGET_SECONDS`` (#693).
+    proof_timeout_seconds: int | None = Field(default=None, gt=0)
+    #: #693: absent means nothing is installed before the checks.
+    setup: PolicySetup | None = None
     #: How many times a failing command reruns on the same commit, to tell a flaky
     #: check from a failing one (#402). A check that passes only on a rerun is flaky.
     flaky_reruns: int = Field(default=1, ge=0, le=3)
     #: Whether a flaky check counts as passed. Off by default: luck is not a pass.
     allow_flaky_pass: bool = False
+    #: Tool turns a run on this repository may take; ``None`` keeps the worker's
+    #: ``SCF_AGENT_MAX_ITERATIONS`` (#637).
+    max_iterations: int | None = Field(default=None, gt=0)
+    commit_identity: CommitIdentity = Field(default_factory=CommitIdentity)
     write_rules: WriteRules = Field(default_factory=WriteRules)
     review_rules: ReviewRules = Field(default_factory=ReviewRules)
     deploy_rules: DeployRules = Field(default_factory=DeployRules)
@@ -762,6 +878,8 @@ class Policy(_Model):
 class Requirement(_Model):
     id: str
     text: str
+    #: Ids of earlier requirements this one builds on: its task waits for theirs (#646).
+    depends_on: list[str] = Field(default_factory=list)
 
 
 class OpenQuestion(_Model):
@@ -858,6 +976,24 @@ class SpecManifest(_Model):
     execution_mode: ExecutionMode = ExecutionMode.SINGLE_AGENT
     skill_profile: str | None = None
 
+    @model_validator(mode="after")
+    def _requirements_depend_on_earlier_ones(self) -> SpecManifest:
+        """A requirement may only depend on one listed before it (#646).
+
+        That rules out dangling refs and cycles, and puts each dependency's task
+        on the board before the tasks that wait for it.
+        """
+        seen: set[str] = set()
+        for requirement in self.requirements:
+            for dep in requirement.depends_on:
+                if dep not in seen:
+                    raise ValueError(
+                        f"requirement {requirement.id!r} depends on {dep!r}, "
+                        "which is not a requirement listed before it"
+                    )
+            seen.add(requirement.id)
+        return self
+
 
 class RequirementTrace(_Model):
     """Requirement -> acceptance -> task -> test traceability row."""
@@ -908,6 +1044,15 @@ class EpicDTO(_Model):
     updated_at: datetime | None = None
 
 
+class TaskRun(_Model):
+    """An agent run of a task, as the board links it (#652)."""
+
+    run_id: uuid.UUID
+    workflow_run_id: uuid.UUID | None = None
+    status: RunStatus
+    branch: str | None = None
+
+
 class TaskDTO(_Model):
     """A board task (spec: Task Schema)."""
 
@@ -941,6 +1086,8 @@ class TaskDTO(_Model):
     sprint_id: uuid.UUID | None = None
     milestone_id: uuid.UUID | None = None
     depends_on: list[uuid.UUID] = Field(default_factory=list)
+    #: The task's newest agent run: read-only, and set only by the database board (#652).
+    last_run: TaskRun | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -1075,6 +1222,8 @@ class WorkflowDefinition(_Model):
     transitions: list[WorkflowTransition] = Field(default_factory=list)
     retry_policy: RetryPolicy = Field(default_factory=RetryPolicy)
     escalation_policy: EscalationPolicy = Field(default_factory=EscalationPolicy)
+    #: Lets policy approve the gates of low-risk work (ADR-0021); absent, only people do.
+    autonomy_policy: AutonomyPolicy | None = None
 
 
 class WorkflowRun(_Model):

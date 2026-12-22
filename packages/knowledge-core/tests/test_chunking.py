@@ -30,6 +30,7 @@ from scf_knowledge.chunking import (
     chunk_code,
     chunk_file,
     chunk_markdown,
+    chunk_paragraphs,
     classify_path,
     weight_for,
 )
@@ -307,8 +308,8 @@ def test_chunk_markdown_status_from_front_matter_and_none_omits_parenthesis() ->
     assert plain[0].content.splitlines()[0] == "docs/guide.md › Guide"
 
 
-def test_chunk_markdown_keeps_a_list_whole_when_only_the_header_pushes_it_over() -> None:
-    # Longer than max_chars minus the breadcrumb line, shorter than max_chars.
+def test_chunk_markdown_splits_a_list_the_header_pushes_over_the_cap() -> None:
+    # Longer than max_chars minus the breadcrumb line, shorter than max_chars (#670).
     items = "\n".join(f"- REQ-{i:02d}: the system shall do thing {i}" for i in range(5))
     header = "docs/specs/requirements.md › Spec › Section › Requirements"
     assert 200 - len(header) < len(items) < 200
@@ -316,15 +317,49 @@ def test_chunk_markdown_keeps_a_list_whole_when_only_the_header_pushes_it_over()
 
     chunks = chunk_markdown("docs/specs/requirements.md", src, max_chars=200)
 
-    [chunk] = [c for c in chunks if "REQ-" in c.content]
-    assert all(f"REQ-{i:02d}" in chunk.content for i in range(5))
-    assert chunk.content.startswith(header + "\n")
+    assert all(len(c.content) <= 200 for c in chunks)
+    reqs = [c for c in chunks if "REQ-" in c.content]
+    assert all(f"REQ-{i:02d}" in "".join(c.content for c in reqs) for i in range(5))
+    assert all(c.content.startswith(header + "\n") for c in reqs)
+
+
+def test_every_section_chunk_fits_the_cap_on_a_deep_path() -> None:
+    # The #670 repro: two headings, two paragraphs just under the cap, a deep path.
+    path = "/".join(f"level{i:02d}" for i in range(13)) + "/notes.md"
+    para = "\n".join(f"line {i:02d} " + "x" * 43 for i in range(24))[:1190]
+    src = f"# Title\n\n{para}\n\n## Part\n\n{para}\n"
+
+    chunks = chunk_file(path, src)
+
+    assert max(len(c.content) for c in chunks) <= DEFAULT_MAX_CHARS
+    assert all(c.content.startswith(path) for c in chunks)
+    text = "\n".join(_body(c) for c in chunks)
+    assert all(text.count(line) == 2 for line in para.splitlines())
+
+
+def test_a_carried_heading_counts_against_the_cap() -> None:
+    header = "d.md › Title"
+    para = "x" * (200 - len(header) - 1 - 3)  # fits alone, not with "# Title"
+    chunks = chunk_markdown("d.md", f"# Title\n\n{para}\n", max_chars=200)
+
+    assert all(len(c.content) <= 200 for c in chunks)
+    assert [_body(c) for c in chunks] == [para]  # no heading-only chunk; the breadcrumb names it
+    assert chunks[0].content.startswith(header + "\n")
+
+
+def test_a_breadcrumb_longer_than_half_the_cap_is_shortened() -> None:
+    path = "/".join(["segment"] * 40) + "/doc.md"
+    chunks = chunk_markdown(path, "# Head\n\n" + "body " * 100, max_chars=300)
+
+    assert all(len(c.content) <= 300 for c in chunks)
+    assert all(len(c.content.split("\n", 1)[0]) <= 150 for c in chunks)
+    assert all(c.content.startswith("segment/segment") for c in chunks)
 
 
 def test_chunk_markdown_never_emits_a_heading_on_its_own() -> None:
     para = "word " * 30
     src = f"# Title\n\n## Part\n\n{para}\n\n## Next\n\n{para}\n"
-    chunks = chunk_markdown("docs/x.md", src, max_chars=120)
+    chunks = chunk_markdown("docs/x.md", src, max_chars=200)
     bodies = [_body(c) for c in chunks]
     assert not [b for b in bodies if all(_is_heading(line) for line in b.splitlines() if line)]
     assert bodies[0].startswith("# Title\n\n## Part\n\nword")
@@ -333,7 +368,7 @@ def test_chunk_markdown_never_emits_a_heading_on_its_own() -> None:
 
 def test_chunk_markdown_an_empty_section_opens_the_next_one() -> None:
     src = "# Doc\n\nIntro.\n\n## Notes\n\n## Decision\n\nUse Postgres.\n\n## Empty end\n"
-    chunks = chunk_markdown("docs/x.md", src, max_chars=60)
+    chunks = chunk_markdown("docs/x.md", src, max_chars=75)
     bodies = [_body(c) for c in chunks]
     assert "## Notes\n\n## Decision\n\nUse Postgres." in bodies
     assert not any(b.startswith("## Notes") and "Decision" not in b for b in bodies)
@@ -407,7 +442,8 @@ def test_classify_path_rules() -> None:
     assert classify_path("README.md") is ChunkType.README
     assert classify_path("docs/README.rst") is ChunkType.README
     assert classify_path("AGENTS.md") is ChunkType.POLICY
-    assert classify_path(".forge/policy.yaml") is ChunkType.POLICY
+    assert classify_path(".scf/policy.yaml") is ChunkType.POLICY
+    assert classify_path(".forge/policy.tests.yaml") is ChunkType.POLICY  # pre-rename repos
     assert classify_path("specs/SPEC-1/spec.md") is ChunkType.SPEC
     assert classify_path("docs/plan.md") is ChunkType.SPEC
     assert classify_path("docs/guide.md") is ChunkType.MARKDOWN
@@ -516,6 +552,21 @@ def test_a_one_line_json_file_is_cut_by_characters() -> None:
     assert {(c.start_line, c.end_line) for c in chunks} == {(1, 1)}
 
 
+@pytest.mark.parametrize(
+    ("path", "language"),
+    [
+        ("README.md", "markdown"),
+        ("docs/Guide.MDX", "markdown"),
+        ("data/a.json", None),
+        ("app/a.csproj", None),
+        ("LICENSE", None),
+    ],
+)
+def test_only_a_markdown_file_is_labelled_markdown(path: str, language: str | None) -> None:
+    for chunks in (chunk_file(path, "a\n\nb\n"), chunk_paragraphs(path, "a\n\nb\n")):
+        assert {c.language for c in chunks} == {language}
+
+
 def test_a_long_line_under_a_heading_is_cut_by_characters() -> None:
     src = "# Data\n\n" + "x" * 5000 + "\n\nafter\n"
     chunks = chunk_file("docs/d.md", src, max_chars=300)
@@ -534,7 +585,14 @@ def test_sql_without_a_grammar_is_labelled_sql_and_capped() -> None:
 
 
 @pytest.mark.parametrize(
-    ("path", "language"), [("run.sh", "shell"), ("lib/a.rs", "rust"), ("A.java", "java")]
+    ("path", "language"),
+    [
+        ("run.sh", "shell"),
+        ("lib/a.rs", "rust"),
+        ("A.java", "java"),
+        ("styles/site.scss", "scss"),
+        ("build/Deploy.ps1", "powershell"),
+    ],
 )
 def test_code_without_a_grammar_gets_its_language_and_blocks(path: str, language: str) -> None:
     src = "\n\n".join(f"# step {i}\necho {i}" for i in range(60))

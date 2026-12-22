@@ -106,8 +106,8 @@ def test_index_source_is_idempotent(service: KnowledgeService, source_id: uuid.U
 def test_celery_task_is_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge.knowledge.index_source" in celery_app.tasks
-    assert index_source_task.name == "forge.knowledge.index_source"
+    assert "scf.knowledge.index_source" in celery_app.tasks
+    assert index_source_task.name == "scf.knowledge.index_source"
 
 
 def _clear_embedder_cache() -> None:
@@ -147,7 +147,7 @@ def test_build_knowledge_service_defaults_to_honest_bm25_only(
     fake_settings = Settings(embedding_provider=None, rerank_provider="none")
     monkeypatch.setattr("scf_api.settings.get_settings", lambda: fake_settings)
     monkeypatch.setattr("scf_db.create_session_factory", lambda *a, **k: session_factory)
-    monkeypatch.delenv("FORGE_EMBEDDING_API_KEY", raising=False)
+    monkeypatch.delenv("SCF_EMBEDDING_API_KEY", raising=False)
     from scf_worker.indexer import build_knowledge_service
 
     _clear_embedder_cache()

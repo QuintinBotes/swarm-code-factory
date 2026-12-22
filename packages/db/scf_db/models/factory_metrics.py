@@ -55,6 +55,10 @@ class ChangeOutcome(WorkspaceScopedModel):
     outcome: Mapped[str] = mapped_column(String(16), nullable=False)
     #: When it was merged, or closed without merging.
     outcome_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: The change itself owns its single repair item, serialized under its row lock.
+    repair_item: Mapped[dict[str, Any] | None] = mapped_column(json_type(), nullable=True)
+    #: Preserve the signed reference even if the original run is removed.
+    original_change_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
     #: When a later landed pull request reverted it; never cleared.
     reverted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     reverted_by_pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -77,7 +81,8 @@ class RunIntervention(WorkspaceScopedModel):
     agent_run_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("agent_run.id", ondelete="CASCADE"), nullable=False
     )
-    #: ``review_changes_requested`` | ``foreign_commit``.
+    #: ``review_changes_requested`` | ``foreign_commit``, or ``review_comment``, which
+    #: counts as a person's touch and not as an intervention (#611).
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     #: What makes a redelivery the same intervention: the review id or the pushed head.
     source_key: Mapped[str] = mapped_column(String(255), nullable=False)

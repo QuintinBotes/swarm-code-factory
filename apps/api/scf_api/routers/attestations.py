@@ -16,7 +16,7 @@ the caller's workspace on the row itself (the red-team surface's convention).
 ``verified`` is computed per record by the exact seam ``scf-verify --run``
 uses (:func:`scf_api.cli_verify.verify_stored_attestation`): re-derive
 ``payload_hash`` from the envelope's PAE and Ed25519-verify against the
-deployment's verification key (the public half of ``FORGE_ATTEST_SIGNING_KEY``,
+deployment's verification key (the public half of ``SCF_ATTEST_SIGNING_KEY``,
 resolved once per request). Signature verification is never re-implemented
 here, so the REST answer and the CLI's exit code can never disagree.
 
@@ -195,7 +195,8 @@ def _names_an_approver(row: Attestation) -> bool:
         statement = decode_statement(dict(row.envelope or {}).get("payload", ""))
     except (ValueError, TypeError):
         return False
-    return statement.predicate.get("human_approver") is not None
+    approvers = (statement.predicate.get(k) for k in ("human_approver", "policy_approver"))
+    return any(a is not None for a in approvers)
 
 
 __all__ = ["router"]

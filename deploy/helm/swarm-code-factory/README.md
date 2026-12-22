@@ -10,18 +10,18 @@ See the full operator guide: [`docs/self-hosting/kubernetes.md`](../../../docs/s
 
 ```bash
 helm dependency build deploy/helm/swarm-code-factory
-helm install forge deploy/helm/swarm-code-factory -n forge --create-namespace \
-  --set forge.domain=forge.example.com \
-  --set-string secrets.data.FORGE_SECRET_KEY="$(openssl rand -hex 32)" \
+helm install scf deploy/helm/swarm-code-factory -n scf --create-namespace \
+  --set scf.domain=scf.example.com \
+  --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
-  --set-string secrets.data.FORGE_MODEL_API_KEY="$MODEL_KEY"   # optional; omit for offline scripted model
+  --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # optional; omit for offline scripted model
 ```
 
-`forge.modelProvider` (default `anthropic`) sets the master switch
-`FORGE_MODEL_PROVIDER`; leave `secrets.data.FORGE_MODEL_API_KEY` blank to run the
-offline deterministic model, or set it (plus `forge.modelName` for openai) to
+`scf.modelProvider` (default `anthropic`) sets the master switch
+`SCF_MODEL_PROVIDER`; leave `secrets.data.SCF_MODEL_API_KEY` blank to run the
+offline deterministic model, or set it (plus `scf.modelName` for openai) to
 drive a real provider.
 
 ## Retrieval embedder (spec J, ADR-0018)
@@ -29,20 +29,20 @@ drive a real provider.
 Knowledge search runs **BM25-only** until a real embedder is configured
 (responses say so: `vector_leg: "unconfigured"`). No chart change is needed
 to enable the semantic leg: every workload already receives the chart Secret
-via the shared `forge.envFrom` block (ConfigMap then Secret), so set the
-`FORGE_EMBEDDING_*` keys in `secrets.data` (or your `secrets.existingSecret`)
+via the shared `scf.envFrom` block (ConfigMap then Secret), so set the
+`SCF_EMBEDDING_*` keys in `secrets.data` (or your `secrets.existingSecret`)
 and both api and worker pick them up identically — they must match, or
 stored vectors and query vectors come from different models:
 
 ```bash
-  --set-string secrets.data.FORGE_EMBEDDING_PROVIDER=openai-compatible \
-  --set-string secrets.data.FORGE_EMBEDDING_MODEL=text-embedding-3-small \
-  --set-string secrets.data.FORGE_EMBEDDING_BASE_URL=https://api.openai.com/v1 \
-  --set-string secrets.data.FORGE_EMBEDDING_DIMENSION=1536 \
-  --set-string secrets.data.FORGE_EMBEDDING_API_KEY="$EMBEDDING_KEY"
+  --set-string secrets.data.SCF_EMBEDDING_PROVIDER=openai-compatible \
+  --set-string secrets.data.SCF_EMBEDDING_MODEL=text-embedding-3-small \
+  --set-string secrets.data.SCF_EMBEDDING_BASE_URL=https://api.openai.com/v1 \
+  --set-string secrets.data.SCF_EMBEDDING_DIMENSION=1536 \
+  --set-string secrets.data.SCF_EMBEDDING_API_KEY="$EMBEDDING_KEY"
 ```
 
-`FORGE_EMBEDDING_DIMENSION` is required for `openai-compatible` and must
+`SCF_EMBEDDING_DIMENSION` is required for `openai-compatible` and must
 equal the vector column width (1536); a missing or mismatched value refuses
 api/worker startup rather than failing on first insert. After configuring an
 embedder, run one full knowledge sync so pre-existing chunks (indexed
@@ -63,9 +63,9 @@ retrieval (F05) has the `vector` extension.
 
 | Key | Default | Description |
 |---|---|---|
-| `forge.domain` | `forge.example.com` | Public DNS host (Ingress). **Required.** |
-| `forge.publicUrl` | `https://{domain}` | Public base URL. |
-| `forge.logLevel` | `info` | `debug`/`info`/`warning`/`error`. |
+| `scf.domain` | `scf.example.com` | Public DNS host (Ingress). **Required.** |
+| `scf.publicUrl` | `https://{domain}` | Public base URL. |
+| `scf.logLevel` | `info` | `debug`/`info`/`warning`/`error`. |
 | `image.registry` | `ghcr.io/quintinbotes/swarm-code-factory` | Registry for the four images. |
 | `image.pullPolicy` | `IfNotPresent` | Image pull policy. |
 | `api`/`worker`/`web`/`mcpGateway`.`replicaCount` | `1` | Replicas (HPA overrides when `autoscaling.enabled`). |
@@ -98,11 +98,14 @@ retrieval (F05) has the `vector` extension.
 `values.schema.json` validates this surface at `helm install` time. Profiles:
 `values.yaml` (defaults, bundled), `values.example.yaml` (minimal eval),
 `values-production.yaml` (managed + HA + digest-pinned).
+`values-pre-rename.yaml` goes first when upgrading a release installed before the rename
+to scf: it keeps that release's `forge` names
+([docs](../../../docs/self-hosting/rename-to-swarm-code-factory.md#helm)).
 
 ## Testing
 
 ```bash
 helm lint deploy/helm/swarm-code-factory
-helm template forge deploy/helm/swarm-code-factory | kubeconform -strict -ignore-missing-schemas
+helm template scf deploy/helm/swarm-code-factory | kubeconform -strict -ignore-missing-schemas
 helm unittest deploy/helm/swarm-code-factory
 ```

@@ -19,6 +19,7 @@ from typing import Any
 from scf_agent.context import build_system_prompt
 from scf_agent.graph import END, CompiledGraph, StateGraph
 from scf_agent.policy_gate import ActionPolicyGate, PolicyGate
+from scf_agent.providers.usage import estimate_usage
 from scf_agent.sandbox import SandboxError, WorktreeSandbox, load_agents_md
 from scf_agent.state import AgentState
 from scf_agent.tools import FINISH_TOOL, FINISH_TOOL_SCHEMA, ToolRegistry
@@ -33,14 +34,32 @@ from scf_contracts import (
     ModelResponse,
     ModelToolCall,
     RunStatus,
+    RunStopReason,
     Step,
     StepKind,
     ToolCall,
 )
+from scf_contracts.legacy_names import BRANCH_PREFIX
 
-__all__ = ["AgentRunner"]
+__all__ = [
+    "DEFAULT_MAX_ITERATIONS",
+    "MAX_ITERATIONS_SETTING",
+    "WRAP_UP_ITERATIONS",
+    "AgentRunner",
+]
 
 logger = logging.getLogger(__name__)
+
+#: Tool turns a run may take before it stops (#637). The token budget and the run
+#: time limit bound what a run costs, so this cap only stops a loop that never
+#: finishes; 12 stopped a small change in a large repository mid-work.
+DEFAULT_MAX_ITERATIONS = 40
+
+#: The turns left at which each model call asks the model to wrap up (#637).
+WRAP_UP_ITERATIONS = 2
+
+#: The setting that raises the cap, named in the hand-off of a run it stopped.
+MAX_ITERATIONS_SETTING = "SCF_AGENT_MAX_ITERATIONS"
 
 
 class AgentRunner:
@@ -53,7 +72,7 @@ class AgentRunner:
         tools: ToolRegistry | None = None,
         gate: PolicyGate | None = None,
         repo_root: str | Path | None = None,
-        max_iterations: int = 12,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         use_worktree: bool = False,
         escalate_on_denied: bool = True,
         on_step: Callable[[Step], None] | None = None,
@@ -158,19 +177,28 @@ class AgentRunner:
         return self._call_model(state, StepKind.MESSAGE)
 
     def _call_model(self, state: AgentState, step_kind: StepKind) -> AgentState:
+        system = state.system
+        left = state.max_iterations - state.iteration
+        if left <= WRAP_UP_ITERATIONS:  # like the budget's wrap-up past 80% (#666)
+            system = f"{system}\n\n{_wrap_up(state.max_iterations, left)}"
         request = ModelRequest(
             # Per-role model (Adaptive Orchestration) when the objective pins one;
             # empty otherwise so the model client keeps its constructor-bound
             # default rather than routing a bogus placeholder to a live provider.
             model=state.objective.model or "",
-            system=state.system,
+            system=system,
             messages=list(state.messages),
             tools=[*self._tools.schemas(), FINISH_TOOL_SCHEMA],
         )
         response: ModelResponse = self._model.complete(request)
         # HARD-02: fold per-turn token usage and remember the real model id the
-        # provider reported (used to price the run in ``_to_result``).
-        state.usage.add(response.usage)
+        # provider reported (used to price the run in ``_to_result``). A turn that
+        # reached a provider reporting no usage counts an unpriced estimate (#637).
+        failed = _is_refusal(response.stop_reason) or _is_provider_failure(response.stop_reason)
+        if response.usage is None and not failed:
+            state.usage.add(estimate_usage(request, response), estimated=True)
+        else:
+            state.usage.add(response.usage)
         if response.model:
             state.model_name = response.model
         # HARD-02: a provider safety stop escalates to a human and stops — no
@@ -214,10 +242,12 @@ class AgentRunner:
 
     def _act_node(self, state: AgentState) -> AgentState:
         for call in state.pending:
-            action = call.arguments.get("action") or self._tools.action_for(call.name)
+            if not self._tools.has(call.name):
+                state.missing_tools[call.name] = None
+            action = self._tools.action_for(call.name)
             tool_call = ToolCall(
                 tool=call.name,
-                action=str(action),
+                action=action,
                 arguments=dict(call.arguments),
                 path=_opt_str(call.arguments.get("path")),
                 resource=_opt_str(call.arguments.get("resource")),
@@ -266,25 +296,41 @@ class AgentRunner:
     def _finalize_node(self, state: AgentState) -> AgentState:
         if state.output is None:
             state.output = state.last_content or None
+        if state.error and not state.summary:  # stopped before finish: say what it left
+            state.summary = _handoff(state)
 
+        met = state.acceptance_satisfied
+        left = [ac.id for ac in state.objective.acceptance_criteria if ac.id not in met]
+        if state.missing_tools and (left or state.needs_human):
+            state.stop(
+                RunStopReason.MISSING_TOOL,
+                f"The model called tools the run does not have: {', '.join(state.missing_tools)}.",
+            )
         hr = state.objective.handoff_rules
         if hr is not None:
             if state.confidence is not None and state.confidence < hr.confidence_below:
                 state.needs_human = True
-                state.risks.append(
-                    f"confidence {state.confidence} below threshold {hr.confidence_below}"
-                )
+                risk = f"confidence {state.confidence} below threshold {hr.confidence_below}"
+                state.risks.append(risk)
+                state.stop(RunStopReason.CONFIDENCE_GATE, f"Escalated: {risk}.")
             escalate_policy = hr.on_policy_conflict == "escalate" and self._escalate_on_denied
             if state.policy_denied and escalate_policy:
                 state.needs_human = True
                 state.risks.append("policy conflict: a tool call was denied")
+                state.stop(RunStopReason.POLICY_DENIED, "Escalated: the policy denied a tool call.")
             if state.tool_failures:
                 worst = max(state.tool_failures.values())
                 if worst > hr.on_test_failure_after_retries:
                     state.needs_human = True
-                    state.risks.append(
-                        f"tool failed {worst} times (>{hr.on_test_failure_after_retries})"
+                    risk = f"tool failed {worst} times (>{hr.on_test_failure_after_retries})"
+                    state.risks.append(risk)
+                    state.stop(
+                        RunStopReason.TOOL_FAILED,
+                        f"Escalated: {risk}: {', '.join(state.tool_failures)}.",
                     )
+        if state.needs_human or left:  # the model ended the run, with nothing above to blame
+            undone = f", leaving {', '.join(left)}" if left else " and asked for a person"
+            state.stop(RunStopReason.MODEL_CHOICE, f"The model finished the run itself{undone}.")
 
         state.add_step(Step(kind=StepKind.OUTPUT, output=state.output, confidence=state.confidence))
         if state.needs_human:
@@ -308,6 +354,12 @@ class AgentRunner:
         if state.iteration >= state.max_iterations:
             state.error = "max_iterations_exceeded"
             state.needs_human = True
+            state.stop(
+                RunStopReason.ITERATION_CAP,
+                f"Stopped at the iteration cap of {state.max_iterations}; raise "
+                f"{MAX_ITERATIONS_SETTING} (or max_iterations in the repository policy) "
+                "to allow more.",
+            )
             return "finalize"
         return "act"
 
@@ -321,6 +373,7 @@ class AgentRunner:
         state.needs_human = True
         state.pending = []
         state.risks.append(risk)
+        state.stop(RunStopReason.MODEL_REFUSED, f"Stopped: {risk}.")
         state.add_step(Step(kind=StepKind.OBSERVATION, observation=risk))
 
     def _apply_provider_failure(
@@ -337,6 +390,7 @@ class AgentRunner:
         behind a queue of review requests.
         """
         reason = str(stop_reason) if stop_reason else "unknown"
+        spent = reason == "budget_exhausted"
         if detail:  # e.g. which budget or cap stopped the run (#230)
             reason = f"{reason}: {detail}"
         risk = f"model provider failure: {reason}"
@@ -344,6 +398,9 @@ class AgentRunner:
         state.pending = []
         state.error = risk
         state.risks.append(risk)
+        state.stop(
+            RunStopReason.BUDGET if spent else RunStopReason.PROVIDER_FAILURE, f"Stopped: {risk}."
+        )
         state.add_step(Step(kind=StepKind.OBSERVATION, observation=risk))
 
     def _apply_finish(self, state: AgentState, arguments: dict[str, Any]) -> None:
@@ -406,7 +463,48 @@ class AgentRunner:
             acceptance_criteria_satisfied=state.acceptance_satisfied,
             artifacts=artifacts,
             error=state.error,
+            stop_reason=state.stop_reason,
+            stop_detail=state.stop_detail,
         )
+
+
+def _wrap_up(max_iterations: int, left: int) -> str:
+    return (
+        f"This run has {left} of its {max_iterations} tool turns left and stops at 0 "
+        "without a hand-off. Wrap up now: explore no further, commit your work, then call "
+        "finish on its own with a summary of what is done and what is left. Tool calls in "
+        "the same turn as finish do not run."
+    )
+
+
+def _handoff(state: AgentState) -> str:
+    """What a run stopped before ``finish`` did and left, from its steps; no model call."""
+    files: dict[str, None] = {}
+    commits: list[str] = []
+    for step in state.steps:
+        call = step.tool_call
+        if step.kind is not StepKind.TOOL_CALL or call is None or step.output is None:
+            continue  # only tool calls that ran and succeeded
+        if call.tool == "git_commit":
+            commits.append(step.output.rsplit("committed ", 1)[-1].strip())
+        elif call.action == "write_code" and call.path:
+            files[call.path] = None
+    criteria = [ac.id for ac in state.objective.acceptance_criteria]
+    lines = [
+        state.stop_detail or f"Stopped: {state.error}.",
+        f"Steps taken: {len(state.steps)} over {state.iteration} tool turns.",
+        f"Files changed: {', '.join(files) or 'none'}.",
+        f"Commits made: {', '.join(commits) or 'none'}.",
+    ]
+    if criteria:
+        lines.append(
+            f"Acceptance criteria claimed: none, as the run did not call finish "
+            f"({', '.join(criteria)} unchecked)."
+        )
+    said = (m.content.strip() for m in reversed(state.messages) if m.role == "assistant")
+    last = next((text for text in said if text), "")
+    lines.append(f"Last assistant message: {last[:1000] if last else '(none)'}")
+    return "\n".join(lines)
 
 
 def _opt_str(value: object) -> str | None:
@@ -446,4 +544,4 @@ def _branch_name(objective: AgentObjective) -> str:
         if target.worktree and target.branch_prefix:
             return f"{target.branch_prefix}-{uuid.uuid4().hex[:6]}"
     key = objective.key or "task"
-    return f"forge/{key}-{uuid.uuid4().hex[:6]}"
+    return f"{BRANCH_PREFIX}/{key}-{uuid.uuid4().hex[:6]}"

@@ -1,6 +1,6 @@
-"""``forge.run_agent`` and ``forge.pause_and_notify`` for a workflow run (#250 criteria 3, 5, 6).
+"""``scf.run_agent`` and ``scf.pause_and_notify`` for a workflow run (#250 criteria 3, 5, 6).
 
-Through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset, on a local
+Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror, the worktree sandbox and the offline scripted model (tests only).
 """
 
@@ -21,10 +21,15 @@ from temporalio.testing import ActivityEnvironment
 
 import scf_worker.agent_runner as agent_runner_module
 import scf_worker.temporal_services as temporal_services_module
+from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_api.services.spec_version_service import record_version
+from scf_contracts import AgentObjective, AgentRunResult, SpecManifest
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
+    ApprovalRequest,
+    ApprovalStatus,
     Project,
     RepositoryConnection,
     Task,
@@ -32,10 +37,12 @@ from scf_db.models import (
     Workspace,
 )
 from scf_db.models.enums import ExecutionMode, RunStatus
+from scf_worker.approval_activity import make_create_approval_fn
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.ids import activity_idempotency_key, agent_run_id
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
+    ApprovalInput,
     NotifyInput,
     ResumeAgentInput,
     RunAgentInput,
@@ -71,15 +78,15 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     for name in (
-        "FORGE_ALLOW_FAKE_ACTIVITIES",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
+        "SCF_ALLOW_FAKE_ACTIVITIES",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
@@ -94,12 +101,22 @@ def mirror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def _seed(factory: sessionmaker[Session], *, connected: bool = True) -> tuple[uuid.UUID, uuid.UUID]:
+def _seed(
+    factory: sessionmaker[Session],
+    *,
+    connected: bool = True,
+    target: dict[str, str] | None = None,
+    default_branch: str = "main",
+) -> tuple[uuid.UUID, uuid.UUID]:
     with factory() as s:
         s.add(Workspace(id=WS, name="Acme", slug="acme"))
         s.flush()
         if connected:
-            s.add(RepositoryConnection(workspace_id=WS, repo_id=REPO, name=REPO))
+            s.add(
+                RepositoryConnection(
+                    workspace_id=WS, repo_id=REPO, name=REPO, default_branch=default_branch
+                )
+            )
         project = Project(workspace_id=WS, name="Core", key="CORE")
         s.add(project)
         s.flush()
@@ -108,7 +125,7 @@ def _seed(factory: sessionmaker[Session], *, connected: bool = True) -> tuple[uu
             project_id=project.id,
             key="CORE-7",
             title="Add a health endpoint",
-            repo_targets=[{"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
+            repo_targets=[target or {"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
         )
         s.add(task)
         s.flush()
@@ -149,6 +166,33 @@ async def test_the_agent_runs_the_tasks_objective_in_a_worktree_of_the_run_branc
         assert row.inputs["objective"] == "Add a health endpoint"
         assert row.output is not None and row.output["artifacts"]["branch"] == result.branch_name
     assert len(_git(mirror, "worktree", "list").splitlines()) == 1, "the run's worktree is gone"
+
+
+async def test_with_the_docker_executor_the_agent_step_runs_in_the_runs_own_unit(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#240: the Compose default reaches the runs that change a repository."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+    launched: list[tuple[AgentObjective, str]] = []
+
+    def in_unit(objective: AgentObjective, executor: str) -> AgentRunResult:
+        launched.append((objective, executor))
+        artifacts = {"branch": "scf/run-x", "head_commit": "a" * 40}
+        return AgentRunResult(status="succeeded", artifacts=artifacts)
+
+    def inline(*_a: object, **_k: object) -> None:
+        raise AssertionError("the loop ran inside the worker")
+
+    monkeypatch.setattr(temporal_services_module, "run_in_unit", in_unit)
+    monkeypatch.setattr(temporal_services_module, "run_agent_objective", inline)
+    run_id, task_id = _seed(factory)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert (result.status, result.branch_name) == ("succeeded", "scf/run-x")
+    [(objective, executor)] = launched
+    assert executor == "docker"
+    assert objective.context["agent_run_id"] == str(result.agent_run_id)
 
 
 async def test_the_agent_runs_the_objective_kept_on_the_run(
@@ -276,6 +320,34 @@ async def test_the_first_agent_run_has_the_id_its_starter_was_given(
         assert s.get(AgentRun, agent_run_id(run_id)) is not None
 
 
+async def test_a_task_naming_no_base_runs_from_the_registered_default_branch(
+    factory: sessionmaker[Session], mirror: Path, tmp_path: Path
+) -> None:
+    """#681: no base given, the run checks out the connection's default branch, not main."""
+    work = tmp_path / "work"
+    _git(work, "checkout", "-q", "-b", "dev")
+    (work / "DEV").write_text("only on dev\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "dev moves ahead of main")
+    _git(work, "push", "-q", str(mirror), "dev")
+    run_id, task_id = _seed(
+        factory, target={"repo": REPO, "branch_prefix": "scf"}, default_branch="dev"
+    )
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    dev = _git(mirror, "rev-parse", "refs/heads/dev")
+    with factory() as s:
+        row = s.get(AgentRun, result.agent_run_id)
+        assert row is not None and row.output is not None
+        assert row.output["artifacts"]["base_commit"] == dev
+        assert row.output["artifacts"]["policy_commit"] == dev
+        task = s.get(Task, task_id)
+        assert task is not None
+        # Stored: the checks, the gates and the pull request read the same base.
+        assert task.repo_targets[0]["base_branch"] == "dev"
+
+
 async def test_a_repository_the_workspace_has_not_connected_is_refused(
     factory: sessionmaker[Session], mirror: Path
 ) -> None:
@@ -347,7 +419,7 @@ async def test_resume_agent_still_refuses(factory: sessionmaker[Session], mirror
     assert caught.value.type == "ActivityNotConfigured"
 
 
-# -- criterion 5: forge.pause_and_notify ------------------------------------ #
+# -- criterion 5: scf.pause_and_notify ------------------------------------ #
 
 
 def _notify(run_id: uuid.UUID, key: str = "n-0") -> NotifyInput:
@@ -483,7 +555,6 @@ async def test_the_builder_never_sees_a_held_out_scenario(
 ) -> None:
     """#258 criterion 6 (the builder's side): a scenario drafted for the task reaches
     no model prompt, tool result or record of the builder's run."""
-    from scf_agent.testing import ScriptedModelClient, finish_response
     from scf_db.models import AgentRunEvent
     from scf_db.models.held_out import HeldOutScenario
 
@@ -521,7 +592,6 @@ async def test_the_builder_never_learns_its_run_was_selected_for_audit(
 ) -> None:
     """#403 criterion 2: a run selected for a person's audit, then built again, shows
     the builder nothing of it in its prompt, context, tools or records."""
-    from scf_agent.testing import ScriptedModelClient, finish_response
     from scf_api.services.change_audit import select_for_audit
     from scf_db.models import AgentRunEvent
 
@@ -548,3 +618,131 @@ async def test_the_builder_never_learns_its_run_was_selected_for_audit(
         seen.extend(json.dumps(e.payload, default=str) for e in s.scalars(select(AgentRunEvent)))
     for hidden in (marker, audit_id, "audit_sample", "change_audit"):
         assert not any(hidden in record for record in seen), hidden
+
+
+# -- #821: the plan a person approved ----------------------------------------- #
+
+
+def _save_spec(factory: sessionmaker[Session], task_id: uuid.UUID, text: str) -> None:
+    """Save a version of the task's spec whose one requirement says ``text``."""
+    manifest = SpecManifest.model_validate(
+        {"id": "SPEC-9", "name": "Health", "requirements": [{"id": "R1", "text": text}]}
+    )
+    with factory() as s:
+        version = record_version(
+            s, workspace_id=WS, manifest=manifest, spec_md="", manifest_yaml="", created_by=None
+        )
+        s.get_one(Task, task_id).spec_id = version.spec_id
+        s.commit()
+
+
+async def _plan_gate(
+    factory: sessionmaker[Session],
+    run_id: uuid.UUID,
+    task_id: uuid.UUID,
+    status: ApprovalStatus = ApprovalStatus.APPROVED,
+) -> None:
+    """Open the run's plan gate as the workflow does, and record a person's decision."""
+    approval_id = await make_create_approval_fn(factory)(
+        ApprovalInput(
+            workflow_run_id=run_id,
+            workspace_id=WS,
+            task_id=task_id,
+            gate="plan",
+            summary="",
+            idempotency_key=f"{run_id}:approval:plan:5",
+        )
+    )
+    with factory() as s:
+        row = s.get_one(ApprovalRequest, approval_id)
+        row.status, row.decided_at = status, datetime.now(UTC)
+        s.commit()
+
+
+@pytest.fixture
+def builder(monkeypatch: pytest.MonkeyPatch) -> ScriptedModelClient:
+    client = ScriptedModelClient([], default=finish_response("Done", confidence=0.9))
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", lambda: client)
+    return client
+
+
+async def test_the_builder_gets_the_version_of_the_plan_a_person_approved(
+    factory: sessionmaker[Session], mirror: Path, builder: ScriptedModelClient
+) -> None:
+    """A spec saved after the approval changes nothing for this run, on any attempt."""
+    run_id, task_id = _seed(factory)
+    _save_spec(factory, task_id, "Answer GET /health")
+    await _plan_gate(factory, run_id, task_id)
+    _save_spec(factory, task_id, "Answer GET /later")
+
+    first = await _run(factory, _input(run_id, task_id))
+    retry = await _run(
+        factory, RunAgentInput(run_id, task_id, WS, attempt=1, idempotency_key="k-1")
+    )
+
+    prompts = [r.model_dump_json() for r in builder.requests]
+    assert len(prompts) >= 2
+    for prompt in prompts:
+        assert "SPEC-9, version 1" in prompt
+        assert "Answer GET /health" in prompt and "/later" not in prompt
+    with factory() as s:
+        kept = s.get_one(WorkflowRun, run_id).context["plan"]
+        for result in (first, retry):
+            given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
+            assert given == kept
+            assert (given["spec"], given["spec_version"]) == ("SPEC-9", 1)
+
+
+async def test_a_plan_changed_after_its_approval_stops_the_run_before_its_agent(
+    factory: sessionmaker[Session], mirror: Path, builder: ScriptedModelClient
+) -> None:
+    run_id, task_id = _seed(factory)
+    _save_spec(factory, task_id, "Answer GET /health")
+    await _plan_gate(factory, run_id, task_id)
+    with factory() as s:
+        run = s.get_one(WorkflowRun, run_id)
+        # Its recorded hash still reads as approved: the plan's own text decides.
+        steps = [{**run.context["plan"]["steps"][0], "text": "Answer GET /later"}]
+        run.context = {**run.context, "plan": {**run.context["plan"], "steps": steps}}
+        s.commit()
+
+    with pytest.raises(ApplicationError) as caught:
+        await _run(factory, _input(run_id, task_id))
+
+    assert (caught.value.type, caught.value.non_retryable) == ("PlanChanged", True)
+    assert builder.requests == []
+    with factory() as s:
+        assert s.scalars(select(AgentRun)).all() == []
+
+
+async def test_a_run_with_no_plan_tells_its_builder_there_is_none(
+    factory: sessionmaker[Session], mirror: Path, builder: ScriptedModelClient
+) -> None:
+    run_id, task_id = _seed(factory)
+    await _plan_gate(factory, run_id, task_id)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert "This run has no approved plan." in builder.requests[0].model_dump_json()
+    with factory() as s:
+        given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
+    assert "this task has none" in given["missing"]
+
+
+@pytest.mark.parametrize("status", [ApprovalStatus.PENDING, ApprovalStatus.REJECTED])
+async def test_a_plan_no_person_approved_is_not_given_to_the_builder(
+    factory: sessionmaker[Session],
+    mirror: Path,
+    builder: ScriptedModelClient,
+    status: ApprovalStatus,
+) -> None:
+    run_id, task_id = _seed(factory)
+    _save_spec(factory, task_id, "Answer GET /health")
+    await _plan_gate(factory, run_id, task_id, status)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert "GET /health" not in builder.requests[0].model_dump_json()
+    with factory() as s:
+        given = s.get_one(AgentRun, result.agent_run_id).inputs["context"]["approved_plan"]
+    assert given == {"missing": "No person approved one."}

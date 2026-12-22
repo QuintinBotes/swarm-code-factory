@@ -174,10 +174,10 @@ def test_agent_enqueue_uses_worker_task_contract(monkeypatch: pytest.MonkeyPatch
     )
     agent.enqueue_agent_run(objective)
     celery.send_task.assert_called_once_with(
-        "forge.agent.run",
+        "scf.agent.run",
         args=[objective.model_dump(mode="json")],
         kwargs={"idempotency_key": objective.context["agent_run_id"]},
-        queue="forge",
+        queue="scf",
     )
 
 
@@ -192,12 +192,14 @@ def test_server_owned_context_keys_from_the_caller_are_dropped(
         "workspace_id": str(uuid.uuid4()),
         "agent_run_id": str(uuid.uuid4()),
         "parent_agent_run_id": str(uuid.uuid4()),
+        "approved_plan": {"missing": "forged"},
         "note": "kept",
     }
     resp = client.post("/agent/runs", json={"objective": "x", "context": hostile})
     assert resp.status_code == 202, resp.text
     (sent,) = enqueued
-    for key in ("repo_path", "worktree_path", "repo_full_name", "role", "parent_agent_run_id"):
+    owned = ("repo_path", "worktree_path", "repo_full_name", "role", "parent_agent_run_id")
+    for key in (*owned, "approved_plan"):
         assert key not in sent.context
     assert sent.context["agent_run_id"] == resp.json()["run_id"]
     assert sent.context["workspace_id"] != hostile["workspace_id"]
@@ -232,6 +234,33 @@ def test_connected_repository_is_named_server_side(
     assert resp.status_code == 202, resp.text
     assert enqueued[0].context["repo_full_name"] == "acme/widgets"
     assert "repo_path" not in enqueued[0].context
+
+
+@pytest.mark.parametrize(("prefix", "status", "kept"), [("scf/", 202, "scf"), ("a..b", 422, None)])
+def test_branch_prefix_is_checked_when_the_run_is_made(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    prefix: str,
+    status: int,
+    kept: str | None,
+) -> None:
+    """#597: a trailing ``/`` is dropped; a prefix git refuses is a 422, never a queued run."""
+    from scf_db.models import RepositoryConnection
+
+    agent_session.add(
+        RepositoryConnection(
+            workspace_id=TEST_WORKSPACE_ID, repo_id="acme/widgets", name="acme/widgets"
+        )
+    )
+    agent_session.commit()
+    target = {"repo": "acme/widgets", "branch_prefix": prefix}
+    resp = client.post("/agent/runs", json={"objective": "x", "repo_targets": [target]})
+    assert resp.status_code == status, resp.text
+    assert [o.repo_targets[0].branch_prefix for o in enqueued] == ([kept] if kept else [])
+    if not kept:
+        assert "branch_prefix" in resp.text
+        assert agent_session.scalars(select(AgentRun)).all() == []
 
 
 def test_run_branches_from_the_connections_default_branch(

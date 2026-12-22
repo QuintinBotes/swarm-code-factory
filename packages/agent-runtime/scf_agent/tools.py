@@ -19,9 +19,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.sandbox.worktree import checkout_git, stage_all
 from scf_contracts import CommandOutput
 from scf_contracts.attestation import AssistanceIdentity
+from scf_contracts.dtos import CommitIdentity
+from scf_contracts.legacy_names import LEGACY_RUN_TRAILER, RUN_TRAILER
 
 __all__ = [
     "FINISH_TOOL",
@@ -176,6 +179,7 @@ class ToolRegistry:
         try:
             return tool.run(arguments)
         except Exception as exc:
+            raise_if_out_of_time(exc)
             # Surface any handler failure as a structured result, not a crash.
             return ToolResult(ok=False, error=f"{type(exc).__name__}: {exc}")
 
@@ -204,13 +208,51 @@ def default_tool_registry(root: str | Path | None = None) -> ToolRegistry:
             path = _resolve(base, args.get("path", ""))
             if not path.is_file():
                 return ToolResult(ok=False, error=f"not a file: {args.get('path')}")
-            return ToolResult(ok=True, output=path.read_text())
+            text = path.read_text()
+            if args.get("offset") is None and args.get("limit") is None:
+                return ToolResult(ok=True, output=text)
+            lines = text.splitlines(keepends=True)
+            start = max(int(args.get("offset") or 1), 1) - 1
+            limit = args.get("limit")
+            chunk = lines[start : start + int(limit) if limit is not None else None]
+            return ToolResult(ok=True, output="".join(chunk), data={"total_lines": len(lines)})
 
         def write_file(args: dict[str, Any]) -> ToolResult:
             path = _resolve(base, args.get("path", ""))
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(str(args.get("content", "")))
             return ToolResult(ok=True, output=f"wrote {args.get('path')}")
+
+        def edit_file(args: dict[str, Any]) -> ToolResult:
+            path = _resolve(base, args.get("path", ""))
+            if not path.is_file():
+                return ToolResult(ok=False, error=f"not a file: {args.get('path')}")
+            old, new = str(args.get("old_text", "")), str(args.get("new_text", ""))
+            if not old:
+                return ToolResult(ok=False, error="old_text is required")
+            # newline="": keep the file's own line endings, so only the edited text changes.
+            text = path.read_text(newline="")
+            if "\r\n" in text:
+                old, new = (s.replace("\r\n", "\n").replace("\n", "\r\n") for s in (old, new))
+            count = text.count(old)
+            if count == 0:
+                return ToolResult(
+                    ok=False,
+                    error=f"old_text not found in {args.get('path')}: read the file and copy "
+                    "the text exactly, including whitespace",
+                )
+            if count > 1 and not args.get("replace_all"):
+                return ToolResult(
+                    ok=False,
+                    error=f"old_text matches {count} places in {args.get('path')}: add "
+                    "surrounding lines so it matches once, or set replace_all",
+                )
+            path.write_text(text.replace(old, new), newline="")
+            return ToolResult(
+                ok=True,
+                output=f"replaced {count} match{'es' if count > 1 else ''} in {args.get('path')}",
+                data={"replacements": count},
+            )
 
         def list_dir(args: dict[str, Any]) -> ToolResult:
             path = _resolve(base, args.get("path", "."))
@@ -232,19 +274,56 @@ def default_tool_registry(root: str | Path | None = None) -> ToolRegistry:
             },
             "required": ["path", "content"],
         }
+        _read_schema = {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Repo-relative path"},
+                "offset": {"type": "integer", "minimum": 1, "description": "First line, from 1"},
+                "limit": {"type": "integer", "minimum": 0, "description": "Most lines to return"},
+            },
+            "required": ["path"],
+        }
+        _edit_schema = {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Repo-relative path"},
+                "old_text": {
+                    "type": "string",
+                    "description": "Exact text to replace, with enough lines to match once",
+                },
+                "new_text": {"type": "string", "description": "Text to put in its place"},
+                "replace_all": {
+                    "type": "boolean",
+                    "description": "Replace every match instead of requiring exactly one",
+                },
+            },
+            "required": ["path", "old_text", "new_text"],
+        }
         registry.add(
             "read_file",
             read_file,
             action="read_repo",
-            description="Read a repo file",
-            input_schema=_path_schema,
+            description="Read a repo file; for a large one, pass offset and limit to read "
+            "only those lines",
+            input_schema=_read_schema,
         )
         registry.add(
             "write_file",
             write_file,
             action="write_code",
-            description="Write a repo file",
+            description="Create a new file or replace a whole file. "
+            "To change part of an existing file, use edit_file instead",
             input_schema=_write_schema,
+        )
+        registry.add(
+            "edit_file",
+            edit_file,
+            action="write_code",
+            description="Change an existing file by replacing exact text (old_text) with "
+            "new_text, without rewriting the file. Prefer it to write_file for every existing "
+            "file, large ones above all. old_text must match exactly once unless replace_all is "
+            "set; to insert, include a neighbouring line in both old_text and new_text",
+            input_schema=_edit_schema,
         )
         registry.add(
             "list_dir",
@@ -285,7 +364,9 @@ _SEARCH_SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "
 _OUTPUT_TAIL_LINES = 400
 #: Lines SCF writes itself, dropped from an agent's message (#214). Only a person
 #: certifies the DCO, so an agent commit never carries ``Signed-off-by``.
-_OWNED_LINE = re.compile(r"\s*(signed-off-by|assisted-by|Forge-Run)\s*:", re.IGNORECASE)
+_OWNED_LINE = re.compile(
+    rf"\s*(signed-off-by|assisted-by|{RUN_TRAILER}|{LEGACY_RUN_TRAILER})\s*:", re.IGNORECASE
+)
 #: Where ``git interpret-trailers`` and ``git am`` end a commit message: a line after it
 #: would hide the trailers SCF appends.
 _DIVIDER = re.compile(r"---(\s|$)")
@@ -327,21 +408,24 @@ def agent_tool_belt(
     ci_client: GitHubCIClient | None = None,
     ci_repo: str | None = None,
     git_dir: str | Path | None = None,
+    identity: CommitIdentity | None = None,
 ) -> ToolRegistry:
     """The tools a code-changing agent gets on the main paths (spec G §3.2).
 
     Everything acts inside ``root`` (the run's worktree). Command tools exist
-    only for commands the repository declares in ``.forge/policy.yaml`` and only
+    only for commands the repository declares in ``.scf/policy.yaml`` and only
     when a sandbox ``run_command`` is supplied. ``git_commit`` commits locally
     with hooks disabled; pushing and opening PRs happen in the run finalizer,
     never from a tool (ADR-0014). Each commit carries ``Assisted-by:`` (the agent
-    and ``model``, the agent alone when the model is unknown) and ``Forge-Run:``
-    trailers, and never ``Signed-off-by`` (#214). Optional CI reads use a host-side
+    and ``model``, the agent alone when the model is unknown) and ``Scf-Run:``
+    trailers, and never ``Signed-off-by`` (#214); its author is ``identity``, the
+    policy's ``commit_identity`` (#640). Optional CI reads use a host-side
     integration client bound to one repository; no client or credentials enter the
     sandbox. ``git_commit`` names ``git_dir``, the checkout's repository recorded when
     the worktree was made; without one it is the repository ``root`` names now, before
     any tool runs.
     """
+    author = identity or CommitIdentity()
     base = Path(root)
     repository = Path(git_dir) if git_dir else _repository(base)
     registry = default_tool_registry(base)
@@ -436,8 +520,8 @@ def agent_tool_belt(
             return ToolResult(ok=False, error=f"{base} is not a git checkout")
         git = [
             *checkout_git(base, repository),
-            "-c", "user.name=forge-agent",
-            "-c", "user.email=agent@forge.local",
+            "-c", f"user.name={author.name}",
+            "-c", f"user.email={author.email}",
         ]  # fmt: skip
         stage_all(base, repository)
         # Index against HEAD only: a new submodule commit counts, and no submodule is examined.
@@ -446,7 +530,7 @@ def agent_tool_belt(
         )
         if staged.returncode == 0:
             return ToolResult(ok=False, error="nothing to commit")
-        trailers = f"Assisted-by: {assistance}\nForge-Run: {run_id}"
+        trailers = f"Assisted-by: {assistance}\n{RUN_TRAILER}: {run_id}"
         subprocess.run(
             [*git, "commit", "--no-verify", "-m", f"{message}\n\n{trailers}"],
             check=True,
@@ -459,7 +543,8 @@ def agent_tool_belt(
         if removed:
             output = (
                 f"removed {len(removed)} line{'s' if len(removed) > 1 else ''} SCF writes "
-                f"itself (Signed-off-by, Assisted-by, Forge-Run): {'; '.join(removed)}\n{output}"
+                f"itself (Signed-off-by, Assisted-by, {RUN_TRAILER}): "
+                f"{'; '.join(removed)}\n{output}"
             )
         return ToolResult(ok=True, output=output, data={"sha": sha, "removed_lines": removed})
 

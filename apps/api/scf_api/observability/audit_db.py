@@ -4,10 +4,10 @@
 :class:`~scf_api.observability.audit.InMemoryAuditStore` that satisfies the
 **same** :class:`~scf_api.observability.audit.AuditStore` protocol
 (``append`` / ``all`` / ``query`` / ``verify_integrity``) — so the composition
-root swaps it in behind ``FORGE_AUDIT_BACKEND=db`` with no behavioural change.
+root swaps it in behind ``SCF_AUDIT_BACKEND=db`` with no behavioural change.
 The default stays ``memory`` and the in-memory store remains the unit-test
 default; this is the sink the MCP db-path
-(``FORGE_MCP_AUDIT_BACKEND=db`` → ``MCPAuditSink(AuditLog())``) forwards to, so
+(``SCF_MCP_AUDIT_BACKEND=db`` → ``MCPAuditSink(AuditLog())``) forwards to, so
 with both flags set every live MCP call finally lands in durable Postgres.
 
 Behaviour parity is exact and *intentional*:
@@ -38,6 +38,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.observability.audit import (
@@ -114,17 +115,19 @@ class DbAuditStore:
         # the one recomputed after a timestamptz round-trip.
         canonical = entry.model_copy(update={"timestamp": _to_utc(entry.timestamp)})
         with self._sf() as session:
-            head = session.execute(
+            lock_head = (
                 select(ObservabilityAuditChainHead)
                 .where(ObservabilityAuditChainHead.id == CHAIN_HEAD_ID)
                 .with_for_update()
-            ).scalar_one_or_none()
-            if head is None:
-                head = ObservabilityAuditChainHead(
-                    id=CHAIN_HEAD_ID, last_seq=-1, last_hash=GENESIS_HASH
+            )
+            head = session.scalars(lock_head).one_or_none()
+            if head is None:  # another first append may be inserting it too (#836)
+                session.execute(
+                    pg_insert(ObservabilityAuditChainHead)
+                    .values(id=CHAIN_HEAD_ID, last_seq=-1, last_hash=GENESIS_HASH)
+                    .on_conflict_do_nothing()
                 )
-                session.add(head)
-                session.flush()
+                head = session.scalars(lock_head).one()
 
             seq = head.last_seq + 1
             prev = head.last_hash
@@ -240,7 +243,7 @@ class DbAuditStore:
 
 
 def build_audit_store() -> AuditStore:
-    """Return the process-wide audit store selected by ``FORGE_AUDIT_BACKEND``.
+    """Return the process-wide audit store selected by ``SCF_AUDIT_BACKEND``.
 
     ``memory`` (default) → the hermetic :class:`InMemoryAuditStore` (unit-test
     default, no Postgres); ``db`` → the durable :class:`DbAuditStore` bound to the

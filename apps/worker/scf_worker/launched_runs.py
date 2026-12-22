@@ -1,6 +1,6 @@
 """Runs handed to a non-inline executor: launch, close-out and reconciliation (#239).
 
-With a non-inline ``FORGE_RUN_EXECUTOR``, ``forge.agent.run`` prepares the run in the
+With a non-inline ``SCF_RUN_EXECUTOR``, ``scf.agent.run`` prepares the run in the
 worker and launches one unit for it (:func:`launch_run`), recording the executor and
 unit identifier under ``agent_run.output["executor"]``, next to the handoff the unit
 records (#238), and returns without waiting. Close-out (:func:`close_out_launched_run`,
@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import time
 import uuid
 from collections import Counter
 from collections.abc import Mapping
@@ -41,10 +42,12 @@ from scf_api.auth.run_token import issue_run_token, revoke_run_token
 from scf_api.observability.redaction import redact_text
 from scf_auth.redaction import SecretRedactor
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
+from scf_contracts import env as scf_env
 from scf_contracts.audit import AuditEvent
 from scf_db.models import AgentRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended
 from scf_worker.agent_runner import (
     PreparedRun,
     _event_sink,
@@ -68,6 +71,7 @@ from scf_worker.run_workspace import REVISION_BRANCH_KEY, run_branch
 from scf_worker.tasks.audit import AUDIT_RECORD_TASK
 
 __all__ = [
+    "BRANCH_NOT_FETCHED",
     "CLOSE_OUT_TASK",
     "EXECUTOR_LOST",
     "EXECUTOR_UNREACHABLE",
@@ -80,6 +84,7 @@ __all__ = [
     "reap_orphan_units",
     "reconcile_launched_runs",
     "reconcile_task",
+    "run_in_unit",
     "sweep_run_areas",
     "sweep_stale_inline_runs",
     "sweep_stale_inline_runs_task",
@@ -93,9 +98,12 @@ EXECUTOR_LOST = "executor_lost"
 WALL_CLOCK_EXCEEDED = "wall_clock_limit_exceeded"
 EXECUTOR_UNREACHABLE = "executor_unreachable: the unit may still exist"
 RUN_RECORD_UNREADABLE = "run_record_unreadable"
+BRANCH_NOT_FETCHED = "branch_not_fetched: the run's commits could not be read back"
 STALE_INLINE_RUN = "stale_inline_run: no outcome recorded before the staleness timeout"
 #: How long an inline run may stay open: past any task time limit (#514).
-INLINE_RUN_STALE_ENV = "FORGE_INLINE_RUN_STALE_SECONDS"
+INLINE_RUN_STALE_ENV = "SCF_INLINE_RUN_STALE_SECONDS"
+#: How often a workflow's agent step looks at the unit it waits for.
+UNIT_POLL_SECONDS = 2.0
 
 
 def unit_environment(run_token: str, env: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -109,11 +117,14 @@ def unit_environment(run_token: str, env: Mapping[str, str] | None = None) -> di
     return {**allowed, RUN_TOKEN_ENV: run_token}
 
 
-def launch_run(parsed: AgentObjective, executor_name: str) -> dict[str, Any]:
+def launch_run(
+    parsed: AgentObjective, executor_name: str, *, deliver: bool = True
+) -> dict[str, Any]:
     """Prepare ``parsed`` in the worker, launch one unit for it and return at once.
 
     A run already launched or closed out launches nothing. A failed preflight or
     launch fails the run naming the executor; the loop never runs here instead (FR-021).
+    Without ``deliver`` close-out leaves delivery to the run's workflow.
     """
     run_id = _opt_uuid(parsed.context.get("agent_run_id"))
     workspace_id = _opt_uuid(parsed.context.get("workspace_id")) or uuid.UUID(int=0)
@@ -132,7 +143,7 @@ def launch_run(parsed: AgentObjective, executor_name: str) -> dict[str, Any]:
     if refused is not None:
         close_out_run(run, refused)
         return refused.model_dump(mode="json")
-    record = _launch_once(run, build_executor(executor_name))
+    record = _launch_once(run, build_executor(executor_name), deliver=deliver)
     if record is None:
         return not_launched
     _audit("agent_run.launched", run, record, "launched" if record["unit"] else "failed")
@@ -145,6 +156,35 @@ def launch_run(parsed: AgentObjective, executor_name: str) -> dict[str, Any]:
     return {"launched": True, "run_id": str(run_id), **record}
 
 
+def run_in_unit(parsed: AgentObjective, executor_name: str) -> AgentRunResult:
+    """Run a workflow's agent step in its own unit and wait for its recorded outcome.
+
+    The same launch and close-out as :func:`launch_run`, without delivery: the workflow
+    opens the pull request after its checks. It polls as the reconciler does, so a
+    handoff is closed out at once, and either may close the run out. Should this wait
+    die, the reconciler still ends the run and removes its unit.
+    """
+    launched = launch_run(parsed, executor_name, deliver=False)
+    if "status" in launched:  # refused or not launched, and recorded so
+        return AgentRunResult.model_validate(launched)
+    run_id = uuid.UUID(str(parsed.context["agent_run_id"]))
+    while True:
+        with create_session_factory()() as session:
+            row = session.get_one(AgentRun, run_id)
+            output, workspace_id = dict(row.output or {}), row.workspace_id
+            if row.completed_at is not None:
+                return AgentRunResult.model_validate(output)
+        now, record = datetime.now(UTC), output[EXECUTOR_KEY]
+        if not _claim_held(record, now):
+            overdue_before = now - timedelta(seconds=run_deadline_seconds())
+            try:
+                if _reconcile(run_id, workspace_id, record, overdue_before) is not None:
+                    continue
+            except Exception:  # an unreachable runtime decides nothing yet
+                logger.exception("could not check the unit of run %s", run_id)
+        time.sleep(UNIT_POLL_SECONDS)
+
+
 def _launchable(row: AgentRun | None, workspace_id: uuid.UUID) -> bool:
     return (
         row is not None
@@ -154,7 +194,9 @@ def _launchable(row: AgentRun | None, workspace_id: uuid.UUID) -> bool:
     )
 
 
-def _launch_once(run: PreparedRun, executor: RunExecutor) -> dict[str, Any] | None:
+def _launch_once(
+    run: PreparedRun, executor: RunExecutor, *, deliver: bool = True
+) -> dict[str, Any] | None:
     """Launch under the run's row lock, so a concurrent duplicate waits, then sees the record.
 
     The unit gets its run's token, which must be stored before the unit starts: issuing
@@ -169,6 +211,8 @@ def _launch_once(run: PreparedRun, executor: RunExecutor) -> dict[str, Any] | No
             return None
         launched_at = _now()
         record: dict[str, Any] = {"name": executor.name, "unit": None, "launched_at": launched_at}
+        if not deliver:
+            record["deliver"] = False
         try:
             executor.preflight()
             claim = {**record, "closing_since": launched_at}
@@ -298,10 +342,12 @@ def _finish(run: PreparedRun, result: AgentRunResult, record: dict[str, Any]) ->
                 repo_path = run.objective.context.get("repo_path")
                 head = result.artifacts.get("head_commit")
                 collect(run.run_id, repo_path, str(branch), str(head) if head else None)
-        except Exception:  # delivery then finds no branch and fails the run
+        except Exception:
             logger.exception("could not fetch the branch of run %s", run.run_id)
+            if result.status is RunStatus.SUCCEEDED:  # nothing to check or deliver
+                result.status, result.error = RunStatus.FAILED, BRANCH_NOT_FETCHED
     try:
-        close_out_run(run, result, reuse_existing=True)
+        close_out_run(run, result, deliver=record.get("deliver", True), reuse_existing=True)
     except Exception:  # recorded as failed before raising, unless that write failed too
         logger.exception("close-out of run %s failed", run.run_id)
     with create_session_factory()() as session:
@@ -441,7 +487,7 @@ def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
     Launched runs (an executor record) are the reconciler's.
     """
     now = now or datetime.now(UTC)
-    stale_before = now - timedelta(seconds=float(os.environ.get(INLINE_RUN_STALE_ENV, "14400")))
+    stale_before = now - timedelta(seconds=float(scf_env.getenv(INLINE_RUN_STALE_ENV, "14400")))
     swept = 0
     with create_session_factory()() as session:
         rows = session.scalars(
@@ -460,6 +506,7 @@ def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
             row.status = DbRunStatus.FAILED
             row.output = (row.output or {}) | failed.model_dump(mode="json")
             row.completed_at = now
+            agent_run_ended(session, row)
             swept += 1
             logger.warning("failed stale inline agent run %s", row.id)
         session.commit()

@@ -6,7 +6,7 @@ the App's delivery log is reachable via a minted App JWT, and the
 a one-byte-tampered body is rejected.
 
 Marked ``live_github`` + ``integration`` and **skips cleanly** without
-``FORGE_GITHUB_*`` creds so the default suite stays hermetic.
+``SCF_GITHUB_*`` creds so the default suite stays hermetic.
 
 Deviation note (foundation-conforming): the as-built
 ``POST /integration/github/webhooks`` route (F03) verifies the HMAC and then
@@ -31,6 +31,7 @@ from fastapi.testclient import TestClient
 
 from scf_api.main import create_app
 from scf_api.routers.integration import get_github_webhook_secret
+from scf_contracts.env import getenv
 from scf_integrations import (
     build_app_jwt,
     load_private_key,
@@ -53,7 +54,7 @@ def _require(name: str) -> str:
 
 @pytest.fixture
 def webhook_secret() -> str:
-    return _require("FORGE_GITHUB_WEBHOOK_SECRET")
+    return _require("SCF_GITHUB_WEBHOOK_SECRET")
 
 
 @pytest.fixture
@@ -71,7 +72,7 @@ def _envelope() -> bytes:
             "source": "github",
             "event_type": "status",
             "payload": {
-                "repository": {"full_name": os.environ.get("FORGE_GITHUB_TEST_REPO", "o/r")},
+                "repository": {"full_name": getenv("SCF_GITHUB_TEST_REPO", "o/r")},
                 "sha": "deadbeef",
                 "state": "success",
                 "context": "ci/build",
@@ -111,11 +112,11 @@ def test_route_verifies_valid_signature_and_rejects_tamper(
 
 def test_real_delivery_signature_verifies(webhook_secret: str) -> None:
     """AC11: a real delivery's HMAC verifies; a one-byte flip is rejected."""
-    app_id = _require("FORGE_GITHUB_APP_ID")
-    key_path = os.environ.get("FORGE_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
+    app_id = _require("SCF_GITHUB_APP_ID")
+    key_path = getenv("SCF_GITHUB_APP_PRIVATE_KEY_PATH", "deploy/secrets/github-app.pem")
     if not os.path.exists(key_path):
         pytest.skip(f"App private key not found at {key_path!r}")
-    api_url = os.environ.get("FORGE_GITHUB_API_URL", "https://api.github.com")
+    api_url = getenv("SCF_GITHUB_API_URL", "https://api.github.com")
 
     jwt_token = build_app_jwt(app_id, load_private_key(key_path))
     headers = {

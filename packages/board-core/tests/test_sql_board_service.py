@@ -7,7 +7,7 @@ detection, saved-filter queries (filtering + ordering + pagination), key +
 workspace uniqueness constraints, cross-workspace isolation, durability across
 service instances, and structural conformance to the frozen ``BoardService``
 protocol. Skips cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 
 Each behaviour mirrors ``tests/test_board_service.py`` (the in-memory contract),
 so both backends are proven to satisfy the same protocol identically.
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_board import SqlAlchemyBoardService
 from scf_board.exceptions import (
     EntityNotFoundError,
+    IncidentHasHistoryError,
     InvalidStatusTransitionError,
 )
 from scf_contracts import (
@@ -46,7 +47,7 @@ from scf_contracts import (
 )
 from scf_contracts.enums import IncidentSeverity, IncidentState
 from scf_db.base import Base
-from scf_db.models import Project, Task, TaskDependency, Workspace
+from scf_db.models import Incident, Project, Task, TaskDependency, Workspace
 
 pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("pg_engine")]
 
@@ -192,6 +193,41 @@ def test_task_without_a_base_branch_takes_the_connections_default(
     )
     stored = svc.get_task(task.id)
     assert [t.base_branch for t in stored.repo_targets] == ["develop", "release", "main"]
+
+
+def test_a_base_left_unresolved_is_resolved_once_the_repository_is_registered(
+    svc: SqlAlchemyBoardService, factory: sessionmaker[Session], seed: dict[str, uuid.UUID]
+) -> None:
+    """#681: a task made before its repository was registered does not keep ``main``."""
+    from scf_db.default_branch import resolve_task_bases
+    from scf_db.models import RepositoryConnection, Task
+
+    task = _task(
+        svc,
+        seed["proj_a"],
+        repo_targets=[
+            RepoTarget(repo="acme/later"),
+            RepoTarget(repo="acme/later", base_branch="x"),
+        ],
+    )
+    with factory() as session:
+        row = session.get(Task, task.id)
+        assert row is not None
+        assert "base_branch" not in row.repo_targets[0]  # nobody chose it: not stored as main
+        assert resolve_task_bases(session, seed["ws"], row) is False  # still unregistered
+        session.add(
+            RepositoryConnection(
+                workspace_id=seed["ws"],
+                repo_id="acme/later",
+                name="acme/later",
+                default_branch="dev",
+            )
+        )
+        session.flush()
+        assert resolve_task_bases(session, seed["ws"], row) is True
+        session.commit()
+    stored = svc.get_task(task.id)
+    assert [t.base_branch for t in stored.repo_targets] == ["dev", "x"]  # a chosen base wins
 
 
 def test_get_missing_task_raises(svc: SqlAlchemyBoardService) -> None:
@@ -572,6 +608,11 @@ def test_incident_crud_and_key(svc: SqlAlchemyBoardService, seed: dict[str, uuid
     svc.delete_incident(inc.id)
     with pytest.raises(EntityNotFoundError):
         svc.get_incident(inc.id)
+    with svc._sf() as session:  # one the workflow drives has a timeline to keep (#613)
+        session.get(Incident, inc2.id).lifecycle_state = "incident_created"
+        session.commit()
+    with pytest.raises(IncidentHasHistoryError):
+        svc.delete_incident(inc2.id)
 
 
 def test_list_epics_filter_by_project(

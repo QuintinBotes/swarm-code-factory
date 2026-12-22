@@ -202,7 +202,7 @@ swarm-code-factory/
 │   ├── integrations/             # GitHub App setup, MCP connectors, Jira, Linear
 │   └── contributing/
 ├── examples/
-│   ├── policies/                 # .forge/policy.yaml for common repo types
+│   ├── policies/                 # .scf/policy.yaml for common repo types
 │   ├── skills/                   # Skill profile examples
 │   ├── workflows/                # Workflow DSL examples
 │   ├── mcp-connectors/           # MCP connection configs with security notes
@@ -306,8 +306,8 @@ WorkflowRun
 |---|---|---|---|---|
 | Constitution | `scf constitution init` | `POST /spec/constitution` | Engineering principles, arch guardrails | Human review |
 | Specify | `scf spec create` | `POST /spec/specs` | Requirements, user journeys, acceptance criteria | Human approval |
-| Clarify | `scf spec clarify` | `POST /spec/specs/{id}/clarify` | Resolved open questions | Human sign-off |
-| Plan | `scf spec plan` | `POST /spec/specs/{id}/plan` | Architecture, data model, interfaces, ADRs | Human approval |
+| Clarify | `scf spec clarify` | `POST /spec/specs/{id}/clarify` | Question template, for a person to answer | Human sign-off |
+| Plan | `scf spec plan` | `POST /spec/specs/{id}/plan` | Plan and ADR template, for a person to fill in | Human approval |
 | Tasks | `scf spec tasks` | `POST /spec/specs/{id}/tasks` | Phased implementation units | Auto-generated; human editable |
 | Implement | `scf run <task-id>` | `POST /agent/runs` | Code, tests, PRs | Spec-gated |
 | Validate | `scf validate <task-id>` | `POST /spec/tasks/{id}/validate` | Requirement-to-test traceability | Required before merge |
@@ -370,8 +370,10 @@ skill_profile: backend-tdd
 ## Repo Policy System
 
 Every repo should include:
-- `.forge/policy.yaml` — machine-readable policy
-- `AGENTS.md` — narrative instructions loaded into agent context at run time
+- `.scf/policy.yaml` — machine-readable policy
+- `AGENTS.md` — narrative instructions loaded into agent context at run time. Without
+  one at the root, the first of `CLAUDE.md`, `.github/copilot-instructions.md`,
+  `CONTRIBUTING.md`, `.github/CONTRIBUTING.md` and `docs/CONTRIBUTING.md` stands in
 
 ### policy.yaml Schema
 
@@ -389,6 +391,9 @@ commands:
   test: pytest -q
   test_coverage: pytest --cov=app --cov-report=term-missing -q
   build: docker build -t api .
+commit_identity:            # author of agent commits; default scf-agent <agent@scf.local>
+  name: api-bot
+  email: api-bot@example.com
 write_rules:
   allow: [app/**, tests/**, docs/**, alembic/versions/**]
   deny: [infra/prod/**, .env*, secrets/**, "*.pem", "*.key"]
@@ -702,7 +707,7 @@ execution_mode: single_agent
 repo_targets:
   - repo: github.com/org/api
     branch_strategy: task_branch
-    branch_prefix: forge/TASK-123
+    branch_prefix: scf/TASK-123
     base_branch: main
     worktree: true
 
@@ -867,7 +872,7 @@ sudo usermod -aG docker $USER && newgrp docker
 git clone https://github.com/QuintinBotes/swarm-code-factory
 cd swarm-code-factory
 cp .env.production.example .env.production
-# Fill in: SECRET_KEY, DB_PASSWORD, GITHUB_APP_*, FORGE_MODEL_PROVIDER + FORGE_MODEL_API_KEY (optional), DOMAIN
+# Fill in: SECRET_KEY, DB_PASSWORD, GITHUB_APP_*, SCF_MODEL_PROVIDER + SCF_MODEL_API_KEY (optional), DOMAIN
 
 docker compose -f docker-compose.yml --env-file .env.production up -d
 docker compose exec api scf-cli db migrate
@@ -989,7 +994,7 @@ Cost: token cost per task, per workflow phase, per model provider.
 
 ### Community Artifacts (ship at launch)
 
-- Example .forge/policy.yaml for 5 common repo types (Python API, TypeScript frontend, Go service, infrastructure, docs)
+- Example .scf/policy.yaml for 5 common repo types (Python API, TypeScript frontend, Go service, infrastructure, docs)
 - Example skill profiles for common engineering disciplines
 - Example MCP connector templates with security notes
 - Example workflow DSL configs (feature, bugfix, incident, chore)
@@ -1014,7 +1019,7 @@ Cost: token cost per task, per workflow phase, per model provider.
 - [ ] Native project board (epics, tasks, views, roadmap, command palette)
 - [ ] Spec engine (constitution, specify, clarify, plan, tasks, validate)
 - [ ] GitHub App integration (repo sync, PRs, reviews, CI webhooks)
-- [ ] Repo policy system (.forge/policy.yaml + AGENTS.md loading)
+- [ ] Repo policy system (.scf/policy.yaml + AGENTS.md loading)
 - [ ] Knowledge sync: repos -> hybrid pgvector + BM25 + Jina Reranker v2
 - [ ] Single execution agent with LangGraph routing
 - [ ] Default feature workflow state machine (Postgres-backed)

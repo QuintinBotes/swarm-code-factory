@@ -13,8 +13,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
 }));
 
+const PROJECT_ID = "00000000-0000-4000-8000-0000000000a1";
+
 const dashboard: SpecDashboardData = {
-  project_id: "p1",
+  project_id: PROJECT_ID,
   constitution: {
     principles: ["Ship the smallest correct change"],
     architecture_guardrails: ["No shared mutable state"],
@@ -24,7 +26,7 @@ const dashboard: SpecDashboardData = {
       id: "s1",
       name: "Passwordless auth",
       status: "clarifying",
-      repos: ["forge/api"],
+      repos: ["scf/api"],
       execution_mode: "single_agent",
       skill_profile: "backend",
       open_questions: [{ id: "Q1", text: "Require MFA?" }],
@@ -83,7 +85,7 @@ function renderDashboard(client: ScfApiClient) {
       </QueryClientProvider>
     );
   }
-  return render(<SpecDashboard projectId="p1" client={client} />, { wrapper: Wrapper });
+  return render(<SpecDashboard projectId={PROJECT_ID} client={client} />, { wrapper: Wrapper });
 }
 
 describe("SpecDashboard", () => {
@@ -128,7 +130,7 @@ describe("SpecDashboard", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /manifest/i }));
     expect(await screen.findByTestId("manifest-panel")).toBeInTheDocument();
-    expect(screen.getByText("forge/api")).toBeInTheDocument();
+    expect(screen.getByText("scf/api")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: /constitution/i }));
     expect(await screen.findByTestId("constitution-panel")).toBeInTheDocument();
@@ -150,7 +152,7 @@ describe("SpecDashboard", () => {
   it("shows the empty state when the project has no specs", async () => {
     const client = makeClient({
       getProjectSpecOverview: vi.fn(() =>
-        Promise.resolve({ project_id: "p1", constitution: null, specs: [] }),
+        Promise.resolve({ project_id: PROJECT_ID, constitution: null, specs: [] }),
       ),
     });
     renderDashboard(client);

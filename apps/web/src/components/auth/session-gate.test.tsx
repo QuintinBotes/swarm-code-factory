@@ -100,7 +100,7 @@ describe("SessionGate", () => {
     expect(JSON.parse(String(discover?.[1]?.body))).toEqual({ email: "ada@acme.com" });
   });
 
-  it("says when no identity provider exists, and that the first administrator uses a link from the server", async () => {
+  it("says when no identity provider exists, and which command prints an administrator's link", async () => {
     const user = userEvent.setup();
     const { client } = stubClient({
       ...SIGNED_OUT,
@@ -118,7 +118,11 @@ describe("SessionGate", () => {
 
     const message = await screen.findByTestId("sign-in-no-provider");
     expect(message).toHaveTextContent(/No identity provider/);
-    expect(message).toHaveTextContent(/single-use link printed by a command on the server/);
+    expect(message).toHaveTextContent(
+      "scf-cli admin sign-in-link --workspace <workspace> --email <administrator's email>",
+    );
+    // The command's arguments are placeholders: nothing of the server or the address typed.
+    expect(message).not.toHaveTextContent(/scf\.test|nowhere\.com/);
     expect(screen.queryByTestId("sign-in-error")).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
     expect(navigate).not.toHaveBeenCalled();

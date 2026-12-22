@@ -1,6 +1,6 @@
-# Example .forge/policy.yaml — Python backend REST API service.
+# Example .scf/policy.yaml — Python backend REST API service.
 #
-# Drop this at `.forge/policy.yaml` in a Python service repo. It is parsed by
+# Drop this at `.scf/policy.yaml` in a Python service repo. It is parsed by
 # `scf_policy.load_policy` and enforced by `RepoPolicyEvaluator.evaluate`
 # (deny-by-default; deny globs beat allow globs; restricted actions are blocked).
 repo_id: github.com/acme/payments-api

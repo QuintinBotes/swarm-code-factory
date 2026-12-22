@@ -173,8 +173,8 @@ def test_env_prints_only_the_two_exports_with_port_overrides(tmp_path: Path) -> 
     result, calls = _run(tmp_path, "env", SCF_TEST_PG_PORT="15432", SCF_TEST_REDIS_PORT="16379")
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
-        "export FORGE_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@127.0.0.1:15432/forge_test",
-        "export FORGE_REDIS_URL=redis://127.0.0.1:16379/0",
+        "export SCF_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@127.0.0.1:15432/forge_test",
+        "export SCF_REDIS_URL=redis://127.0.0.1:16379/0",
     ]
     assert calls == []
 

@@ -86,7 +86,7 @@ def test_evidence_doc_is_in_sync() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# live-db rows (skip cleanly without FORGE_TEST_DATABASE_URL — shared HARD-01) #
+# live-db rows (skip cleanly without SCF_TEST_DATABASE_URL — shared HARD-01) #
 # --------------------------------------------------------------------------- #
 
 

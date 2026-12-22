@@ -9,7 +9,7 @@ import pytest
 
 from scf_contracts import Policy
 
-# The canonical ``.forge/policy.yaml`` from ``docs/SCF_SPEC.md`` (policy.yaml
+# The canonical ``.scf/policy.yaml`` from ``docs/SCF_SPEC.md`` (policy.yaml
 # Schema), extended with the action allow/deny lists the ``Policy`` DTO supports.
 SPEC_POLICY_YAML = textwrap.dedent(
     """
@@ -63,8 +63,8 @@ def spec_policy() -> Policy:
 
 @pytest.fixture
 def repo_root(tmp_path: Path) -> Path:
-    """A temp repo containing ``.forge/policy.yaml``."""
-    scf_dir = tmp_path / ".forge"
+    """A temp repo containing ``.scf/policy.yaml``."""
+    scf_dir = tmp_path / ".scf"
     scf_dir.mkdir()
     (scf_dir / "policy.yaml").write_text(SPEC_POLICY_YAML, encoding="utf-8")
     return tmp_path

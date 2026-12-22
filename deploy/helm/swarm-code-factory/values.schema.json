@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "SCF Helm chart values",
   "type": "object",
-  "required": ["forge", "image", "api", "worker", "web", "mcpGateway", "ingress"],
+  "required": ["scf", "image", "api", "worker", "web", "mcpGateway", "ingress"],
   "definitions": {
     "resourceQuantity": {
       "type": "object",
@@ -83,9 +83,21 @@
         "storageClass": {"type": "string"}
       }
     },
-    "forge": {
+    "scf": {
       "type": "object",
       "required": ["domain"],
+      "properties": {
+        "domain": {"type": "string", "minLength": 3},
+        "publicUrl": {"type": "string"},
+        "logLevel": {"enum": ["debug", "info", "warning", "error"]},
+        "modelProvider": {"type": "string", "enum": ["anthropic", "openai"]},
+        "modelName": {"type": "string"},
+        "multiAgentEnabled": {"type": "boolean"}
+      }
+    },
+    "forge": {
+      "description": "Deprecated: the scf block's name before the rename. Its keys are read until 0.2.0 and win over the scf defaults.",
+      "type": "object",
       "properties": {
         "domain": {"type": "string", "minLength": 3},
         "publicUrl": {"type": "string"},
@@ -114,6 +126,7 @@
           "properties": {
             "enabled": {"type": "boolean"},
             "listName": {"type": "string"},
+            "legacyListName": {"type": "string", "description": "The queue from before the rename, drained until 0.2.0; empty: none."},
             "lagThreshold": {"type": "integer", "minimum": 1},
             "minReplicaCount": {"type": "integer", "minimum": 0},
             "maxReplicaCount": {"type": "integer", "minimum": 1}
@@ -129,7 +142,13 @@
         "data": {"type": "object"}
       }
     },
-    "config": {"type": "object"},
+    "config": {
+      "type": "object",
+      "properties": {
+        "outboundAllowlist": {"type": "array", "items": {"type": "string"}},
+        "ssrfAllowPrivate": {"type": "boolean"}
+      }
+    },
     "postgresql": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
     "externalDatabase": {
       "type": "object",
@@ -234,7 +253,7 @@
     },
     "specs": {
       "type": "object",
-      "description": "The spec engine's shared store, mounted at /srv/forge/specs in the api, workers and MCP gateway (#366).",
+      "description": "The spec engine's shared store, mounted at /srv/scf/specs in the api, workers and MCP gateway (#366).",
       "properties": {
         "persistence": {
           "type": "object",
@@ -281,6 +300,10 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "host": {"type": "string"},
+        "namespace": {"type": "string", "minLength": 1},
+        "taskQueue": {"type": "string", "minLength": 1},
+        "legacyNamespace": {"type": "string", "description": "The namespace from before the rename, drained until 0.2.0; empty stops the drain."},
+        "legacyTaskQueue": {"type": "string"},
         "dev": {
           "type": "object",
           "description": "Evaluation only (#377): temporal server start-dev in the release, SQLite on a PVC.",

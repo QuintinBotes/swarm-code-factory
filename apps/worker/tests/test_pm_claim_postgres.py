@@ -3,7 +3,7 @@
 Two workers that pick the same ``received`` delivery at once must not both
 process it: the claim is one compare-and-set ``UPDATE`` on the row's status,
 so exactly one wins and the other finds the row claimed. Skips cleanly without
-``FORGE_TEST_DATABASE_URL`` (see the root ``conftest.py`` ``pg_engine`` fixture).
+``SCF_TEST_DATABASE_URL`` (see the root ``conftest.py`` ``pg_engine`` fixture).
 """
 
 from __future__ import annotations

@@ -1,7 +1,7 @@
 """Line installs on Postgres, where column limits and row locks are real (spec K §4.4).
 
 SQLite stores an over-long title silently and ignores ``FOR UPDATE``; these run under
-``FORGE_TEST_DATABASE_URL`` and skip without it.
+``SCF_TEST_DATABASE_URL`` and skip without it.
 """
 
 from __future__ import annotations

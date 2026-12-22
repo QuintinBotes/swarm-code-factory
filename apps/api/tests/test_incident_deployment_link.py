@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
-from scf_api.routers.incidents import IncidentServiceRegistry, get_incident_registry
 from scf_api.settings import Settings, get_settings
 from scf_contracts import UserRole
 from scf_contracts.incident import AlertProvider
@@ -107,8 +106,6 @@ def client(engine: Engine, worlds: Any) -> Iterator[TestClient]:
         auth_method="test",
         scopes=["*"],
     )
-    registry = IncidentServiceRegistry()
-    app.dependency_overrides[get_incident_registry] = lambda: registry
     app.dependency_overrides[get_db] = lambda: Session(engine)
     app.dependency_overrides[get_settings] = lambda: Settings(grafana_webhook_secret="gf-secret")
     with TestClient(app) as c:
@@ -215,7 +212,8 @@ def test_an_alert_naming_service_and_environment_links_the_latest_succeeded_depl
     )
 
     unknown = _grafana(client, mine["project"], "b2", environment="nowhere")
-    assert _row(engine, unknown.json()["incident_id"]) is None  # nothing to link
+    row = _row(engine, unknown.json()["incident_id"])
+    assert row is not None and row.deployment_id is None  # nothing to link
 
 
 # AC-3 ------------------------------------------------------------------------ #

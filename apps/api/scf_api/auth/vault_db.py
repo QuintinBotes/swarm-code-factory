@@ -5,7 +5,7 @@
 :class:`~scf_api.auth.vault.SecretStore` protocol (``add`` / ``get`` / ``list``
 / ``remove``) the :class:`~scf_api.auth.vault.SecretVault` stores, reads,
 lists, and rotates through. The composition root swaps it in behind
-``FORGE_SECRET_BACKEND=db``; the default stays ``memory`` and the in-memory store
+``SCF_SECRET_BACKEND=db``; the default stays ``memory`` and the in-memory store
 remains the unit-test default, so no existing behaviour changes.
 
 It maps the domain :class:`~scf_api.auth.vault.StoredSecret` onto the ``secret``

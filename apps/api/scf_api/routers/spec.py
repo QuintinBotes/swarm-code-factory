@@ -34,13 +34,15 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from scf_api.auth.rbac import Permission
 from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.board import BoardServiceDep
 from scf_api.services import spec_version_service
+from scf_api.services.agent_dispatch import repo_connected
+from scf_api.services.approval_service import approval_settings
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
@@ -62,9 +64,11 @@ from scf_orchestration_policy import Tier
 from scf_spec import (
     FileSpecEngine,
     ManifestDiff,
+    SpecIdMismatchError,
     SpecKeyError,
     SpecNotFoundError,
     SpecParseError,
+    SpecUnreadableError,
     diff_manifest,
     diff_markdown,
     is_spec_key,
@@ -82,6 +86,22 @@ router = APIRouter(
 # is WRITE; reading a manifest is READ. A read-only viewer is denied writes.
 WriteGate = Depends(require_permission(Permission.WRITE))
 ReadGate = Depends(require_permission(Permission.READ))
+
+
+def require_decider(
+    principal: Annotated[Principal, Depends(require_permission(Permission.WRITE))],
+) -> Principal:
+    """WRITE, and a person: an API key that does not decide (unbound, or narrowed
+    without ``approvals:decide``) edits a spec but never decides its review (#680)."""
+    if principal.auth_method == "api_key" and not principal.decides:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="only a person approves, rejects or requests changes on a spec",
+        )
+    return principal
+
+
+DecideGate = Depends(require_decider)
 
 
 # --------------------------------------------------------------------------- #
@@ -156,6 +176,10 @@ def _spec_errors() -> Iterator[None]:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SpecKeyError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (SpecIdMismatchError, SpecUnreadableError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
     except SpecGateError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except ValidationError as exc:
@@ -272,10 +296,24 @@ class SpecCreateRequest(BaseModel):
         pattern=r"^[A-Z][A-Z0-9]*-\d+$",
         examples=["MOD-893"],
         description=(
-            "Spec key to create under, as <PREFIX>-<number>. Defaults to the "
-            "next SCF-allocated SPEC-<n>. 409 if already in use."
+            "Spec key to create under, as <PREFIX>-<number>: an upper-case letter, "
+            "more upper-case letters or digits, a hyphen, then digits only (MOD-893, "
+            "not PM-1282D). Defaults to the next SCF-allocated SPEC-<n>. 409 if "
+            "already in use."
         ),
     )
+
+    @field_validator("key", mode="before")
+    @classmethod
+    def _key_is_a_spec_key(cls, key: object) -> object:
+        # Before the pattern check, so the 422 says what a key is, not a regex (#647).
+        if isinstance(key, str) and not is_spec_key(key):
+            raise ValueError(
+                f"{key!r} is not a spec key: expected <PREFIX>-<number>, an upper-case "
+                "letter, more upper-case letters or digits, a hyphen, then digits only "
+                "(e.g. 'MOD-893')"
+            )
+        return key
 
 
 class TextContent(BaseModel):
@@ -423,10 +461,15 @@ def write_manifest(
     principal: Annotated[Principal, Depends(get_current_principal)],
     board: BoardServiceDep,
 ) -> SpecManifest:
-    """Persist (create or update) a spec manifest; records a new version."""
+    """Persist (create or update) a spec manifest; records a new version.
+
+    The stored status is kept (statuses move only through the transition
+    routes), an edit to an approved spec returns it to ``draft``, and a body
+    whose ``id`` names another spec is a 422.
+    """
     _require_epic(board, manifest.epic_id)
     with _spec_errors():
-        updated = engine.write_manifest(manifest)
+        updated = engine.edit_manifest(manifest, spec_id)
     _record_version(engine, db, principal, updated)
     return updated
 
@@ -453,13 +496,13 @@ def write_spec_markdown(
 ) -> SpecManifest:
     """Save a spec edited as ``spec.md`` prose; re-renders ``manifest.yaml`` to match.
 
-    The spec being edited must already exist at ``spec_id`` (404 otherwise);
-    the document's own frontmatter id governs which spec is written, mirroring
+    The spec being edited must already exist at ``spec_id`` (404 otherwise),
+    and the frontmatter id must name it (422 otherwise). Status follows
     ``PUT /spec/specs/{spec_id}``. Records a new version on success.
     """
     with _spec_errors():
         engine.read_manifest(spec_id)
-        updated = engine.save_spec_md(body)
+        updated = engine.save_spec_md(body, spec_id)
     _record_version(engine, db, principal, updated)
     return updated
 
@@ -486,13 +529,13 @@ def write_spec_manifest_yaml(
 ) -> SpecManifest:
     """Save a spec edited as ``manifest.yaml``; re-renders ``spec.md`` to match.
 
-    Unlike the markdown endpoint, this may also *create* a new spec: when no
-    spec resolves to ``spec_id`` yet, the YAML's own id governs where it is
-    written (mirroring ``PUT /spec/specs/{spec_id}``'s create-or-update
-    semantics). Records a new version on success.
+    Unlike the markdown endpoint, this may also *create* a new spec (as
+    ``draft``). The YAML's own id must name ``spec_id`` (422 otherwise), and
+    status follows ``PUT /spec/specs/{spec_id}``. Records a new version on
+    success.
     """
     with _spec_errors():
-        updated = engine.save_manifest_yaml(body)
+        updated = engine.save_manifest_yaml(body, spec_id)
     _record_version(engine, db, principal, updated)
     return updated
 
@@ -512,31 +555,77 @@ def read_constitution(engine: EngineDep, project_id: uuid.UUID) -> Constitution:
 
 @router.post("/specs/{spec_id}/clarify", response_model=SpecManifest, dependencies=[WriteGate])
 def spec_clarify(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Run the clarification pass."""
+    """Add a question template for a person to answer; moves the spec to ``clarifying``.
+
+    A fixed template: no model reads the spec. A spec that already has open
+    questions keeps them.
+    """
     with _spec_errors():
         return engine.spec_clarify(spec_id)
 
 
 @router.post("/specs/{spec_id}/plan", response_model=SpecManifest, dependencies=[WriteGate])
 def spec_plan(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
-    """Generate the technical plan + ADRs."""
+    """Write a plan template and a placeholder ADR for a person to fill in.
+
+    A fixed template: no model reads the spec or its repositories. A spec that
+    already has decisions keeps them.
+    """
     with _spec_errors():
         return engine.spec_plan(spec_id)
 
 
-@router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[WriteGate])
-def approve_spec(engine: EngineDep, spec_id: SpecRef) -> SpecManifest:
+@router.post("/specs/{spec_id}/approve", response_model=SpecManifest, dependencies=[DecideGate])
+def approve_spec(
+    engine: EngineDep,
+    spec_id: SpecRef,
+    db: DbSession,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> SpecManifest:
     """Approve a spec (the human gate); moves it to ``approved``.
 
+    403 if the caller saved the latest version and requesters cannot decide
+    their own requests in this workspace.
     409 naming what is missing when the spec has no repositories or no
     acceptance criteria: its tasks would have nothing to run against or verify.
+    409 too while an ADR holds TODO text or a question has no answer from a person
+    (#645), naming the ADR or question.
+    409 too naming each of its ``repos`` that is not a repository registered and
+    active in the workspace (#682): no run could resolve it.
     """
     with _spec_errors():
+        repos = engine.read_manifest(spec_id).repos
+        if (
+            principal.user_id is not None
+            and spec_version_service.latest_author(
+                db, workspace_id=principal.workspace_id, spec_id=spec_id
+            )
+            == principal.user_id
+            and not approval_settings(db, principal.workspace_id).requester_may_decide
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "you saved this spec's latest version, so another member must approve it "
+                    "(a workspace admin can let requesters decide their own requests in the "
+                    "approval settings)"
+                ),
+            )
+        unregistered = [r for r in repos if not repo_connected(db, principal.workspace_id, r)]
+        if unregistered:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"spec cannot be approved: {', '.join(unregistered)} "
+                    f"{'is' if len(unregistered) == 1 else 'are'} not a repository registered "
+                    "in this workspace; register it with POST /integration/repositories"
+                ),
+            )
         return engine.approve_spec(spec_id)
 
 
-@router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[WriteGate])
-def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest) -> SpecManifest:
+@router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[DecideGate])
+def reject_spec(engine: EngineDep, spec_id: SpecRef, request: SpecReviewRequest) -> SpecManifest:
     """Reject a spec at the human gate; moves it to ``rejected``.
 
     Persists the reviewer's note in the manifest. 409 when the spec is already
@@ -547,10 +636,10 @@ def reject_spec(engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewReques
 
 
 @router.post(
-    "/specs/{spec_id}/request-changes", response_model=SpecManifest, dependencies=[WriteGate]
+    "/specs/{spec_id}/request-changes", response_model=SpecManifest, dependencies=[DecideGate]
 )
 def request_changes(
-    engine: EngineDep, spec_id: uuid.UUID, request: SpecReviewRequest
+    engine: EngineDep, spec_id: SpecRef, request: SpecReviewRequest
 ) -> SpecManifest:
     """Request changes on a spec at the human gate; moves it to ``changes_requested``.
 
@@ -578,6 +667,8 @@ def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
     if not isinstance(board, _TaskEnsurer):  # pragma: no cover - both shipped boards are
         raise TypeError(f"{type(board).__name__} cannot hold generated tasks")
     placed: list[TaskDTO] = []
+    # A dependency already on the board may hold another id than the one generated.
+    board_ids: dict[uuid.UUID | None, uuid.UUID | None] = {}
     for task in tasks:
         epic_id, project_id = task.epic_id, None
         if epic_id is not None:
@@ -585,11 +676,15 @@ def _put_on_board(board: BoardService, tasks: list[TaskDTO]) -> list[TaskDTO]:
                 project_id = board.get_epic(epic_id).project_id
             except EntityNotFoundError:
                 epic_id = None
+        depends_on = [board_ids.get(dep) or dep for dep in task.depends_on]
         placed.append(
             board.ensure_task(
-                task.model_copy(update={"epic_id": epic_id, "project_id": project_id})
+                task.model_copy(
+                    update={"epic_id": epic_id, "project_id": project_id, "depends_on": depends_on}
+                )
             )
         )
+        board_ids[task.id] = placed[-1].id
     return placed
 
 
@@ -776,7 +871,7 @@ def get_draft_binding(
 ) -> DraftModelBinding:
     """Resolve the BYOK model client + router-chosen model for spec drafting.
 
-    The provider comes from the workspace's ``FORGE_MODEL_*`` env config; the
+    The provider comes from the workspace's ``SCF_MODEL_*`` env config; the
     ``ao-model-router`` maps the spec-authoring tier to a concrete model on that
     provider; the HARD-02 client is then resolved with the workspace's BYOK key
     bound to that model. Overridden in tests to inject a mocked client.
@@ -790,7 +885,7 @@ def get_draft_binding(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "no model provider configured for spec drafting; set FORGE_MODEL_PROVIDER "
+                "no model provider configured for spec drafting; set SCF_MODEL_PROVIDER "
                 "and a BYOK key"
             ),
         )
@@ -916,7 +1011,7 @@ def project_spec_overview(
     for spec_id in spec_ids:
         try:
             manifest = engine.read_manifest(spec_id)
-        except SpecNotFoundError:
+        except (SpecNotFoundError, SpecUnreadableError):
             continue
         validation = engine.latest_validation(spec_id)
         specs.append(SpecOverview(**manifest.model_dump(), validation=validation))

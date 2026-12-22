@@ -98,7 +98,7 @@ def client_factory(
             user_id=USER_ID,
             workspace_id=workspace_id,
             role=role,
-            email="auto-test@forge.local",
+            email="auto-test@scf.local",
             auth_method="test",
             scopes=["*"],
         )

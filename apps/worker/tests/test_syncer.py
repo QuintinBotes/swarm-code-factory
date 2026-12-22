@@ -18,7 +18,7 @@ import pytest
 from celery.app.trace import get_log_policy, log_policy_expected, log_policy_unexpected
 from celery.exceptions import SoftTimeLimitExceeded
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.crypto import HmacAeadCipher
@@ -27,7 +27,13 @@ from scf_api.observability.audit import AuditLog
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts.enums import APIKeyKind, SyncMode
 from scf_db.base import Base
-from scf_db.models import KnowledgeSource, KnowledgeSyncRun, Project, Workspace
+from scf_db.models import (
+    KnowledgeSource,
+    KnowledgeSyncRun,
+    Project,
+    RetrievalChunk,
+    Workspace,
+)
 from scf_db.models.enums import PMConnectionStatus, PMProvider, RunStatus
 from scf_db.models.pm import PMConnection
 from scf_db.session import create_session_factory
@@ -37,7 +43,7 @@ from scf_knowledge import (
     FixtureRerankerClient,
     KnowledgeService,
 )
-from scf_knowledge.sync import SYNC_BATCH_FILES
+from scf_knowledge.sync import SYNC_BATCH_FILES, OutsideSyncRootError, resolve_sync_root
 from scf_worker import syncer
 from scf_worker.beat import BEAT_SCHEDULE, SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
@@ -45,12 +51,29 @@ from scf_worker.syncer import (
     ABANDONED,
     TRACKER_NOT_CONNECTED,
     TrackerNotConnectedError,
+    delete_source_task,
     github_tracker_client,
     sweep_abandoned_sync_runs,
     sync_files,
     sync_repo,
     sync_source_task,
 )
+
+WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Each test's directory is the source workspace's sync directory, as on a server."""
+    directory = tmp_path_factory.mktemp("sync") / str(WORKSPACE_ID)
+    directory.mkdir()
+    return directory
+
+
+@pytest.fixture(autouse=True)
+def _sync_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker's configured sync root: the parent of the workspace's directory."""
+    monkeypatch.setattr(syncer, "knowledge_sync_root", lambda: str(tmp_path.parent))
 
 
 @pytest.fixture
@@ -63,7 +86,7 @@ def session_factory() -> sessionmaker[Session]:
 @pytest.fixture
 def source_id(session_factory: sessionmaker[Session]) -> uuid.UUID:
     with session_factory() as session:
-        workspace = Workspace(name="Acme", slug="acme")
+        workspace = Workspace(id=WORKSPACE_ID, name="Acme", slug="acme")
         session.add(workspace)
         session.flush()
         source = KnowledgeSource(
@@ -110,8 +133,8 @@ def test_sync_files_is_idempotent(service: KnowledgeService, source_id: uuid.UUI
 def test_celery_task_is_registered() -> None:
     from scf_worker.celery_app import celery_app
 
-    assert "forge.knowledge.sync_source" in celery_app.tasks
-    assert sync_source_task.name == "forge.knowledge.sync_source"
+    assert "scf.knowledge.sync_source" in celery_app.tasks
+    assert sync_source_task.name == "scf.knowledge.sync_source"
 
 
 def test_sync_repo_full_sync_from_tree(
@@ -231,6 +254,70 @@ def test_sync_source_task_marks_its_run_failed_when_the_sync_raises(
     assert "base_ref" in (run.error or "")
 
 
+def _chunk_count(session_factory: sessionmaker[Session], source_id: uuid.UUID) -> int:
+    with session_factory() as session:
+        return (
+            session.scalar(
+                select(func.count(RetrievalChunk.id)).where(
+                    RetrievalChunk.knowledge_source_id == source_id
+                )
+            )
+            or 0
+        )
+
+
+@pytest.mark.parametrize("swapped", ["root", "parent"])
+def test_a_link_swapped_in_after_the_api_check_fails_the_run_and_indexes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+    swapped: str,
+) -> None:
+    sibling = tmp_path.parent / "00000000-0000-0000-0000-0000000000b2"  # another workspace
+    (sibling / "repo").mkdir(parents=True)
+    (sibling / "repo" / "theirs.py").write_text(f"{_PLANTED} = 1\n")
+    repo = tmp_path / "parent" / "repo"
+    repo.mkdir(parents=True)
+    (repo / "mine.py").write_text("mine = 1\n")
+    # What the API checked and enqueued, before the swap.
+    checked = resolve_sync_root(str(tmp_path.parent), WORKSPACE_ID, "parent/repo")
+    if swapped == "root":
+        repo.rename(repo.with_name("moved"))
+        repo.symlink_to(sibling / "repo", target_is_directory=True)
+    else:
+        repo.parent.rename(tmp_path / "moved")
+        repo.parent.symlink_to(sibling, target_is_directory=True)
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+
+    with pytest.raises(OutsideSyncRootError):
+        sync_source_task(str(source_id), root=checked, sync_run_id=run_id)
+
+    run = _run(session_factory, run_id)
+    assert run.status == RunStatus.FAILED
+    assert run.error == "path is outside the workspace's sync directory"
+    assert _chunk_count(session_factory, source_id) == 0
+
+
+def test_a_worker_without_a_sync_root_fails_the_run_and_indexes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "a.py").write_text("a = 1\n")
+    run_id = _pending_run(session_factory, source_id)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    monkeypatch.setattr(syncer, "knowledge_sync_root", lambda: None)
+    with pytest.raises(ValueError, match="no knowledge sync root"):
+        sync_source_task(str(source_id), root=str(tmp_path), sync_run_id=run_id)
+    assert _run(session_factory, run_id).status == RunStatus.FAILED
+    assert _chunk_count(session_factory, source_id) == 0
+
+
 _PLANTED = "planted-marker-5b8e"
 
 
@@ -238,15 +325,15 @@ def _linked_outside(tmp_path: Path) -> Path:
     outside = tmp_path / "outside.txt"
     outside.write_text(f"{_PLANTED}\n", encoding="utf-8")
     repo = tmp_path / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").symlink_to(outside)
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").symlink_to(outside)
     return repo
 
 
 def _invalid(tmp_path: Path) -> Path:
     repo = tmp_path / "repo"
-    (repo / ".forge").mkdir(parents=True)
-    (repo / ".forge" / "policy.yaml").write_text(
+    (repo / ".scf").mkdir(parents=True)
+    (repo / ".scf" / "policy.yaml").write_text(
         f"knowledge_rules: {{index_paths: {{{_PLANTED}: 1}}}}\n", encoding="utf-8"
     )
     return repo
@@ -361,9 +448,61 @@ def test_the_worker_refuses_a_second_run_of_a_source_while_one_runs(
     assert _run(session_factory, running).status == RunStatus.RUNNING
 
 
+def test_a_deletion_that_fails_part_way_is_reported_and_a_second_one_finishes_it(
+    monkeypatch: pytest.MonkeyPatch,
+    service: KnowledgeService,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+) -> None:
+    """#673: the run shows the failure; the source keeps its remaining chunks."""
+    monkeypatch.setattr("scf_knowledge.stores._IN_PAGE", 1)
+    monkeypatch.setattr("scf_worker.syncer.build_knowledge_service", lambda: service)
+    sync_files(service, str(source_id), FILES)
+    before = _chunk_count(session_factory, source_id)
+    assert before > 1
+    run_id = _pending_run(session_factory, source_id)
+    store = service._require_store()
+    delete_in = store._delete_in
+    pages: list[int] = []
+
+    def fail_on_the_second_page(*args: Any) -> int:
+        if pages:
+            raise ConnectionError("the database went away")
+        pages.append(1)
+        return delete_in(*args)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "_delete_in", fail_on_the_second_page)
+        with pytest.raises(ConnectionError):
+            delete_source_task(str(source_id), sync_run_id=run_id)
+
+    run = _run(session_factory, run_id)
+    assert (run.status, run.chunks_deleted) == (RunStatus.FAILED, 1)
+    assert run.error == "ConnectionError"
+    assert _chunk_count(session_factory, source_id) == before - 1
+    # A redelivered copy of the failed task deletes nothing.
+    refused = {"refused": True, "sync_run_status": "failed"}
+    assert delete_source_task(str(source_id), sync_run_id=run_id) == refused
+
+    again = _pending_run(session_factory, source_id)
+    out = delete_source_task(str(source_id), sync_run_id=again)
+    assert out == {"source_id": str(source_id), "chunks_deleted": before - 1}
+    assert _chunk_count(session_factory, source_id) == 0
+    with session_factory() as session:
+        assert session.get(KnowledgeSource, source_id) is None
+
+
+def test_the_api_names_the_registered_deletion_task() -> None:
+    from scf_api.routers.knowledge import DELETE_SOURCE_TASK
+
+    assert delete_source_task.name == DELETE_SOURCE_TASK
+    assert DELETE_SOURCE_TASK in celery_app.tasks
+    assert delete_source_task.soft_time_limit == sync_source_task.soft_time_limit
+
+
 def test_sync_tasks_get_their_own_time_limit_far_above_the_worker_default() -> None:
     # The worker-wide soft limit is 300 s; a full tree sync needs far more (#585).
-    assert syncer.SYNC_TIME_LIMIT_ENV == "FORGE_KNOWLEDGE_SYNC_TIME_LIMIT"
+    assert syncer.SYNC_TIME_LIMIT_ENV == "SCF_KNOWLEDGE_SYNC_TIME_LIMIT"
     assert sync_source_task.soft_time_limit == syncer.SYNC_TIME_LIMIT == 3600
     assert sync_source_task.time_limit == 3900
 

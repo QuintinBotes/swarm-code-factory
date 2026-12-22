@@ -30,9 +30,10 @@ class SelfEvalScorecard:
     resolution_rate: float
     per_case: list[SweCaseResult] = field(default_factory=list)
 
-    def meets(self, baseline_rate: float) -> bool:
-        """True iff this run does NOT regress vs a recorded baseline rate."""
-        return self.resolution_rate >= baseline_rate
+    def meets(self, baseline_rate: float, *, margin: float = 0.0) -> bool:
+        """True iff this run is no more than ``margin`` below a recorded baseline rate."""
+        # Rounded: 0.85 is not below 0.95 less 0.10, whatever the floats say.
+        return self.resolution_rate >= round(baseline_rate - margin, 9)
 
 
 async def run_self_eval(

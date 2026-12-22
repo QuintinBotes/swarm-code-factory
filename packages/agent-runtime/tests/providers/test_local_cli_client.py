@@ -6,9 +6,12 @@ import os
 import subprocess
 import tempfile
 
+import pytest
+
+from scf_agent import AgentRunner
 from scf_agent.providers.local_cli.client import LocalCliModelClient
 from scf_agent.providers.local_cli.detect import CliName
-from scf_contracts import ModelMessage, ModelRequest
+from scf_contracts import AgentObjective, ModelMessage, ModelRequest, RunStatus, TokenUsage
 
 ENVELOPE = '{"content": "ok", "tool_calls": [], "stop_reason": "end_turn"}'
 
@@ -101,6 +104,66 @@ def test_repair_retry_can_succeed():
 
     client = LocalCliModelClient(cli_name=CliName.claude, runner=run)
     assert client.complete(_request()).content == "ok"
+
+
+def _claude_result(inner: str, **usage: int) -> str:
+    return json.dumps({"type": "result", "result": inner, "total_cost_usd": 0.1, "usage": usage})
+
+
+def test_claude_reports_the_tokens_it_spent_with_cache_as_input():
+    """#653: the CLI's own usage, not the envelope's, and never zero."""
+    raw = _claude_result(
+        ENVELOPE,
+        input_tokens=2,
+        cache_creation_input_tokens=38_000,
+        cache_read_input_tokens=10_000,
+        output_tokens=4,
+    )
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(raw))
+    assert client.complete(_request()).usage == TokenUsage(input_tokens=48_002, output_tokens=4)
+
+
+def test_a_repair_retry_reports_both_invocations():
+    outputs = iter(
+        [
+            _claude_result("garbage", input_tokens=100, output_tokens=10),
+            _claude_result(ENVELOPE, input_tokens=120, output_tokens=5),
+        ]
+    )
+
+    def run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=next(outputs), stderr="")
+
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=run)
+    assert client.complete(_request()).usage == TokenUsage(input_tokens=220, output_tokens=15)
+
+
+def test_codex_reports_the_tokens_of_its_completed_turns():
+    events = [
+        {"type": "thread.started"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": ENVELOPE}},
+        {"type": "turn.completed", "usage": {"input_tokens": 19_533, "output_tokens": 5}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}},
+    ]
+    stdout = "\n".join(json.dumps(event) for event in events)
+    backend = LocalCliModelClient(cli_name=CliName.codex)._backend
+    assert backend.usage(stdout) == TokenUsage(input_tokens=19_633, output_tokens=12)
+    assert backend.usage('{"type":"thread.started"}') is None
+
+
+def test_a_cli_reporting_no_usage_leaves_usage_unknown_not_zero():
+    """Without a report the response carries none, so the budget charges an estimate."""
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(ENVELOPE))
+    assert client.complete(_request()).usage is None
+    assert LocalCliModelClient(cli_name=CliName.muse)._backend.usage("{}") is None
+
+
+def test_malformed_cli_usage_counts_read_as_zero():
+    raw = _claude_result(ENVELOPE)
+    raw = raw.replace('"usage": {}', '"usage": {"input_tokens": "x", "output_tokens": true}')
+    client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(raw))
+    response = client.complete(_request())
+    assert response.content == "ok" and response.usage == TokenUsage()
 
 
 def test_stderr_passes_through_redactor(caplog):
@@ -201,7 +264,7 @@ def test_zero_exit_with_noisy_stderr_parses_normally():
 
 # -- Fix round 1: schema-file write must never escape complete() ------------ #
 #
-# Only the codex backend needs a schema file (``needs_schema_file`` is True);
+# Only the muse backend needs a schema file (``needs_schema_file`` is True);
 # the schema write happens before ``run_cli`` is ever reached, so none of
 # ``run_cli``'s own "never raises" handling covers it.
 
@@ -215,7 +278,7 @@ def test_schema_write_mkstemp_failure_is_provider_error(monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr(tempfile, "mkstemp", boom)
-    client = LocalCliModelClient(cli_name=CliName.codex, runner=_runner(ENVELOPE))
+    client = LocalCliModelClient(cli_name=CliName.muse, runner=_runner(ENVELOPE))
     response = client.complete(_request())
     assert response.stop_reason == "provider_error"
 
@@ -241,11 +304,11 @@ def test_schema_write_mid_write_failure_is_provider_error_and_leaves_no_temp_fil
     monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
     monkeypatch.setattr(json, "dump", boom_dump)
 
-    client = LocalCliModelClient(cli_name=CliName.codex, runner=_runner(ENVELOPE))
+    client = LocalCliModelClient(cli_name=CliName.muse, runner=_runner(ENVELOPE))
     response = client.complete(_request())
 
     assert response.stop_reason == "provider_error"
-    assert created, "mkstemp should have been called for the codex schema file"
+    assert created, "mkstemp should have been called for the schema file"
     assert not os.path.exists(created[0]), "the half-written temp file must not be left behind"
 
 
@@ -263,12 +326,12 @@ def test_schema_file_removed_after_run_cli_failure(monkeypatch):
     monkeypatch.setattr(tempfile, "mkstemp", recording_mkstemp)
 
     client = LocalCliModelClient(
-        cli_name=CliName.codex, runner=_runner("", returncode=2, stderr="boom")
+        cli_name=CliName.muse, runner=_runner("", returncode=2, stderr="boom")
     )
     response = client.complete(_request())
 
     assert response.stop_reason == "provider_error"
-    assert created, "mkstemp should have been called for the codex schema file"
+    assert created, "mkstemp should have been called for the schema file"
     assert not os.path.exists(created[0]), (
         "the schema temp file must be removed after a CLI failure"
     )
@@ -390,6 +453,34 @@ def test_model_id_is_namespaced_on_every_failure_path():
         )
 
 
+@pytest.mark.parametrize("name", list(CliName))
+def test_every_cli_runs_in_a_fresh_directory_that_is_removed_afterwards(name):
+    """No project file is there for the CLI to load: only its prompt file or its home."""
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append((kwargs["cwd"], os.listdir(kwargs["cwd"])))
+        return subprocess.CompletedProcess(argv, 0, stdout=ENVELOPE, stderr="")
+
+    client = LocalCliModelClient(cli_name=name, runner=run)
+    client.complete(_request())
+    client.complete(_request())
+    dirs = {path for path, _ in seen}
+    assert len(dirs) == len(seen) >= 2
+    assert all(set(files) <= {"prompt.txt", "codex-home"} for _, files in seen)
+    assert not any(os.path.exists(path) for path in dirs)
+
+
+def test_a_cli_too_old_for_a_flag_says_so_in_the_run_error():
+    refusal = "error: unknown option '--safe-mode'"
+    client = LocalCliModelClient(
+        cli_name=CliName.claude, runner=_runner("", returncode=1, stderr=refusal)
+    )
+    result = AgentRunner(client).run(AgentObjective(objective="say ok"))
+    assert result.status is RunStatus.FAILED
+    assert refusal in (result.error or "")
+
+
 def test_muse_reads_a_private_prompt_file_that_is_removed_afterwards():
     seen = {}
 
@@ -436,3 +527,63 @@ def test_claude_reads_its_system_prompt_from_a_private_file():
     assert "S" * 200_000 in seen["system"]
     assert "hi" in seen["stdin"] and "S" * 1000 not in seen["stdin"]
     assert not os.path.exists(seen["path"])
+
+
+def _events(*events: dict) -> str:
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def test_codex_answers_from_its_events():
+    stdout = _events(
+        {"type": "thread.started"},
+        {"type": "item.completed", "item": {"type": "agent_message", "text": ENVELOPE}},
+        {"type": "turn.completed", "usage": {"input_tokens": 100, "output_tokens": 7}},
+    )
+    runner = _runner(stdout)
+    response = LocalCliModelClient(cli_name=CliName.codex, runner=runner).complete(_request())
+    assert (response.content, response.stop_reason) == ("ok", "end_turn")
+    assert response.model == "local-cli:codex"
+    assert response.usage == TokenUsage(input_tokens=100, output_tokens=7)
+    assert len(runner.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "reason", "said"),
+    [
+        (
+            "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header",
+            "auth_error",
+            "codex login",
+        ),
+        (
+            "Your access token could not be refreshed. Please log out and sign in again.",
+            "auth_error",
+            "codex login",
+        ),
+        ("You've hit your usage limit. Try again at 11:53 AM.", "provider_error", "usage limit"),
+    ],
+    ids=["not signed in", "sign-in ended", "quota used up"],
+)
+def test_codex_says_what_went_wrong_in_its_events(message: str, reason: str, said: str):
+    """Codex 0.172.0 prints its errors as events; its stderr holds only start-up lines."""
+    stdout = _events(
+        {"type": "error", "message": f"Reconnecting... 5/5 ({message})"},
+        {"type": "error", "message": message},
+        {"type": "turn.failed", "error": {"message": message}},
+    )
+    client = LocalCliModelClient(
+        cli_name=CliName.codex,
+        runner=_runner(stdout, returncode=1, stderr="Reading prompt from stdin...\n"),
+    )
+    response = client.complete(_request())
+    assert response.stop_reason == reason
+    assert said in response.content and message in response.content
+
+
+def test_a_cli_that_is_not_installed_is_named():
+    def run(argv, **kwargs):
+        raise FileNotFoundError("nope")
+
+    response = LocalCliModelClient(cli_name=CliName.codex, runner=run).complete(_request())
+    assert response.stop_reason == "provider_unavailable"
+    assert response.content == "the codex CLI is not installed"

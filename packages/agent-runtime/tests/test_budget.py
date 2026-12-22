@@ -5,22 +5,24 @@ from __future__ import annotations
 import pytest
 
 from scf_agent import AgentRunner
-from scf_agent.budget import BudgetedModelClient
+from scf_agent.budget import DEFAULT_RUN_TOKEN_BUDGET, BudgetedModelClient
 from scf_agent.providers.base import ModelClientError
-from scf_agent.testing import ScriptedModelClient, tool_response
+from scf_agent.providers.usage import estimate_usage
+from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_agent.tools import ToolRegistry, ToolResult
 from scf_contracts import AgentObjective, ModelRequest, ModelResponse, RunStatus, TokenUsage
 
 
 class Metered:
-    """Reports 60 tokens per call."""
+    """Each call sends 50 more input tokens than the last and returns 10."""
 
     def __init__(self) -> None:
         self.calls = 0
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         self.calls += 1
-        return ModelResponse(content="ok", usage=TokenUsage(input_tokens=50, output_tokens=10))
+        usage = TokenUsage(input_tokens=50 * self.calls, output_tokens=10)
+        return ModelResponse(content="ok", usage=usage)
 
     def stream(self, request: ModelRequest):  # type: ignore[no-untyped-def]
         return iter(())
@@ -71,17 +73,20 @@ def test_a_looping_run_fails_at_its_budget() -> None:
 class LoopingPriced:
     """Asks for a tool every call; each call is 250k input tokens of ``model``.
 
-    On ``claude-opus-5-5`` ($4 per million input tokens) a call costs $1.
+    On ``claude-opus-5-5`` ($4 per million input tokens) a call costs $1. With
+    ``grow`` each call sends 250k more than the last, so each adds 250k.
     """
 
-    def __init__(self, model: str = "claude-opus-5-5") -> None:
+    def __init__(self, model: str = "claude-opus-5-5", *, grow: bool = False) -> None:
         self.calls = 0
         self.model = model
+        self.grow = grow
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         self.calls += 1
+        sent = 250_000 * (self.calls if self.grow else 1)
         return tool_response("noop").model_copy(
-            update={"model": self.model, "usage": TokenUsage(input_tokens=250_000, output_tokens=0)}
+            update={"model": self.model, "usage": TokenUsage(input_tokens=sent, output_tokens=0)}
         )
 
     def stream(self, request: ModelRequest):  # type: ignore[no-untyped-def]
@@ -128,20 +133,87 @@ def test_a_crossed_hard_cap_stops_the_run_before_its_next_call() -> None:
 
 
 def test_unpriced_usage_never_counts_toward_a_cost_cap() -> None:
-    inner = LoopingPriced(model="local-cli:claude")
+    inner = LoopingPriced(model="local-cli:claude", grow=True)
     client = BudgetedModelClient(inner, max_tokens=750_000, max_cost_usd=0.01)
     result = _loop(client).run(AgentObjective(objective="loop forever"))
     assert client.spent_usd == 0.0 and client.priced_calls == 0
     assert inner.calls == 3, "the token budget bounds an unpriced run"
     assert result.status == RunStatus.FAILED
     assert "token budget of 750000 exhausted" in (result.error or "")
-    assert "could not be applied" in (result.error or "")
 
 
-def test_a_token_stop_without_a_currency_cap_says_nothing_of_one() -> None:
-    client = BudgetedModelClient(LoopingPriced(model="local-cli:claude"), max_tokens=1)
+def test_a_token_stop_names_what_ran_out_and_how_to_raise_it() -> None:
+    client = BudgetedModelClient(
+        LoopingPriced(model="local-cli:claude"), max_tokens=1, max_cost_usd=1.0
+    )
     client.complete(ModelRequest(model="m"))
-    assert client.stop_reason() == "run token budget of 1 exhausted"
+    assert client.stop_reason() == (
+        "run token budget of 1 exhausted: 250000 tokens of new input and output counted; "
+        "raise SCF_AGENT_RUN_TOKEN_BUDGET to allow more"
+    )
+
+
+def test_a_call_is_charged_only_the_input_it_adds() -> None:
+    inner = LoopingPriced(model="local-cli:claude")
+    client = BudgetedModelClient(inner, max_tokens=300_000)
+    for _ in range(5):
+        assert client.complete(ModelRequest(model="m")).stop_reason != "budget_exhausted"
+    assert client.used_tokens == 250_000, "re-sent context is not charged again"
+
+
+class GrowingContext:
+    """Reports the input a real provider would: the whole request, re-sent every call.
+
+    Reads 30 files of 2,000 characters, one per call, then finishes.
+    """
+
+    def __init__(self) -> None:
+        self.reported_input: list[int] = []
+        self.requests: list[ModelRequest] = []
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        sent = estimate_usage(request, ModelResponse()).input_tokens
+        self.reported_input.append(sent)
+        n = len(self.reported_input)
+        response = (
+            tool_response("read", {"path": f"src/f{n}.py"}) if n <= 30 else finish_response("done")
+        )
+        return response.model_copy(
+            update={"usage": TokenUsage(input_tokens=sent, output_tokens=50)}
+        )
+
+    def stream(self, request: ModelRequest):  # type: ignore[no-untyped-def]
+        return iter(())
+
+
+def test_a_run_with_many_tool_calls_stays_within_the_default_budget() -> None:
+    tools = ToolRegistry()
+    tools.add("read", lambda _: ToolResult(ok=True, output="x" * 2_000))
+    inner = GrowingContext()
+    client = BudgetedModelClient(inner, max_tokens=DEFAULT_RUN_TOKEN_BUDGET)
+    result = AgentRunner(client, tools=tools, max_iterations=40).run(
+        AgentObjective(objective="read the repository, then change it")
+    )
+    assert sum(inner.reported_input) > DEFAULT_RUN_TOKEN_BUDGET, (
+        "charging the full input of every call would have stopped this run"
+    )
+    assert result.status == RunStatus.SUCCEEDED, result.error
+    assert len(inner.reported_input) == 31
+    assert client.used_tokens < DEFAULT_RUN_TOKEN_BUDGET // 4
+
+
+def test_near_its_budget_a_run_is_asked_to_wrap_up() -> None:
+    inner = GrowingContext()
+    client = BudgetedModelClient(inner, max_tokens=1_000)
+    request = ModelRequest(model="m", system="Be useful.")
+    client.complete(request)
+    assert inner.requests[-1].system == "Be useful."
+    client.used_tokens = 800
+    client.complete(request)
+    wrapped = inner.requests[-1].system or ""
+    assert wrapped.startswith("Be useful.\n\n")
+    assert "800 of its 1000-token budget" in wrapped and "call finish" in wrapped
 
 
 def test_a_crossed_cap_also_refuses_a_stream() -> None:

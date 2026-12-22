@@ -97,8 +97,8 @@ def test_subject_is_required_and_validated() -> None:
     with pytest.raises(BankError):
         subject_from_env({})
     with pytest.raises(BankError):
-        subject_from_env({"FORGE_CTXBENCH_SUBJECT": "no-slash"})
-    assert subject_from_env({"FORGE_CTXBENCH_SUBJECT": SUBJECT}) == SUBJECT
+        subject_from_env({"SCF_CTXBENCH_SUBJECT": "no-slash"})
+    assert subject_from_env({"SCF_CTXBENCH_SUBJECT": SUBJECT}) == SUBJECT
     with pytest.raises(BankError):
         load_bank(subject="../x")
 

@@ -13,6 +13,7 @@ import {
 import { useRegisterCommands } from "@/components/command-palette";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
+import { errorDetail } from "@/components/world/world-format";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import {
   useApprovalContext,
@@ -33,11 +34,12 @@ import {
   STATUS_LABELS,
 } from "./approval-meta";
 import { ApprovalList } from "./approval-list";
-import { DecisionBar } from "./decision-bar";
+import { DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
+import { HELD_OUT_SECTION_ID, HeldOutScenarios } from "./held-out-scenarios";
 import { ReviewPanel } from "./review-panel";
 
-const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
+export const DEFAULT_ACTIONS: ApprovalAction[] = ["approve", "request_changes", "reject"];
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -50,17 +52,34 @@ function isEditableTarget(target: EventTarget | null): boolean {
   );
 }
 
-function decisionErrorMessage(error: unknown): string {
+/** The held-out scenarios a spec gate's approval was refused over, if that is why (#822). */
+function undecidedScenarios(error: unknown): string[] | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const detail = (error.body as { detail?: { error?: string; scenario_ids?: string[] } } | null)
+    ?.detail;
+  return detail?.error === "held_out_scenarios_undecided" ? (detail.scenario_ids ?? []) : null;
+}
+
+export function decisionErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.status === 403)
-      return "You don't have permission to decide this gate.";
-    if (error.status === 409) return "This gate was already resolved.";
+    if (error.status === 403) {
+      // The API says why: an owner of the changed paths must decide, or it is your own request.
+      const detail = (error.body as { detail?: unknown } | null)?.detail;
+      return typeof detail === "string" && detail
+        ? `You can't decide this gate: ${detail}.`
+        : "You don't have permission to decide this gate.";
+    }
+    if (undecidedScenarios(error))
+      return "Its held-out scenarios need a decision first, on the Approvals page.";
+    if (error.status === 409) return `Couldn't record the decision: ${errorDetail(error)}.`;
   }
   return "Couldn't record the decision. Please try again.";
 }
 
 export interface ApprovalInboxProps {
   client?: ScfApiClient;
+  /** The gate to open first (`/approvals?id=`); without one, the top of the queue. */
+  linkedId?: string;
 }
 
 /**
@@ -70,14 +89,16 @@ export interface ApprovalInboxProps {
  * the focused gate (spec: keyboard-first, no mouse required). Decisions are
  * optimistic (the gate leaves the queue instantly, rolling back on error).
  */
-export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
+export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxProps) {
   const [mine, setMine] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [noteAction, setNoteAction] = useState<"reject" | "request_changes" | null>(
-    null,
-  );
+  const [selectedId, setSelectedId] = useState<string | null>(linkedId ?? null);
+  // True until the reviewer picks or decides a gate: while it is, a linked gate that
+  // has left the queue is reported, never swapped for another one.
+  const [followLink, setFollowLink] = useState(linkedId !== undefined);
+  const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
+  const [undecided, setUndecided] = useState<string[] | null>(null);
 
   const filters = useMemo(
     () => ({ status: "pending" as const, mine: mine || undefined }),
@@ -98,8 +119,9 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
   const explicitIndex = selectedId
     ? items.findIndex((item) => item.id === selectedId)
     : -1;
+  const linkGone = followLink && approvalsQuery.isSuccess && explicitIndex < 0;
   const effectiveIndex =
-    explicitIndex >= 0 ? explicitIndex : items.length > 0 ? 0 : -1;
+    explicitIndex >= 0 ? explicitIndex : items.length > 0 && !followLink ? 0 : -1;
   const selected = effectiveIndex >= 0 ? items[effectiveIndex] : null;
   const effectiveSelectedId = selected?.id ?? null;
 
@@ -115,16 +137,20 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
     setNoteAction(null);
     setNote("");
     setDecisionError(null);
+    setUndecided(null);
   }, []);
 
   const selectGate = useCallback(
     (id: string) => {
       setSelectedId(id);
+      setFollowLink(false);
       resetComposer();
     },
     [resetComposer],
   );
 
+  const detailsMissing =
+    contextQuery.isError || Boolean(contextQuery.data?.details_missing);
   const availableActions =
     contextQuery.data?.available_actions && contextQuery.data.available_actions.length > 0
       ? contextQuery.data.available_actions
@@ -134,10 +160,16 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
     (action: ApprovalAction, reason?: string) => {
       if (!selected) return;
       setDecisionError(null);
+      setUndecided(null);
+      setFollowLink(false);
       decide.mutate(
         { approvalId: selected.id, body: { decision: action, note: reason ?? null } },
         {
-          onError: (error) => setDecisionError(decisionErrorMessage(error)),
+          onError: (error) => {
+            const scenarios = undecidedScenarios(error);
+            setUndecided(scenarios);
+            if (!scenarios) setDecisionError(decisionErrorMessage(error));
+          },
           onSuccess: () => {
             setNoteAction(null);
             setNote("");
@@ -150,17 +182,26 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
 
   const triggerAction = useCallback(
     (action: ApprovalAction) => {
-      if (!selected || decide.isPending) return;
+      // No one decides a gate whose details are still on their way (#723).
+      if (!selected || decide.isPending || contextQuery.isLoading) return;
       if (!availableActions.includes(action)) return;
-      if (ACTION_META[action].requiresNote) {
+      if (ACTION_META[action].requiresNote || (action === "approve" && detailsMissing)) {
         // The composer keeps any reason already typed in the decision bar.
         setDecisionError(null);
-        setNoteAction(action as "reject" | "request_changes");
+        setNoteAction(action as ComposedAction);
       } else {
         submitDecision(action, note.trim() || undefined);
       }
     },
-    [availableActions, decide.isPending, note, selected, submitDecision],
+    [
+      availableActions,
+      contextQuery.isLoading,
+      decide.isPending,
+      detailsMissing,
+      note,
+      selected,
+      submitDecision,
+    ],
   );
 
   const moveSelection = useCallback(
@@ -311,6 +352,13 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
                   onRetry={() => contextQuery.refetch()}
                   client={client}
                 />
+                {undecided ? (
+                  <HeldOutScenarios
+                    approvalId={selected.id}
+                    scenarioIds={undecided}
+                    client={client}
+                  />
+                ) : null}
               </div>
               <DecisionBar
                 actions={availableActions}
@@ -319,7 +367,20 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
                 onNoteChange={setNote}
                 offerReason
                 pending={decide.isPending}
-                errorMessage={decisionError}
+                disabled={contextQuery.isLoading}
+                detailsMissing={detailsMissing}
+                errorMessage={
+                  undecided ? (
+                    <>
+                      Its held-out scenarios need a decision first.{" "}
+                      <a href={`#${HELD_OUT_SECTION_ID}`} className="underline">
+                        Decide them
+                      </a>
+                    </>
+                  ) : (
+                    decisionError
+                  )
+                }
                 onTrigger={triggerAction}
                 onConfirm={() =>
                   noteAction && submitDecision(noteAction, note.trim() || undefined)
@@ -331,7 +392,7 @@ export function ApprovalInbox({ client = apiClient }: ApprovalInboxProps) {
               />
             </>
           ) : (
-            <NoSelection empty={isEmpty} />
+            <NoSelection empty={isEmpty} linkGone={linkGone} />
           )}
         </div>
       </div>
@@ -416,7 +477,18 @@ function EmptyQueue({ mine }: { mine: boolean }) {
   );
 }
 
-function NoSelection({ empty }: { empty: boolean }) {
+function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean }) {
+  if (linkGone) {
+    return (
+      <EmptyState
+        data-testid="link-gone"
+        icon={<Inbox />}
+        title="That approval is not in this queue"
+        description="It was probably decided or expired since the link was made."
+        className="h-full border-none bg-transparent"
+      />
+    );
+  }
   return (
     <EmptyState
       icon={<Inbox />}

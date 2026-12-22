@@ -1,8 +1,8 @@
-"""``forge.run_checks`` runs the declared checks on the agent's commit (#251).
+"""``scf.run_checks`` runs the declared checks on the agent's commit (#251).
 
-Through ``build_activities`` with ``FORGE_ALLOW_FAKE_ACTIVITIES`` unset, on a local
+Through ``build_activities`` with ``SCF_ALLOW_FAKE_ACTIVITIES`` unset, on a local
 bare mirror and the worktree sandbox (tests only). The agent run is seeded as
-``forge.run_agent`` records it, pointing at a commit on the run branch.
+``scf.run_agent`` records it, pointing at a commit on the run branch.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
-from scf_contracts import Policy
+from scf_contracts import ModelResponse, Policy
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import (
@@ -39,7 +39,7 @@ from scf_db.models import (
 )
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
-from scf_worker import temporal_main
+from scf_worker import temporal_main, temporal_services
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, _sandbox_facts, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksInput
@@ -85,13 +85,13 @@ def _git(cwd: Path, *args: str) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """``(work clone, bare mirror)``: main declares the policy; the run branch adds MARKER."""
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    for name in ("FORGE_ALLOW_FAKE_ACTIVITIES", "FORGE_GITHUB_APP_ID"):
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID"):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -239,7 +239,7 @@ async def test_a_repository_that_declares_no_command_fails(
     factory: sessionmaker[Session], repo: tuple[Path, Path]
 ) -> None:
     work, mirror = repo
-    (work / ".forge" / "policy.yaml").write_text("repo_id: app\n")
+    (work / ".scf" / "policy.yaml").write_text("repo_id: app\n")
     _git(work, "commit", "-q", "-am", "no commands")
     _git(work, "push", "-q", str(mirror), "main")
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
@@ -256,7 +256,7 @@ async def test_the_agent_cannot_change_its_own_checks(
     """The commands come from the default branch, not the run branch the agent wrote."""
     work, mirror = repo
     _git(work, "checkout", "-q", BRANCH)
-    (work / ".forge" / "policy.yaml").write_text('repo_id: app\ncommands:\n  marker: "true"\n')
+    (work / ".scf" / "policy.yaml").write_text('repo_id: app\ncommands:\n  marker: "true"\n')
     _git(work, "commit", "-q", "-am", "agent loosens its checks")
     _git(work, "push", "-q", str(mirror), BRANCH)
     run_id = _seed(factory, _git(mirror, "rev-parse", "main"))
@@ -264,6 +264,28 @@ async def test_the_agent_cannot_change_its_own_checks(
     result = await _checks(factory, run_id)
 
     assert result.results == {"marker": False, "lint": True, **GATES}
+
+
+async def test_the_checks_read_the_policy_at_the_commit_the_agent_run_pinned(
+    factory: sessionmaker[Session], repo: tuple[Path, Path]
+) -> None:
+    """#681: the policy the run's preflight read, even after the base branch moved on."""
+    work, mirror = repo
+    pinned = _git(mirror, "rev-parse", "main")
+    (work / ".scf" / "policy.yaml").write_text('repo_id: app\ncommands:\n  later: "false"\n')
+    _git(work, "commit", "-q", "-am", "the base branch moves on")
+    _git(work, "push", "-q", str(mirror), "main")
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    with factory() as s:
+        [agent_run] = s.query(AgentRun).filter_by(workflow_run_id=run_id).all()
+        output = dict(agent_run.output or {})
+        output["artifacts"] = {**output["artifacts"], "policy_commit": pinned}
+        agent_run.output = output
+        s.commit()
+
+    result = await _checks(factory, run_id)
+
+    assert result.results == {"marker": True, "lint": True, **GATES}
 
 
 async def test_without_an_agent_run_the_checks_refuse(
@@ -352,7 +374,7 @@ def _recorded(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[dict[st
 
 def _set_policy(work: Path, mirror: Path, policy: str) -> None:
     _git(work, "checkout", "-q", "main")
-    (work / ".forge" / "policy.yaml").write_text(policy + WRITE_ANYWHERE)
+    (work / ".scf" / "policy.yaml").write_text(policy + WRITE_ANYWHERE)
     _git(work, "commit", "-q", "-am", "policy")
     _git(work, "push", "-q", str(mirror), "main")
 
@@ -407,14 +429,14 @@ def test_a_container_tier_records_its_image_digest(
 ) -> None:
     """#394 criterion 2: the digest of a digest-pinned image; none for a tag."""
     pinned = "ghcr.io/acme/sandbox-python@sha256:" + "ab" * 32
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
-    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", pinned)
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_SANDBOX_IMAGE_PYTHON", pinned)
     policy = Policy(repo_id="app", commands={"tests": "pytest"})
 
     facts = _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)
 
     assert facts == {"sandbox_tier": "container", "image_digest": "sha256:" + "ab" * 32}
-    monkeypatch.setenv("FORGE_SANDBOX_IMAGE_PYTHON", "ghcr.io/acme/sandbox-python:1.0")
+    monkeypatch.setenv("SCF_SANDBOX_IMAGE_PYTHON", "ghcr.io/acme/sandbox-python:1.0")
     assert (
         _sandbox_facts(tmp_path, policy, run_id=uuid.uuid4(), workspace_id=WS)["image_digest"]
         is None
@@ -488,7 +510,7 @@ async def test_a_long_output_keeps_the_last_lines_of_each_stream(
 ) -> None:
     """A suite's verdict comes last: neither the sandbox's output cap nor a noisy stderr
     may push it out of the recorded tail."""
-    monkeypatch.setenv("FORGE_SANDBOX_OUTPUT_CAP_BYTES", "2000")
+    monkeypatch.setenv("SCF_SANDBOX_OUTPUT_CAP_BYTES", "2000")
     work, mirror = repo
     _set_policy(
         work,
@@ -619,9 +641,10 @@ async def test_the_builder_is_told_which_failed_check_was_flaky(
 
 
 async def test_reruns_stop_when_the_activity_has_no_time_left(
-    factory: sessionmaker[Session], repo: tuple[Path, Path]
+    factory: sessionmaker[Session], repo: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The bare environment's attempt timed out long ago: no rerun, the check fails."""
+    """The attempt's time is up once the check has run: no rerun, the check fails."""
+    monkeypatch.setattr(temporal_services, "activity_deadline", lambda: datetime.now(UTC))
     work, mirror = repo
     _set_policy(work, mirror, _flaky_policy("flaky_reruns: 3\n"))
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
@@ -975,6 +998,56 @@ async def test_a_reviewer_run_that_does_not_succeed_cannot_approve(
     [row] = _reviewer_runs(factory, run_id)
     assert row.status == RunStatus.ESCALATED
     assert "model_usage" in row.output
+
+
+async def test_the_codex_cli_reviews_and_attacks_under_its_own_name(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], adversary: Adversary
+) -> None:
+    """#840: the review and the scan record the CLI that made them."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(
+        factory, run_id, reviewer_model="local-cli:codex", adversary_model="local-cli:codex"
+    )
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["independent_review"] and result.results["red_team"]
+    [row] = _reviewer_runs(factory, run_id)
+    assert row.model == "local-cli:codex" and "model_usage" in row.output
+    [review] = _context(factory, run_id)["reviews"]
+    assert review["reviewer_model"] == "local-cli:codex"
+    [scan] = _scans(factory, run_id)
+    assert scan.adversary_model == "local-cli:codex"
+
+
+async def test_a_codex_cli_that_gives_no_answer_pauses_for_a_person(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#840: no quota is no judgement on the change, so the builder gets no attempt for it."""
+    failed = ModelResponse(
+        content="You've hit your usage limit.",
+        model="local-cli:codex",
+        stop_reason="provider_error",
+    )
+    monkeypatch.setattr(
+        temporal_main,
+        "run_checks_service",
+        functools.partial(run_checks_service, reviewer=lambda _: ScriptedModelClient([failed])),
+    )
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id, reviewer_model="local-cli:codex")
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason == "reviewer_unavailable"
+    assert "independent_review" not in result.results
+    assert _reviewer_runs(factory, run_id) == []  # a retry asks again
+    [review] = _context(factory, run_id)["reviews"]
+    assert "usage limit" in review["detail"] and "verdict" not in review
 
 
 async def test_the_pause_notice_goes_on_the_builders_run(
@@ -1414,9 +1487,9 @@ async def test_the_adversarys_sandbox_is_resolved_like_the_checks_on_a_container
 
     monkeypatch.setattr(ContainerSandboxProvider, "preflight", no_preflight)
     monkeypatch.setattr(ContainerSandboxProvider, "create", create)
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
     # A container tier mounts one run's checkout from the worktree volume (#237).
-    monkeypatch.setenv("FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
+    monkeypatch.setenv("SCF_SANDBOX_WORKTREE_ROOT", str(tmp_path))
     _, mirror = repo
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
     _configure_review(factory, run_id, adversary_model=ADVERSARY)

@@ -7,7 +7,8 @@ A run's model calls reach the cost ledger the same way (#472).
 
 Events (ADR-0013, spec L seam 3): each is redacted, truncated, numbered and committed on
 its own, so a client following ``GET /agent/runs/{id}/events`` sees it immediately.
-Writing an event never fails the run: an error is logged and the run carries on.
+Writing an event never fails the run: an error is logged and the run carries on. A time
+limit that fires meanwhile still stops it.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
@@ -35,6 +37,7 @@ __all__ = [
     "MAX_TEXT",
     "RunEventSink",
     "record_handoff",
+    "record_step",
     "record_usage",
     "spend_cap_reason",
 ]
@@ -89,6 +92,8 @@ class RunEventSink:
         event_id = uuid.uuid5(self._run_id, idempotency_key) if idempotency_key else None
         try:
             return self._write(draft, event_id)
+        except SoftTimeLimitExceeded:
+            raise  # the run is out of time, so it must stop and escalate
         except Exception:
             logger.exception("could not record %s for run %s", draft.type.value, self._run_id)
             return False
@@ -158,6 +163,29 @@ def record_handoff(
     return True
 
 
+def record_step(
+    session: Session,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    step: Step,
+    redact: Callable[[str], str],
+) -> None:
+    """Save one step on the open run's row, for a client following it (#636); the caller commits.
+
+    Redacted and truncated like its events; close-out replaces it with the full step. It
+    is saved at its index, so a run that starts over replaces the earlier attempt's steps.
+
+    shortcut: rewrites the run's whole step list each time; give steps a table if runs
+    grow to thousands of them.
+    """
+    row = session.get(AgentRun, run_id, with_for_update=True)
+    if row is None or row.workspace_id != workspace_id or row.completed_at is not None:
+        return
+    saved = list(row.steps or [])
+    index = len(saved) if step.index is None else max(step.index, 0)
+    row.steps = [*saved[:index], _clean(step.model_dump(mode="json"), redact)]
+
+
 def record_usage(
     session_factory: Callable[[], Session],
     run_id: uuid.UUID,
@@ -207,8 +235,13 @@ def spend_cap_reason(
             return None
         task = session.get(Task, row.task_id) if row.task_id is not None else None
         project_id = task.project_id if task is not None else None
+        task_id, context = row.task_id, (row.inputs or {}).get("context") or {}
     factory = cast("sessionmaker[Session]", session_factory)
     refusal = build_analytics_service(factory).hard_cap_refusal(
-        workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+        workspace_id=workspace_id,
+        project_id=project_id,
+        repository=context.get("repo_full_name"),
+        task_id=task_id,
+        refuse_unreadable_store=False,
     )
     return refusal.reason if refusal is not None else None

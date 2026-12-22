@@ -1,10 +1,10 @@
 """The bodies of a line's service stations (spec K §4.1, issue #181).
 
 :func:`line_services` returns one body per phase-1 catalog name; the worker's
-composition root binds them to ``forge.run_service_station``. Each body finds the
+composition root binds them to ``scf.run_service_station``. Each body finds the
 run's repository through its task in the database, never through an agent's output
 (ADR-0014), and checks every ``trust: task`` input against that task. They work on
-the run's own branch, ``forge/run-<hex>``, in the workspace mirror. None integrates a
+the run's own branch, ``scf/run-<hex>``, in the workspace mirror. None integrates a
 change into the base branch: they push only the run branch, open it as a draft pull
 request, wait for its CI and mark the pull request ready for a person.
 """
@@ -33,6 +33,7 @@ from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective
 from scf_contracts.lines import SERVICE_CATALOG, OpenPrParams
+from scf_db.default_branch import resolve_task_bases
 from scf_db.line_claims import claim_paths, release_slot, take_slot
 from scf_db.models import Task
 from scf_db.models.pm import PMTaskLink
@@ -53,8 +54,13 @@ from scf_worker.finalizer import (
     push_and_open_pr,
     workspace_credentials,
 )
-from scf_worker.review_rules import default_branch_policy
-from scf_worker.run_workspace import CheckRun, _git_out, run_branch, run_declared_checks
+from scf_worker.review_rules import policy_at
+from scf_worker.run_workspace import (
+    CheckRun,
+    _git_out,
+    existing_run_branch,
+    run_declared_checks,
+)
 from scf_worker.tasks.pm_dispatch import (
     _connection_service,
     _post_writeback,
@@ -64,14 +70,12 @@ from scf_worker.temporal_services import _owned_run
 from scf_workflow.temporal.activities import ServiceFn, heartbeat_from_service, service_cancelled
 from scf_workflow.temporal.payloads import ServiceStationInput, ServiceStationResult
 
-#: A line run's branch is ``forge/run-<hex>`` (spec K §4.1); merge bookkeeping keys on it.
-BRANCH_PREFIX = "forge"
 #: Confirm-red runs the policy's test command, declared under one of these names.
 TEST_COMMANDS = ("test", "tests")
 #: A ``failure_summary`` keeps its last bytes; a visit's outputs are capped at 16 KiB.
 SUMMARY_MAX_BYTES = 8 * 1024
-#: How long ``forge.update_branch`` waits for its slot: its catalog timeout.
-UPDATE_WAIT_SECONDS = SERVICE_CATALOG["forge.update_branch"].max_timeout_seconds
+#: How long ``scf.update_branch`` waits for its slot: its catalog timeout.
+UPDATE_WAIT_SECONDS = SERVICE_CATALOG["scf.update_branch"].max_timeout_seconds
 MERGE_TIMEOUT_SECONDS = 300
 #: Who a merge of the base branch into a run branch is committed as.
 MERGE_IDENTITY = ("-c", "user.name=SCF line", "-c", "user.email=line@scf.invalid")
@@ -83,7 +87,7 @@ Credentials = Callable[[uuid.UUID, str], GitHubAppCredentials | None]
 
 @dataclass(frozen=True)
 class CiPolling:
-    """How ``forge.await_ci`` polls the head commit's check runs."""
+    """How ``scf.await_ci`` polls the head commit's check runs."""
 
     poll_seconds: float = 30.0
     #: Zero check runs this long after the first poll is ``no_checks``, never green.
@@ -154,7 +158,7 @@ def line_services(
 
     ``credentials``, ``transport`` and ``connections`` stand in for the workspace's
     GitHub App credentials, GitHub's HTTP layer and its tracker connections; ``slot``
-    is how ``forge.update_branch`` polls for its repository's integration slot.
+    is how ``scf.update_branch`` polls for its repository's integration slot.
     """
     polling, slots = ci or CiPolling(), slot or CiPolling(poll_seconds=10.0)
 
@@ -163,6 +167,8 @@ def line_services(
             run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             task = session.get(Task, run.task_id)
             assert task is not None  # workflow_run.task_id is a non-null foreign key
+            if resolve_task_bases(session, inp.workspace_id, task):
+                session.commit()  # the base every later station uses (#681)
             target = AgentObjective(
                 objective=task.title, repo_targets=task.repo_targets
             ).primary_repo_target
@@ -181,13 +187,16 @@ def line_services(
                     non_retryable=True,
                 )
         owner, name = split_repo_name(target.repo)
+        mirror = workspace_mirrors(inp.workspace_id) / owner / name
         return _Run(
             task_id=task_id,
             title=title[:120],
             repo=target.repo,
             base=target.base_branch,
-            mirror=workspace_mirrors(inp.workspace_id) / owner / name,
-            branch=run_branch(BRANCH_PREFIX, inp.workflow_run_id),
+            mirror=mirror,
+            # A line run's branch is ``scf/run-<hex>`` (spec K §4.1); merge bookkeeping
+            # keys on it. A run started before the rename keeps its ``forge/`` branch.
+            branch=existing_run_branch(mirror, inp.workflow_run_id),
         )
 
     def creds_of(inp: ServiceStationInput, repo: str) -> GitHubAppCredentials | None:
@@ -256,7 +265,7 @@ def line_services(
         if run_worktree(run.mirror, run.branch) is None:
             # Removed when the run finishes or is cancelled; the holder's prefix is what
             # that cleanup removes.
-            holder = Path(tempfile.mkdtemp(prefix="forge-wt-"))
+            holder = Path(tempfile.mkdtemp(prefix="scf-wt-"))
             tree = str(holder / "tree")
             exists = not subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
                 [
@@ -291,8 +300,10 @@ def line_services(
         The declared test command runs on both commits; test names are never parsed.
         """
         run = run_of(inp)
-        try:  # the default branch's policy: an agent cannot change its own checks
-            policy = default_branch_policy(run.mirror)
+        head = run.head()
+        base = _git_out(run.mirror, "merge-base", run.base, head).strip()
+        try:  # the base's policy, where the run started: an agent cannot change its own checks
+            policy = policy_at(run.mirror, base)
         except (ValueError, yaml.YAMLError) as exc:
             return _failed("policy_invalid", str(exc))
         commands = policy.commands if policy else {}
@@ -300,22 +311,26 @@ def line_services(
         if policy is None or name is None:
             return _failed("no_test_command", f"the policy declares none of {TEST_COMMANDS}")
         tests = policy.model_copy(update={"commands": {name: commands[name]}})
-        head = run.head()
-        [on_base] = checks(
-            inp, run, _git_out(run.mirror, "merge-base", run.base, head).strip(), tests
-        )
+        on_base = checks(inp, run, base, tests)[-1]  # after the policy's setup, if any
         if not on_base.passed:
             return _failed("base_not_green", on_base.output_tail[-500:])
-        [on_head] = checks(inp, run, head, tests)
+        on_head = checks(inp, run, head, tests)[-1]
+        if on_head.id != name:  # the setup failed, so the tests did not run
+            return _failed(on_head.id, on_head.output_tail[-500:])
         return ServiceStationResult("not_red" if on_head.passed else "succeeded")
 
     def policy_checks(inp: ServiceStationInput, run: _Run) -> ServiceStationResult:
-        """The default branch's declared commands on a clean checkout of the run head."""
+        """The base's declared commands on a clean checkout of the run head.
+
+        The policy is the one at the commit the run started from on its base branch.
+        """
+        head = run.head()
         try:
-            policy = default_branch_policy(run.mirror)
+            base = _git_out(run.mirror, "merge-base", run.base, head).strip()
+            policy = policy_at(run.mirror, base)
         except (ValueError, yaml.YAMLError) as exc:
             return _failed("policy_invalid", str(exc))
-        runs = checks(inp, run, run.head(), policy)
+        runs = checks(inp, run, head, policy)
         if not runs:
             return _failed("no_checks_declared", "the policy declares no command")
         failing = [r for r in runs if not r.passed]
@@ -492,7 +507,7 @@ def line_services(
             link = session.scalars(
                 select(PMTaskLink).where(
                     PMTaskLink.workspace_id == inp.workspace_id,
-                    PMTaskLink.forge_task_id == run.task_id,
+                    PMTaskLink.scf_task_id == run.task_id,
                     or_(PMTaskLink.external_id == ticket, PMTaskLink.external_key == ticket),
                 )
             ).first()
@@ -518,17 +533,17 @@ def line_services(
         return _failed(f"comment_{posted}", "the tracker comment was not posted")
 
     return {
-        "forge.prepare_worktree": prepare_worktree,
-        "forge.confirm_red": confirm_red,
-        "forge.run_checks": local_checks,
-        "forge.open_pr": open_pr,
-        "forge.push_branch": push_branch,
-        "forge.await_ci": await_ci,
-        "forge.mark_pr_ready": mark_pr_ready,
-        "forge.tracker_comment": tracker_comment,
-        "forge.claim_paths": claim,
-        "forge.update_branch": update_branch,
+        "scf.prepare_worktree": prepare_worktree,
+        "scf.confirm_red": confirm_red,
+        "scf.run_checks": local_checks,
+        "scf.open_pr": open_pr,
+        "scf.push_branch": push_branch,
+        "scf.await_ci": await_ci,
+        "scf.mark_pr_ready": mark_pr_ready,
+        "scf.tracker_comment": tracker_comment,
+        "scf.claim_paths": claim,
+        "scf.update_branch": update_branch,
     }
 
 
-__all__ = ["BRANCH_PREFIX", "CiPolling", "changed_paths", "line_services", "run_worktree"]
+__all__ = ["CiPolling", "changed_paths", "line_services", "run_worktree"]

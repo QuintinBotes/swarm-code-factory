@@ -23,15 +23,18 @@ from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.mcp import get_mcp_manager, get_mcp_session_factory
 from scf_api.services import mcp_index_service
-from scf_contracts import UserRole
+from scf_contracts import Chunk, UserRole
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
     MCPIndexedResource,
     RetrievalChunk,
+    RetrievalTermStat,
+    RetrievalWorkspaceStat,
     Workspace,
 )
 from scf_db.models.enums import KnowledgeSourceKind, SyncMode
+from scf_knowledge import PgVectorStore
 from scf_mcp import MCPConnectionManager
 from scf_mcp.testing import sample_connection, sample_transport
 
@@ -83,7 +86,7 @@ def _principal(role: UserRole) -> Principal:
         user_id=uuid.uuid4(),
         workspace_id=WORKSPACE_ID,
         role=role,
-        email="x@forge.local",
+        email="x@scf.local",
         auth_method="test",
         scopes=["*"],
     )
@@ -115,6 +118,10 @@ def test_switch_to_index_provisions_source_and_enqueues(
     assert source.config["mcp_connection_id"] == slug
     assert source.config["allowed_namespaces"] == ["engineering", "architecture"]
     assert source.freshness_sla_minutes == 15
+    # What the worker needs to reach the server itself.
+    assert source.config["connection"] == sample_connection().model_dump(
+        mode="json", include={"transport", "endpoint", "auth"}
+    )
     assert enqueued == [str(source.id)]
 
     # AC2: re-issuing the same PATCH is idempotent (no duplicate source).
@@ -137,6 +144,7 @@ def test_switch_away_purges_index(
         )
         assert source is not None
         source_id = source.id
+        source.chunk_count = source.file_count = 1
         session.add(
             RetrievalChunk(
                 workspace_id=WORKSPACE_ID,
@@ -185,6 +193,49 @@ def test_switch_away_purges_index(
     assert chunks == []
     assert ledger == []
     assert source is not None and source.config["index_status"] == "disabled"
+    assert (source.chunk_count, source.file_count) == (0, 0)  # the stored counts (#675)
+
+
+def test_a_purge_leaves_the_keyword_statistics_as_they_were(
+    client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    """#797: as if the source's chunks had never been indexed."""
+    slug = _register(client)
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "sync_and_index"})
+    store = PgVectorStore(session_factory, None)
+    with session_factory() as session:
+        repo = KnowledgeSource(workspace_id=WORKSPACE_ID, kind="repo", name="api", uri="api")
+        session.add(repo)
+        session.commit()
+        mcp_id = session.scalars(
+            select(KnowledgeSource.id).where(KnowledgeSource.uri == f"mcp://{slug}")
+        ).one()
+        repo_id = repo.id
+
+    def stats() -> tuple[int, int, dict[str, int]]:
+        with session_factory() as session:
+            total = session.scalars(select(RetrievalWorkspaceStat)).one()
+            terms = session.execute(select(RetrievalTermStat.term, RetrievalTermStat.df))
+            return total.chunk_count, total.total_tokens, dict(terms.all())
+
+    def index(source_id: uuid.UUID, *contents: str) -> None:
+        chunks = [
+            Chunk(
+                content=content,
+                path=f"{i}.md",
+            )
+            for i, content in enumerate(contents)
+        ]
+        store.index(str(source_id), chunks)
+
+    index(repo_id, "retry helper", "login form")
+    before = stats()
+    index(mcp_id, "retry policy", "deploy runbook", "deploy retry")
+    assert stats() != before
+
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "query_through"})
+
+    assert stats() == before
 
 
 def test_get_index_status_reflects_source(

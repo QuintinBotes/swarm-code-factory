@@ -40,7 +40,7 @@ def _objective(**context: object) -> AgentObjective:
 @pytest.fixture
 def mirrors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
     return root
 
 

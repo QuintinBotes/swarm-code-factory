@@ -1,6 +1,6 @@
 """SSO configuration + SCIM token lifecycle (F33 admin surface).
 
-The SP signing keypair is generated here (RSA-2048 + self-signed cert via
+The SP signing keypair is generated here (RSA-3072 + self-signed cert via
 ``cryptography``); the private key is encrypted at rest with a dedicated
 subkey of the instance master secret (the same key-separation scheme F37's
 auth service uses) and is never serialized into :class:`SsoConfigOut`, logs,
@@ -70,8 +70,8 @@ def _oidc_secret_cipher() -> SecretCipher:
 
 
 def generate_sp_keypair(common_name: str) -> tuple[str, str]:
-    """Return ``(private_key_pem, cert_pem)`` — a fresh RSA-2048 SP signing pair."""
-    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    """Return ``(private_key_pem, cert_pem)`` — a fresh RSA-3072 SP signing pair."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name[:64] or "forge-sp")])
     now = datetime.now(UTC)
     cert = (
@@ -598,7 +598,8 @@ class SsoConfigService:
         ).scalar_one_or_none()
         if clash is not None:
             raise SsoConfigError(f"a SCIM token named {name!r} already exists")
-        raw = f"forge_scim_{secrets.token_urlsafe(token_bytes)}"
+        # Looked up by raw[:8], so tokens issued as forge_scim_ before the rename still match.
+        raw = f"scf_scim_{secrets.token_urlsafe(token_bytes)}"
         row = ScimToken(
             workspace_id=workspace_id,
             name=name,

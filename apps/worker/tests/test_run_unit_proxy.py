@@ -24,7 +24,7 @@ from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import SANDBOX_LABEL, ContainerSandboxProvider
 from scf_agent.sandbox.gvisor import GvisorSandboxProvider
 from scf_agent.sandbox.microvm import MicroVMSandboxProvider
-from scf_contracts import SandboxKind, SandboxResourceLimits, SandboxSpec
+from scf_contracts import SandboxKind, SandboxNetwork, SandboxResourceLimits, SandboxSpec
 from scf_worker.docker_executor import RUN_UNIT_LABEL
 from scf_worker.run_unit_proxy import Decision, UnitPolicy, handle
 
@@ -45,8 +45,8 @@ def _id(name: str) -> str:
 
 
 def _sandbox(run: uuid.UUID | None, *, ws: uuid.UUID = WS, user: str = "10001:10001") -> Any:
-    labels = {SANDBOX_LABEL: "true", "forge.workspace_id": str(ws)}
-    labels |= {"forge.agent_run_id": str(run)} if run else {}
+    labels = {SANDBOX_LABEL: "true", "scf.workspace_id": str(ws)}
+    labels |= {"scf.agent_run_id": str(run)} if run else {}
     return {"Config": {"Labels": labels, "User": user}}
 
 
@@ -55,18 +55,18 @@ WORKER, UNIT, BOTH = _id("worker"), _id("unit"), _id("both")
 OTHER_RUN_SBX, OTHER_WS_SBX = _id("other-run-sbx"), _id("other-ws-sbx")
 WORKER_SBX, UNLABELLED_SBX = _id("worker-sbx"), _id("unlabelled-sbx")
 IN_SBX, IN_WORKER, IN_OTHER = _id("in-sbx"), _id("in-worker"), _id("in-other")
-OWN_NAME = f"forge-sbx-{RUN}"
+OWN_NAME = f"scf-sbx-{RUN}"
 CONTAINERS = {
     SBX: _sandbox(RUN),
     OWN_NAME: _sandbox(RUN),
     ROOT_SBX: _sandbox(RUN, user=""),
     UID0_SBX: _sandbox(RUN, user="0:10001"),
     WORKER: {"Config": {"Labels": {"com.docker.compose.service": "worker"}}},
-    UNIT: {"Config": {"Labels": {RUN_UNIT_LABEL: "true", "forge.agent_run_id": str(RUN)}}},
+    UNIT: {"Config": {"Labels": {RUN_UNIT_LABEL: "true", "scf.agent_run_id": str(RUN)}}},
     BOTH: {"Config": {"Labels": {**_sandbox(RUN)["Config"]["Labels"], RUN_UNIT_LABEL: "true"}}},
     # Another run's sandbox, in this workspace and in another one.
     OTHER_RUN_SBX: _sandbox(OTHER_RUN),
-    f"forge-sbx-{OTHER_RUN}": _sandbox(OTHER_RUN),
+    f"scf-sbx-{OTHER_RUN}": _sandbox(OTHER_RUN),
     OTHER_WS_SBX: _sandbox(uuid.uuid4(), ws=uuid.uuid4()),
     # The worker's own sandboxes (inline runs): another run, or none named.
     WORKER_SBX: _sandbox(uuid.uuid4()),
@@ -80,10 +80,10 @@ EXECS = {
 UNITS = {
     UNIT_IP: CONTAINERS[UNIT],
     OTHER_RUN_UNIT_IP: {
-        "Config": {"Labels": {RUN_UNIT_LABEL: "true", "forge.agent_run_id": str(OTHER_RUN)}}
+        "Config": {"Labels": {RUN_UNIT_LABEL: "true", "scf.agent_run_id": str(OTHER_RUN)}}
     },
     # A unit with no usable run label is bound to no run.
-    OTHER_UNIT_IP: {"Config": {"Labels": {RUN_UNIT_LABEL: "true", "forge.agent_run_id": "x"}}},
+    OTHER_UNIT_IP: {"Config": {"Labels": {RUN_UNIT_LABEL: "true", "scf.agent_run_id": "x"}}},
 }
 
 
@@ -161,6 +161,39 @@ def test_each_sandbox_tiers_create_request_is_allowed(
     assert mount["VolumeOptions"]["Subpath"] == f"runs/{spec.agent_run_id}/runA/tree"
 
 
+def test_a_policys_setup_joins_the_egress_network_under_its_registries_name_alone() -> None:
+    """sandbox-proxy admits a setup by its container's name, so the name is the grant (#693)."""
+    provider = ContainerSandboxProvider(client=object())
+    spec = _spec().model_copy(
+        update={
+            "network": SandboxNetwork.EGRESS,
+            "registries": ["npm", "pypi"],
+            "deps_subpath": "runA/deps",
+        }
+    )
+    body = json.dumps(_wire_body(provider, spec)).encode()
+
+    def create(name: str) -> Decision | str:
+        return _decide("POST", f"/v1.45/containers/create?name={name}", body)
+
+    allowed = create(provider._create_kwargs(spec)["name"])
+    assert isinstance(allowed, Decision), allowed
+    mounts = json.loads(allowed.body)["HostConfig"]["Mounts"]
+    assert [m["VolumeOptions"]["Subpath"] for m in mounts] == [
+        f"runs/{RUN}/runA/tree",
+        f"runs/{RUN}/runA/deps",
+    ]
+    # The run's ordinary sandbox has no network, whatever it asks for.
+    assert create(OWN_NAME) == "a sandbox has no network"
+    for name in (
+        f"scf-setup-{RUN.hex}",
+        f"scf-setup-{RUN.hex}.evil",
+        f"scf-setup-{OTHER_RUN.hex}.npm",
+        f"scf-setup-{RUN.hex}.npm&name={OWN_NAME}",
+    ):
+        assert isinstance(create(name), str), name
+
+
 def _set(path: str, value: Any) -> Any:
     def change(body: dict[str, Any]) -> None:
         *parents, leaf = path.split(".")
@@ -209,7 +242,7 @@ def _set(path: str, value: Any) -> Any:
             ),
             "of the worktree volume",
         ),
-        (_set("Labels", {SANDBOX_LABEL: "true", "forge.agent_run_id": "../x"}), "the unit's run"),
+        (_set("Labels", {SANDBOX_LABEL: "true", "scf.agent_run_id": "../x"}), "the unit's run"),
         (_set("Privileged", True), "Privileged"),
     ],
 )
@@ -329,7 +362,7 @@ def test_a_sandbox_is_named_as_the_providers_name_it_never_like_a_run_unit() -> 
 
     decided = _decide("POST", "/containers/create?name=scf-run-x", body)
 
-    assert isinstance(decided, str) and "forge-sbx-" in decided
+    assert isinstance(decided, str) and "scf-sbx-" in decided
 
 
 @pytest.mark.parametrize("subpath", ["", "/", "..", "runA/../../x", "./runA", "/abs"])
@@ -424,11 +457,11 @@ def test_a_unit_cannot_create_a_sandbox_for_another_run() -> None:
     own = _sandbox_body()
 
     for target, body in [
-        (f"/containers/create?name=forge-sbx-{OTHER_RUN}", other),  # another run, its own name
+        (f"/containers/create?name=scf-sbx-{OTHER_RUN}", other),  # another run, its own name
         (f"/containers/create?name={OWN_NAME}", other),  # the unit's name, another run's label
-        (f"/containers/create?name=forge-sbx-{OTHER_RUN}", own),  # its label, another's name
+        (f"/containers/create?name=scf-sbx-{OTHER_RUN}", own),  # its label, another's name
         ("/containers/create", own),  # no name: the daemon would pick one
-        (f"/containers/create?name={OWN_NAME}&name=forge-sbx-{OTHER_RUN}", own),
+        (f"/containers/create?name={OWN_NAME}&name=scf-sbx-{OTHER_RUN}", own),
     ]:
         decided = _decide("POST", target, json.dumps(body).encode())
 
@@ -446,7 +479,7 @@ def test_a_unit_cannot_create_a_sandbox_for_another_run() -> None:
 
 @pytest.mark.parametrize(
     "container",
-    [OTHER_RUN_SBX, f"forge-sbx-{OTHER_RUN}", OTHER_WS_SBX, WORKER_SBX, UNLABELLED_SBX],
+    [OTHER_RUN_SBX, f"scf-sbx-{OTHER_RUN}", OTHER_WS_SBX, WORKER_SBX, UNLABELLED_SBX],
     ids=["other-run", "other-run-by-name", "other-workspace", "worker-created", "no-run-label"],
 )
 @pytest.mark.parametrize(

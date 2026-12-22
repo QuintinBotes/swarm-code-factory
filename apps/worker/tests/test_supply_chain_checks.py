@@ -1,4 +1,4 @@
-"""#187 criteria 6 and 7: the gates on the diff join ``forge.run_checks``'s check set.
+"""#187 criteria 6 and 7: the gates on the diff join ``scf.run_checks``'s check set.
 
 On a local bare mirror and the worktree sandbox (tests only), as #251's tests run
 the checks. The registry is a fake, so nothing reaches the network; bandit is a
@@ -99,11 +99,11 @@ def _git(cwd: Path, *args: str) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     """``(work clone, bare mirror)``: main declares one check and holds the policy."""
     root = tmp_path / "mirrors"
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(root))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(root))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -253,7 +253,7 @@ def test_a_registry_that_cannot_answer_pauses_for_a_person(
     assert stored.startswith("could_not_verify")
     # the worker's fault: a person is asked, the builder's retries are not spent
     assert result.pause_reason == (
-        "dependency_check could not verify: requirements.txt:1: pypi did not answer (TimeoutError)"
+        "could_not_verify: dependency_check: requirements.txt:1: pypi did not answer (TimeoutError)"
     )
 
 
@@ -268,7 +268,7 @@ def test_a_worker_without_bandit_pauses_for_a_person(
     result = _checks(factory, run_id, Reviewer())
 
     assert result.results["sast"] is False
-    assert result.pause_reason == "sast could not verify: bandit is not installed on this worker"
+    assert result.pause_reason == "could_not_verify: sast: bandit is not installed on this worker"
 
 
 def test_a_secret_added_then_removed_in_a_later_commit_is_found(
@@ -379,7 +379,7 @@ def test_a_secret_the_default_branch_allows_is_recorded_as_allowed(
 ) -> None:
     work, mirror = repo
     allowing = POLICY + "diff_gates:\n  secret_allowed_files: [tests/fixture.py]\n"
-    _commit(work, mirror, "main", {".forge/policy.yaml": allowing})
+    _commit(work, mirror, "main", {".scf/policy.yaml": allowing})
     run_id = _seed(
         factory, _agent_commits(work, mirror, {"tests/fixture.py": f'K = "{FAKE_KEY}"\n'})
     )
@@ -396,7 +396,7 @@ def test_a_change_cannot_allow_its_own_secret(
 ) -> None:
     work, mirror = repo
     allowing = POLICY + "diff_gates:\n  secret_allowed_files: [tests/fixture.py]\n"
-    files = {".forge/policy.yaml": allowing, "tests/fixture.py": f'K = "{FAKE_KEY}"\n'}
+    files = {".scf/policy.yaml": allowing, "tests/fixture.py": f'K = "{FAKE_KEY}"\n'}
     run_id = _seed(factory, _agent_commits(work, mirror, files))
 
     result = _checks(factory, run_id, Reviewer())
@@ -755,6 +755,7 @@ def test_the_instruction_files_a_change_touches_are_listed(repo: tuple[Path, Pat
         ".claude/settings.json": "{}\n",
         ".cursor/rules/style.mdc": "d\n",
         ".github/copilot-instructions.md": "e\n",
+        "CONTRIBUTING.md": "h\n",
         "sub/agents.md": None,
         "app/agents.md.bak": "f\n",
         "notes.md": "g\n",

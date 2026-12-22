@@ -3,8 +3,8 @@
 Scheme (spec §4):
 
 - KEK = 32-byte master key, **versioned** via the injected :class:`KeyProvider`
-  (env-backed in prod: ``FORGE_VAULT_KEYS="1:<b64>,2:<b64>"`` +
-  ``FORGE_VAULT_ACTIVE_KEY_VERSION``; fixed-key in tests).
+  (env-backed in prod: ``SCF_VAULT_KEYS="1:<b64>,2:<b64>"`` +
+  ``SCF_VAULT_ACTIVE_KEY_VERSION``; fixed-key in tests).
 - Per-workspace DEK = ``HKDF-SHA256(ikm=KEK_v, salt=workspace_id.bytes,
   info=b"forge-vault-dek", length=32)`` — leaking one workspace's derived key
   never exposes another.
@@ -29,6 +29,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from scf_auth.errors import DecryptionError, KeyMaterialError, KeyRotationError
+from scf_contracts import env as scf_env
 from scf_contracts.auth import KeyProvider
 
 __all__ = [
@@ -49,9 +50,9 @@ _HKDF_INFO = b"forge-vault-dek"
 _HEADER_SIZE = 2 + NONCE_SIZE  # format byte + key-version byte + nonce
 
 #: Env var carrying the versioned KEK map, e.g. ``"1:<b64-32B>,2:<b64-32B>"``.
-VAULT_KEYS_ENV = "FORGE_VAULT_KEYS"
+VAULT_KEYS_ENV = "SCF_VAULT_KEYS"
 #: Env var selecting the active KEK version for new encryptions.
-ACTIVE_VERSION_ENV = "FORGE_VAULT_ACTIVE_KEY_VERSION"
+ACTIVE_VERSION_ENV = "SCF_VAULT_ACTIVE_KEY_VERSION"
 
 
 def _check_key(version: int, key: bytes) -> bytes:
@@ -84,7 +85,7 @@ class StaticKeyProvider:
 
 
 def parse_vault_keys(raw: str) -> dict[int, bytes]:
-    """Parse the ``FORGE_VAULT_KEYS`` format (``"1:<b64>,2:<b64>"``)."""
+    """Parse the ``SCF_VAULT_KEYS`` format (``"1:<b64>,2:<b64>"``)."""
     keys: dict[int, bytes] = {}
     for entry in raw.split(","):
         entry = entry.strip()
@@ -110,14 +111,14 @@ def parse_vault_keys(raw: str) -> dict[int, bytes]:
 
 
 class EnvKeyProvider(StaticKeyProvider):
-    """KEK provider backed by ``FORGE_VAULT_KEYS`` / ``FORGE_VAULT_ACTIVE_KEY_VERSION``.
+    """KEK provider backed by ``SCF_VAULT_KEYS`` / ``SCF_VAULT_ACTIVE_KEY_VERSION``.
 
     Fails closed: a missing or malformed env var raises
     :class:`KeyMaterialError` at construction (never a silent insecure default).
     """
 
     def __init__(self, environ: dict[str, str] | None = None) -> None:
-        env = environ if environ is not None else dict(os.environ)
+        env = scf_env.environ(environ)
         raw = env.get(VAULT_KEYS_ENV, "").strip()
         if not raw:
             raise KeyMaterialError(

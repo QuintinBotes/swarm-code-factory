@@ -29,7 +29,7 @@ from scf_api.routers.spec import get_spec_engine
 from scf_board import InMemoryBoardService
 from scf_contracts import EpicDTO
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import Project, RepositoryConnection, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -44,6 +44,10 @@ def db_factory() -> Iterator[sessionmaker[Session]]:
     factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with factory() as session:
         session.add(Workspace(id=WORKSPACE_ID, name="Acme", slug="acme"))
+        session.flush()
+        session.add(
+            RepositoryConnection(workspace_id=WORKSPACE_ID, repo_id="acme/api", name="acme/api")
+        )  # the spec's repository (#682)
         session.commit()
     yield factory
 
@@ -158,8 +162,12 @@ def test_populated_project_embeds_latest_validation_report(
     manifest["acceptance_criteria"] = [{"id": "A1", "req_refs": ["R1"], "text": "Charges."}]
     assert client.put(f"/spec/specs/{spec_uuid}", json=manifest).status_code == 200
 
+    assert client.put("/approvals/settings", json={"requester_may_decide": True}).status_code == 200
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
-    assert client.post(f"/spec/specs/{spec_uuid}/plan").status_code == 200
+    planned = client.post(f"/spec/specs/{spec_uuid}/plan").json()
+    planned["open_questions"][0]["resolution"] = "None."
+    planned["decisions"] = [{"id": "ADR-1", "title": "Billing", "decision": "Use the gateway."}]
+    assert client.put(f"/spec/specs/{spec_uuid}", json=planned).status_code == 200
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
     tasks = client.post(f"/spec/specs/{spec_uuid}/tasks").json()
     task_id = tasks[0]["id"]

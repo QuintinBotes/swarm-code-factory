@@ -1,7 +1,7 @@
 """Integration tests for the policy router (Phase 2 Task 2.1 wires ``/policy/*``).
 
 Exercises the real handlers wired to a :class:`~scf_policy.RepoPolicyEvaluator`:
-loading ``.forge/policy.yaml`` from a repo root and evaluating a tool call against
+loading ``.scf/policy.yaml`` from a repo root and evaluating a tool call against
 an inline or loaded policy. Errors map: missing policy -> 404; no policy/repo, a
 repo root that is not a directory or an invalid policy -> 422; a repo root outside
 the workspace's directory or a linked policy file -> 403. Error details carry no
@@ -42,8 +42,8 @@ def repo(client: TestClient, tmp_path: Path) -> Path:
 
 
 def _write_policy(root: Path) -> None:
-    (root / ".forge").mkdir(parents=True, exist_ok=True)
-    (root / ".forge" / "policy.yaml").write_text(
+    (root / ".scf").mkdir(parents=True, exist_ok=True)
+    (root / ".scf" / "policy.yaml").write_text(
         "repo_id: demo\n"
         "name: Demo\n"
         "write_rules:\n"
@@ -67,7 +67,7 @@ def test_load_policy_from_repo_root(client: TestClient, repo: Path) -> None:
 def test_a_file_named_as_repo_root_is_refused(client: TestClient, repo: Path) -> None:
     _write_policy(repo)
     (repo / "notes.yaml").write_text("repo_id: notes\nname: Notes\n", encoding="utf-8")
-    for repo_root in ("repo/.forge/policy.yaml", "repo/notes.yaml"):
+    for repo_root in ("repo/.scf/policy.yaml", "repo/notes.yaml"):
         resp = client.get("/policy", params={"repo_root": repo_root})
         assert resp.status_code == 422, (repo_root, resp.text)
         assert resp.json() == {"detail": "repo_root must name a repository directory"}
@@ -82,16 +82,16 @@ def test_load_policy_missing_is_404(client: TestClient, repo: Path) -> None:
 
 def test_a_linked_policy_file_is_refused(client: TestClient, repo: Path) -> None:
     _write_policy(repo / "elsewhere")
-    (repo / ".forge").mkdir()
-    (repo / ".forge" / "policy.yaml").symlink_to(repo / "elsewhere" / ".forge" / "policy.yaml")
+    (repo / ".scf").mkdir()
+    (repo / ".scf" / "policy.yaml").symlink_to(repo / "elsewhere" / ".scf" / "policy.yaml")
     resp = client.get("/policy", params={"repo_root": "repo"})
     assert resp.status_code == 403, resp.text
     assert resp.json() == {"detail": "policy file is not a regular file in the repository"}
 
 
 def test_an_invalid_policy_names_fields_but_not_content(client: TestClient, repo: Path) -> None:
-    (repo / ".forge").mkdir()
-    (repo / ".forge" / "policy.yaml").write_text(
+    (repo / ".scf").mkdir()
+    (repo / ".scf" / "policy.yaml").write_text(
         "database:\n  password: fake-pass-0000\n", encoding="utf-8"
     )
     action = {"tool": "write_file", "action": "write_file", "path": "app/x"}
@@ -108,8 +108,8 @@ def test_an_invalid_policy_names_fields_but_not_content(client: TestClient, repo
 
 
 def test_a_policy_that_is_not_yaml_is_422_without_content(client: TestClient, repo: Path) -> None:
-    (repo / ".forge").mkdir()
-    (repo / ".forge" / "policy.yaml").write_text("key: [fake-pass-0000\n", encoding="utf-8")
+    (repo / ".scf").mkdir()
+    (repo / ".scf" / "policy.yaml").write_text("key: [fake-pass-0000\n", encoding="utf-8")
     resp = client.get("/policy", params={"repo_root": "repo"})
     assert resp.status_code == 422, resp.text
     assert resp.json() == {"detail": "policy file is not a valid YAML mapping"}
@@ -131,14 +131,14 @@ def test_a_repo_root_outside_the_workspace_directory_is_refused(
     _write_policy(other)
     _write_policy(tmp_path / "outside")
     (workspace / "escape").symlink_to(other, target_is_directory=True)
-    (workspace / "linked" / ".forge").mkdir(parents=True)
-    (workspace / "linked" / ".forge" / "policy.yaml").symlink_to(
-        tmp_path / "outside" / ".forge" / "policy.yaml"
+    (workspace / "linked" / ".scf").mkdir(parents=True)
+    (workspace / "linked" / ".scf" / "policy.yaml").symlink_to(
+        tmp_path / "outside" / ".scf" / "policy.yaml"
     )
     action = {"tool": "write_file", "action": "write_file", "path": "app/x"}
     for repo_root in (
         str(tmp_path / "outside"),
-        str(tmp_path / "outside" / ".forge" / "policy.yaml"),
+        str(tmp_path / "outside" / ".scf" / "policy.yaml"),
         "..",
         f"../{other.name}",
         str(other),
@@ -157,7 +157,7 @@ def test_a_suite_linked_out_of_the_workspace_directory_is_refused(
 ) -> None:
     _write_policy(repo)
     (tmp_path / "suite.yaml").write_text("cases: []\n", encoding="utf-8")
-    (repo / ".forge" / "policy.tests.yaml").symlink_to(tmp_path / "suite.yaml")
+    (repo / ".scf" / "policy.tests.yaml").symlink_to(tmp_path / "suite.yaml")
     resp = client.post("/policy/test", json={"repo_root": "repo"})
     assert resp.status_code == 403, resp.text
 
@@ -167,7 +167,7 @@ def test_suite_errors_carry_no_path_or_content(client: TestClient, repo: Path) -
     resp = client.post("/policy/test", json={"repo_root": "repo"})
     assert resp.status_code == 404, resp.text
     assert resp.json() == {"detail": "the repository has no policy test suite"}
-    (repo / ".forge" / "policy.tests.yaml").write_text(
+    (repo / ".scf" / "policy.tests.yaml").write_text(
         "cases:\n  password: fake-pass-0000\n", encoding="utf-8"
     )
     resp = client.post("/policy/test", json={"repo_root": "repo"})

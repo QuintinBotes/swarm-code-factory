@@ -38,7 +38,7 @@ def _principal(workspace_id: uuid.UUID, role: UserRole = UserRole.ADMIN) -> Prin
         user_id=USER_ID,
         workspace_id=workspace_id,
         role=role,
-        email="tenant@forge.local",
+        email="tenant@scf.local",
         auth_method="test",
         scopes=["*"],
     )

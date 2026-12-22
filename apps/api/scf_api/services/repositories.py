@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.vault import SecretNotFoundError, SecretVault
 from scf_api.schemas.repositories import RepositoryCreate, RepositoryPatch
 from scf_api.security.ssrf import SsrfBlockedError, assert_safe_url
+from scf_api.settings import get_settings
 from scf_contracts.enums import RepoProvider
 from scf_db.models.connections import RepositoryConnection
 from scf_db.models.enums import RepoProvider as DbRepoProvider
@@ -29,6 +30,7 @@ from scf_integrations.github_auth import (
     WORKSPACE_SECRET_NAME,
     InstallationTokenProvider,
     build_app_jwt,
+    load_private_key,
 )
 
 #: Providers with a code host SCF can reach today (GitLab follows with its code host).
@@ -36,6 +38,10 @@ SUPPORTED = frozenset({RepoProvider.GITHUB})
 #: A GitHub ``owner/name``: the only path ever put into a GitHub API URL. Bounded and
 #: checked with ``re.fullmatch`` in place, which CodeQL accepts as an SSRF guard.
 _GITHUB_PATH = r"[A-Za-z0-9-]{1,39}/(?!\.{1,2}\Z)[A-Za-z0-9_.-]{1,100}"
+
+
+#: Why a workspace has no GitHub App to act with, and how to give it one.
+NO_APP = "the workspace has no GitHub App; set one with PUT /integration/github/app-credentials"
 
 
 class RepositoryRefused(ValueError):
@@ -54,11 +60,67 @@ def _github_api(host: str) -> str:
     if host == "github.com":
         return "https://api.github.com"
     base = f"https://{host}/api/v3"
+    settings = get_settings()
     try:
-        assert_safe_url(base)
+        assert_safe_url(
+            base, allow_private=settings.ssrf_allow_private, allowlist=settings.outbound_allowlist
+        )
     except SsrfBlockedError:
         raise RepositoryRefused(f"host {host} is not a public address") from None
     return base
+
+
+def _unseen(client: httpx.Client, jwt: str, host: str, path: str) -> str:
+    """Why the App cannot see ``path``, naming where a person fixes it (#682)."""
+    owner, name = path.split("/")
+    listed = client.get(
+        "/app/installations", params={"per_page": 100}, headers={"Authorization": f"Bearer {jwt}"}
+    )
+    # shortcut: reads the first 100 installations; page through them if an App has more.
+    found = next(
+        (
+            i
+            for i in (listed.json() if listed.status_code < 400 else [])
+            if str((i.get("account") or {}).get("login", "")).lower() == owner.lower()
+        ),
+        None,
+    )
+    if found is None:
+        return (
+            f"the workspace's GitHub App cannot see {path} on {host}: it is not installed on "
+            f"{owner}. Install the App on {owner} with access to {name}, then register again"
+        )
+    settings = (
+        f"organizations/{owner}/settings/installations/{found['id']}"
+        if (found.get("account") or {}).get("type") == "Organization"
+        else f"settings/installations/{found['id']}"
+    )
+    return (
+        f"the workspace's GitHub App cannot see {path} on {host}: its installation on {owner} "
+        f"does not include {name}. Add {name} under Repository access at "
+        f"https://{host}/{settings}, then register again"
+    )
+
+
+def workspace_app(vault: SecretVault, workspace_id: uuid.UUID) -> tuple[str, str, str] | None:
+    """``(source, app id, private key)`` of the GitHub App the workspace's runs use (#599).
+
+    The workspace's own (source ``workspace``); failing that, only in development, the
+    process-wide ``SCF_GITHUB_*`` App (source ``environment``), as the worker's
+    ``workspace_credentials`` does. ``None`` when there is neither; raises
+    (``KeyError``, ``ValueError``, ``GitHubError`` ...) when the one found is unusable.
+    """
+    stored = next(
+        (s for s in vault.list_secrets(workspace_id) if s.name == WORKSPACE_SECRET_NAME), None
+    )
+    if stored is not None:
+        data = json.loads(vault.get_secret(workspace_id, stored.id))
+        return "workspace", str(data["app_id"]), str(data["private_key_pem"])
+    settings = get_settings()
+    if settings.environment == "development" and settings.github_app_id:
+        key = load_private_key(settings.github_app_private_key_path)
+        return "environment", settings.github_app_id, key
+    return None
 
 
 def lookup_github(
@@ -72,27 +134,22 @@ def lookup_github(
     """``(installation id, repository id, default branch)`` as the workspace's App sees them."""
     if not re.fullmatch(_GITHUB_PATH, path):
         raise RepositoryRefused("a GitHub repository path is owner/name")
-    stored = next(
-        (s for s in vault.list_secrets(workspace_id) if s.name == WORKSPACE_SECRET_NAME), None
-    )
-    if stored is None:
-        raise RepositoryRefused(
-            "the workspace has no GitHub App; set one with PUT /integration/github/app-credentials"
-        )
     try:
-        data = json.loads(vault.get_secret(workspace_id, stored.id))
-        app_id, key = str(data["app_id"]), str(data["private_key_pem"])
-    except (SecretNotFoundError, KeyError, TypeError, ValueError):
+        app = workspace_app(vault, workspace_id)
+    except (SecretNotFoundError, KeyError, TypeError, ValueError, GitHubError):
         raise RepositoryRefused("the workspace's GitHub App credentials are unusable") from None
+    if app is None:
+        raise RepositoryRefused(NO_APP)
+    _source, app_id, key = app
     api = _github_api(host)
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": API_VERSION}
     with httpx.Client(base_url=api, transport=transport, headers=headers, timeout=10.0) as client:
+        jwt = build_app_jwt(app_id, key)
         found = client.get(
-            f"/repos/{path}/installation",
-            headers={"Authorization": f"Bearer {build_app_jwt(app_id, key)}"},
+            f"/repos/{path}/installation", headers={"Authorization": f"Bearer {jwt}"}
         )
         if found.status_code == 404:
-            raise RepositoryRefused(f"the workspace's GitHub App cannot see {path} on {host}")
+            raise RepositoryRefused(_unseen(client, jwt, host, path))
         if found.status_code >= 400:
             raise GitHubError("installation lookup rejected", status_code=found.status_code)
         installation_id = str(found.json()["id"])

@@ -99,9 +99,9 @@ def test_lifespan_refuses_bad_embedder_config_at_startup(
     from scf_api.routers import knowledge as knowledge_router
     from scf_api.settings import get_settings
 
-    monkeypatch.setenv("FORGE_EMBEDDING_PROVIDER", "openai-compatible")
-    monkeypatch.setenv("FORGE_EMBEDDING_MODEL", "text-embedding-3-small")
-    monkeypatch.setenv("FORGE_EMBEDDING_DIMENSION", "768")
+    monkeypatch.setenv("SCF_EMBEDDING_PROVIDER", "openai-compatible")
+    monkeypatch.setenv("SCF_EMBEDDING_MODEL", "text-embedding-3-small")
+    monkeypatch.setenv("SCF_EMBEDDING_DIMENSION", "768")
     get_settings.cache_clear()
     knowledge_router.get_configured_embedder.cache_clear()
     knowledge_router._knowledge_service_singleton.cache_clear()
@@ -147,7 +147,7 @@ def test_lifespan_refuses_the_test_only_reranker_at_startup(
     from scf_api.routers import knowledge as knowledge_router
     from scf_api.settings import get_settings
 
-    monkeypatch.setenv("FORGE_RERANK_PROVIDER", "fixture")
+    monkeypatch.setenv("SCF_RERANK_PROVIDER", "fixture")
     get_settings.cache_clear()
     knowledge_router.get_configured_embedder.cache_clear()
     try:

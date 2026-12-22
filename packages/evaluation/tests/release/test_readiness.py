@@ -32,7 +32,7 @@ gates:
     check:
       kind: command
       run: "false"
-      required_env: [FORGE_UNSET_CRED_ABC]
+      required_env: [SCF_UNSET_CRED_ABC]
   - id: G-PENTEST
     bar: production
     blocker: 4

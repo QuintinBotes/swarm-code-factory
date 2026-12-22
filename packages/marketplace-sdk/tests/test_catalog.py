@@ -56,18 +56,16 @@ def test_latest_compatible_excludes_yanked_and_incompatible() -> None:
         _v("1.2.0", yanked=True),  # excluded
         _v("2.0.0", min_scf="9.0.0"),  # excluded (incompatible)
     ]
-    latest = latest_compatible(versions, forge_version="3.0.0")
+    latest = latest_compatible(versions, scf_version="3.0.0")
     assert latest is not None
     assert latest.version == "1.1.0"
 
 
 def test_has_newer_compatible() -> None:
     versions = [_v("1.0.0"), _v("1.1.0"), _v("1.2.0")]
-    newer = has_newer_compatible(
-        installed_version="1.1.0", versions=versions, forge_version="3.0.0"
-    )
+    newer = has_newer_compatible(installed_version="1.1.0", versions=versions, scf_version="3.0.0")
     assert newer is not None and newer.version == "1.2.0"
     assert (
-        has_newer_compatible(installed_version="1.2.0", versions=versions, forge_version="3.0.0")
+        has_newer_compatible(installed_version="1.2.0", versions=versions, scf_version="3.0.0")
         is None
     )

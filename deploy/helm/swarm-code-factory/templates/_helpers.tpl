@@ -22,6 +22,41 @@ the bundled-vs-external datastore guards.
 {{- end -}}
 {{- end -}}
 
+{{/*
+One key of the `scf:` values block, as a string. Call with (list . "domain").
+A values file from before the rename names the block `forge:`; its keys are read
+until 0.2.0 and win over the chart defaults (NOTES warns).
+*/}}
+{{- define "swarm-code-factory.setting" -}}
+{{- $ctx := index . 0 -}}
+{{- $key := index . 1 -}}
+{{- $old := $ctx.Values.forge | default dict -}}
+{{- if hasKey $old $key -}}
+{{- index $old $key -}}
+{{- else -}}
+{{- index $ctx.Values.scf $key -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+A release installed before the rename has objects named after `forge`. Upgrading
+it under another name would create new objects beside them: a new, empty specs
+claim, and datastore hosts that do not match the bundled Services. Refuse, and
+point at values-pre-rename.yaml. lookup sees no cluster under `helm template` or
+a client dry run, so this check runs on install and upgrade only.
+*/}}
+{{- define "swarm-code-factory.validateRename" -}}
+{{- if ne (include "swarm-code-factory.name" .) "forge" -}}
+{{- $deployments := lookup "apps/v1" "Deployment" .Release.Namespace "" | default dict -}}
+{{- range ($deployments.items | default list) -}}
+{{- $labels := .metadata.labels | default dict -}}
+{{- if and (eq (get $labels "app.kubernetes.io/instance") $.Release.Name) (eq (get $labels "app.kubernetes.io/name") "forge") -}}
+{{- fail (printf "release %q was installed before the rename: its objects are forge-*. Upgrade it with -f values-pre-rename.yaml to keep its object names and data (docs/self-hosting/rename-to-swarm-code-factory.md#helm)." $.Release.Name) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "swarm-code-factory.chart" -}}
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
@@ -31,7 +66,7 @@ the bundled-vs-external datastore guards.
 helm.sh/chart: {{ include "swarm-code-factory.chart" . }}
 {{ include "swarm-code-factory.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/part-of: forge
+app.kubernetes.io/part-of: scf
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
@@ -153,7 +188,7 @@ env:
 {{/*
 The external datastores' passwords (#405), by secretKeyRef so the operator's
 secret manager fills them and no URL carries them: PGPASSWORD (libpq reads it)
-and FORGE_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
+and SCF_REDIS_PASSWORD (SCF escapes it into the Redis URL). Optional, so an
 operator Secret that still carries full URLs, which win, keeps working.
 */}}
 {{- define "swarm-code-factory.datastoreEnv" -}}
@@ -166,7 +201,7 @@ operator Secret that still carries full URLs, which win, keeps working.
       optional: true
 {{- end }}
 {{- if not .Values.redis.enabled }}
-- name: FORGE_REDIS_PASSWORD
+- name: SCF_REDIS_PASSWORD
   valueFrom:
     secretKeyRef:
       name: {{ .Values.externalRedis.existingSecret | default (include "swarm-code-factory.secretName" .) }}
@@ -195,7 +230,7 @@ env:
 {{- define "swarm-code-factory.dbCaVolumeMount" -}}
 {{- if and (not .Values.postgresql.enabled) .Values.externalDatabase.caSecret }}
 - name: db-ca
-  mountPath: /etc/forge/db-ca
+  mountPath: /etc/scf/db-ca
   readOnly: true
 {{- end }}
 {{- end -}}
@@ -254,15 +289,22 @@ envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 
 {{/*
 secrets.data with the deprecated SECRET_KEY input (accepted for one release)
-written under its canonical name FORGE_SECRET_KEY, as YAML. An explicit
-SECRET_KEY wins over the FORGE_SECRET_KEY placeholder default: only an operator
-sets it.
+written under its canonical name SCF_SECRET_KEY, as YAML. An explicit
+SECRET_KEY wins over the SCF_SECRET_KEY placeholder default: only an operator
+sets it. Likewise a key under the deprecated "FORGE_" prefix (#595, removed in
+0.2.0) is written under its SCF_ name and wins over that name's default.
 */}}
 {{- define "swarm-code-factory.secretData" -}}
 {{- $in := .Values.secrets.data | default dict -}}
 {{- $out := omit $in "SECRET_KEY" -}}
 {{- with get $in "SECRET_KEY" -}}
-{{- $_ := set $out "FORGE_SECRET_KEY" . -}}
+{{- $_ := set $out "SCF_SECRET_KEY" . -}}
+{{- end -}}
+{{- range $key, $val := $in -}}
+{{- if hasPrefix "FORGE_" $key -}}
+{{- $out = omit $out $key -}}
+{{- $_ := set $out (printf "SCF_%s" (trimPrefix "FORGE_" $key)) $val -}}
+{{- end -}}
 {{- end -}}
 {{- toYaml $out -}}
 {{- end -}}
@@ -275,10 +317,10 @@ its name is required (and the same keys are the operator's responsibility).
 {{- define "swarm-code-factory.validateSecrets" -}}
 {{- if .Values.secrets.create -}}
 {{- $data := include "swarm-code-factory.secretData" . | fromYaml -}}
-{{- /* The BYOK model key (FORGE_MODEL_API_KEY) is intentionally NOT here: the
+{{- /* The BYOK model key (SCF_MODEL_API_KEY) is intentionally NOT here: the
        worker/api boot fine without it (offline scripted fallback), so it is
        optional, not fail-closed. */ -}}
-{{- range $key := (list "FORGE_SECRET_KEY" "AUTH_SECRET" "FORGE_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
+{{- range $key := (list "SCF_SECRET_KEY" "AUTH_SECRET" "SCF_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
 {{- if not (get $data $key) -}}
 {{- fail (printf "secrets.data.%s is required (api/worker fail closed without it — F37). Generate one (e.g. openssl rand -hex 32) and pass it via --set or a values file." $key) -}}
 {{- end -}}
@@ -407,6 +449,7 @@ must be a single replica: refuse any mounting workload that can scale past one.
 {{- include "swarm-code-factory.validateIngress" . -}}
 {{- include "swarm-code-factory.validateTemporal" . -}}
 {{- include "swarm-code-factory.validateSpecStore" . -}}
+{{- include "swarm-code-factory.validateRename" . -}}
 {{- end -}}
 
 {{/* Non-secret Postgres connection host (bundled service or external host). */}}
@@ -426,13 +469,13 @@ must be a single replica: refuse any mounting workload that can scale past one.
 {{- end -}}
 {{- end -}}
 
-{{/* NOTE: no forge.minioEndpoint helper — object-store endpoint/bucket env is
+{{/* NOTE: no scf.minioEndpoint helper — object-store endpoint/bucket env is
      PARKED with the object-storage scope (no reader yet). Bundled/external
      object-store CREDS still flow via the Secret + the minio subchart /
      externalObjectStore config. */}}
 
 {{- define "swarm-code-factory.publicUrl" -}}
-{{- default (printf "https://%s" .Values.forge.domain) .Values.forge.publicUrl -}}
+{{- default (printf "https://%s" (include "swarm-code-factory.setting" (list . "domain"))) (include "swarm-code-factory.setting" (list . "publicUrl")) -}}
 {{- end -}}
 
 {{- define "swarm-code-factory.rerankerUrl" -}}

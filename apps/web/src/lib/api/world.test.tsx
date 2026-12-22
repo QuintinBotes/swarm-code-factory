@@ -16,7 +16,7 @@ import {
   useWorldConflicts,
   useWorldEntities,
   useWorldEntityProfile,
-  useWorldNeighbourEntities,
+  useWorldProfiles,
   useWorldProposals,
 } from "./world";
 
@@ -53,6 +53,7 @@ function profile(id: string, label: string): EntityProfileOut {
     names: [label],
     facts: [],
     object_of: [],
+    neighbours: {},
   };
 }
 
@@ -121,20 +122,20 @@ describe("useWorldEntityProfile", () => {
   });
 });
 
-describe("useWorldNeighbourEntities", () => {
-  it("resolves one profile per neighbour id, keyed by id", async () => {
+describe("useWorldProfiles", () => {
+  it("reads one profile for each id, keyed by id", async () => {
     const getWorldEntity = vi.fn((id: string) =>
       Promise.resolve(profile(id, `Label ${id}`)),
     );
     const client = { getWorldEntity } as unknown as ScfApiClient;
 
     const { result } = renderHook(
-      () => useWorldNeighbourEntities(["e2", "e3"], { at: AT }, client),
+      () => useWorldProfiles(["e2", "e3"], { at: AT }, client),
       { wrapper: makeWrapper(newClient()) },
     );
 
-    await waitFor(() => expect(result.current.entities.size).toBe(2));
-    expect(result.current.entities.get("e2")?.label).toBe("Label e2");
+    await waitFor(() => expect(result.current.size).toBe(2));
+    expect(result.current.get("e2")?.entity.label).toBe("Label e2");
     expect(getWorldEntity).toHaveBeenCalledWith("e3", { at: AT });
   });
 });
@@ -162,9 +163,11 @@ describe("useDecideWorldProposal", () => {
       status: "proposed",
       proposer_kind: "agent",
       proposer: "agent-1",
+      proposer_name: null,
       rationale: "",
       gate: {},
       decided_by: null,
+      decided_by_name: null,
       decided_at: null,
       decision_reason: null,
       fact_id: null,
@@ -325,6 +328,54 @@ describe("ScfApiClient — world model", () => {
     expect(url.searchParams.get("since")).toBe(AT);
     expect(url.searchParams.get("until")).toBe(AS_OF);
     expect(calledInit(fetchImpl).method).toBe("GET");
+  });
+
+  it("lists a page of what was thrown out", async () => {
+    const { client, fetchImpl } = makeFetchClient(
+      jsonResponse(200, { items: [], next_cursor: null }),
+    );
+
+    await client.listWorldDrops({ offset: 50 });
+
+    const url = calledUrl(fetchImpl);
+    expect(url.pathname).toBe("/world/drops");
+    expect(url.searchParams.get("offset")).toBe("50");
+    expect(calledInit(fetchImpl).method).toBe("GET");
+  });
+
+  it.each([
+    [
+      (client: ScfApiClient) => client.changeWorldEntity("e1", { label: "X" }),
+      "PATCH /world/entities/e1",
+      { label: "X" },
+    ],
+    [
+      (client: ScfApiClient) =>
+        client.withdrawWorldFact("f1", { reason: "repeated" }),
+      "POST /world/facts/f1/retract",
+      { reason: "repeated" },
+    ],
+    [
+      (client: ScfApiClient) =>
+        client.mergeWorldEntities({
+          survivor_id: "e1",
+          merged_id: "e2",
+          reason: "same",
+        }),
+      "POST /world/merges",
+      { survivor_id: "e1", merged_id: "e2", reason: "same" },
+    ],
+    [
+      (client: ScfApiClient) => client.undoWorldMerge("m1", { reason: null }),
+      "POST /world/merges/m1/revert",
+      { reason: null },
+    ],
+  ])("makes a change %#", async (change, route, body) => {
+    const { client, fetchImpl } = makeFetchClient(jsonResponse(200, {}));
+    await change(client);
+    const { method, body: sent } = calledInit(fetchImpl);
+    expect(`${method} ${calledUrl(fetchImpl).pathname}`).toBe(route);
+    expect(JSON.parse(sent as string)).toEqual(body);
   });
 
   it("lists conflicts with at", async () => {

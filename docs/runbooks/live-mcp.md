@@ -87,8 +87,8 @@ in the command above. The **durable, immutable Postgres** row needs HARD-01's
 Postgres `AuditStore` + a live pgvector DB:
 
 ```bash
-export FORGE_MCP_AUDIT_BACKEND=db \
-       FORGE_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@localhost:5433/forge
+export SCF_MCP_AUDIT_BACKEND=db \
+       SCF_TEST_DATABASE_URL=postgresql+psycopg://forge:forge@localhost:5433/forge
 MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 ```
 
@@ -103,7 +103,7 @@ MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 
 | Var | Purpose | Default |
 |---|---|---|
-| `MCP_LIVE_TRANSPORT` | master switch; falsy -> NullTransport (ALPHA) | `false` |
+| `MCP_LIVE_TRANSPORT` | master switch; falsy -> NullTransport (ALPHA). Set it, and `MCP_TOKEN` for an authed server, on the worker too: it runs the syncs of indexed sources | `false` |
 | `MCP_SERVER_URL` | reference/real server endpoint for the lane | unset -> self-host |
 | `MCP_TOKEN` | bearer token for an authed server (dev/integration only) | unset |
 | `MCP_RESOURCE` | RFC 8707 resource indicator override | falls back to endpoint |
@@ -111,7 +111,7 @@ MCP_LIVE_TRANSPORT=true uv run pytest -m live_mcp -q
 | `MCP_STDIO_COMMAND` | argv for the stdio server | unset -> in-repo reference `--stdio` |
 | `MCP_HTTP_TIMEOUT_S` | per-request timeout (seconds) | `30` |
 | `MCP_PROTOCOL_VERSION` | MCP revision in `MCP-Protocol-Version` | `2025-06-18` |
-| `FORGE_MCP_AUDIT_BACKEND` | `memory` \| `db` | `memory` |
+| `SCF_MCP_AUDIT_BACKEND` | `memory` \| `db` | `memory` |
 
 Copy `.env.integration.example` to `.env.integration` and fill in as needed —
 values are never committed.

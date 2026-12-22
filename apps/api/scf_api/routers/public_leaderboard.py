@@ -2,7 +2,7 @@
 
 Deliberately **not** in ``FEATURE_ROUTERS`` (those carry the auth dependency):
 ``scf_api.main.create_app`` includes this router at the app root **only when
-``FORGE_PUBLIC_LEADERBOARD_ENABLED=true``** — the self-hosted default is
+``SCF_PUBLIC_LEADERBOARD_ENABLED=true``** — the self-hosted default is
 ``false``, so every ``/public/*`` path 404s and internal eval data never leaks
 (AC16). The router is structurally read-only (GET only), per-IP rate-limited
 (AC17), cache-fronted, and serializes exclusively through the payload-free
@@ -135,7 +135,7 @@ def public_leaderboard(
                 agent_mode=row.agent_mode,
                 composite_score=row.composite_score,
                 verified=row.verified,
-                forge_version=row.forge_version,
+                scf_version=row.scf_version,
                 submitter_name=row.submitter_name,
                 submitter_org=row.submitter_org,
                 per_category=row.per_category,
@@ -171,7 +171,7 @@ def public_submission_detail(
         version=suite.version,
         model_label=row.model_label,
         agent_mode=row.agent_mode,
-        forge_version=row.forge_version,
+        scf_version=row.scf_version,
         composite_score=float(row.composite_score or 0.0),
         verified=row.verified,
         scores=BenchmarkScore.model_validate(row.scores),

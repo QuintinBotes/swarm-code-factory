@@ -8,6 +8,8 @@ here once, in Phase 0, so Phase-1 tasks only ever edit their own router module.
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -49,7 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # defaults false -> no-op providers + JSON logging only), idempotent, and
     # never raises — the app boots identically with or without the
     # observability stack (spec AC1/AC18).
-    setup_telemetry("forge-api")
+    setup_telemetry("scf-api")
 
     # HARD-13: install the structural log-redaction filter on the root + ASGI
     # loggers so an accidental ``logger.info(secret)`` anywhere is scrubbed at
@@ -57,7 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     install_log_redaction()
 
     # HARD-09: OpenAPI docs are forced off in production unless the operator
-    # explicitly sets FORGE_DOCS_ENABLED (info-disclosure reduction). The
+    # explicitly sets SCF_DOCS_ENABLED (info-disclosure reduction). The
     # openapi.json document itself is gated too, not just the UI pages.
     docs_on = cfg.docs_effectively_enabled
     app = FastAPI(
@@ -127,6 +129,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             status_code=409,
             content={"detail": "secret has expired; rotate this credential"},
         )
+
+    # A refused value may be a credential, so a 422 says where it was and not what it was.
+    @app.exception_handler(RequestValidationError)
+    async def _validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        detail = [{k: v for k, v in e.items() if k != "input"} for e in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
 
     # Expose the resolved settings on app.state so dependency-free routes (e.g.
     # the drain-aware readiness probe) can read this app's config rather than the

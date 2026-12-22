@@ -1,4 +1,4 @@
-"""The durable top-level orchestrator: ``forge.FeatureWorkflow`` (F25).
+"""The durable top-level orchestrator: ``scf.FeatureWorkflow`` (F25).
 
 This is the V2 spine. It drives the exact ``default_feature`` lifecycle the V1
 Postgres FSM drives (``created → … → closed`` plus the error states), but as a
@@ -23,10 +23,16 @@ from typing import Any
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy as ActivityRetryPolicy
-from temporalio.exceptions import ActivityError, ApplicationError, FailureError
+from temporalio.exceptions import (
+    ActivityError,
+    ApplicationError,
+    FailureError,
+    is_cancelled_exception,
+)
 
 with workflow.unsafe.imports_passed_through():
-    from scf_contracts import WorkflowState
+    from scf_contracts import RiskClass, WorkflowState
+    from scf_contracts.autonomy import AUTO_APPROVER, POLICY_SIGNAL, PolicyApproval
     from scf_workflow.default_workflow import default_feature_definition
     from scf_workflow.exceptions import (
         GuardFailedError,
@@ -36,8 +42,10 @@ with workflow.unsafe.imports_passed_through():
     )
     from scf_workflow.temporal.determinism import PureGuardContext, TransitionEvaluator
     from scf_workflow.temporal.ids import transition_idempotency_key
+    from scf_workflow.temporal.names import activity_name
     from scf_workflow.temporal.payloads import (
         EVENT_CANCEL,
+        EVENT_CHANGE_INTEGRATED,
         EVENT_CHANGES_REQUESTED,
         EVENT_PLAN_APPROVED,
         EVENT_RESUME,
@@ -47,10 +55,14 @@ with workflow.unsafe.imports_passed_through():
         REDTEAM_BLOCKED,
         AgentRunResultDTO,
         ApprovalInput,
+        ChangeIntegrated,
         ChecksResult,
+        ClarifyInput,
+        ClarifyResult,
         CleanupInput,
         DraftScenariosInput,
         DraftScenariosResult,
+        FactoryGateInput,
         GuardInputs,
         GuardInputsRequest,
         NotifyInput,
@@ -60,6 +72,7 @@ with workflow.unsafe.imports_passed_through():
         RunAgentInput,
         RunChecksInput,
         TransitionRecord,
+        WithdrawGateInput,
         WorkflowEventPayload,
         WorkflowParams,
         WorkflowResult,
@@ -90,10 +103,28 @@ RECORD_FAILURE_PATCH = "record-failure-278"
 EVENT_ACTIVITY_FAILED = "activity_failed"
 #: #387: a reviewer's requested changes send the run back to work on its branch.
 CHANGES_REQUESTED_PATCH = "changes-requested-387"
+#: #610: a run waits at the factory gate before each station; earlier histories had none.
+FACTORY_GATE_PATCH = "factory-gate-610"
+#: #614: a change integrated outside the pr gate completes its run.
+CHANGE_INTEGRATED_PATCH = "change-integrated-614"
+#: #609: a run whose repository lacks what it needs is refused before any spend.
+ADMISSION_PATCH = "admission-609"
+#: The control event of that refusal, and the run's failure reason.
+EVENT_ADMISSION_REFUSED = "admission_refused"
+#: #625: a clarifier tries to answer a builder's question before a person is asked.
+CLARIFIER_PATCH = "clarifier-625"
+#: How a builder that has a question stops (``RunStopReason``).
+_ASKED = frozenset({"model_choice", "confidence_gate"})
+_CLARIFY_TIMEOUT = timedelta(seconds=900)
+_ADMISSION_TIMEOUT = timedelta(seconds=300)  # fetches the mirror and starts a sandbox
 _DEFAULT_AGENT_TIMEOUT = timedelta(seconds=7200)
 _AGENT_HEARTBEAT = timedelta(seconds=120)
 
 _PERSIST_RETRY = ActivityRetryPolicy(maximum_attempts=0)  # 0 == unlimited
+#: How a paused run waits: the gate is asked again this often, without limit (#610).
+_FACTORY_GATE_RETRY = ActivityRetryPolicy(
+    initial_interval=timedelta(seconds=30), backoff_coefficient=1.0, maximum_attempts=0
+)
 _THRICE = ActivityRetryPolicy(maximum_attempts=3)
 _FIVE = ActivityRetryPolicy(maximum_attempts=5)
 _ONCE = ActivityRetryPolicy(maximum_attempts=1)
@@ -111,7 +142,7 @@ def _backoff_seconds(initial: int, backoff: str, attempt: int) -> int:
     return initial
 
 
-@workflow.defn(name="forge.FeatureWorkflow")
+@workflow.defn(name="scf.FeatureWorkflow")
 class FeatureWorkflow:
     """Durable ``default_feature`` orchestrator (implements the F25 spine)."""
 
@@ -136,6 +167,7 @@ class FeatureWorkflow:
         self._failure_reason: str | None = None
         self._next_attempt = 0
         self._revisions = 0
+        self._integrated: ChangeIntegrated | None = None
 
     # ------------------------------------------------------------------ #
     # Main durable body                                                   #
@@ -145,6 +177,8 @@ class FeatureWorkflow:
         self._params = params
         self._evaluator = TransitionEvaluator(_DEFINITIONS[params.definition_name])
         try:
+            if workflow.patched(ADMISSION_PATCH) and not await self._admitted():
+                return self._result()
             # created → spec_drafting → clarification → spec_review
             await self._auto("generate_spec_draft", actor=params.started_by)
             await self._auto("gather_clarifications")
@@ -177,9 +211,9 @@ class FeatureWorkflow:
                 # #258: a verifier on another model family drafts held-out scenarios
                 # from the spec before a person sees the spec gate.
                 await self._draft_held_out_scenarios()
-            await self._create_approval("spec")
             while True:
-                ev = await self._await_gate([EVENT_SPEC_APPROVED, EVENT_SPEC_CHANGES])
+                policy = await self._create_approval("spec")
+                ev = policy or await self._await_gate([EVENT_SPEC_APPROVED, EVENT_SPEC_CHANGES])
                 if ev.type == EVENT_SPEC_CHANGES:
                     await self._apply_event(ev)  # spec_review → clarification
                     await self._auto("submit_spec_for_review")  # → spec_review
@@ -187,7 +221,6 @@ class FeatureWorkflow:
                         # #288: the earlier spec's scenarios are withdrawn and the
                         # verifier drafts again from the run's current spec text.
                         await self._draft_held_out_scenarios(self._seq)
-                    await self._create_approval("spec")
                     continue
                 await self._apply_event(ev)  # → spec_approved
                 break
@@ -199,8 +232,8 @@ class FeatureWorkflow:
             # plan gate is policy-conditional (load_guard_inputs).
             self._plan_guard = await self._load_guard_inputs("plan")
             if self._plan_guard.plan_required:
-                await self._create_approval("plan")
-                ev = await self._await_gate([EVENT_PLAN_APPROVED])
+                policy = await self._create_approval("plan")
+                ev = policy or await self._await_gate([EVENT_PLAN_APPROVED])
                 await self._apply_event(ev)  # plan_review → task_generation
             else:
                 await self._apply_event(
@@ -222,12 +255,30 @@ class FeatureWorkflow:
             await self._auto("request_reviews")
 
             # merge gate (deterministic merge_ready over the Update payload).
-            await self._create_approval("pr")
+            policy = await self._create_approval("pr")
             gate = [EVENT_REVIEW_APPROVED]
             if workflow.patched(CHANGES_REQUESTED_PATCH):
                 gate.append(EVENT_CHANGES_REQUESTED)
             while True:
-                ev = await self._await_gate(gate)
+                if policy is not None:
+                    ev, policy = policy, None
+                else:
+                    self._awaiting = list(gate)
+                    await workflow.wait_condition(
+                        lambda: (
+                            self._cancel_requested
+                            or self._has_event(gate)
+                            or self._integrated is not None
+                        )
+                    )
+                    if (
+                        self._integrated is not None
+                        and not self._has_event([EVENT_REVIEW_APPROVED])
+                        and workflow.patched(CHANGE_INTEGRATED_PATCH)
+                    ):
+                        await self._complete_integrated(self._integrated)
+                        break
+                    ev = await self._await_gate(gate)
                 if ev.type == EVENT_CHANGES_REQUESTED:
                     # awaiting_review → executing, or → needs_human_input once the
                     # revision budget is spent (#387). The pending pr request stays.
@@ -262,6 +313,37 @@ class FeatureWorkflow:
                 await self._record_failure(exc)
             raise
 
+    async def _complete_integrated(self, change: ChangeIntegrated) -> None:
+        """awaiting_review → merged for a change integrated outside the gate (#614)."""
+        assert self._params is not None
+        self._awaiting = []
+        for eid, ev in self._inbox:  # e.g. changes asked for on a change already integrated
+            self._results[eid] = (
+                "error",
+                f"InvalidTransitionError|the change is integrated; {ev.type!r} comes too late",
+            )
+        self._inbox.clear()
+        await self._control(
+            WorkflowState.MERGED,
+            EVENT_CHANGE_INTEGRATED,
+            [],
+            actor=change.actor,
+            payload={**change.details, "reason": change.reason},
+        )
+        await workflow.execute_activity(
+            "scf.withdraw_gate",
+            arg=WithdrawGateInput(
+                workflow_run_id=self._params.workflow_run_id,
+                workspace_id=self._params.workspace_id,
+                gate="pr",
+                reason=change.reason,
+                actor=change.actor,
+            ),
+            start_to_close_timeout=_APPROVAL_TIMEOUT,
+            retry_policy=_PERSIST_RETRY,
+            result_type=int,
+        )
+
     # ------------------------------------------------------------------ #
     # Execute / verify / retry loop                                       #
     # ------------------------------------------------------------------ #
@@ -292,6 +374,12 @@ class FeatureWorkflow:
             attempt = self._next_attempt
             self._next_attempt += 1
             agent = await self._run_agent(attempt, review)
+            if await self._clarified(agent, attempt):
+                # Once more, with the answer; a second question goes to a person.
+                self._check_cancel()
+                attempt = self._next_attempt
+                self._next_attempt += 1
+                agent = await self._run_agent(attempt, review)
 
             while agent.status == "awaiting_input":
                 # executing → needs_human_input (DSL low_confidence edge)
@@ -311,7 +399,9 @@ class FeatureWorkflow:
 
             if agent.status == "failed":
                 await self._advance(
-                    "low_confidence", confidence=0.0, payload={"reason": "agent failed"}
+                    "low_confidence",
+                    confidence=0.0,
+                    payload={"reason": "agent failed", "stop": agent.stop_reason},
                 )
                 await self._notify("pause_and_notify", "agent run failed")
                 self._failure_reason = "agent_failed"
@@ -404,6 +494,11 @@ class FeatureWorkflow:
         self._cancel_reason = reason or "cancelled"
         if actor:
             self._cancel_actor = actor
+
+    @workflow.signal
+    async def change_integrated(self, change: ChangeIntegrated) -> None:
+        """The run's pull request was integrated; may arrive at any time (#614)."""
+        self._integrated = self._integrated or change
 
     @workflow.query
     def current_state(self) -> str:
@@ -564,7 +659,7 @@ class FeatureWorkflow:
 
     async def _persist_record(self, rec: TransitionRecord, to_state: WorkflowState) -> None:
         await workflow.execute_activity(
-            "forge.persist_transition",
+            activity_name("persist_transition"),
             arg=rec,
             start_to_close_timeout=_PERSIST_TIMEOUT,
             retry_policy=_PERSIST_RETRY,
@@ -592,7 +687,11 @@ class FeatureWorkflow:
 
     def _pure_ctx(self, ev: WorkflowEventPayload) -> PureGuardContext:
         ctx = self._pure_ctx_system(confidence=ev.confidence)
-        if ev.type == EVENT_REVIEW_APPROVED:
+        if ev.type == POLICY_SIGNAL:
+            ctx.risk_class = RiskClass(ev.payload["risk_class"])
+        if ev.type == EVENT_REVIEW_APPROVED or (
+            ev.type == POLICY_SIGNAL and self._state == WorkflowState.AWAITING_REVIEW
+        ):
             source: Any = ev.payload  # a history from before CI read-back (#280)
             if self._merge_guard is not None:
                 source = {
@@ -600,7 +699,7 @@ class FeatureWorkflow:
                     "spec_validated": self._merge_guard.spec_validated,
                 }
             ctx.merge_signals = {
-                "review_approved_by_human": True,
+                ev.type: True,
                 "ci_status_green": bool(source.get("ci_status_green", False)),
                 "spec_validated": bool(source.get("spec_validated", False)),
             }
@@ -609,26 +708,63 @@ class FeatureWorkflow:
     # ------------------------------------------------------------------ #
     # Activity wrappers                                                   #
     # ------------------------------------------------------------------ #
-    async def _load_guard_inputs(self, phase: str) -> GuardInputs:
+    async def _admitted(self) -> bool:
+        """Whether the run may start; a refusal fails it with the list of gaps (#609)."""
+        gaps = (await self._load_guard_inputs("admission", _ADMISSION_TIMEOUT)).gaps
+        if not gaps:
+            return True
+        self._failure_reason = EVENT_ADMISSION_REFUSED
+        await self._control(
+            WorkflowState.FAILED,
+            EVENT_ADMISSION_REFUSED,
+            [],
+            payload={"reason": EVENT_ADMISSION_REFUSED, "gaps": gaps},
+        )
+        return False
+
+    async def _load_guard_inputs(
+        self, phase: str, timeout: timedelta = _GUARD_TIMEOUT
+    ) -> GuardInputs:
         assert self._params is not None
         return await workflow.execute_activity(
-            "forge.load_guard_inputs",
+            activity_name("load_guard_inputs"),
             arg=GuardInputsRequest(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
                 phase=phase,
             ),
-            start_to_close_timeout=_GUARD_TIMEOUT,
+            start_to_close_timeout=timeout,
             retry_policy=_THRICE,
             result_type=GuardInputs,
         )
+
+    async def _factory_gate(self) -> None:
+        """Wait here, between stations, while the factory is paused (#610)."""
+        if not workflow.patched(FACTORY_GATE_PATCH):
+            return
+        assert self._params is not None
+        gate = workflow.start_activity(
+            "scf.factory_gate",
+            arg=FactoryGateInput(
+                workflow_run_id=self._params.workflow_run_id,
+                workspace_id=self._params.workspace_id,
+            ),
+            start_to_close_timeout=_GUARD_TIMEOUT,
+            retry_policy=_FACTORY_GATE_RETRY,
+        )
+        await workflow.wait_condition(lambda: gate.done() or self._cancel_requested)
+        if not gate.done():
+            gate.cancel()
+            raise _Cancelled()
+        gate.result()
 
     async def _run_agent(
         self, attempt: int, review: dict[str, Any] | None = None
     ) -> AgentRunResultDTO:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
-            "forge.run_agent",
+            activity_name("run_agent"),
             arg=RunAgentInput(
                 workflow_run_id=self._params.workflow_run_id,
                 task_id=self._params.task_id,
@@ -643,12 +779,41 @@ class FeatureWorkflow:
             result_type=AgentRunResultDTO,
         )
 
+    async def _clarified(self, agent: AgentRunResultDTO, attempt: int) -> bool:
+        """True when the agent stopped on a question and the clarifier answered it (#625)."""
+        assert self._params is not None
+        if agent.status != "failed" or agent.stop_reason not in _ASKED:
+            return False
+        if not workflow.patched(CLARIFIER_PATCH):
+            return False
+        try:
+            result: ClarifyResult = await workflow.execute_activity(
+                activity_name("clarify"),
+                arg=ClarifyInput(
+                    workflow_run_id=self._params.workflow_run_id,
+                    workspace_id=self._params.workspace_id,
+                    agent_run_id=agent.agent_run_id,
+                    attempt=attempt,
+                    idempotency_key=f"{self._params.workflow_run_id}:clarify:{attempt}",
+                ),
+                start_to_close_timeout=_CLARIFY_TIMEOUT,
+                heartbeat_timeout=_AGENT_HEARTBEAT,
+                retry_policy=_ONCE,
+                result_type=ClarifyResult,
+            )
+        except ActivityError as exc:
+            if is_cancelled_exception(exc):
+                raise
+            return False  # whatever stopped it, a person is asked as before
+        return result.answered
+
     async def _resume_agent(self, attempt: int) -> AgentRunResultDTO:
         assert self._params is not None
+        await self._factory_gate()
         from scf_workflow.temporal.payloads import ResumeAgentInput
 
         return await workflow.execute_activity(
-            "forge.resume_agent",
+            activity_name("resume_agent"),
             arg=ResumeAgentInput(
                 workflow_run_id=self._params.workflow_run_id,
                 task_id=self._params.task_id,
@@ -665,8 +830,9 @@ class FeatureWorkflow:
 
     async def _run_checks(self, attempt: int) -> ChecksResult:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
-            "forge.run_checks",
+            activity_name("run_checks"),
             arg=RunChecksInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -685,8 +851,9 @@ class FeatureWorkflow:
         self, branch_name: str | None, attempt: int, review: dict[str, Any] | None = None
     ) -> None:
         assert self._params is not None
+        await self._factory_gate()
         await workflow.execute_activity(
-            "forge.open_pr_with_spec_traceability",
+            activity_name("open_pr_with_spec_traceability"),
             arg=OpenPrInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -702,7 +869,7 @@ class FeatureWorkflow:
     async def _notify(self, kind: str, reason: str) -> None:
         assert self._params is not None
         await workflow.execute_activity(
-            "forge.pause_and_notify",
+            activity_name("pause_and_notify"),
             arg=NotifyInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -716,8 +883,9 @@ class FeatureWorkflow:
 
     async def _draft_held_out_scenarios(self, round_: int = 0) -> DraftScenariosResult:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
-            "forge.draft_held_out_scenarios",
+            activity_name("draft_held_out_scenarios"),
             arg=DraftScenariosInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -732,8 +900,9 @@ class FeatureWorkflow:
 
     async def _run_red_team_scan(self, phase: str = "spec") -> RedTeamResult:
         assert self._params is not None
+        await self._factory_gate()
         return await workflow.execute_activity(
-            "forge.run_red_team_scan",
+            activity_name("run_red_team_scan"),
             arg=RedTeamInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -746,10 +915,10 @@ class FeatureWorkflow:
             result_type=RedTeamResult,
         )
 
-    async def _create_approval(self, gate: str) -> None:
+    async def _create_approval(self, gate: str) -> WorkflowEventPayload | None:
         assert self._params is not None
-        await workflow.execute_activity(
-            "forge.create_approval",
+        result = await workflow.execute_activity(
+            activity_name("create_approval"),
             arg=ApprovalInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -763,10 +932,27 @@ class FeatureWorkflow:
             result_type=str,
         )
 
+        if not result.startswith("{"):  # pending request ID, including old histories
+            return None
+        if self._cancel_requested:
+            raise _Cancelled()
+        approval = PolicyApproval.model_validate_json(result)
+        # Only the trusted activity result can enable this gate. Never accept a policy
+        # signal as an Update, or change the shared definition used by supervised runs.
+        self._evaluator = self._evaluator.with_policy(AUTO_APPROVER)
+        return WorkflowEventPayload(
+            type=POLICY_SIGNAL,
+            actor=approval.decider,
+            payload={
+                "approval_id": str(approval.approval_id),
+                "risk_class": approval.risk_class.value,
+            },
+        )
+
     async def _do_cancel(self) -> WorkflowResult:
         assert self._params is not None
         await workflow.execute_activity(
-            "forge.cleanup_worktree",
+            activity_name("cleanup_worktree"),
             arg=CleanupInput(
                 workflow_run_id=self._params.workflow_run_id,
                 workspace_id=self._params.workspace_id,
@@ -833,4 +1019,17 @@ def _err_payload(exc: WorkflowError) -> str:
     return f"{type(exc).__name__}|{exc}"
 
 
-__all__ = ["FeatureWorkflow"]
+@workflow.defn(name="forge.FeatureWorkflow")
+class LegacyFeatureWorkflow(FeatureWorkflow):
+    """``FeatureWorkflow`` under its name before the rename, for runs started then.
+
+    Registered only by the worker draining the old namespace, until 0.2.0; it calls
+    the ``forge.*`` activities its history names (:func:`activity_name`).
+    """
+
+    @workflow.run
+    async def run(self, params: WorkflowParams) -> WorkflowResult:
+        return await super().run(params)
+
+
+__all__ = ["FeatureWorkflow", "LegacyFeatureWorkflow"]

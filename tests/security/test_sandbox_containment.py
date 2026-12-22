@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[2]
 LEVELS = REPO / "docs" / "security" / "evidence" / "isolation-levels.yaml"
 sys.path.insert(0, str(REPO / "packages" / "agent-runtime" / "tests" / "sandbox"))
 from _containment import ATTEMPT_CLASSES  # noqa: E402
+from rename_env_prefix import without_fallbacks  # noqa: E402
 
 pytestmark = pytest.mark.security
 
@@ -29,8 +30,8 @@ def _shipped_kinds() -> dict[str, str]:
         "SandboxSettings.from_env({})": SandboxSettings.from_env({}).kind.value,
     }
     for compose in ("docker-compose.yml", "docker-compose.single-user.yml"):
-        text = (REPO / "deploy" / compose).read_text()
-        found = re.findall(r"FORGE_SANDBOX_KIND: \$\{FORGE_SANDBOX_KIND:-(\w+)\}", text)
+        text = without_fallbacks((REPO / "deploy" / compose).read_text())
+        found = re.findall(r"SCF_SANDBOX_KIND: \$\{SCF_SANDBOX_KIND:-(\w+)\}", text)
         assert found, compose
         kinds.update({f"{compose}#{i}": kind for i, kind in enumerate(found)})
     values = REPO / "deploy" / "helm" / "swarm-code-factory" / "values.yaml"

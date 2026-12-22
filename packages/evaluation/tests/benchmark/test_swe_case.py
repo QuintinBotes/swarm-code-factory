@@ -18,7 +18,7 @@ def _minted_case(**metadata_overrides) -> GoldenCase:
     metadata = {
         "fail_to_pass": ["tests/test_auth.py::test_refresh"],
         "pass_to_pass": ["tests/test_auth.py::test_login"],
-        "sandbox_image": "forge/sandbox:py3.14",
+        "sandbox_image": "scf/sandbox:py3.14",
         "setup_commands": ["uv sync"],
         "base_commit": "abc123",
         "expected_terminal_state": "pr_opened",
@@ -39,7 +39,7 @@ def test_parse_swe_case_fields_roundtrip() -> None:
     assert fields == SweCaseFields(
         fail_to_pass=["tests/test_auth.py::test_refresh"],
         pass_to_pass=["tests/test_auth.py::test_login"],
-        sandbox_image="forge/sandbox:py3.14",
+        sandbox_image="scf/sandbox:py3.14",
         setup_commands=["uv sync"],
         base_commit="abc123",
     )

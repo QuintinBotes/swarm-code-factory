@@ -41,7 +41,7 @@ def _spec(kind: SandboxKind, runtime: str) -> SandboxSpec:
         workspace_id=uuid.uuid4(),
         kind=kind,
         host_worktree_path="/srv/worktrees/runA/tree",
-        worktree_volume="forge_repos",
+        worktree_volume="scf_repos",
         worktree_subpath="runA/tree",
         image="ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0",
         limits=SandboxResourceLimits(cpus=2.0, memory_mb=4096, pids_limit=512, tmpfs_mb=1024),
@@ -116,7 +116,7 @@ async def test_env_carries_no_secrets_across_runtimes(runtime, kind) -> None:
 
 
 @pytest.mark.parametrize(("runtime", "kind"), RUNTIME_MATRIX)
-async def test_reaper_reaps_forge_sandbox_containers(runtime, kind, tmp_path) -> None:
+async def test_reaper_reaps_sandbox_containers(runtime, kind, tmp_path) -> None:
     """The label-scoped reaper works identically for every container-backed kind."""
     from _sandbox_fakes import FakeContainer
 
@@ -126,7 +126,7 @@ async def test_reaper_reaps_forge_sandbox_containers(runtime, kind, tmp_path) ->
             id="dead-1",
             attrs={
                 "State": {"Status": "exited"},
-                "Config": {"Labels": {"forge.agent_run_id": "run-1"}},
+                "Config": {"Labels": {"scf.sandbox": "true", "scf.agent_run_id": "run-1"}},
             },
         )
     ]

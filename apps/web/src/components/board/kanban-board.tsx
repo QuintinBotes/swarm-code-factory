@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import Link from "next/link";
 
 import type { TaskDTO, TaskStatus } from "@/lib/api/types";
 import {
@@ -106,6 +107,21 @@ function KanbanCard({ task, onStatusChange, onSelect }: KanbanCardProps) {
       >
         {task.title}
       </button>
+      {task.last_run ? (
+        <p className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+          <Link
+            href={`/runs/${task.last_run.run_id}`}
+            className="shrink-0 rounded underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Run {task.last_run.status}
+          </Link>
+          {task.last_run.branch ? (
+            <span className="truncate font-mono" title={task.last_run.branch}>
+              {task.last_run.branch}
+            </span>
+          ) : null}
+        </p>
+      ) : null}
       <div className="mt-2 flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           {task.key ? <span className="font-mono">{task.key}</span> : null}

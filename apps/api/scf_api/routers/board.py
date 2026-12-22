@@ -32,6 +32,7 @@ from scf_board import InMemoryBoardService, SqlAlchemyBoardService
 from scf_board.exceptions import (
     CycleError,
     EntityNotFoundError,
+    IncidentHasHistoryError,
     InvalidStatusTransitionError,
     NoProjectError,
 )
@@ -83,7 +84,7 @@ class BoardServiceRegistry:
     only ever see, fetch, mutate, or delete entities in its own workspace; a
     foreign id simply does not exist there (404), and listing never spans tenants.
 
-    The backend is chosen once (``FORGE_BOARD_BACKEND``): ``memory`` (default)
+    The backend is chosen once (``SCF_BOARD_BACKEND``): ``memory`` (default)
     vends a hermetic :class:`InMemoryBoardService`; ``db`` vends a
     :class:`SqlAlchemyBoardService` bound to the workspace + shared session
     factory, which filters by ``workspace_id`` behind the same dependency. Both
@@ -159,7 +160,7 @@ def _domain_errors() -> Iterator[None]:
         yield
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except (CycleError, InvalidStatusTransitionError) as exc:
+    except (CycleError, IncidentHasHistoryError, InvalidStatusTransitionError) as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except NoProjectError as exc:
         # The workspace has nothing to attach the work to. That is a request the

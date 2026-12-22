@@ -14,7 +14,7 @@
     "labelIds": ["lbl-bug", "lbl-run"],
     "labels": [
       {"id": "lbl-bug", "color": "#eb5757", "name": "bug"},
-      {"id": "lbl-run", "color": "#5e6ad2", "name": "forge:run"}
+      {"id": "lbl-run", "color": "#5e6ad2", "name": "scf:run"}
     ]
   },
   "updatedFrom": {"updatedAt": "2026-01-02T09:59:00.000Z", "labelIds": ["lbl-bug"]}

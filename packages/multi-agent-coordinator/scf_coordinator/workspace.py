@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_coordinator.gitutil import git, rev_parse
 
 __all__ = ["SubAgentWorkspaceManager", "WorktreeHandle"]
@@ -34,7 +35,7 @@ class WorktreeHandle:
 class SubAgentWorkspaceManager:
     """Creates per-subagent worktrees off the integration branch."""
 
-    def __init__(self, repo: str | Path, *, branch_prefix: str = "forge") -> None:
+    def __init__(self, repo: str | Path, *, branch_prefix: str = BRANCH_PREFIX) -> None:
         self.repo = Path(repo)
         self.branch_prefix = branch_prefix
         self._handles: list[WorktreeHandle] = []

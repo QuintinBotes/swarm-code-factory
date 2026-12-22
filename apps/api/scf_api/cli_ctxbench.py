@@ -16,8 +16,8 @@ The wiring that needs the database or auth; the logic lives in
   grade runs in its own directory under a temporary root, never under the run
   directory; ``asks.jsonl`` grows as the asks finish.
 
-The subject (``<owner>/<repo>``) comes only from ``FORGE_CTXBENCH_SUBJECT``
-and the benchmark key only from ``FORGE_CTXBENCH_TOKEN``; neither is ever
+The subject (``<owner>/<repo>``) comes only from ``SCF_CTXBENCH_SUBJECT``
+and the benchmark key only from ``SCF_CTXBENCH_TOKEN``; neither is ever
 printed or written to a run record.
 """
 
@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from scf_contracts import env as scf_env
 from scf_eval.ctxbench.bank import (
     SUITE_DIR,
     Bank,
@@ -57,7 +58,7 @@ if TYPE_CHECKING:
 __all__ = ["GROUP", "add_parsers", "run"]
 
 GROUP = "ctxbench"
-TOKEN_ENV = "FORGE_CTXBENCH_TOKEN"
+TOKEN_ENV = "SCF_CTXBENCH_TOKEN"  # nosec B105  # an environment variable name, not a password
 #: The live lane's only model credential (each call gets an empty HOME).
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 
@@ -281,7 +282,7 @@ def _cmd_build(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
         embedder = get_configured_embedder()
         if embedder is None:
-            raise CtxbenchError("no embedder configured (FORGE_EMBEDDING_*); or pass --bm25-only")
+            raise CtxbenchError("no embedder configured (SCF_EMBEDDING_*); or pass --bm25-only")
     factory = _session_factory()
     workspace_id, problems = ingest(
         factory, Path(args.suite), bank, subject=subject_from_env(env), embedder=embedder
@@ -374,7 +375,9 @@ def _ask(
         model=AGENT_MODEL,
         effort=AGENT_EFFORT,
         prompt=render(agent_prompt, {"subject": subject, "question": question.question}),
-        mcp_servers=mcp_config(args.mcp_url if forge else None, env.get(TOKEN_ENV)),
+        mcp_servers=mcp_config(
+            args.mcp_url if forge else None, scf_env.getenv(TOKEN_ENV, environ=env)
+        ),
         timeout_s=args.timeout,
         claude_bin=args.claude_bin,
     )
@@ -461,7 +464,7 @@ def _cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     arms = [arm for arm in args.arms.split(",") if arm]
     if not arms or set(arms) - set(ARMS):
         raise CtxbenchError(f"--arms must name some of {', '.join(ARMS)}")
-    if "forge" in arms and not (args.mcp_url and env.get(TOKEN_ENV)):
+    if "forge" in arms and not (args.mcp_url and scf_env.getenv(TOKEN_ENV, environ=env)):
         raise CtxbenchError(f"the forge arm needs --mcp-url and {TOKEN_ENV}")
     if "forge" in arms and "vector" in args.legs.split(",") and not args.embedder:
         raise CtxbenchError("name the server's embedder with --embedder (the vector leg is on)")

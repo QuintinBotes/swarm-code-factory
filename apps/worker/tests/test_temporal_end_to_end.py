@@ -1,7 +1,7 @@
 """A governed run on the worker's real activities, from start to the pr gate (#253).
 
 ``build_activities`` over a database, a local bare mirror, the worktree sandbox and
-a scripted model that writes and commits one file; ``FORGE_ALLOW_FAKE_ACTIVITIES``
+a scripted model that writes and commits one file; ``SCF_ALLOW_FAKE_ACTIVITIES``
 unset. Only GitHub's HTTP layer is faked, and git really pushes to a local bare
 "remote". Runs on the time-skipping Temporal test server and skips (never fakes)
 when that server cannot start. One run starts from an issue delivery, as a labelled
@@ -25,11 +25,12 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import StaticPool, create_engine, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.db
 import scf_worker.agent_runner as agent_runner_module
+import scf_worker.readiness as readiness_module
 import scf_worker.temporal_main as tm
 import scf_worker.temporal_services as temporal_services_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
@@ -57,7 +58,6 @@ from scf_contracts.enums import Direction
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_contracts.pm import ExternalTask, StatusCategory
 from scf_contracts.pm import PMProvider as ContractsProvider
-from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     AgentRunEvent,
@@ -110,12 +110,13 @@ async def time_skip_env() -> AsyncIterator[Any]:
     from temporalio.contrib.pydantic import pydantic_data_converter
     from temporalio.testing import WorkflowEnvironment
 
-    from scf_workflow.temporal.testing import TEST_SERVER_VERSION
+    from scf_workflow.temporal.testing import TEST_SERVER_STARTUP_TIMEOUT, TEST_SERVER_VERSION
 
     try:
         env = await WorkflowEnvironment.start_time_skipping(
             data_converter=pydantic_data_converter,
             test_server_download_version=TEST_SERVER_VERSION,
+            test_server_startup_timeout=TEST_SERVER_STARTUP_TIMEOUT,
         )
     except Exception as exc:  # pragma: no cover - offline sandbox
         pytest.skip(f"PARKED: Temporal test server unavailable: {exc}")
@@ -126,18 +127,14 @@ async def time_skip_env() -> AsyncIterator[Any]:
 
 
 @pytest.fixture
-def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    session_factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+def factory(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> sessionmaker[Session]:
     # The agent body and the pr gate's attestation hook open their sessions from
     # the process factories; point both at this database.
-    monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: session_factory)
-    monkeypatch.setattr(scf_api.db, "get_session_factory", lambda: session_factory)
-    yield session_factory
-    engine.dispose()
+    monkeypatch.setattr(agent_runner_module, "create_session_factory", lambda: factory)
+    monkeypatch.setattr(scf_api.db, "get_session_factory", lambda: factory)
+    return factory
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -153,21 +150,21 @@ def _git(cwd: Path, *args: str) -> str:
 @pytest.fixture
 def remotes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A workspace mirror of ``REPO`` and a local bare "remote" standing in for GitHub."""
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    monkeypatch.setenv("FORGE_SANDBOX_KIND", "worktree")
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     for name in (
-        "FORGE_ALLOW_FAKE_ACTIVITIES",
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_RECORD_RUNS",
-        "FORGE_GITHUB_APP_ID",
-        "FORGE_GITHUB_INSTALLATION_ID",
-        "FORGE_ATTEST_SIGNING_KEY",
+        "SCF_ALLOW_FAKE_ACTIVITIES",
+        "SCF_MODEL_PROVIDER",
+        "SCF_RECORD_RUNS",
+        "SCF_GITHUB_APP_ID",
+        "SCF_GITHUB_INSTALLATION_ID",
+        "SCF_ATTEST_SIGNING_KEY",
     ):
         monkeypatch.delenv(name, raising=False)
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     _git(work, "init", "-q", "-b", "main")
     _git(work, "add", "-A")
@@ -264,6 +261,9 @@ def independent_reviewer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The builder runs on Anthropic's model; the reviewer, of OpenAI's family, approves,
     and the adversary, of OpenAI's family too, attacks with a test that passes (#283)."""
     monkeypatch.setattr(temporal_services_module, "configured_model", lambda: "claude-opus-5-5")
+    # Admission (#609) reads the same two models; their clients are the scripted ones below.
+    monkeypatch.setattr(readiness_module, "configured_model", lambda: "claude-opus-5-5")
+    monkeypatch.setattr(readiness_module, "reviewer_client", lambda _model: None)
 
     def reviewer(_model: str) -> ScriptedModelClient:
         return ScriptedModelClient(
@@ -371,7 +371,7 @@ def _merge_phase_ci(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[s
 def test_every_activity_but_resume_agent_is_bound(
     factory: sessionmaker[Session], remotes: Path
 ) -> None:
-    """Criterion 1: with fakes off, only ``forge.resume_agent`` still refuses."""
+    """Criterion 1: with fakes off, only ``scf.resume_agent`` still refuses."""
     activities = tm.build_activities(factory)
     services = {
         "load_guard_inputs": activities._guard_inputs_fn,
@@ -384,6 +384,7 @@ def test_every_activity_but_resume_agent_is_bound(
         "create_approval": activities._approval_fn,
         "run_red_team_scan": activities._red_team_fn,
         "draft_held_out_scenarios": activities._draft_scenarios_fn,
+        "clarify": activities._clarify_fn,
     }
     refusing = {name for name, fn in services.items() if fn.__name__ == "_not_configured"}
     assert refusing == {"resume_agent"}
@@ -680,7 +681,7 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
     second attempt passes and its pull request opens. With a scripted model and a
     recording tool registry, the scenario's marker is in no model prompt, tool result,
     context bundle, run event, run step or pull request body."""
-    monkeypatch.setenv("FORGE_RECORD_RUNS", "1")  # the recording tool registry
+    monkeypatch.setenv("SCF_RECORD_RUNS", "1")  # the recording tool registry
     prompts: list[str] = []
     complete = ScriptedModelClient.complete
 
@@ -791,7 +792,7 @@ ISSUE = ExternalTask(
     description_md="Serve a health check.\n\n## Acceptance criteria\n- health() returns ok\n",
     status_name="open",
     status_category=StatusCategory.unstarted,
-    labels=["forge:run"],
+    labels=["scf:run"],
     external_updated_at=datetime(2026, 11, 17, 9, 0, tzinfo=UTC),
 )
 
@@ -857,7 +858,7 @@ def tracker(
 
 
 def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
-    """A connected tracker whose ``forge:run`` label dispatches to ``REPO``, and one
+    """A connected tracker whose ``scf:run`` label dispatches to ``REPO``, and one
     verified ``issues.labeled`` delivery for issue 42. No board task exists yet."""
     with factory() as s:
         project = _seed_workspace(s)
@@ -871,7 +872,7 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
             config={
                 "dispatch": {
                     "enabled": True,
-                    "label": "forge:run",
+                    "label": "scf:run",
                     "allowed_senders": ["octocat"],
                     "status_on_pr_opened": "started",
                 }
@@ -914,7 +915,7 @@ def _seed_issue_delivery(factory: sessionmaker[Session]) -> uuid.UUID:
 LABELED = {
     "event": "issues",
     "action": "labeled",
-    "label": "forge:run",
+    "label": "scf:run",
     "sender_login": "octocat",
     "repository_full_name": REPO,
     "is_pull_request": False,
@@ -963,10 +964,20 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             assert spec.workflow_run_id == run_id
             with factory() as fresh:
                 assert fresh.scalars(select(AgentRun)).all() == [], "no agent before the gate"
+                # #723: the gate shows what the issue asked for, not its title alone.
+                shown = await approvals.get_context(spec.id, workspace_id=WS, session=fresh)
+            assert shown.details_missing is None
+            assert ("Acceptance criteria", "health() returns ok") in [
+                (row["section"], row["text"]) for row in shown.requirements
+            ]
             assert fake_tracker.comments == [], "a run waiting at its spec gate has not finished"
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
             await _wait_awaiting(handle, "plan_approved_by_human")
             [plan] = await _pending(factory, GateType.PLAN)
+            # #727: an issue's task has no spec, so the gate says no plan was written.
+            with factory() as fresh:
+                shown = await approvals.get_context(plan.id, workspace_id=WS, session=fresh)
+            assert "No plan was written" in (shown.details_missing or "")
             await approvals.resolve(plan.id, approve, approver, workspace_id=WS)
 
             await _wait_awaiting(handle, "review_approved_by_human")
@@ -983,6 +994,11 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             assert "health.py" in delivered.split()
             [pr] = await _pending(factory, GateType.PR)
             assert pr.workflow_run_id == run_id
+            with factory() as fresh:
+                shown = await approvals.get_context(pr.id, workspace_id=WS, session=fresh)
+            assert shown.details_missing is None and shown.diff is not None
+            assert {"path": "health.py"} in shown.diff["files"]
+            assert shown.verification is not None and shown.verification["tests"]["passed"]
 
     [(issue, comment)] = fake_tracker.comments
     assert issue == "42"

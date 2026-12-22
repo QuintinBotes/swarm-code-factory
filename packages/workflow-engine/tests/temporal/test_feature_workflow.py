@@ -15,6 +15,7 @@ from scf_contracts import WorkflowState
 from scf_workflow.temporal.payloads import (
     AgentRunResultDTO,
     ChecksResult,
+    ClarifyResult,
     GuardInputs,
     RunChecksInput,
 )
@@ -313,7 +314,7 @@ async def test_a_run_started_for_someone_names_them_once_and_waits_at_the_spec_g
 
 async def test_the_first_agent_run_takes_the_id_its_starter_was_given(harness: Any) -> None:
     """#276: ``POST /agent/runs`` returns ``agent_run_id(run)`` before the agent runs;
-    the agent step's key derives that id (``forge.run_agent`` takes uuid5 of it)."""
+    the agent step's key derives that id (``scf.run_agent`` takes uuid5 of it)."""
     from scf_workflow.temporal.ids import agent_run_id
 
     calls: list[Any] = []
@@ -361,7 +362,7 @@ async def test_the_check_activity_takes_its_configured_limit_and_heartbeats(
         e.activity_task_scheduled_event_attributes
         for e in history.events
         if e.HasField("activity_task_scheduled_event_attributes")
-        and e.activity_task_scheduled_event_attributes.activity_type.name == "forge.run_checks"
+        and e.activity_task_scheduled_event_attributes.activity_type.name == "scf.run_checks"
     ]
     assert scheduled.start_to_close_timeout.seconds == 2400
     assert scheduled.heartbeat_timeout.seconds > 0
@@ -537,3 +538,164 @@ async def test_the_verifier_drafts_again_each_time_the_spec_returns_for_changes(
 
     assert calls == ["draft", "approval:spec"] * 3
     assert keys[0].endswith(":draft_held_out:0") and len(set(keys)) == 3
+
+
+async def _ask_a_question(
+    harness: Any, clarify_fn: Any, *, stop_reason: str = "model_choice", answered_by: int = 1
+) -> tuple[Any, list[int]]:
+    """A run whose builder asks a question on every attempt before ``answered_by``."""
+    attempts: list[int] = []
+
+    def agent(inp: Any) -> AgentRunResultDTO:
+        attempts.append(inp.attempt)
+        done = inp.attempt >= answered_by
+        return AgentRunResultDTO(
+            agent_run_id=uuid.uuid4(),
+            status="succeeded" if done else "failed",
+            stop_reason=None if done else stop_reason,
+        )
+
+    h = harness(run_agent_fn=agent, clarify_fn=clarify_fn)
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        if answered_by == 1 and clarify_fn(None).answered:
+            await h.wait_awaiting(run, {"review_approved_by_human"})
+            return h.engine.get_run(run.id).current_state, attempts
+        return (await h.handle(run).result()).final_state, attempts
+
+
+@pytest.mark.parametrize("stop_reason", ["model_choice", "confidence_gate"])
+async def test_a_question_the_clarifier_answers_asks_nobody(harness: Any, stop_reason: str) -> None:
+    """#625 criterion 3: the builder runs once more, with the answer."""
+    state, attempts = await _ask_a_question(
+        harness, lambda _: ClarifyResult(answered=True), stop_reason=stop_reason
+    )
+    assert (state, attempts) == ("awaiting_review", [0, 1])
+
+
+async def test_a_question_the_clarifier_cannot_answer_asks_a_person(harness: Any) -> None:
+    """#625 criterion 3: it escalates only when the clarifier has no answer, or fails."""
+
+    def broken(_: Any) -> ClarifyResult:
+        raise RuntimeError("no model")
+
+    for clarify in (lambda _: ClarifyResult(), broken):
+        asked = await _ask_a_question(harness, clarify, answered_by=9)
+        assert asked == (WorkflowState.NEEDS_HUMAN_INPUT, [0])
+
+
+async def test_a_second_question_asks_a_person(harness: Any) -> None:
+    asked = await _ask_a_question(harness, lambda _: ClarifyResult(answered=True), answered_by=9)
+    assert asked == (WorkflowState.NEEDS_HUMAN_INPUT, [0, 1])
+
+
+async def test_a_run_that_stopped_for_another_reason_never_meets_the_clarifier(
+    harness: Any,
+) -> None:
+    """A denied tool call, a spent cap or a failure is not a question."""
+    called: list[Any] = []
+
+    def clarify(inp: Any) -> ClarifyResult:
+        called.append(inp)
+        return ClarifyResult(answered=True)
+
+    for stop_reason in ("policy_denied", "budget_exhausted"):
+        asked = await _ask_a_question(harness, clarify, stop_reason=stop_reason, answered_by=9)
+        assert asked == (WorkflowState.NEEDS_HUMAN_INPUT, [0])
+    assert called == []
+
+
+async def test_earned_gate_approvals_advance_the_run_and_keep_the_merge_guard(harness: Any) -> None:
+    from scf_contracts import RiskClass
+    from scf_contracts.autonomy import AUTO_APPROVER, POLICY_SIGNAL, PolicyApproval, policy_decider
+    from scf_workflow.temporal.payloads import ApprovalInput
+
+    decider = policy_decider(AUTO_APPROVER, {"rule": "low"})
+    gates = []
+    phases = []
+
+    def approve(inp: ApprovalInput) -> PolicyApproval:
+        gates.append(inp.gate)
+        return PolicyApproval(approval_id=uuid.uuid4(), decider=decider, risk_class=RiskClass.LOW)
+
+    def guards(req: Any) -> GuardInputs:
+        phases.append(req.phase)
+        return GuardInputs(
+            plan_required=True,
+            preconditions=dict.fromkeys(
+                ["repo_target_set", "policy_loaded", "skill_profile_set", "knowledge_synced"], True
+            ),
+            ci_status_green=True,
+            spec_validated=True,
+        )
+
+    h = harness(approval_fn=approve, guard_inputs_fn=guards)
+    async with h.worker():
+        run = await h.start()
+        result = await h.handle(run).result()
+        assert result.final_state == WorkflowState.CLOSED
+    assert gates == ["spec", "plan", "pr"] and "merge" in phases
+    approvals = [t for t in h.engine.history(run.id) if t["event"] == POLICY_SIGNAL]
+    assert [t["from_state"] for t in approvals] == ["spec_review", "plan_review", "awaiting_review"]
+    assert all(t["actor"] == decider for t in approvals)
+
+
+@pytest.mark.parametrize(
+    ("gate", "state", "target"),
+    [
+        ("spec", WorkflowState.SPEC_REVIEW, WorkflowState.SPEC_APPROVED),
+        ("plan", WorkflowState.PLAN_REVIEW, WorkflowState.TASK_GENERATION),
+        ("pr", WorkflowState.AWAITING_REVIEW, WorkflowState.MERGED),
+    ],
+)
+async def test_policy_activity_result_uses_the_guarded_gate_edge(
+    monkeypatch: pytest.MonkeyPatch, gate: str, state: WorkflowState, target: WorkflowState
+) -> None:
+    from temporalio import workflow
+
+    from scf_contracts import RiskClass
+    from scf_contracts.autonomy import AUTO_APPROVER, POLICY_SIGNAL, PolicyApproval, policy_decider
+    from scf_workflow.default_workflow import default_feature_definition
+    from scf_workflow.exceptions import GuardFailedError
+    from scf_workflow.temporal.activities import WorkflowActivities
+    from scf_workflow.temporal.determinism import TransitionEvaluator
+    from scf_workflow.temporal.payloads import WorkflowParams
+    from scf_workflow.temporal.workflows import FeatureWorkflow
+
+    approval = PolicyApproval(
+        approval_id=uuid.uuid4(),
+        decider=policy_decider(AUTO_APPROVER, {}),
+        risk_class=RiskClass.LOW,
+    )
+    activities = WorkflowActivities(approval_fn=lambda _: approval)
+
+    async def execute(name: str, *, arg: Any, **kwargs: Any) -> str:
+        assert name == "scf.create_approval" and arg.gate == gate
+        return await activities.create_approval(arg)
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        workflow, "info", lambda: SimpleNamespace(workflow_type="scf.FeatureWorkflow")
+    )
+    monkeypatch.setattr(workflow, "execute_activity", execute)
+    run = FeatureWorkflow()
+    run._params = WorkflowParams(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
+    run._state = state
+    run._evaluator = TransitionEvaluator(default_feature_definition())
+    event = await run._create_approval(gate)
+    assert event is not None and event.actor == approval.decider and event.type == POLICY_SIGNAL
+    assert event.payload["approval_id"] == str(approval.approval_id)
+    assert POLICY_SIGNAL not in run.awaiting()
+
+    if gate == "pr":
+        for ci, spec in [(False, True), (True, False)]:
+            run._merge_guard = GuardInputs(ci_status_green=ci, spec_validated=spec)
+            with pytest.raises(GuardFailedError):
+                run._evaluator.resolve(state, event.type, pure_guard_ctx=run._pure_ctx(event))
+        run._merge_guard = GuardInputs(ci_status_green=True, spec_validated=True)
+    decision = run._evaluator.resolve(state, event.type, pure_guard_ctx=run._pure_ctx(event))
+    assert decision.to_state is target
+    assert default_feature_definition().autonomy_policy is None

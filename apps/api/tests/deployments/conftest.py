@@ -27,6 +27,7 @@ from scf_contracts.dtos import DeployRules
 from scf_db.base import Base
 from scf_db.models import Project, User, Workspace
 from scf_deploy.freeze import FakeClock
+from scf_deploy.health import NullHealthChecker
 
 WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 OTHER_WS_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
@@ -118,6 +119,7 @@ def service(
         policy_reader=FakePolicy(policy_rules),
         ci_reader=FakeGitHub("success"),
         clock=clock,
+        health_resolver=lambda config: NullHealthChecker(),
     )
 
 
@@ -143,7 +145,7 @@ def client_factory(
             user_id=user_id or _ROLE_USER.get(role, MEMBER_ID),
             workspace_id=workspace_id,
             role=role,
-            email="deploy-test@forge.local",
+            email="deploy-test@scf.local",
             auth_method="test",
             scopes=["*"],
         )

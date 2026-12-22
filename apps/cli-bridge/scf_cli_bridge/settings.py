@@ -23,7 +23,7 @@ class BridgeSettings:
     #: can run for up to ``timeout_s``; an unbounded burst (accidental or not)
     #: is a plausible way to pin the host. See ``app.py``'s completion semaphore.
     max_concurrent_completions: int = 4
-    #: ``FORGE_LOCAL_CLI_PREFERENCE`` as read from *this* process's
+    #: ``SCF_LOCAL_CLI_PREFERENCE`` as read from *this* process's
     #: environment. The bridge is the process that actually spawns a CLI, so
     #: it is the only place the operator's choice can be honoured: the
     #: worker-side value reaches ``ModelClientConfig`` and labels the run, but
@@ -35,19 +35,19 @@ class BridgeSettings:
     #: uses its own ``DEFAULT_PREFERENCE``. A tuple (not a list) so the frozen
     #: dataclass stays hashable.
     preference: tuple[CliName, ...] | None = None
-    #: ``FORGE_LOCAL_CLI_MODEL``: the CLI's own ``--model``; ``None`` keeps its default.
+    #: ``SCF_LOCAL_CLI_MODEL``: the CLI's own ``--model``; ``None`` keeps its default.
     cli_model: str | None = None
 
     def __post_init__(self) -> None:
         if not self.token.strip():
             raise ValueError(
-                "FORGE_CLI_BRIDGE_TOKEN is required; the bridge executes host "
+                "SCF_CLI_BRIDGE_TOKEN is required; the bridge executes host "
                 "binaries and will not start unauthenticated"
             )
         if self.host not in _LOOPBACK and not self.allow_non_loopback:
             raise ValueError(
                 f"refusing to bind {self.host!r}: set "
-                "FORGE_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1 to override"
+                "SCF_CLI_BRIDGE_ALLOW_NON_LOOPBACK=1 to override"
             )
         if self.max_concurrent_completions < 1:
             raise ValueError("max_concurrent_completions must be at least 1")

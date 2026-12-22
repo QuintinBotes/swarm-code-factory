@@ -55,7 +55,9 @@ from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
+from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
+from scf_knowledge.removed import redacted_chunks
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
@@ -72,6 +74,7 @@ __all__ = [
     "SYNC_BATCH_CHARS",
     "SYNC_BATCH_FILES",
     "ChangeSet",
+    "OutsideSyncRootError",
     "SyncProgress",
     "SyncStore",
     "check_ref",
@@ -86,6 +89,7 @@ __all__ = [
     "iter_source_files",
     "knowledge_rules",
     "read_repo_files",
+    "resolve_sync_root",
     "sync_source",
     "sync_tracker",
     "tracker_repo",
@@ -188,6 +192,10 @@ MAX_COMMITS: int = 5000
 # --------------------------------------------------------------------------- #
 
 
+#: Masks what must not be stored.
+Redact = Callable[[str], str]
+
+
 class SyncStore(Protocol):
     """The minimal store surface sync needs (``PgVectorStore`` satisfies it)."""
 
@@ -219,8 +227,61 @@ def embed_backlog(store: object, source_id: str) -> tuple[int, list[str]]:
         return 0, []
     try:
         return store.embed_missing(source_id)
+    except INTERRUPTS:
+        raise
     except Exception as exc:  # the backlog retries on the next sync
         return 0, [f"embedding backlog: {type(exc).__name__}"]
+
+
+@runtime_checkable
+class CountingStore(Protocol):
+    """A store that keeps each source's chunk and file counts on its row (#675)."""
+
+    def refresh_counts(self, source_id: str) -> None: ...
+
+
+def refresh_counts(store: object, source_id: str) -> None:
+    """Store ``source_id``'s chunk and file counts, if the store can; never raises.
+
+    Called last by everything that writes or deletes a source's chunks, also
+    when that failed part-way. When the refresh itself fails, the old counts
+    stay until the next sync.
+    """
+    if not isinstance(store, CountingStore):
+        return
+    try:
+        store.refresh_counts(source_id)
+    except Exception:
+        _log.warning("a knowledge source's counts were not refreshed", exc_info=True)
+
+
+@runtime_checkable
+class RedactingStore(Protocol):
+    """A store that also knows which words were removed for good (#759)."""
+
+    def redactor(self, source_id: str) -> Redact: ...
+
+
+def redactor(store: object, source_id: str) -> Redact:
+    """What masks text before it is stored for ``source_id``."""
+    return store.redactor(source_id) if isinstance(store, RedactingStore) else redact_secrets
+
+
+@runtime_checkable
+class DocumentStore(Protocol):
+    """A store that also keeps the documents read for facts (#761)."""
+
+    def documents_gone(self, source_id: str, paths: Iterable[str]) -> None: ...
+
+
+def documents_gone(store: object, source_id: str, paths: Collection[str]) -> None:
+    """Note, if the store can, that ``source_id`` no longer has the documents at ``paths``.
+
+    Called before their chunks are deleted, so that a sync stopped between the two finds
+    them again.
+    """
+    if paths and isinstance(store, DocumentStore):
+        store.documents_gone(source_id, paths)
 
 
 # --------------------------------------------------------------------------- #
@@ -273,7 +334,7 @@ def _decode(data: bytes) -> tuple[str | None, str | None]:
         if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
             text = data.decode("utf-16")  # the BOM picks the byte order and is dropped
         else:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8-sig")  # drops the byte-order mark, if any
     except UnicodeDecodeError:
         return None, "not_text" if b"\0" in data else "encoding"
     if "\0" in text:
@@ -281,9 +342,62 @@ def _decode(data: bytes) -> tuple[str | None, str | None]:
     return text.replace("\r\n", "\n").replace("\r", "\n"), None
 
 
-def _open_no_follow(path: str, flags: int) -> int:
-    """``os.open`` that fails on a link, even one swapped in after the ``lstat``."""
-    return os.open(path, flags | os.O_NOFOLLOW)
+class OutsideSyncRootError(ValueError):
+    """A sync root that resolves outside its workspace's sync directory."""
+
+
+def _contains(base: str, path: str) -> bool:
+    # realpath then a plain prefix check: the guard form code scanners recognise.
+    if not path.startswith(base):
+        return False
+    # Not a sibling such as <base>0; a base of "/" already ends with the separator.
+    return path == base or base.endswith(os.sep) or path[len(base)] == os.sep
+
+
+def resolve_sync_root(sync_root: str, workspace_id: object, root: str) -> str:
+    """``root`` resolved inside the workspace's sync directory, ``<sync_root>/<workspace_id>``.
+
+    A relative ``root`` is taken from that directory. Links and ``..`` are
+    resolved before the containment checks, so neither can reach a path outside
+    it, and the directory itself must resolve inside ``sync_root``. Raises
+    :class:`OutsideSyncRootError` otherwise (``ValueError`` for a NUL byte). The
+    API checks a request's root with it, and the worker checks it again just
+    before the walk, so a link swapped in between is refused.
+    """
+    top = os.path.realpath(sync_root)
+    base = os.path.realpath(os.path.join(top, str(workspace_id)))
+    path = os.path.realpath(os.path.join(base, root))
+    if not (_contains(top, base) and _contains(base, path)):
+        raise OutsideSyncRootError("path is outside the workspace's sync directory")
+    return path
+
+
+#: Why a sync whose root became another directory (or a link) during its walk failed.
+ROOT_REPLACED = "the sync root was replaced during the sync"
+
+
+def _not_regular(mode: int) -> str:
+    """The skip reason of a directory entry that is not a regular file (#672)."""
+    return "link" if stat.S_ISLNK(mode) else "special"
+
+
+def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str | None, str | None]:
+    """``_decode`` of the regular file ``name`` in ``dir_fd``, else ``(None, skip reason)``.
+
+    Opened relative to the directory handle and never through a link, so a
+    directory swapped for a link elsewhere in the path cannot redirect the read.
+    """
+    mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
+    if not stat.S_ISREG(mode):
+        return None, _not_regular(mode)  # never opened (a FIFO would block)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    with os.fdopen(fd, "rb") as fh:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None, "special"
+        if info.st_size > max_bytes:
+            return None, "too_large"
+        return _decode(fh.read())
 
 
 def iter_source_files(
@@ -310,13 +424,48 @@ def iter_source_files(
     ``rules.exclude_paths`` are kept. An excluded directory is recorded in ``skipped``
     under ``excluded_dir``: in a checkout as the files git lists under it that the rules
     would keep, elsewhere as the directory itself (``generated/``). Links (to files or
-    directories) and special files are skipped, so nothing outside ``root`` is read. Files
-    over ``max_bytes`` (``too_large``), binary files (``not_text``), text in another
-    encoding (``encoding``) and text holding a NUL (``nul``) are skipped and, given
-    ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
+    directories) and special files are skipped and recorded (``link``, ``special``), so
+    nothing outside ``root`` is read: the tree is walked and its files opened by directory
+    handle from ``root``, never by path, so a directory swapped for a link mid-walk is never
+    read through. ``root`` must not be a link, and one replaced during the walk raises
+    ``ValueError`` (:data:`ROOT_REPLACED`) once the walk ends. Files over ``max_bytes``
+    (``too_large``), binary files (``not_text``), text in another encoding (``encoding``)
+    text holding a NUL (``nul``) and what could not be opened (``unreadable``) are skipped
+    and, given ``skipped``, recorded there by reason. Output is deterministic (sorted) so repeated
     syncs are stable.
     """
     root_path = Path(root)
+    try:
+        root_fd = os.open(root_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise ValueError("the sync root is missing or not a directory") from None
+    try:
+        yield from _walk(
+            root_path, root_fd, exclude_dirs, exclude_suffixes, max_bytes, skipped, rules, paths
+        )
+        # The handle kept the walk inside the tree it opened; a root replaced since fails the
+        # run (git and the policy read ``root`` by path, so they may have read the new one).
+        try:
+            now = os.stat(root_path, follow_symlinks=False)
+        except FileNotFoundError:
+            raise ValueError(ROOT_REPLACED) from None
+        if not os.path.samestat(os.fstat(root_fd), now):
+            raise ValueError(ROOT_REPLACED)
+    finally:
+        os.close(root_fd)
+
+
+def _walk(
+    root_path: Path,
+    root_fd: int,
+    exclude_dirs: Iterable[str],
+    exclude_suffixes: Iterable[str],
+    max_bytes: int,
+    skipped: dict[str, list[str]] | None,
+    rules: KnowledgeRules | None,
+    paths: Collection[str] | None,
+) -> Iterator[tuple[str, str]]:
+    """:func:`iter_source_files`' walk of the directory ``root_fd`` (``root_path``)."""
     exclude_dir_set = frozenset(exclude_dirs)
     exclude_suffix_set = frozenset(s.lower() for s in exclude_suffixes)
     index_paths = rules.index_paths if rules else []
@@ -330,12 +479,28 @@ def iter_source_files(
         else {p.rsplit("/", n)[0] for p in paths for n in range(1, p.count("/") + 1)}
     )
 
-    for dirpath, dirnames, filenames in os.walk(root_path):
-        rel_dir = Path(dirpath).relative_to(root_path).as_posix()
-        prefix = "" if rel_dir == "." else f"{rel_dir}/"
+    # fwalk opens each directory from its parent's handle and skips one whose lstat and
+    # opened handle differ (a link swapped in); git's listing above only filters names.
+    def unreadable(exc: OSError, path: str | None = None) -> None:
+        if skipped is not None and not isinstance(exc, FileNotFoundError):
+            skipped.setdefault("unreadable", []).append(path or str(exc.filename))
+
+    for dirpath, dirnames, filenames, dir_fd in os.fwalk(
+        ".", dir_fd=root_fd, follow_symlinks=False, onerror=unreadable
+    ):
+        prefix = "" if dirpath == "." else f"{dirpath[2:]}/"
         kept = []
         for d in sorted(dirnames):
             if wanted is not None and prefix + d not in wanted:
+                continue
+            try:
+                mode = os.stat(d, dir_fd=dir_fd, follow_symlinks=False).st_mode
+            except OSError as exc:
+                unreadable(exc, prefix + d)
+                continue
+            if not stat.S_ISDIR(mode):  # a link to a directory is never walked
+                if skipped is not None and (listed is None or prefix + d in listed):
+                    skipped.setdefault(_not_regular(mode), []).append(prefix + d)
                 continue
             # Re-included only when a glob, cut after a segment naming ``d``, matches
             # the directory's path from the root, not ``d`` at any depth (#589).
@@ -358,7 +523,6 @@ def iter_source_files(
                 fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
             ):
                 continue
-            abs_path = Path(dirpath) / filename
             rel_path = prefix + filename
             if (
                 (paths is not None and rel_path not in paths)
@@ -368,17 +532,9 @@ def iter_source_files(
             ):
                 continue
             try:
-                info = abs_path.lstat()
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                text: str | None
-                reason: str | None
-                if info.st_size > max_bytes:
-                    text, reason = None, "too_large"
-                else:
-                    with open(abs_path, "rb", opener=_open_no_follow) as fh:
-                        text, reason = _decode(fh.read())
-            except OSError:
+                text, reason = _read_at(dir_fd, filename, max_bytes)
+            except OSError as exc:
+                unreadable(exc, rel_path)
                 continue
             if text is not None:
                 yield rel_path, text
@@ -525,34 +681,38 @@ def git_changed_files(
 ) -> ChangeSet:
     """Parse ``git diff --name-status`` between ``base_ref`` and ``head_ref``.
 
-    With ``head_ref=None`` the diff is ``base_ref`` against the working tree (for
-    tracked files). Renames are detected (``-M``) and reported as ``(old, new)``.
+    Only files under ``root`` are reported, relative to it: ``root`` may be a
+    directory inside the checkout. With ``head_ref=None`` the diff is ``base_ref``
+    against the working tree (for tracked files). Renames are detected (``-M``) and
+    reported as ``(old, new)``; one across ``root``'s edge is an addition or a deletion.
     """
     check_ref(base_ref)
     check_ref(head_ref)
     target = base_ref if head_ref is None else f"{base_ref}..{head_ref}"
-    output = runner(Path(root), ["diff", "--name-status", "-M", "--end-of-options", target])
-    return _parse_name_status(output)
+    # -z: without it git quotes and escapes names that are not plain ASCII.
+    args = ["diff", "--name-status", "-z", "--relative", "-M", "--end-of-options", target]
+    return _parse_name_status(runner(Path(root), args))
 
 
 def _parse_name_status(output: str) -> ChangeSet:
     changes = ChangeSet()
-    for line in output.splitlines():
-        if not line.strip():
-            continue
-        parts = line.split("\t")
-        code = parts[0][:1]
-        if code == "A" and len(parts) >= 2:
-            changes.added.append(parts[1])
-        elif code in ("M", "T") and len(parts) >= 2:
-            changes.modified.append(parts[1])
-        elif code == "D" and len(parts) >= 2:
-            changes.deleted.append(parts[1])
-        elif code == "R" and len(parts) >= 3:
-            changes.renamed.append((parts[1], parts[2]))
-        elif code == "C" and len(parts) >= 3:
+    fields = iter(output.split("\0"))
+    for status in fields:
+        if not status:  # the empty field after the last NUL
+            break
+        path = next(fields)
+        code = status[:1]
+        if code == "A":
+            changes.added.append(path)
+        elif code in ("M", "T"):
+            changes.modified.append(path)
+        elif code == "D":
+            changes.deleted.append(path)
+        elif code == "R":
+            changes.renamed.append((path, next(fields)))
+        elif code == "C":
             # A copy: the destination is new content to index.
-            changes.added.append(parts[2])
+            changes.added.append(next(fields))
     return changes
 
 
@@ -643,7 +803,7 @@ def commit_limit(config: Mapping[str, Any] | None) -> int | None:
     return min(count, MAX_COMMITS)
 
 
-def _history(root: Path, rev: str, max_count: int | None) -> list[Chunk]:
+def _history(root: Path, rev: str, max_count: int | None, redact: Redact) -> list[Chunk]:
     """Commit chunks for ``rev`` when enabled and ``root`` is a git checkout's top."""
     if max_count is None or not (root / ".git").exists():
         return []
@@ -652,7 +812,7 @@ def _history(root: Path, rev: str, max_count: int | None) -> list[Chunk]:
     except subprocess.CalledProcessError:
         return []  # a repository with no commits yet has no history to index
     records = git_log(root, rev, max_count=max_count)
-    return [chunk for record in records for chunk in commit_chunks(record)]
+    return [chunk for record in records for chunk in commit_chunks(record, redact=redact)]
 
 
 # --------------------------------------------------------------------------- #
@@ -673,20 +833,24 @@ SyncProgress = Callable[[int, IndexResult], None]
 _Batch = tuple[Collection[str], Sequence[Chunk]]
 
 
-def _chunk_files(files: Mapping[str, str], paths: Iterable[str], max_chars: int) -> list[Chunk]:
+def _chunk_files(
+    files: Mapping[str, str], paths: Iterable[str], max_chars: int, redact: Redact
+) -> list[Chunk]:
     chunks: list[Chunk] = []
     for path in sorted(paths):
         src = files.get(path)
         if src is None:
             continue
         # Masked whole, before any cut, so no secret is split across chunks unmasked.
-        file_chunks = chunk_file(path, redact_secrets(src), max_chars=max_chars)
+        file_chunks = chunk_file(path, redact(src), max_chars=max_chars)
         chunks.extend(file_chunks)
         chunks.extend(symbol_chunks(file_chunks))
     return chunks
 
 
-def _file_batches(files: Iterable[tuple[str, str]], max_chars: int) -> Iterator[_Batch]:
+def _file_batches(
+    files: Iterable[tuple[str, str]], max_chars: int, redact: Redact
+) -> Iterator[_Batch]:
     """Chunk ``files`` a batch at a time, so only one batch's text is held at once."""
     batch: dict[str, str] = {}
     size = 0
@@ -694,10 +858,10 @@ def _file_batches(files: Iterable[tuple[str, str]], max_chars: int) -> Iterator[
         batch[path] = text
         size += len(text)
         if len(batch) >= SYNC_BATCH_FILES or size >= SYNC_BATCH_CHARS:
-            yield list(batch), _chunk_files(batch, batch, max_chars)
+            yield list(batch), _chunk_files(batch, batch, max_chars, redact)
             batch, size = {}, 0
     if batch:
-        yield list(batch), _chunk_files(batch, batch, max_chars)
+        yield list(batch), _chunk_files(batch, batch, max_chars, redact)
 
 
 def full_sync(
@@ -718,11 +882,12 @@ def full_sync(
     changes indexes and deletes nothing. ``extra`` chunks (commit history)
     are reconciled with the files' own, path by path.
     """
-    batches = _file_batches(files.items(), max_chars)
-    return _reconcile(store, source_id, _then(batches, extra), prune=prune)
+    redact = redactor(store, source_id)
+    batches = _file_batches(files.items(), max_chars, redact)
+    return _reconcile(store, source_id, _then(batches, extra, redact), prune=prune)
 
 
-def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]:
+def _then(batches: Iterable[_Batch], extra: Sequence[Chunk], redact: Redact) -> Iterator[_Batch]:
     """``batches``, then ``extra`` (commit history) as a batch of its own.
 
     File text is masked whole before it is chunked (:func:`_chunk_files`), and
@@ -732,19 +897,7 @@ def _then(batches: Iterable[_Batch], extra: Sequence[Chunk]) -> Iterator[_Batch]
     """
     yield from batches
     if extra:
-        yield (), _redacted(extra)
-
-
-def _redacted(chunks: Sequence[Chunk]) -> list[Chunk]:
-    """``chunks`` with :func:`redact_secrets` applied, re-hashing any it changed."""
-    out: list[Chunk] = []
-    for chunk in chunks:
-        content = redact_secrets(chunk.content)
-        if content != chunk.content:
-            content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            chunk = chunk.model_copy(update={"content": content, "content_hash": content_hash})
-        out.append(chunk)
-    return out
+        yield (), redacted_chunks(extra, redact)
 
 
 #: The error of a pruning sync that read nothing for a source with chunks: it deletes nothing.
@@ -764,6 +917,7 @@ def _reconcile(
     removed: Collection[str] = (),
     replaced_as_updated: bool = False,
     progress: SyncProgress | None = None,
+    skipped_files: Mapping[str, Collection[str]] | None = None,
 ) -> IndexResult:
     """Write each batch's chunks, then drop the stale chunks at its paths; at the end
     drop the chunks of ``expected`` paths no batch held, of ``removed`` paths and,
@@ -774,6 +928,9 @@ def _reconcile(
     holding the whole tree. Stale chunks of a rewritten path count as ``deleted``
     (``updated`` with ``replaced_as_updated``); chunks of removed and orphaned
     paths as ``deleted``.
+
+    A document whose path is dropped at the end is gone from the source, unless it is one
+    of ``skipped_files`` (filled while the batches are read): those are still there.
     """
     indexed = updated = skipped = replaced = deleted = files = 0
     seen: set[str] = set()
@@ -789,46 +946,59 @@ def _reconcile(
             errors=errors,
         )
 
-    errors: list[str] = []
-    for paths, chunks in batches:
-        written = store.index(source_id, list(chunks))
-        indexed += written.indexed
-        updated += written.updated
-        skipped += written.skipped
-        current: dict[str, set[str]] = {path: set() for path in paths}
-        for chunk in chunks:
-            content_hash = chunk.content_hash or hashlib.sha256(chunk.content.encode()).hexdigest()
-            current.setdefault(chunk.path or "", set()).add(content_hash)
-        if written.errors:
-            # Some new chunks were not written: deleting the old ones now could
-            # leave a file with none. The next sync retries them.
-            errors += written.errors
-        else:
-            replaced += store.delete_stale(source_id, current)
-        seen.update(current)
-        files += len(paths)
-        if progress is not None:
-            progress(files, totals(errors))
-    if errors:
-        return totals(errors)  # nothing else is deleted after a write failed
+    def drop(paths: set[str]) -> int:
+        # shortcut: one unreadable file or directory hides what else is gone; name what is
+        # under it once that happens often.
+        skips = skipped_files or {}
+        if "unreadable" not in skips:
+            documents_gone(store, source_id, paths.difference(*skips.values()))
+        return store.delete_source_paths(source_id, paths)
 
-    # Changed paths no batch held (no longer readable) keep no chunks.
-    missing = set(expected) - seen
-    if missing:
-        replaced += store.delete_stale(source_id, dict.fromkeys(missing, ()))
-    gone = set(removed) - seen - set(expected)
-    deleted = store.delete_source_paths(source_id, gone) if gone else 0
-    if prune:
-        orphans = store.source_paths(source_id) - seen
-        if orphans and not seen:
-            # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
-            return totals([EMPTY_SYNC_REFUSED])
-        if orphans:
-            deleted += store.delete_source_paths(source_id, orphans)
-    # After pruning, so a vanished file's text is never sent to the provider.
-    embedded, backlog_errors = embed_backlog(store, source_id)
-    updated += embedded
-    return totals(backlog_errors)
+    errors: list[str] = []
+    try:
+        for paths, chunks in batches:
+            written = store.index(source_id, list(chunks))
+            indexed += written.indexed
+            updated += written.updated
+            skipped += written.skipped
+            current: dict[str, set[str]] = {path: set() for path in paths}
+            for chunk in chunks:
+                content_hash = (
+                    chunk.content_hash or hashlib.sha256(chunk.content.encode()).hexdigest()
+                )
+                current.setdefault(chunk.path or "", set()).add(content_hash)
+            if written.errors:
+                # Some new chunks were not written: deleting the old ones now could
+                # leave a file with none. The next sync retries them.
+                errors += written.errors
+            else:
+                replaced += store.delete_stale(source_id, current)
+            seen.update(current)
+            files += len(paths)
+            if progress is not None:
+                progress(files, totals(errors))
+        if errors:
+            return totals(errors)  # nothing else is deleted after a write failed
+
+        # Changed paths no batch held (no longer readable) keep no chunks.
+        missing = set(expected) - seen
+        if missing:
+            replaced += store.delete_stale(source_id, dict.fromkeys(missing, ()))
+        gone = set(removed) - seen - set(expected)
+        deleted = drop(gone) if gone else 0
+        if prune:
+            orphans = store.source_paths(source_id) - seen
+            if orphans and not seen:
+                # An unmounted volume or a wrong root reads as empty: never wipe on that alone.
+                return totals([EMPTY_SYNC_REFUSED])
+            if orphans:
+                deleted += drop(orphans)
+        # After pruning, so a vanished file's text is never sent to the provider.
+        embedded, backlog_errors = embed_backlog(store, source_id)
+        updated += embedded
+        return totals(backlog_errors)
+    finally:
+        refresh_counts(store, source_id)
 
 
 def incremental_sync(
@@ -850,7 +1020,8 @@ def incremental_sync(
     """
     changed = changes.changed_paths
     read = ((path, files[path]) for path in sorted(changed) if path in files)
-    return _incremental(store, source_id, read, changes, max_chars, extra, None)
+    redact = redactor(store, source_id)
+    return _incremental(store, source_id, read, changes, max_chars, extra, None, redact)
 
 
 def _incremental(
@@ -861,16 +1032,19 @@ def _incremental(
     max_chars: int,
     extra: Sequence[Chunk],
     progress: SyncProgress | None,
+    redact: Redact,
+    skipped: Mapping[str, Collection[str]] | None = None,
 ) -> IndexResult:
     return _reconcile(
         store,
         source_id,
-        _then(_file_batches(files, max_chars), extra),
+        _then(_file_batches(files, max_chars, redact), extra, redact),
         prune=False,
         expected=changes.changed_paths,
         removed=changes.removed_paths,
         replaced_as_updated=True,
         progress=progress,
+        skipped_files=skipped,
     )
 
 
@@ -906,22 +1080,25 @@ def sync_source(
         raise ValueError("the sync root is missing or not a directory")
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
+    redact = redactor(store, source_id)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
-        history = _history(root, "HEAD", max_commits)
+        history = _history(root, "HEAD", max_commits, redact)
         files = iter_source_files(root, skipped=skipped, rules=rules)
-        batches = _then(_file_batches(files, DEFAULT_MAX_CHARS), history)
-        result = _reconcile(store, source_id, batches, prune=prune, progress=progress)
+        batches = _then(_file_batches(files, DEFAULT_MAX_CHARS, redact), history, redact)
+        result = _reconcile(
+            store, source_id, batches, prune=prune, progress=progress, skipped_files=skipped
+        )
         return _with_skipped(result, skipped)
 
     if mode == SyncMode.INCREMENTAL:
         if not base_ref:
             raise ValueError("incremental sync requires a base_ref (the git ref to diff from)")
         changes = git_changed_files(root, base_ref, head_ref)
-        history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits)
+        history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits, redact)
         changed = changes.changed_paths
         files = iter_source_files(root, skipped=skipped, rules=rules, paths=changed)
         result = _incremental(
-            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress
+            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress, redact, skipped
         )
         return _with_skipped(result, skipped, changed)
 
@@ -1021,11 +1198,16 @@ def sync_tracker(
     repo = tracker_repo(source.uri)
     comments = _by_number(client.iter_pages(repo, "issues/comments", _COMMENTS), "issue_url")
     reviews = _by_number(client.iter_pages(repo, "pulls/comments", _COMMENTS), "pull_request_url")
+    redact = redactor(store, str(source.id))
     chunks: list[Chunk] = []
     for issue in client.iter_pages(repo, "issues", _ITEMS):
         if "pull_request" not in issue:  # the issues listing includes PRs
-            chunks += issue_chunks(issue, comments[issue["number"]], max_chars=max_chars)
+            chunks += issue_chunks(
+                issue, comments[issue["number"]], max_chars=max_chars, redact=redact
+            )
     for pull in client.iter_pages(repo, "pulls", _ITEMS):
         number = pull["number"]
-        chunks += pull_chunks(pull, comments[number], reviews[number], max_chars=max_chars)
-    return _reconcile(store, str(source.id), _then((), chunks), prune=True)
+        chunks += pull_chunks(
+            pull, comments[number], reviews[number], max_chars=max_chars, redact=redact
+        )
+    return _reconcile(store, str(source.id), _then((), chunks, redact), prune=True)

@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.observability.redaction import redact_mapping, redact_text
 from scf_api.schemas.benchmark import SubmitBenchmarkRequest
+from scf_db.benchmark_checks import SCHEDULED
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite
 from scf_eval.benchmark import (
     BenchmarkContentHashMismatch,
@@ -272,7 +273,7 @@ class BenchmarkService:
                 model_label=redact_text(request.model_label),
                 agent_mode=request.agent_mode,
                 config=redact_mapping(request.config),
-                forge_version=request.forge_version,
+                scf_version=request.scf_version,
                 composite_score=request.claimed.composite,
                 scores=request.claimed.model_dump(mode="json"),
                 replay_bundles=[b.model_dump(mode="json") for b in bundles],
@@ -410,6 +411,7 @@ class BenchmarkService:
                     BenchmarkSubmission.benchmark_suite_id == suite.id,
                     (BenchmarkSubmission.workspace_id == workspace_id)
                     | (BenchmarkSubmission.workspace_id.is_(None)),
+                    BenchmarkSubmission.agent_mode != SCHEDULED,
                 )
                 .order_by(BenchmarkSubmission.submitted_at.desc())
             ).all()
@@ -440,6 +442,7 @@ class BenchmarkService:
             stmt = select(BenchmarkSubmission).where(
                 BenchmarkSubmission.benchmark_suite_id == suite.id,
                 BenchmarkSubmission.composite_score.is_not(None),
+                BenchmarkSubmission.agent_mode != SCHEDULED,
             )
             if public_only:
                 stmt = stmt.where(
@@ -484,7 +487,7 @@ class BenchmarkService:
             agent_mode=row.agent_mode,
             composite_score=float(row.composite_score or 0.0),
             verified=row.verified,
-            forge_version=row.forge_version,
+            scf_version=row.scf_version,
             submitter_name=row.submitter_name,
             submitter_org=row.submitter_org,
             per_category=score.per_category if score else [],
@@ -516,10 +519,15 @@ class BenchmarkService:
         every authenticated workspace (they carry no tenant data).
         """
         submission = session.get(BenchmarkSubmission, submission_id)
-        if submission is None or (
-            submission.workspace_id is not None
-            and workspace_id is not None
-            and submission.workspace_id != workspace_id
+        # A scheduled check is read through /benchmarks/schedule, never moderated.
+        if (
+            submission is None
+            or submission.agent_mode == SCHEDULED
+            or (
+                submission.workspace_id is not None
+                and workspace_id is not None
+                and submission.workspace_id != workspace_id
+            )
         ):
             raise SubmissionNotFoundError(str(submission_id))
         return submission

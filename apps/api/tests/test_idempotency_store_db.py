@@ -10,7 +10,7 @@ durability across independent store instances, the ``key`` UNIQUE constraint, th
 replays, side effect runs once) driven through the DB store, and structural
 conformance to the same frozen protocol the in-memory store implements. Skips
 cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 """
 
 from __future__ import annotations

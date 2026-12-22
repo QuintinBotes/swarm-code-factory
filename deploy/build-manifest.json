@@ -78,6 +78,10 @@
       "digest": "sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754",
       "kind": "pulled"
     },
+    "temporalio/temporal:1.10.1": {
+      "digest": "sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225",
+      "kind": "pulled"
+    },
     "temporalio/server:1.32.2": {
       "digest": "sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670",
       "kind": "pulled"

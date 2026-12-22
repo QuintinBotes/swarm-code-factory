@@ -23,6 +23,7 @@ from scf_contracts import (
     SubagentRules,
     SupervisionPlan,
 )
+from scf_contracts.legacy_names import BRANCH_PREFIX
 from scf_coordinator.aggregate import AcceptanceCheck
 from scf_coordinator.workspace import SubAgentWorkspaceManager, WorktreeHandle
 from scf_skill.directives import SkillDirectives
@@ -45,7 +46,7 @@ class SupervisionState:
 
     repo: str | None = None
     base_branch: str = "main"
-    integration_branch: str = "forge/integration"
+    integration_branch: str = f"{BRANCH_PREFIX}/integration"
     base_sha: str | None = None
 
     plan: SupervisionPlan | None = None

@@ -29,7 +29,7 @@ gates:
     check:
       kind: command
       run: "uv run pytest -m postgres -q packages/db"
-      required_env: [FORGE_TEST_DATABASE_URL]
+      required_env: [SCF_TEST_DATABASE_URL]
 
   - id: G-MODEL
     bar: beta
@@ -49,7 +49,7 @@ gates:
     check:
       kind: command
       run: "uv run pytest -m realeval -q"
-      required_env: [FORGE_RUN_REALEVAL]
+      required_env: [SCF_RUN_REALEVAL]
 
   - id: G-GH
     bar: beta
@@ -69,7 +69,7 @@ gates:
     check:
       kind: command
       run: "uv run pytest -m integration -q -k mcp_live"
-      required_env: [FORGE_MCP_INTEGRATION_URL]
+      required_env: [SCF_MCP_INTEGRATION_URL]
 
   - id: G-SLACK
     bar: beta
@@ -117,7 +117,7 @@ gates:
     bar: beta
     blocker: 5
     workstream: HARD-10
-    title: Production crypto seam active (FernetCipher default, FORGE_SECRET_KEY required)
+    title: Production crypto seam active (FernetCipher default, SCF_SECRET_KEY required)
     check:
       kind: command
       run: "uv run pytest -q apps/api/tests/test_auth_crypto_envelope.py apps/api/tests/test_cli_secrets.py"
@@ -156,7 +156,7 @@ gates:
     check:
       kind: command
       run: "uv run pytest -m perf -q packages/evaluation"
-      required_env: [FORGE_RUN_PERF]
+      required_env: [SCF_RUN_PERF]
 
   - id: G-MIGRATE
     bar: production
@@ -166,7 +166,7 @@ gates:
     check:
       kind: command
       run: "uv run pytest -m postgres -q -k migrat"
-      required_env: [FORGE_TEST_DATABASE_URL]
+      required_env: [SCF_TEST_DATABASE_URL]
 
   - id: G-SOAK
     bar: production
@@ -176,7 +176,7 @@ gates:
     check:
       kind: command
       run: "uv run pytest -m soak -q packages/evaluation"
-      required_env: [FORGE_RUN_SOAK]
+      required_env: [SCF_RUN_SOAK]
 
   - id: G-COVERAGE
     bar: production

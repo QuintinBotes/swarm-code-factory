@@ -104,7 +104,7 @@ def client_factory(
             user_id=USER_ID,
             workspace_id=workspace_id,
             role=role,  # type: ignore[arg-type]
-            email="pol-test@forge.local",
+            email="pol-test@scf.local",
             auth_method="test",
             scopes=["*"],
         )

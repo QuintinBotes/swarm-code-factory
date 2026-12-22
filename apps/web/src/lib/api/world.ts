@@ -5,40 +5,47 @@
  *
  * Every read is keyed by the two time-travel clocks it was taken on — `at`
  * (world time) and `as_of` (system time) — so travelling in time is just a
- * new query key, and "Now" falls back to the cached present. Neighbour
- * labels are not part of a profile, so the graph resolves them with one
- * profile query per neighbour via `useQueries`, sharing the profile cache
- * with the focal entity: clicking a neighbour refocuses onto data that is
+ * new query key, and "Now" falls back to the cached present. The graph
+ * reads the profile of everything it draws, sharing the cache with the focal
+ * entity: clicking a neighbour, or stepping out from it, uses data that is
  * already warm.
  *
- * Deciding a proposal is the one write. On success it invalidates the
- * proposal queue, every cached profile and the entity search, because an
- * accepted proposal writes a fact (and may create entities) that all three
- * surfaces show.
+ * Deciding a proposal invalidates, on success, the proposal queue, every
+ * cached profile and the entity search, because an accepted proposal writes
+ * a fact (and may create entities) that all three surfaces show. Changing
+ * the vocabulary invalidates everything: it can move facts and things.
  */
 
 import {
+  useInfiniteQuery,
   useMutation,
   useQueries,
   useQuery,
   useQueryClient,
+  type InfiniteData,
+  type UseInfiniteQueryResult,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
 
 import { apiClient, type ScfApiClient } from "./client";
+import { useCurrentUser } from "./hooks";
 import type {
   ChangesOut,
   ConflictsOut,
   EntityListOut,
-  EntityOut,
   EntityProfileOut,
   ProposalDecisionOut,
   ProposalListOut,
   WorldChangeQuery,
+  WorldClassOut,
+  WorldDropsOut,
   WorldEntityQuery,
+  WorldMergesOut,
   WorldProposalQuery,
+  WorldRelationOut,
   WorldTimeQuery,
+  WorldVocabularyProblemOut,
 } from "./types";
 
 export const worldKeys = {
@@ -52,9 +59,12 @@ export const worldKeys = {
   changes: (entityId: string, query?: WorldChangeQuery) =>
     ["world", "changes", entityId, query ?? {}] as const,
   conflicts: (at?: string) => ["world", "conflicts", { at }] as const,
+  drops: () => ["world", "drops"] as const,
+  merges: () => ["world", "merges"] as const,
   proposalLists: () => ["world", "proposals"] as const,
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
+  vocabulary: () => ["world", "vocabulary"] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -81,39 +91,29 @@ export function useWorldEntityProfile(
   });
 }
 
-export interface WorldNeighbourEntities {
-  /** Resolved neighbour entities by id (absent while loading or on error). */
-  entities: Map<string, EntityOut>;
-  /** True while any neighbour profile is still loading. */
-  isLoading: boolean;
-}
-
 /**
- * Resolve neighbour entities (for graph labels) with one profile query per
- * id. Callers cap `entityIds` before calling; each query shares the
- * `worldKeys.profile` cache, so refocusing on a neighbour is instant.
+ * The profiles of several things, by the id asked for (absent while loading or on
+ * error), with one query each on the `worldKeys.profile` cache. Callers cap
+ * `entityIds`.
  */
-export function useWorldNeighbourEntities(
+export function useWorldProfiles(
   entityIds: string[],
   time?: WorldTimeQuery,
   client: ScfApiClient = apiClient,
-): WorldNeighbourEntities {
+): Map<string, EntityProfileOut> {
   const results = useQueries({
     queries: entityIds.map((entityId) => ({
       queryKey: worldKeys.profile(entityId, time),
       queryFn: () => client.getWorldEntity(entityId, time),
     })),
   });
-  const entities = new Map<string, EntityOut>();
+  const profiles = new Map<string, EntityProfileOut>();
   results.forEach((result, index) => {
     if (result.data) {
-      entities.set(entityIds[index], result.data.entity);
+      profiles.set(entityIds[index], result.data);
     }
   });
-  return {
-    entities,
-    isLoading: results.some((result) => result.isLoading),
-  };
+  return profiles;
 }
 
 /** An entity's record-axis change timeline (asserted / invalidated). */
@@ -126,6 +126,30 @@ export function useWorldEntityChanges(
     queryKey: worldKeys.changes(entityId ?? "", query),
     queryFn: () => client.getWorldEntityChanges(entityId as string, query),
     enabled: Boolean(entityId),
+  });
+}
+
+/** What was read and thrown out, newest first, a page at a time. */
+export function useWorldDrops(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldDropsOut>> {
+  return useInfiniteQuery({
+    queryKey: worldKeys.drops(),
+    queryFn: ({ pageParam }) => client.listWorldDrops({ offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor,
+  });
+}
+
+/** What was merged, newest first, a page at a time. */
+export function useWorldMerges(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<WorldMergesOut>> {
+  return useInfiniteQuery({
+    queryKey: worldKeys.merges(),
+    queryFn: ({ pageParam }) => client.listWorldMerges({ offset: pageParam }),
+    initialPageParam: 0,
+    getNextPageParam: (last) => last.next_cursor,
   });
 }
 
@@ -180,6 +204,54 @@ export function useDecideWorldProposal(
       void queryClient.invalidateQueries({
         queryKey: worldKeys.entityLists(),
       });
+    },
+  });
+}
+
+export interface WorldVocabulary {
+  classes: WorldClassOut[];
+  relations: WorldRelationOut[];
+  problems: WorldVocabularyProblemOut[];
+}
+
+/** The kinds of things, the relations, and what is wrong with them. */
+export function useWorldVocabulary(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldVocabulary> {
+  return useQuery({
+    queryKey: worldKeys.vocabulary(),
+    queryFn: async () => {
+      const [classes, relations, check] = await Promise.all([
+        client.listWorldClasses(),
+        client.listWorldRelations(),
+        client.checkWorldVocabulary(),
+      ]);
+      return {
+        classes: classes.items,
+        relations: relations.items,
+        problems: check.items,
+      };
+    },
+  });
+}
+
+/** Whether the person may change the world model. */
+export function useCanEditWorld(client: ScfApiClient = apiClient): boolean {
+  const role = useCurrentUser(client).data?.role;
+  return role === "admin" || role === "member";
+}
+
+/** One change to the world model, given the client to make it with. */
+export type WorldEdit = (client: ScfApiClient) => Promise<unknown>;
+
+export function useWorldEdit(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<unknown, Error, WorldEdit> {
+  const queryClient = useQueryClient();
+  return useMutation<unknown, Error, WorldEdit>({
+    mutationFn: (change) => change(client),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: worldKeys.all() });
     },
   });
 }

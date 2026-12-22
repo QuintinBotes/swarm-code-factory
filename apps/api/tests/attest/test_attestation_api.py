@@ -50,6 +50,7 @@ from scf_contracts.attestation import (
     Statement,
     decode_statement,
 )
+from scf_contracts.autonomy import AutonomyPolicy, policy_decider
 from scf_db.base import Base
 from scf_db.models import AgentRun, Attestation, Project, Task, WorkflowRun, Workspace
 from scf_obs.attest.signing import DsseSigner, EnvSigningKeyProvider
@@ -58,7 +59,7 @@ WS = uuid.UUID("00000000-0000-0000-0000-0000000000e1")
 WS2 = uuid.UUID("00000000-0000-0000-0000-0000000000e2")
 
 #: Fixed 32-byte Ed25519 seeds → deterministic, silent signers. ``_SEED_B64`` is
-#: also exported as ``FORGE_ATTEST_SIGNING_KEY`` (autouse below), so the REST
+#: also exported as ``SCF_ATTEST_SIGNING_KEY`` (autouse below), so the REST
 #: surface's env-fallback verification key matches records minted with it —
 #: and does NOT match records minted with ``_OTHER_SEED_B64``.
 _SEED_B64 = base64.b64encode(bytes(range(1, 33))).decode("ascii")
@@ -67,17 +68,17 @@ _OTHER_SEED_B64 = base64.b64encode(bytes(range(33, 65))).decode("ascii")
 
 @pytest.fixture(autouse=True)
 def _deployment_signing_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_ATTEST_SIGNING_KEY", _SEED_B64)
+    monkeypatch.setenv("SCF_ATTEST_SIGNING_KEY", _SEED_B64)
 
 
 @pytest.fixture
 def signer() -> DsseSigner:
-    return DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": _SEED_B64}))
+    return DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": _SEED_B64}))
 
 
 @pytest.fixture
 def other_signer() -> DsseSigner:
-    return DsseSigner(EnvSigningKeyProvider(environ={"FORGE_ATTEST_SIGNING_KEY": _OTHER_SEED_B64}))
+    return DsseSigner(EnvSigningKeyProvider(environ={"SCF_ATTEST_SIGNING_KEY": _OTHER_SEED_B64}))
 
 
 @pytest.fixture
@@ -260,7 +261,7 @@ def test_a_pull_request_attestation_lists_as_verified_with_the_stored_key(
 ) -> None:
     """#175 criterion 9: with no configured key, the pull-request attestation is signed
     and verified with the deployment's stored key."""
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
     run_id = _seed_run(factory)
     with factory() as s:
         attestation = AttestationService(s).attest_pull_request(
@@ -550,6 +551,30 @@ def test_by_approval_returns_the_approvers_attestation_after_the_pull_requests(
     assert predicate["human_approver"] == str(approver)
 
 
+def test_by_approval_returns_the_attestation_that_names_the_policy(factory, signer) -> None:
+    """#608: a policy's approval is named as a person's would be, with its version."""
+    run_id = _seed_run(factory)
+    decider = policy_decider(AutonomyPolicy(id="low-risk"), {"paths": ["docs/**"]})
+    with factory() as s:
+        service_ = AttestationService(s, signer=signer)
+        service_.attest_pull_request(run_id, repository="acme/app", head_commit="a1" * 20)
+        approved_id = service_.attest_changeset(run_id, policy_approver=decider).id
+        s.commit()
+    service = _approval_service()
+    client = _client(factory, _principal(), approval_service=service)
+    approval_id = _open_pr_gate(service, workflow_run_id=run_id)
+
+    body = client.get(f"/approvals/{approval_id}/attestation").json()
+
+    assert body["id"] == str(approved_id)
+    with factory() as s:
+        stored = s.get(Attestation, approved_id)
+        assert stored is not None
+        predicate = decode_statement(stored.envelope["payload"]).predicate
+    assert predicate["policy_approver"] == decider
+    assert predicate["human_approver"] is None  # never said to be a person
+
+
 def test_by_approval_404_when_gate_has_no_workflow_run(factory) -> None:
     service = _approval_service()
     client = _client(factory, _principal(), approval_service=service)
@@ -767,8 +792,8 @@ def test_the_envelope_endpoint_returns_what_scf_verify_accepts_offline(
         row = s.get(Attestation, att_id)
         assert row is not None
         assert resp.json() == row.envelope
-    monkeypatch.delenv("FORGE_DATABASE_URL", raising=False)
-    monkeypatch.delenv("FORGE_ATTEST_SIGNING_KEY", raising=False)
+    monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SCF_ATTEST_SIGNING_KEY", raising=False)
     path = tmp_path / "envelope.json"
     path.write_text(resp.text, encoding="utf-8")
     assert cli_verify.main(["--attestation", str(path), "--public-key", signer.public_key_b64]) == 0

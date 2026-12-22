@@ -147,19 +147,19 @@ def test_env_key_provider_fails_closed() -> None:
     with pytest.raises(KeyMaterialError):
         EnvKeyProvider(environ={})
     with pytest.raises(KeyMaterialError):
-        EnvKeyProvider(environ={"FORGE_VAULT_KEYS": "1:xx"})
+        EnvKeyProvider(environ={"SCF_VAULT_KEYS": "1:xx"})
 
 
 def test_env_key_provider_reads_active_version() -> None:
     env = {
-        "FORGE_VAULT_KEYS": (
+        "SCF_VAULT_KEYS": (
             f"1:{base64.b64encode(KEY1).decode()},2:{base64.b64encode(KEY2).decode()}"
         ),
-        "FORGE_VAULT_ACTIVE_KEY_VERSION": "1",
+        "SCF_VAULT_ACTIVE_KEY_VERSION": "1",
     }
     provider = EnvKeyProvider(environ=env)
     assert provider.active_version() == 1
     assert provider.get(2) == KEY2
     # Default active = highest version when unset.
-    del env["FORGE_VAULT_ACTIVE_KEY_VERSION"]
+    del env["SCF_VAULT_ACTIVE_KEY_VERSION"]
     assert EnvKeyProvider(environ=env).active_version() == 2

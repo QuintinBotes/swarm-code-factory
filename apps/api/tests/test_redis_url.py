@@ -1,6 +1,6 @@
 """The Redis URL SCF builds from the chart's parts (#405).
 
-The chart gives ``FORGE_REDIS_URL`` without credentials and ``FORGE_REDIS_PASSWORD``
+The chart gives ``SCF_REDIS_URL`` without credentials and ``SCF_REDIS_PASSWORD``
 from the operator's secret. A generated password may hold any URL-reserved
 character, so it must be escaped into the URL and come back out unchanged in
 redis-py, kombu (the Celery broker) and the Celery result backend.
@@ -43,8 +43,8 @@ def test_no_password_leaves_the_url_alone() -> None:
 
 
 def test_every_reader_sees_the_password(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_REDIS_URL", "redis://cache.example.com:6379/0")
-    monkeypatch.setenv("FORGE_REDIS_PASSWORD", PASSWORD)
+    monkeypatch.setenv("SCF_REDIS_URL", "redis://cache.example.com:6379/0")
+    monkeypatch.setenv("SCF_REDIS_PASSWORD", PASSWORD)
     assert redis_url_from_env() == Settings().redis_url
     assert urlsplit(redis_url_from_env()).password is not None
 

@@ -23,13 +23,26 @@ from scf_contracts import (
     ProviderFailureStopReason,
 )
 
-__all__ = ["LocalCliBridgeClient"]
+__all__ = ["LocalCliBridgeClient", "bridge_health"]
 
 _logger = logging.getLogger("scf_agent.providers.bridge")
 
 
 def _identity(value: str) -> str:
     return value
+
+
+def bridge_health(
+    base_url: str, *, timeout_s: float = 5.0, transport: Any | None = None
+) -> dict[str, Any]:
+    """The bridge's ``/health``; raises :class:`ModelClientError` when it does not answer."""
+    try:
+        with httpx.Client(timeout=timeout_s, transport=transport) as client:
+            response = client.get(f"{base_url.rstrip('/')}/health")
+            response.raise_for_status()
+            return dict(response.json())
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, TypeError) as exc:
+        raise ModelClientError(f"the CLI bridge did not answer: {type(exc).__name__}") from exc
 
 
 class LocalCliBridgeClient:
@@ -41,6 +54,7 @@ class LocalCliBridgeClient:
         base_url: str,
         token: str,
         cli_name: CliName | None = None,
+        require_cli: bool = False,
         timeout_s: float = 600.0,
         redactor: Callable[[str], str] = _identity,
         transport: Any | None = None,
@@ -73,6 +87,10 @@ class LocalCliBridgeClient:
         #: subscription run must never be priced against a real API model's
         #: row (spec F §5).
         self._model_id = f"local-cli:{cli_name}" if cli_name is not None else "local-cli"
+        #: Ask the bridge for ``cli_name`` and accept no other CLI's answer. A bridge
+        #: too old to be asked has no such route, so it runs nothing.
+        self._require_cli = require_cli
+        self._path = f"/v1/complete/{cli_name}" if require_cli else "/v1/complete"
 
     def complete(self, request: ModelRequest) -> ModelResponse:
         auth_header = self._auth_header()
@@ -86,7 +104,7 @@ class LocalCliBridgeClient:
         try:
             with httpx.Client(timeout=self._timeout_s, transport=self._transport) as client:
                 response = client.post(
-                    f"{self._base_url}/v1/complete",
+                    f"{self._base_url}{self._path}",
                     content=body,
                     # bytes-keyed throughout: httpx's typed overloads accept a
                     # str-keyed *or* bytes-keyed header mapping, not a mix, and
@@ -107,7 +125,12 @@ class LocalCliBridgeClient:
             return self._failure("provider_error", detail)
 
         if response.status_code in (401, 403):
-            return self._failure("auth_error")
+            return self._failure("auth_error", "the CLI bridge refused SCF_CLI_BRIDGE_TOKEN")
+        if response.status_code == 404 and self._require_cli:
+            return self._failure(
+                "provider_unavailable",
+                "the CLI bridge is too old to run a CLI by name: update and restart it",
+            )
         if not (200 <= response.status_code < 300):
             # Deliberate catch-all for everything outside 2xx that isn't a
             # clean auth rejection. The bridge never issues a redirect, but a
@@ -122,9 +145,15 @@ class LocalCliBridgeClient:
             )
 
         try:
-            return self._namespaced(ModelResponse.model_validate(response.json()))
+            answer = ModelResponse.model_validate(response.json())
         except Exception:
             return self._failure("parse_error")
+        if self._require_cli and answer.model != self._model_id:
+            return self._failure(
+                "provider_error",
+                f"asked the CLI bridge for {self._model_id}, but {answer.model} answered",
+            )
+        return self._namespaced(answer)
 
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
         response = self.complete(request)

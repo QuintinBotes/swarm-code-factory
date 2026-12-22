@@ -84,7 +84,7 @@ spec:
               mountPath: /tmp
             {{- include "swarm-code-factory.dbCaVolumeMount" . | nindent 12 }}
             - name: specs
-              mountPath: /srv/forge/specs
+              mountPath: /srv/scf/specs
       volumes:
         - name: tmp
           emptyDir: {}

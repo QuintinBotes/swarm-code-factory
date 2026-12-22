@@ -26,7 +26,7 @@ in Python.
 #     and reranker ``scf_knowledge.JinaRerankerClient`` need a network endpoint
 #     + API key -> forbidden overnight (no real external calls).
 #   * Postgres pgvector ``cosine_distance`` + ``ts_rank`` BM25 need a live
-#     pgvector database; none is configured (no FORGE_TEST_DATABASE_URL, the
+#     pgvector database; none is configured (no SCF_TEST_DATABASE_URL, the
 #     ``testcontainers`` extra is not installed). The same stores run unchanged
 #     against Postgres in Phase 2 / CI; see ``test_stores_postgres.py``.
 # Both swap in behind the frozen contracts without touching this driver.

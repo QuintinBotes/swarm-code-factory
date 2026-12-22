@@ -1,14 +1,16 @@
 """The run units' daemon endpoint: a filter that serves only sandbox containers (#240).
 
-``python -m scf_worker.run_unit_proxy`` listens on ``FORGE_RUN_UNIT_PROXY_PORT``
-(2375) and forwards to the worker's proxy (``FORGE_SANDBOX_DOCKER_HOST``). The
+``python -m scf_worker.run_unit_proxy`` listens on ``SCF_RUN_UNIT_PROXY_PORT``
+(2375) and forwards to the worker's proxy (``SCF_SANDBOX_DOCKER_HOST``). The
 worker's proxy allows create, exec and inspect on every container, the worker's
 own included; a run unit reaches the daemon only through this one, which allows:
 
 - ``/_ping``, ``/version`` and ``/info``;
-- creating a container named ``forge-sbx-<run>`` that carries the sandbox label
-  and its run, from an allowed sandbox image, as a numeric non-root user, with no
-  network, a read-only root, every capability dropped, no new privileges, resource
+- creating a container named ``scf-sbx-<run>``, or ``scf-setup-<run>.<registry>...``
+  for a policy's dependency setup, that carries the sandbox label and its run, from
+  an allowed sandbox image, as a numeric non-root user, with no network (a setup: the
+  sandbox egress network, where sandbox-proxy admits only the registries its name
+  gives), a read-only root, every capability dropped, no new privileges, resource
   limits and only directories of its run's own area of the worktree volume
   mounted, and nothing else in its settings;
 - inspecting, starting, stopping, killing, waiting on, removing and exec'ing into a
@@ -17,13 +19,13 @@ own included; a run unit reaches the daemon only through this one, which allows:
   exec.
 
 Each unit is bound to its own run. The caller is the run unit whose address on the
-run units' network (``FORGE_RUN_NETWORK``) is the connection's source address, as
-the daemon lists it; its run is that unit's ``forge.agent_run_id`` label. Units drop
+run units' network (``SCF_RUN_NETWORK``) is the connection's source address, as
+the daemon lists it; its run is that unit's ``scf.agent_run_id`` label. Units drop
 every capability, so none can send from another's address. A caller that is no
 running unit is refused everything. "Its run" above is the caller's: a unit creates
 only its own run's sandbox, reaches only containers labelled with its run, and names
 a container or exec only by its full 64-hex ID, or a container by the exact name
-``forge-sbx-<run>``; never by an ID prefix the daemon would resolve.
+``scf-sbx-<run>``; never by an ID prefix the daemon would resolve.
 
 A request body is parsed strictly (no repeated key, also when only its case
 differs, at any level) and checked against an exact list of the fields the sandbox
@@ -42,7 +44,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import os
 import re
 import uuid
 from collections.abc import Callable
@@ -51,22 +52,26 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from scf_agent.sandbox import SandboxSettings
+from scf_agent.sandbox.container import RUN_ID_LABEL as RUN_LABEL
 from scf_agent.sandbox.container import SANDBOX_LABEL
+from scf_contracts import SandboxNetwork
+from scf_contracts.env import getenv
 
 __all__ = ["NETWORK_ENV", "PORT_ENV", "Decision", "Inspect", "UnitPolicy", "main", "serve"]
 
 logger = logging.getLogger("scf_worker.run_unit_proxy")
 
-PORT_ENV = "FORGE_RUN_UNIT_PROXY_PORT"
+PORT_ENV = "SCF_RUN_UNIT_PROXY_PORT"
 #: The run units' network (``scf_worker.docker_executor.DockerExecutorSettings.network``).
-NETWORK_ENV = "FORGE_RUN_NETWORK"
+NETWORK_ENV = "SCF_RUN_NETWORK"
 #: The run-unit label (``scf_worker.docker_executor.RUN_UNIT_LABEL``), kept import-light.
-RUN_UNIT_LABEL = "forge.run_unit"
-RUN_LABEL = "forge.agent_run_id"
+RUN_UNIT_LABEL = "scf.run_unit"
 #: Each run's area of the worktree volume (``scf_worker.docker_executor.RUNS_DIR``).
 RUNS_DIR = "runs"
-#: The sandbox providers' container names (``forge-sbx-<run>``): a unit names no other.
-SANDBOX_NAME_PREFIX = "forge-sbx-"
+#: The sandbox providers' container names (``scf-sbx-<run>``): a unit names no other.
+SANDBOX_NAME_PREFIX = "scf-sbx-"
+#: After ``scf-setup-<run hex>``: the registries sandbox-proxy knows (deploy/sandbox/squid.conf).
+_SETUP_REGISTRIES = re.compile(r"(?:\.(?:npm|crates|pypi|nuget|go))+")
 MAX_HEAD_BYTES = 64 * 1024
 MAX_BODY_BYTES = 1024 * 1024
 HEAD_TIMEOUT_SECONDS = 30.0
@@ -276,9 +281,13 @@ class UnitPolicy:
         own_name = SANDBOX_NAME_PREFIX + run
         if kind == "create":
             assert document is not None
-            if parse_qs(query).get("name") != [own_name]:
+            names = parse_qs(query).get("name") or [""]
+            setup_name = f"scf-setup-{uuid.UUID(run).hex}"
+            registries = names[0].removeprefix(setup_name)
+            setup = registries != names[0] and _SETUP_REGISTRIES.fullmatch(registries) is not None
+            if len(names) != 1 or not (names[0] == own_name or setup):
                 return f"a unit's sandbox container is named {own_name}"
-            return self._create_refusal(run, document)
+            return self._create_refusal(run, document, setup=setup)
         names_container = kind in ("container", "exec_create")
         if _FULL_ID.fullmatch(ref) is None and not (names_container and ref == own_name):
             return f"name a container or exec by its full ID, or the unit's sandbox {own_name}"
@@ -313,7 +322,7 @@ class UnitPolicy:
             return "an exec without a user runs as its container's, which is not non-root"
         return None
 
-    def _create_refusal(self, run: str, config: dict[str, Any]) -> str | None:
+    def _create_refusal(self, run: str, config: dict[str, Any], *, setup: bool) -> str | None:
         settings = self._settings
         refused = _unknown(config, _CONFIG_KEYS)
         if refused is not None:
@@ -334,7 +343,9 @@ class UnitPolicy:
         refused = _unknown(host, _HOST_KEYS)
         if refused is not None:
             return refused
-        if host.get("NetworkMode") != "none":
+        egress = setup or settings.network is SandboxNetwork.EGRESS
+        allowed = ("none", settings.egress_network) if egress else ("none",)
+        if host.get("NetworkMode") not in allowed:
             return "a sandbox has no network"
         if host.get("ReadonlyRootfs") is not True:
             return "a sandbox has a read-only root"
@@ -518,7 +529,7 @@ def daemon_inspect(upstream: str, network: str) -> Inspect:
 
 
 async def serve(settings: SandboxSettings, port: int, *, inspect: Inspect | None = None) -> None:
-    network = os.environ.get(NETWORK_ENV, "").strip() or "scf_run_units"
+    network = getenv(NETWORK_ENV, "").strip() or "scf_run_units"
     policy = UnitPolicy(settings, inspect or daemon_inspect(settings.docker_host, network))
     server = await asyncio.start_server(
         lambda r, w: handle(policy, settings.docker_host, r, w),
@@ -532,7 +543,7 @@ async def serve(settings: SandboxSettings, port: int, *, inspect: Inspect | None
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(serve(SandboxSettings.from_env(), int(os.environ.get(PORT_ENV, "2375"))))
+    asyncio.run(serve(SandboxSettings.from_env(), int(getenv(PORT_ENV, "2375"))))
 
 
 if __name__ == "__main__":

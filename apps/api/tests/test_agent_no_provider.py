@@ -25,11 +25,11 @@ from scf_api.settings import get_settings
 def _no_provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """A stack with nothing configured — the reported starting state."""
     for var in (
-        "FORGE_MODEL_PROVIDER",
-        "FORGE_MODEL_API_KEY",
+        "SCF_MODEL_PROVIDER",
+        "SCF_MODEL_API_KEY",
         "ANTHROPIC_API_KEY",
         "OPENAI_API_KEY",
-        "FORGE_ALLOW_SCRIPTED_AGENT",
+        "SCF_ALLOW_SCRIPTED_AGENT",
     ):
         monkeypatch.delenv(var, raising=False)
     _agent_runner_singleton.cache_clear()
@@ -70,11 +70,11 @@ def test_the_refusal_names_what_is_missing(client: TestClient) -> None:
     """A 503 the reader cannot act on is barely better than a wrong 200."""
     detail = _run(client).json()["detail"]
 
-    assert "FORGE_MODEL_PROVIDER" in detail
+    assert "SCF_MODEL_PROVIDER" in detail
     # The dev stack reads deploy/.env.dev, not the repo-root .env — the exact
     # trap that produces this state after following the getting-started guide.
     assert ".env.dev" in detail
-    assert "FORGE_ALLOW_SCRIPTED_AGENT" in detail
+    assert "SCF_ALLOW_SCRIPTED_AGENT" in detail
 
 
 def test_it_never_reports_success(client: TestClient) -> None:
@@ -88,7 +88,7 @@ def test_it_never_reports_success(client: TestClient) -> None:
 def test_the_offline_stub_is_reachable_only_by_explicit_opt_in(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("FORGE_ALLOW_SCRIPTED_AGENT", "1")
+    monkeypatch.setenv("SCF_ALLOW_SCRIPTED_AGENT", "1")
     _agent_runner_singleton.cache_clear()
     get_settings.cache_clear()
 
@@ -112,7 +112,7 @@ def test_a_blank_bridge_token_is_a_503_not_a_500(monkeypatch: pytest.MonkeyPatch
     """Final review, I1: a configured-but-unbuildable provider must still be a 503.
 
     The self-hosting guide's three-variable local-CLI setup with
-    ``FORGE_CLI_BRIDGE_TOKEN`` forgotten builds a valid ``ModelClientConfig``
+    ``SCF_CLI_BRIDGE_TOKEN`` forgotten builds a valid ``ModelClientConfig``
     whose client constructor then raises ``ModelClientError`` — the parent of
     ``ModelClientUnavailable``, which was the only class this path caught, so
     the misconfiguration surfaced as an unhandled 500. Calls ``_default_runner``
@@ -122,9 +122,9 @@ def test_a_blank_bridge_token_is_a_503_not_a_500(monkeypatch: pytest.MonkeyPatch
 
     from scf_api.routers.agent import _default_runner
 
-    monkeypatch.setenv("FORGE_MODEL_PROVIDER", "local_cli")
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_URL", "http://host.docker.internal:8099")
-    monkeypatch.setenv("FORGE_CLI_BRIDGE_TOKEN", "   ")
+    monkeypatch.setenv("SCF_MODEL_PROVIDER", "local_cli")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_URL", "http://host.docker.internal:8099")
+    monkeypatch.setenv("SCF_CLI_BRIDGE_TOKEN", "   ")
 
     with pytest.raises(HTTPException) as excinfo:
         _default_runner()

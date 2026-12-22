@@ -70,9 +70,9 @@ container left behind.
 
   ```bash
   docker build -t scf-sandbox-base:local -f deploy/sandbox/base.Dockerfile deploy/sandbox
-  docker build -t scf-sandbox-python:local --build-arg FORGE_SANDBOX_BASE=scf-sandbox-base:local \
+  docker build -t scf-sandbox-python:local --build-arg SCF_SANDBOX_BASE=scf-sandbox-base:local \
     -f deploy/sandbox/python.Dockerfile deploy/sandbox
-  FORGE_SANDBOX_DOCKER_TESTS=1 FORGE_SANDBOX_IMAGE_PYTHON=scf-sandbox-python:local \
+  SCF_SANDBOX_DOCKER_TESTS=1 SCF_SANDBOX_IMAGE_PYTHON=scf-sandbox-python:local \
     uv run pytest -m docker packages/agent-runtime/tests/sandbox
   ```
 

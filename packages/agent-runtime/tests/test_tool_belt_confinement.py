@@ -10,7 +10,11 @@ from scf_agent.tools import agent_tool_belt
 
 _SECRET = "outside-the-run-root\n"
 #: Extra arguments a path tool needs to get as far as touching the path.
-_EXTRA = {"write_file": {"content": "overwritten"}, "search_code": {"query": "outside"}}
+_EXTRA = {
+    "write_file": {"content": "overwritten"},
+    "edit_file": {"old_text": "outside", "new_text": "overwritten"},
+    "search_code": {"query": "outside"},
+}
 
 
 @pytest.fixture
@@ -47,7 +51,13 @@ def _path_tools(root: Path) -> list[str]:
 
 
 def test_the_path_tools_are_found(tmp_path: Path) -> None:
-    assert set(_path_tools(tmp_path)) >= {"read_file", "write_file", "list_dir", "search_code"}
+    assert set(_path_tools(tmp_path)) >= {
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "search_code",
+    }
 
 
 def test_every_path_tool_refuses_an_escaping_path(layout: tuple[Path, Path]) -> None:

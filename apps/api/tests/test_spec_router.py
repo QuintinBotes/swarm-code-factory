@@ -18,11 +18,13 @@ from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.db import get_db
+from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.spec import SpecEngineRegistry, get_spec_engine, get_spec_registry
 from scf_contracts import Requirement
+from scf_contracts.enums import UserRole
 from scf_db.base import Base
-from scf_db.models import Project, Workspace
+from scf_db.models import Project, RepositoryConnection, Workspace
 from scf_spec import FileSpecEngine, spec_id_for_key
 
 #: Mirrors ``conftest.py``'s deterministic test workspace (tests mirror rather
@@ -50,6 +52,19 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
         session.add(Workspace(id=_TEST_WORKSPACE_ID, name="Acme", slug="acme"))
         session.flush()
         session.add(Project(id=_PROJECT_ID, workspace_id=_TEST_WORKSPACE_ID, name="P", key="P"))
+        session.add(
+            RepositoryConnection(
+                workspace_id=_TEST_WORKSPACE_ID, repo_id="acme/api", name="acme/api"
+            )
+        )  # the spec's repository (#682)
+        session.add(
+            RepositoryConnection(
+                workspace_id=_TEST_WORKSPACE_ID,
+                repo_id="acme/old",
+                name="acme/old",
+                is_active=False,
+            )
+        )  # disconnected: it does not count
         session.commit()
 
     def _override_db() -> Iterator[Session]:
@@ -63,6 +78,18 @@ def client(tmp_path: Path, authenticate_app: Callable[..., FastAPI]) -> Iterator
     app.dependency_overrides[get_db] = _override_db
     with TestClient(app) as c:
         yield c
+
+
+def _act_as(client: TestClient, role: UserRole, *, api_key: bool = False, decides: bool = False):
+    """Make every later request resolve as this principal of the test workspace."""
+    principal = Principal(
+        user_id=uuid.uuid4(),
+        workspace_id=_TEST_WORKSPACE_ID,
+        role=role,
+        auth_method="api_key" if api_key else "test",
+        decides=decides,
+    )
+    client.app.dependency_overrides[get_current_principal] = lambda: principal  # type: ignore[attr-defined]
 
 
 def _epic(client: TestClient) -> str:
@@ -123,6 +150,21 @@ def test_list_specs_pages_the_workspace_specs(client: TestClient) -> None:
     assert len(first) == 2
     assert [m["id"] for m in first + rest] == [m["id"] for m in everything.json()]
     assert client.get("/spec/specs", params={"limit": 0}).status_code == 422
+
+
+def test_a_malformed_spec_is_named_and_leaves_the_others_readable(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """#829."""
+    bad, good = (_create_spec(client)["id"] for _ in range(2))
+    [manifest] = (tmp_path / "specs").rglob(f"{bad}-*/manifest.yaml")
+    manifest.write_text("{", encoding="utf-8")
+
+    assert [m["id"] for m in client.get("/spec/specs").json()] == [good]
+    assert client.get(f"/spec/specs/{good}").status_code == 200
+    refused = client.get(f"/spec/specs/{bad}")
+    assert refused.status_code == 422
+    assert manifest.parent.name in refused.json()["detail"]
 
 
 def test_list_specs_never_shows_another_workspaces_specs(
@@ -309,9 +351,64 @@ def test_request_changes_persists_status_and_note(client: TestClient) -> None:
     assert fetched.json()["review_note"] == "Please add a rate limit"
 
 
+def test_latest_saver_cannot_approve_and_status_is_unchanged(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    _act_as(client, UserRole.MEMBER)
+    saved = client.put(url, json={**manifest, "name": "Updated search"})
+    assert saved.status_code == 200, saved.text
+
+    refused = client.post(f"{url}/approve")
+
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == (
+        "you saved this spec's latest version, so another member must approve it "
+        "(a workspace admin can let requesters decide their own requests in the approval settings)"
+    )
+    assert client.get(url).json()["status"] == saved.json()["status"] == "draft"
+
+
+def test_another_member_with_decide_rights_can_approve(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    _act_as(client, UserRole.MEMBER, api_key=True, decides=True)
+
+    approved = client.post(f"/spec/specs/{manifest['id']}/approve")
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+
+def test_latest_saver_can_approve_when_requesters_may_decide(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    settings = client.put("/approvals/settings", json={"requester_may_decide": True})
+    assert settings.status_code == 200, settings.text
+
+    approved = client.post(f"/spec/specs/{manifest['id']}/approve")
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+
+def test_original_author_can_approve_after_another_member_saves(
+    client: TestClient, authenticate_app: Callable[..., FastAPI]
+) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    _act_as(client, UserRole.MEMBER)
+    saved = client.put(url, json={**manifest, "name": "Updated search"})
+    assert saved.status_code == 200, saved.text
+
+    authenticate_app(client.app)  # Restore the original author.
+    approved = client.post(f"{url}/approve")
+
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+
 def test_reject_after_approval_is_409(client: TestClient) -> None:
     manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
+    _act_as(client, UserRole.MEMBER)
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
 
     resp = client.post(f"/spec/specs/{spec_uuid}/reject", json={"note": "too late"})
@@ -324,6 +421,7 @@ def test_reject_after_approval_is_409(client: TestClient) -> None:
 def test_request_changes_after_approval_is_409(client: TestClient) -> None:
     manifest = _approvable_spec(client)
     spec_uuid = spec_id_for_key(manifest["id"])
+    _act_as(client, UserRole.MEMBER)
     assert client.post(f"/spec/specs/{spec_uuid}/approve").status_code == 200
 
     resp = client.post(f"/spec/specs/{spec_uuid}/request-changes", json={"note": "too late"})
@@ -351,8 +449,21 @@ def test_lifecycle_clarify_plan_approve_tasks(client: TestClient) -> None:
     spec_uuid = spec_id_for_key(manifest["id"])
 
     assert client.post(f"/spec/specs/{spec_uuid}/clarify").status_code == 200
-    assert client.post(f"/spec/specs/{spec_uuid}/plan").status_code == 200
+    planned = client.post(f"/spec/specs/{spec_uuid}/plan")
+    assert planned.status_code == 200
 
+    # The templates clarify and plan wrote are not answers (#645).
+    _act_as(client, UserRole.MEMBER)
+    refused = client.post(f"/spec/specs/{spec_uuid}/approve")
+    assert refused.status_code == 409
+    assert "ADR-1" in refused.json()["detail"]
+    assert "Q1" in refused.json()["detail"]
+    answered = planned.json()
+    answered["open_questions"][0]["resolution"] = "p95 under 200 ms"
+    answered["decisions"] = [{"id": "ADR-1", "title": "Search", "decision": "Use the index."}]
+    assert client.put(f"/spec/specs/{spec_uuid}", json=answered).status_code == 200
+
+    _act_as(client, UserRole.MEMBER)
     approved = client.post(f"/spec/specs/{spec_uuid}/approve")
     assert approved.status_code == 200
     assert approved.json()["status"] == "approved"
@@ -374,9 +485,147 @@ def test_approve_refuses_a_spec_missing_repos_or_criteria(
     manifest[field] = []
     assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
 
+    _act_as(client, UserRole.MEMBER)
     resp = client.post(f"/spec/specs/{manifest['id']}/approve")
 
     assert resp.status_code == 409
     assert named in resp.json()["detail"]
     assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
     assert client.post(f"/spec/specs/{manifest['id']}/tasks").status_code == 409
+
+
+@pytest.mark.parametrize(
+    ("repos", "named"),
+    [
+        (["acme/api", "acme/unknown"], "acme/unknown is not"),
+        (["acme/old"], "acme/old is not"),
+        (["acme/x", "acme/y"], "acme/x, acme/y are not"),
+    ],
+    ids=["unregistered", "inactive", "several"],
+)
+def test_approve_refuses_a_spec_naming_an_unregistered_repository(
+    client: TestClient, repos: list[str], named: str
+) -> None:
+    """#682: a spec for a repository the workspace has not registered cannot be approved."""
+    manifest = _approvable_spec(client)
+    manifest["repos"] = repos
+    assert client.put(f"/spec/specs/{manifest['id']}", json=manifest).status_code == 200
+
+    _act_as(client, UserRole.MEMBER)
+    resp = client.post(f"/spec/specs/{manifest['id']}/approve")
+
+    assert resp.status_code == 409
+    assert named in resp.json()["detail"]
+    assert "POST /integration/repositories" in resp.json()["detail"]
+    assert client.get(f"/spec/specs/{manifest['id']}").json()["status"] == "draft"
+
+
+# --------------------------------------------------------------------------- #
+# #680: a document edit never moves a spec past the human gate                #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("role", [UserRole.ADMIN, UserRole.MEMBER])
+def test_manifest_put_cannot_approve_a_spec(client: TestClient, role: UserRole) -> None:
+    manifest = _create_spec(client)  # no repos, no acceptance criteria: the gate refuses it
+    _act_as(client, role)
+    url = f"/spec/specs/{manifest['id']}"
+    forged = client.get(f"{url}/manifest").text.replace("status: draft", "status: approved")
+    assert "status: approved" in forged
+
+    resp = client.put(f"{url}/manifest", content=forged, headers={"Content-Type": "text/plain"})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "draft"
+    assert client.get(url).json()["status"] == "draft"
+    assert client.post(f"{url}/tasks").status_code == 409
+    # Approval still goes through its gate, which names what is missing.
+    _act_as(client, UserRole.MEMBER)
+    assert client.post(f"{url}/approve").status_code == 409
+
+
+def test_json_put_and_markdown_put_cannot_approve_a_spec(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+
+    assert client.put(url, json={**manifest, "status": "approved"}).json()["status"] == "draft"
+    md = client.get(f"{url}/markdown").text.replace("status: draft", "status: validated")
+    assert client.put(f"{url}/markdown", json={"content": md}).json()["status"] == "draft"
+    assert client.get(url).json()["status"] == "draft"
+
+
+def test_creating_a_spec_by_manifest_put_starts_it_as_draft(client: TestClient) -> None:
+    body = "id: SPEC-98\nname: Forged\nstatus: approved\nrepos: []\n"
+
+    resp = client.put("/spec/specs/SPEC-98/manifest", json={"content": body})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "draft"
+
+
+@pytest.mark.parametrize("route", ["manifest", "markdown", "json"])
+def test_editing_an_approved_spec_returns_it_to_draft(client: TestClient, route: str) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    _act_as(client, UserRole.MEMBER)
+    assert client.post(f"{url}/approve").status_code == 200
+
+    if route == "json":
+        manifest["requirements"][0]["text"] = "Search customers by anything"
+        resp = client.put(url, json={**manifest, "status": "approved"})
+    else:
+        text = client.get(f"{url}/{route}").text.replace("by name", "by anything")
+        resp = client.put(f"{url}/{route}", json={"content": text})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "draft"
+    assert client.post(f"{url}/tasks").status_code == 409
+    _act_as(client, UserRole.MEMBER)
+    assert client.post(f"{url}/approve").json()["status"] == "approved"
+
+
+def test_saving_an_approved_spec_unchanged_keeps_it_approved(client: TestClient) -> None:
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    _act_as(client, UserRole.MEMBER)
+    assert client.post(f"{url}/approve").status_code == 200
+
+    resp = client.put(f"{url}/manifest", json={"content": client.get(f"{url}/manifest").text})
+
+    assert resp.json()["status"] == "approved"
+
+
+@pytest.mark.parametrize("route", ["manifest", "markdown", "json"])
+def test_a_body_naming_another_spec_is_422(client: TestClient, route: str) -> None:
+    first = _create_spec(client)
+    second = _create_spec(client)
+    other = f"/spec/specs/{second['id']}"
+
+    if route == "json":
+        resp = client.put(f"/spec/specs/{first['id']}", json={**second, "name": "Overwritten"})
+    else:
+        text = client.get(f"{other}/{route}").text.replace("Customer search", "Overwritten")
+        resp = client.put(f"/spec/specs/{first['id']}/{route}", json={"content": text})
+
+    assert resp.status_code == 422, resp.text
+    assert second["id"] in resp.json()["detail"]
+    assert client.get(other).json()["name"] == "Customer search"
+
+
+def test_a_key_that_edits_but_does_not_decide_cannot_review_a_spec(client: TestClient) -> None:
+    """An automation key with write access (unbound, so not a person) edits specs only."""
+    manifest = _approvable_spec(client)
+    url = f"/spec/specs/{manifest['id']}"
+    _act_as(client, UserRole.MEMBER, api_key=True)
+
+    edit = client.put(url, json={**manifest, "name": "Renamed", "status": "approved"})
+    assert edit.status_code == 200, edit.text
+    assert edit.json()["status"] == "draft"
+    for decision in ("approve", "reject", "request-changes"):
+        resp = client.post(f"{url}/{decision}", json={"note": "self-review"})
+        assert resp.status_code == 403, decision
+    assert client.get(url).json()["status"] == "draft"
+
+    # A person's key decides.
+    _act_as(client, UserRole.MEMBER, api_key=True, decides=True)
+    assert client.post(f"{url}/approve").json()["status"] == "approved"

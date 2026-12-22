@@ -1,6 +1,6 @@
 """Supervised multi-agent dispatch (Task 17 — worker-side wiring of F27).
 
-``forge.agent.run`` branches here when an :class:`~scf_contracts.AgentObjective`
+``scf.agent.run`` branches here when an :class:`~scf_contracts.AgentObjective`
 selects ``execution_mode=supervised_multi_agent``: the run is driven by the
 deterministic F27 :class:`~scf_coordinator.Supervisor` instead of a single
 :class:`~scf_agent.AgentRunner`, returning the same ``AgentRunResult`` contract
@@ -22,7 +22,7 @@ Glue provided here, all injectable for tests:
   adapter degrades to the in-memory sink with a WARNING instead of failing the run
   (mirrors the fail-open recording sink in ``agent_runner``).
 
-Recording limitation (Time-Travel Runs): ``FORGE_RECORD_RUNS=1`` is a documented
+Recording limitation (Time-Travel Runs): ``SCF_RECORD_RUNS=1`` is a documented
 no-op on this path. The single-agent recorder wraps exactly one runner's model and
 tool boundaries into one linear ``RunCassette``; a supervised run spawns N subagent
 runners (concurrently under fan-out) plus git worktree/merge side effects outside
@@ -55,7 +55,7 @@ from scf_agent.sandbox import (
     build_sandbox_provider,
     resolve_sandbox_settings,
 )
-from scf_agent.sandbox.settings import SandboxSettings
+from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import (
     ROLE_TOOLS,
@@ -77,10 +77,12 @@ from scf_coordinator import (
 )
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.observability.cost import RunCostScope
 from scf_worker.observability.genai import TracedToolRegistry
+from scf_worker.review_rules import pin_policy_commit, policy_at, policy_ref
 from scf_worker.run_workspace import _repo_policy
 
 __all__ = ["run_supervised_objective"]
@@ -100,7 +102,7 @@ def _as_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
-def _with_parent_run_id(objective: AgentObjective) -> AgentObjective:
+def with_parent_run_id(objective: AgentObjective) -> AgentObjective:
     """Pin ``context.parent_agent_run_id`` so persisted rows and the returned
     ``result.run_id`` share one identity (the Supervisor would otherwise mint an
     id internally that this adapter could not have created the parent row for)."""
@@ -118,7 +120,7 @@ def _ensure_parent_agent_run(
     workspace_id: uuid.UUID,
     objective: AgentObjective,
 ) -> None:
-    """Insert the supervisor's own ``agent_run`` row if it does not exist yet.
+    """The supervisor's own ``agent_run`` row, running: the one the API made, or a new one.
 
     Every ``sub_agent_run`` row FKs ``parent_agent_run_id -> agent_run.id``, so
     the parent row must exist before the graph dispatches (the coordinator's own
@@ -128,7 +130,13 @@ def _ensure_parent_agent_run(
     from scf_db.models import AgentRun
 
     with session_factory() as session:
-        if session.get(AgentRun, parent_id) is not None:
+        row = session.get(AgentRun, parent_id, with_for_update=True)
+        if row is not None:
+            if row.workspace_id == workspace_id and row.status is DbRunStatus.PENDING:
+                row.status = DbRunStatus.RUNNING
+                row.started_at = row.started_at or datetime.now(UTC)
+                agent_run_started(session, row)
+                session.commit()
             return
         session.add(
             AgentRun(
@@ -165,6 +173,7 @@ def _finalize_parent_agent_run(session_factory: SessionFactory, *, result: Agent
             if row is None:  # pragma: no cover - ensured before the run
                 return
             row.status = DbRunStatus(result.status.value)
+            agent_run_ended(session, row)
             row.pattern = result.artifacts.get("pattern")
             row.confidence = result.confidence
             row.output = {
@@ -272,12 +281,17 @@ class _SubAgentRuntime:
     ) -> AgentRunResult:
         from scf_worker.agent_runner import assisted_model
 
-        policy = _repo_policy(root)
+        # The run's policy, from the base branch, as a single-agent run reads it (#681).
+        policy = (
+            policy_at(self.repo_root, policy_ref(objective))
+            if self.repo_root is not None
+            else _repo_policy(root)
+        )
         settings = SandboxSettings.from_env()
         spec = resolve_sandbox_settings(
             settings,
             policy.sandbox if policy else None,
-            language=(policy.languages[0] if policy and policy.languages else "python"),
+            language=sandbox_toolchain(policy.languages if policy else []),
             agent_run_id=run_id,
             workspace_id=self.workspace_id,
             host_worktree_path=str(root),
@@ -304,6 +318,7 @@ class _SubAgentRuntime:
                     commands=policy.commands if policy else None,
                     run_command=run_command,
                     git_dir=git_dir,
+                    identity=policy.commit_identity if policy else None,
                 )
                 tools = ToolRegistry()
                 for name in belt.names():
@@ -385,9 +400,9 @@ def run_supervised_objective(
     objective = (
         payload if isinstance(payload, AgentObjective) else AgentObjective.model_validate(payload)
     )
-    objective = _with_parent_run_id(objective)
+    objective = with_parent_run_id(objective)
     try:
-        objective = (resolve_repository or resolve_run_repository)(objective)
+        objective = pin_policy_commit((resolve_repository or resolve_run_repository)(objective))
     except RepositoryUnavailable as exc:
         return AgentRunResult(
             run_id=_as_uuid(objective.context.get("parent_agent_run_id")),
@@ -400,7 +415,7 @@ def run_supervised_objective(
 
     if _recording_enabled():
         logger.warning(
-            "FORGE_RECORD_RUNS=1 is not supported on the supervised multi-agent "
+            "SCF_RECORD_RUNS=1 is not supported on the supervised multi-agent "
             "path; this run will NOT be recorded (single-cassette record/replay "
             "cannot honestly capture N concurrent subagent runners — see the "
             "scf_worker.multi_agent module docstring)"
@@ -422,6 +437,8 @@ def run_supervised_objective(
                 build_analytics_service(cast(Any, session_factory)),
                 workspace_id=workspace_id,
                 project_id=cost_scope.project_id,
+                repository=objective.context.get("repo_full_name"),
+                task_id=objective.task_id,
             )
     # The Supervisor is a deterministic graph: an ``invoke_workflow`` span over the roles.
     with agent_span(

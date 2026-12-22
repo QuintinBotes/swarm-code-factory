@@ -8,7 +8,7 @@ or a live model provider:
   :class:`~scf_agent.AgentRunner` and return its :class:`AgentRunResult`.
 * :func:`build_agent_runner` — build the default runner (offline-safe scripted
   model; a real BYOK ``ModelClient`` is configured per workspace). Behind
-  ``FORGE_RECORD_RUNS=1`` (default OFF) it additionally wires the two
+  ``SCF_RECORD_RUNS=1`` (default OFF) it additionally wires the two
   nondeterministic boundaries through the Time-Travel Runs recording wrappers
   (``scf_agent.replay``) and exposes the resulting cassette as
   ``runner.cassette``.
@@ -34,7 +34,7 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -56,6 +56,7 @@ from scf_agent.providers import (
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
 from scf_agent.replay.cassette import canonical_json
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS_SETTING
 from scf_agent.sandbox import _git
 from scf_agent.sandbox.base import ArtifactStore
 from scf_agent.sandbox.output import cap_output
@@ -71,29 +72,45 @@ from scf_contracts import (
     RunEventDraft,
     RunEventType,
     RunStatus,
+    RunStopReason,
     Step,
+    UnmetCriterion,
 )
+from scf_contracts.env import getenv
 from scf_contracts.run_context import CRITERIA_KEY
 from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
 from scf_db.session import create_session_factory
+from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import agent_span
-from scf_worker.celery_app import celery_app
+from scf_worker.celery_app import RELIABILITY, celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, prove_criteria
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
-from scf_worker.finalizer import push_and_open_pr, workspace_credentials
+from scf_worker.finalizer import push_and_open_pr, push_branch, workspace_credentials
 from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
-from scf_worker.reliability import ScfTask
-from scf_worker.review_rules import default_branch_policy
+from scf_worker.reliability import AGENT_RUN_SOFT_TIME_LIMIT_ENV, ScfTask
+from scf_worker.review_rules import (
+    POLICY_COMMIT_KEY,
+    pin_policy_commit,
+    policy_at,
+    policy_ref,
+)
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
-from scf_worker.run_workspace import ToolchainMissing, prepared_workspace, run_declared_checks
+from scf_worker.run_workspace import (
+    CheckRun,
+    RunWorkspace,
+    SetupFailed,
+    ToolchainMissing,
+    prepared_workspace,
+    run_declared_checks,
+)
 
 if TYPE_CHECKING:
     from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -107,6 +124,7 @@ __all__ = [
     "persist_run_recording",
     "prepare_run",
     "run_agent_task",
+    "run_max_iterations",
     "run_objective",
     "spend_cap_guard",
     "with_tests_command",
@@ -122,7 +140,7 @@ OUTCOME_RETRY_DELAY_S = 1.0
 _ERROR_TEXT_CAP = 500
 
 #: Cap (bytes) beyond which a recorded tool-call output is truncated inline and
-#: offloaded to the ``ArtifactStore`` (mirrors ``FORGE_SANDBOX_OUTPUT_CAP_BYTES``).
+#: offloaded to the ``ArtifactStore`` (mirrors ``SCF_SANDBOX_OUTPUT_CAP_BYTES``).
 _RECORDING_OUTPUT_CAP_BYTES = 262144
 
 
@@ -169,20 +187,44 @@ class _RecordableAgentRunner(AgentRunner):
         cassette: RunCassette | None = None,
         repo_root: Path | None = None,
         on_step: Callable[[Step], None] | None = None,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
     ) -> None:
-        super().__init__(model, tools=tools, repo_root=repo_root, on_step=on_step)
+        super().__init__(
+            model, tools=tools, repo_root=repo_root, on_step=on_step, max_iterations=max_iterations
+        )
         self.cassette = cassette
 
 
 def _recording_enabled() -> bool:
-    """``FORGE_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
-    return os.environ.get("FORGE_RECORD_RUNS") == "1"
+    """``SCF_RECORD_RUNS=1`` opt-in (default OFF) — the Time-Travel Runs recorder."""
+    return getenv("SCF_RECORD_RUNS") == "1"
 
 
 def _run_token_budget() -> int:
-    """``FORGE_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
-    raw = os.environ.get("FORGE_AGENT_RUN_TOKEN_BUDGET", "").strip()
+    """``SCF_AGENT_RUN_TOKEN_BUDGET`` — the hard per-run token cap (ADR-0008)."""
+    raw = getenv("SCF_AGENT_RUN_TOKEN_BUDGET", "").strip()
     return int(raw) if raw else DEFAULT_RUN_TOKEN_BUDGET
+
+
+def run_max_iterations(objective: AgentObjective) -> int:
+    """The run's tool-turn cap (#637): the repository policy's, else the setting's.
+
+    ``max_iterations`` in the ``.forge/policy.yaml`` the run reads its policy from (#681) wins, so a
+    large repository can allow more; else ``SCF_AGENT_MAX_ITERATIONS``, else
+    :data:`DEFAULT_MAX_ITERATIONS`. A policy that cannot be read keeps the setting:
+    the token budget and the time limit still bound the run.
+    """
+    repo_path = objective.context.get("repo_path")
+    if repo_path:
+        try:
+            policy = policy_at(Path(str(repo_path)), policy_ref(objective))
+        except (ValueError, yaml.YAMLError, OSError, subprocess.SubprocessError):
+            logger.warning("repository policy unreadable; max_iterations from the setting")
+            policy = None
+        if policy is not None and policy.max_iterations is not None:
+            return policy.max_iterations
+    raw = getenv(MAX_ITERATIONS_SETTING, "").strip()
+    return int(raw) if raw else DEFAULT_MAX_ITERATIONS
 
 
 #: The objective context key that gives a run its own USD spend cap (#230).
@@ -203,10 +245,12 @@ def spend_cap_guard(
     *,
     workspace_id: uuid.UUID,
     project_id: uuid.UUID | None,
+    repository: str | None = None,
+    task_id: uuid.UUID | None = None,
     ttl: float = SPEND_CAP_TTL_SECONDS,
     clock: Callable[[], float] = time.monotonic,
 ) -> Callable[[], str | None]:
-    """A check of the hard caps over a run's workspace and project, cached for ``ttl``.
+    """A check of the hard caps that cover a run, cached for ``ttl``.
 
     A known hard cap whose ledger cannot be read stops the run; a budget store that
     cannot be read shows no cap, so a workspace with no hard cap never fails a run here
@@ -215,7 +259,11 @@ def spend_cap_guard(
 
     def read() -> str | None:
         refusal = caps.hard_cap_refusal(
-            workspace_id=workspace_id, project_id=project_id, refuse_unreadable_store=False
+            workspace_id=workspace_id,
+            project_id=project_id,
+            repository=repository,
+            task_id=task_id,
+            refuse_unreadable_store=False,
         )
         return refusal.reason if refusal is not None else None
 
@@ -262,7 +310,11 @@ def _run_spend_cap(run: PreparedRun) -> Callable[[], str | None]:
         except Exception:  # an unreadable store holds no cap to enforce; admission checked
             logger.exception("could not read the task of run %s for its spend caps", run.run_id)
     return spend_cap_guard(
-        build_analytics_service(factory), workspace_id=run.workspace_id, project_id=project_id
+        build_analytics_service(factory),
+        workspace_id=run.workspace_id,
+        project_id=project_id,
+        repository=run.objective.context.get("repo_full_name"),
+        task_id=run.objective.task_id,
     )
 
 
@@ -287,8 +339,8 @@ def assisted_model(client: ModelClient, pinned: str | None) -> str | None:
 
 
 def _scripted_agent_allowed() -> bool:
-    """``FORGE_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
-    return os.environ.get("FORGE_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
+    """``SCF_ALLOW_SCRIPTED_AGENT`` — the same opt-in the API's agent router honours."""
+    return getenv("SCF_ALLOW_SCRIPTED_AGENT", "").strip().lower() in {
         "1",
         "true",
         "yes",
@@ -307,7 +359,7 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
         except ModelClientError:
             # Provider SDK/extra absent (``ModelClientUnavailable``), or the
             # provider is configured but unusable — e.g. a local-CLI bridge
-            # URL with a blank ``FORGE_CLI_BRIDGE_TOKEN``, which is the
+            # URL with a blank ``SCF_CLI_BRIDGE_TOKEN``, which is the
             # operator guide's three-variable setup with one line forgotten
             # and which ``LocalCliBridgeClient.__init__`` rejects with the
             # parent ``ModelClientError``. Catching the parent covers both;
@@ -320,16 +372,16 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
         # ADR-0007: a run that cannot reach a model must fail, not report canned
         # success. The API's agent router refuses the same way (503).
         raise ModelClientUnavailable(
-            "no usable model provider for this agent run. Set FORGE_MODEL_PROVIDER and a "
-            "BYOK key, or FORGE_ALLOW_SCRIPTED_AGENT=1 for canned development output."
+            "no usable model provider for this agent run. Set SCF_MODEL_PROVIDER and a "
+            "BYOK key, or SCF_ALLOW_SCRIPTED_AGENT=1 for canned development output."
         )
     # Reached once per run when canned output was explicitly allowed: keep it loud
     # so nobody mistakes scripted output for a real run.
     logger.warning(
         "No live model provider resolved; falling back to the offline "
         "ScriptedModelClient (canned, deterministic output — not a real agent "
-        "run). Set FORGE_MODEL_PROVIDER (anthropic|openai) and a BYOK key "
-        "(ANTHROPIC_API_KEY / OPENAI_API_KEY, or FORGE_MODEL_API_KEY) to run a "
+        "run). Set SCF_MODEL_PROVIDER (anthropic|openai) and a BYOK key "
+        "(ANTHROPIC_API_KEY / OPENAI_API_KEY, or SCF_MODEL_API_KEY) to run a "
         "real provider."
     )
     return _scripted_client()
@@ -372,13 +424,14 @@ def build_agent_runner(
     cost_cap_usd: float | None = None,
     spend_cap: Callable[[], str | None] | None = None,
     cost_scope: RunCostScope | None = None,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
 ) -> AgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
     Resolution order:
 
     1. an explicitly injected ``model_client`` (tests / DI);
-    2. a real provider client when ``FORGE_MODEL_PROVIDER`` + a BYOK key are in
+    2. a real provider client when ``SCF_MODEL_PROVIDER`` + a BYOK key are in
        the environment (the integration lane) and the provider SDK is installed;
     3. otherwise the offline deterministic :class:`ScriptedModelClient`, so the
        worker still runs end-to-end (degraded, network-free).
@@ -387,7 +440,7 @@ def build_agent_runner(
     ``scf_api.auth.service.resolve_model_client``); the env path above is the
     integration-lane default and takes precedence when configured.
 
-    When ``FORGE_RECORD_RUNS=1`` (default OFF), the resolved model client and a
+    When ``SCF_RECORD_RUNS=1`` (default OFF), the resolved model client and a
     fresh (empty) tool registry are wrapped with the Time-Travel Runs recording
     wrappers (``scf_agent.replay.RecordingModelClient`` /
     ``RecordingToolRegistry``) bound to a new ``RunCassette`` seeded with a
@@ -426,7 +479,12 @@ def build_agent_runner(
         client = traced_model_client(client, resolved)
         registry = cast(ToolRegistry, TracedToolRegistry(registry))
     return _RecordableAgentRunner(
-        client, tools=registry, cassette=cassette, repo_root=repo_root, on_step=on_step
+        client,
+        tools=registry,
+        cassette=cassette,
+        repo_root=repo_root,
+        on_step=on_step,
+        max_iterations=max_iterations,
     )
 
 
@@ -527,7 +585,7 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
     context = objective.get("context") or {}
     raw_workspace_id = context.get("workspace_id")
     if not raw_workspace_id:
-        logger.debug("FORGE_RECORD_RUNS=1 but no context.workspace_id — skipping persist")
+        logger.debug("SCF_RECORD_RUNS=1 but no context.workspace_id — skipping persist")
         return
     try:
         workspace_id = uuid.UUID(str(raw_workspace_id))
@@ -545,7 +603,14 @@ def _maybe_persist_recording(runner: AgentRunner, objective: dict[str, Any]) -> 
         logger.exception("failed to persist run recording (non-fatal)")
 
 
-@celery_app.task(bind=True, base=ScfTask, name="forge.agent.run")
+@celery_app.task(
+    bind=True,
+    base=ScfTask,
+    name="scf.agent.run",
+    # Its own limits, not every task's 300 s: a run makes many slow model calls (#635).
+    soft_time_limit=RELIABILITY.agent_run_soft_time_limit,
+    time_limit=RELIABILITY.agent_run_time_limit,
+)
 def run_agent_task(
     self: ScfTask,
     objective: dict[str, Any],
@@ -557,6 +622,7 @@ def run_agent_task(
     ``idempotency_key`` (defaulting to the objective's ``task_id``) guards against
     a re-delivered / retried enqueue starting a second run: the duplicate returns
     a ``{"deduplicated": True}`` marker instead of re-invoking the model loop.
+    A delivery after the run's worker died fails the run (#806).
     """
     from celery.exceptions import SoftTimeLimitExceeded
 
@@ -572,15 +638,28 @@ def run_agent_task(
         from scf_worker.launched_runs import launch_run
 
         return launch_run(AgentObjective.model_validate(objective), executor)
+    lost = _fail_lost_run(AgentObjective.model_validate(objective))
+    if lost is not None:
+        return lost.model_dump(mode="json")
     if objective.get("execution_mode") == ExecutionMode.SUPERVISED_MULTI_AGENT.value:
         # Task 17 (F27): a supervised-mode objective is driven by the
         # deterministic multi-agent Supervisor, never a single AgentRunner.
-        # FORGE_RECORD_RUNS is a documented no-op on this branch (see the
+        # SCF_RECORD_RUNS is a documented no-op on this branch (see the
         # scf_worker.multi_agent module docstring).
-        from scf_worker.multi_agent import run_supervised_objective
+        from scf_worker.multi_agent import run_supervised_objective, with_parent_run_id
 
+        parsed = with_parent_run_id(AgentObjective.model_validate(objective))
+        workspace_id = _opt_uuid(parsed.context.get("workspace_id"))
+        supervised = PreparedRun(
+            parsed,
+            uuid.UUID(str(parsed.context["parent_agent_run_id"])),
+            workspace_id or uuid.UUID(int=0),
+            persisted_row=workspace_id is not None,
+            events=None,
+        )
         try:
-            result = run_supervised_objective(objective)
+            with _closed_out_on_failure(supervised):  # else its row stays running (#869)
+                result = run_supervised_objective(parsed)
         except SoftTimeLimitExceeded:
             return {
                 "escalated": True,
@@ -591,9 +670,7 @@ def run_agent_task(
     try:
         result, _ = run_agent_objective(AgentObjective.model_validate(objective))
     except SoftTimeLimitExceeded:
-        # The run is already recorded ESCALATED. ``acks_late`` means the message is
-        # not acked, so an operator can re-drive it (dedup-guarded) after raising
-        # the budget.
+        # The run is already recorded ESCALATED, so its message is done with.
         return {
             "escalated": True,
             "reason": "soft_time_limit_exceeded",
@@ -630,14 +707,52 @@ def _refuse_ungoverned_run(objective: AgentObjective) -> AgentRunResult | None:
     return None
 
 
+#: The error of a run whose message came again after its worker died (#806).
+WORKER_LOST = "worker_lost: the worker stopped before the run ended"
+
+
+def _fail_lost_run(objective: AgentObjective) -> AgentRunResult | None:
+    """Fail a run that an earlier delivery started and its worker died before ending (#806).
+
+    It isn't run again: a run that exhausts its worker's memory would do so each time,
+    and the first attempt may already have pushed its work.
+    """
+    run_id = _opt_uuid(objective.context.get("agent_run_id"))
+    workspace_id = _opt_uuid(objective.context.get("workspace_id"))
+    if run_id is None or workspace_id is None:
+        return None
+    try:
+        with create_session_factory()() as session:
+            row = session.get(AgentRun, run_id)
+            if row is None or row.workspace_id != workspace_id:
+                return None
+            if row.status is not DbRunStatus.RUNNING:
+                return None
+    except Exception:
+        logger.exception("could not check whether agent run %s was started before", run_id)
+        return None
+    failed = AgentRunResult(
+        run_id=run_id, task_id=objective.task_id, status=RunStatus.FAILED, error=WORKER_LOST
+    )
+    _record_terminal(
+        objective,
+        run_id,
+        workspace_id,
+        failed,
+        events=_event_sink(run_id, workspace_id),
+        persisted_row=True,
+    )
+    return failed
+
+
 def run_agent_objective(
     parsed: AgentObjective, *, deliver: bool = True
 ) -> tuple[AgentRunResult, AgentObjective]:
-    """Run one agent objective: the body the Celery task and ``forge.run_agent`` share.
+    """Run one agent objective: the body the Celery task and ``scf.run_agent`` share.
 
     The three phases in order (#238): :func:`prepare_run`, :func:`execute_run` and
     :func:`close_out_run`. ``deliver`` pushes the branch and opens the pull request;
-    a workflow run opens its own through ``forge.open_pr_with_spec_traceability``.
+    a workflow run opens its own through ``scf.open_pr_with_spec_traceability``.
     Returns the result and the objective with its repository resolved. A failure,
     or Celery's soft time limit, is recorded on the run and then re-raised.
     """
@@ -662,6 +777,8 @@ class PreparedRun:
     workspace_id: uuid.UUID
     persisted_row: bool
     events: RunRecord | None
+    #: The loop's steps as they are made, so a run stopped part way keeps its trace (#635).
+    steps: list[Step] = field(default_factory=list)
 
 
 def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | None]:
@@ -682,7 +799,7 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = with_tests_command(resolve_run_repository(parsed))
+            run.objective = with_tests_command(pin_policy_commit(resolve_run_repository(parsed)))
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
@@ -701,7 +818,7 @@ def with_tests_command(objective: AgentObjective) -> AgentObjective:
     if not objective.acceptance_criteria or not repo_path:
         return objective
     try:
-        policy = default_branch_policy(Path(str(repo_path)))
+        policy = policy_at(Path(str(repo_path)), policy_ref(objective))
     except (ValueError, yaml.YAMLError):
         return objective  # the gate pauses on an unreadable policy; nothing to tell
     if policy is None or not policy.tests_command:
@@ -728,15 +845,22 @@ def execute_run(
     application credentials. The agent works in a per-run worktree of the resolved
     repository; the run branch outlives it for close-out to deliver.
     """
-    parsed, events = run.objective, run.events
+    # A run process is handed its stored inputs, so it pins here when the worker's pin is absent.
+    parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    with prepared_workspace(
-        parsed,
-        run_id=run.run_id,
-        workspace_id=run.workspace_id,
-        model=assisted_model(client, parsed.model),
-    ) as workspace:
+    if parsed.run_kind == "report":
+        from scf_worker.report_run import finish_report, report_workspace
+
+        workspaces = report_workspace(parsed, run_id=run.run_id, workspace_id=run.workspace_id)
+    else:
+        workspaces = prepared_workspace(
+            parsed,
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
+            model=assisted_model(client, parsed.model),
+        )
+    with workspaces as workspace:
         if events is not None:
             events.emit(
                 RunEventDraft(
@@ -744,7 +868,7 @@ def execute_run(
                     summary=parsed.objective[:120],
                     payload={
                         "repo": parsed.context.get("repo_full_name"),
-                        "branch": workspace.branch if workspace else None,
+                        "branch": (workspace.branch or None) if workspace else None,
                     },
                 )
             )
@@ -753,21 +877,34 @@ def execute_run(
             tools=workspace.tools if workspace else None,
             repo_root=workspace.path if workspace else None,
             token_budget=_run_token_budget(),
-            on_step=events.on_step if events is not None else None,
+            on_step=lambda step: _keep_step(run, step),
             genai_spans=True,
             cost_cap_usd=_run_cost_cap(parsed),
             spend_cap=spend_cap,
             cost_scope=cost_scope,
+            max_iterations=run_max_iterations(parsed),
         )
         with agent_span(run_id=run.run_id, workspace_id=run.workspace_id):
-            result = run_objective(runner, parsed)
-        if workspace is not None:
+            try:
+                result = run_objective(runner, parsed)
+            except Exception:  # a time limit too: the worktree goes with the run
+                keep_unfinished_work(workspace, "interrupted")
+                raise
+        if parsed.run_kind == "report":
+            finish_report(result, workspace)
+        elif workspace is not None:
+            if result.status is not RunStatus.SUCCEEDED:
+                wip = keep_unfinished_work(workspace, result.status.value)
+                if wip:
+                    result.artifacts["wip_commit"] = wip
             # The branch outlives the worktree; close-out delivers it.
             result.artifacts["branch"] = workspace.branch
             tree, git_dir = workspace.path, workspace.git_dir
             head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
             result.artifacts["head_commit"] = head
             result.artifacts["base_commit"] = workspace.base_commit
+            # The run's checks read the policy where its preflight did (#681).
+            result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
             if head != workspace.base_commit:  # the run committed: record what (#533)
                 diff = f"{workspace.base_commit}..{head}"
                 result.repo_change_sets = [
@@ -794,11 +931,53 @@ def execute_run(
             ).stdout.split()
             if authored:
                 result.artifacts["first_commit_at"] = authored[0]
+            if workspace.setup is not None:
+                result.artifacts["setup"] = _setup_record(workspace.setup)
             if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
                 result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+def _setup_record(setup: CheckRun) -> dict[str, Any]:
+    """What a run keeps of its policy's setup (#693)."""
+    return {
+        "exit_code": setup.exit_code,
+        "timed_out": setup.timed_out,
+        "duration_ms": setup.duration_ms,
+        "output_tail": SecretRedactor().redact(_default_redactor()(setup.output_tail)),
+    }
+
+
+def _keep_step(run: PreparedRun, step: Step) -> None:
+    run.steps.append(step)
+    if run.events is not None:
+        run.events.on_step(step)
+
+
+#: The message of the commit that keeps an unfinished run's uncommitted work (#648).
+WIP_COMMIT_MESSAGE = "WIP: work left uncommitted when the run ended {how}"
+
+
+def keep_unfinished_work(workspace: RunWorkspace | None, how: str) -> str | None:
+    """Commit what a run that did not succeed left uncommitted to its branch (#648).
+
+    The worktree is removed with the run but the branch stays, and only a succeeded
+    run's branch is delivered, so this keeps the work for the person who picks the run
+    up. It goes through the run's own ``git_commit`` tool, whose git calls name the
+    checkout's recorded git dir (#631). Returns the commit, or ``None`` when nothing
+    was left or the commit failed: keeping the work never changes the run's outcome.
+    """
+    commit = workspace.tools.get("git_commit") if workspace is not None else None
+    if commit is None:
+        return None
+    try:
+        kept = commit.run({"message": WIP_COMMIT_MESSAGE.format(how=how)})
+    except Exception:
+        logger.exception("could not commit an unfinished run's work")
+        return None
+    return str(kept.data["sha"]) if kept.ok else None
 
 
 def _run_cost_scope(
@@ -831,9 +1010,10 @@ def close_out_run(
     close-out that may be a retry.
     """
     if deliver:  # a workflow run (deliver=False) is judged by its own gates
-        _prove_criteria_on_candidate(run, result)
-        _escalate_unproven_work(run.objective, result)
-        _check_claimed_criteria(run, result)
+        with _closed_out_on_failure(run):  # checks that outlast the run's time limit too (#693)
+            _prove_criteria_on_candidate(run, result)
+            _escalate_unproven_work(run.objective, result)
+            _check_claimed_criteria(run, result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -885,13 +1065,15 @@ def _escalate(result: AgentRunResult, reason: str) -> None:
     result.status = RunStatus.ESCALATED
     result.needs_human = True
     result.error = reason
+    if result.stop_reason is None:
+        result.stop_reason, result.stop_detail = RunStopReason.UNPROVEN, reason
 
 
 def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> None:
     """Prove a development-path run's criteria with the repository's declared tests (#444).
 
     No workflow gate runs on this path, so close-out runs #384's proof itself: each
-    criterion's mapped tests, run with the ``tests_command`` the default branch declares
+    criterion's mapped tests, run with the ``tests_command`` the run's policy declares
     in the run's sandbox, must fail on the base and pass on the candidate. Each result
     is recorded in ``artifacts["criteria"]``, and the proven ids replace the agent's own
     claim. Any unproven criterion, or no ``tests_command`` to prove one with, escalates
@@ -910,7 +1092,7 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
         return
     repo, base, head = Path(str(repo_path)), str(base), str(head)
     try:
-        policy = default_branch_policy(repo)
+        policy = policy_at(repo, policy_ref(objective, result.artifacts))
     except (ValueError, yaml.YAMLError):
         policy = None  # an unreadable policy declares nothing
     if policy is None or not policy.tests_command:
@@ -961,7 +1143,7 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
     if result.status == RunStatus.SUCCEEDED and repo_path and head:
         mirror = Path(str(repo_path))
         try:
-            policy = default_branch_policy(mirror)
+            policy = policy_at(mirror, policy_ref(run.objective, result.artifacts))
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command
         runs = run_declared_checks(
@@ -993,31 +1175,70 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
             note += f"{', '.join(claimed)}."
         result.summary = f"{result.summary}\n\n{note}" if result.summary else note
     if failed:
-        result.status = RunStatus.ESCALATED
-        result.needs_human = True
-        result.error = f"declared checks failed: {', '.join(failed)}"
+        _escalate(result, f"declared checks failed: {', '.join(failed)}")
 
 
 def failure_result(
-    run_id: uuid.UUID, task_id: uuid.UUID | None, exc: BaseException
+    run_id: uuid.UUID,
+    task_id: uuid.UUID | None,
+    exc: BaseException,
+    *,
+    steps: list[Step] | None = None,
+    time_limit: tuple[float, str] | None = None,
 ) -> AgentRunResult:
     """The result a failure leaves: Celery's soft time limit escalates, anything else fails.
 
     A provider that refuses for want of credit leaves ``model_credit_exhausted`` (#393).
+    The result keeps the ``steps`` made before the failure. An escalation names how
+    long the run had and the setting that raises it (#635): ``time_limit``, else the
+    limit of the Celery task it ran in.
     """
     from celery.exceptions import SoftTimeLimitExceeded
 
     if isinstance(exc, SoftTimeLimitExceeded):
+        seconds, setting = time_limit or _task_soft_time_limit()
+        error = (
+            f"soft_time_limit_exceeded: the run had {seconds:g} s; raise {setting}"
+            " to give it longer"
+        )
         return AgentRunResult(
             run_id=run_id,
             task_id=task_id,
             status=RunStatus.ESCALATED,
-            error="soft_time_limit_exceeded",
+            steps=steps or [],
+            error=error,
+            stop_reason=RunStopReason.TIME_LIMIT,
+            stop_detail=error,
         )
     error = (
-        exc.reason if isinstance(exc, ModelCreditExhausted | ToolchainMissing) else _error_text(exc)
+        exc.reason
+        if isinstance(exc, ModelCreditExhausted | SetupFailed | ToolchainMissing)
+        else _error_text(exc)
     )
-    return AgentRunResult(run_id=run_id, task_id=task_id, status=RunStatus.FAILED, error=error)
+    stop = RunStopReason.ERROR
+    if isinstance(exc, ModelCreditExhausted):
+        stop = RunStopReason.PROVIDER_FAILURE
+    elif isinstance(exc, ToolchainMissing):
+        stop = RunStopReason.MISSING_TOOL
+    return AgentRunResult(
+        run_id=run_id,
+        task_id=task_id,
+        status=RunStatus.FAILED,
+        steps=steps or [],
+        error=error,
+        artifacts={"setup": _setup_record(exc.run)} if isinstance(exc, SetupFailed) else {},
+        stop_reason=stop,
+        stop_detail=error,
+    )
+
+
+def _task_soft_time_limit() -> tuple[float, str]:
+    """The soft limit of the Celery task running now and the setting that raises it."""
+    from celery import current_task
+
+    if getattr(current_task, "name", None) == run_agent_task.name:
+        return RELIABILITY.agent_run_soft_time_limit, AGENT_RUN_SOFT_TIME_LIMIT_ENV
+    return RELIABILITY.task_soft_time_limit, "SCF_TASK_SOFT_TIME_LIMIT"
 
 
 def _error_text(exc: BaseException) -> str:
@@ -1045,7 +1266,7 @@ def _closed_out_on_failure(run: PreparedRun) -> Iterator[None]:
             run.objective,
             run.run_id,
             run.workspace_id,
-            failure_result(run.run_id, run.objective.task_id, exc),
+            failure_result(run.run_id, run.objective.task_id, exc, steps=run.steps),
             events=run.events,
             persisted_row=run.persisted_row,
         )
@@ -1072,20 +1293,63 @@ def _record_terminal(
     """
     if objective.context.get("workflow_run_id") is None:
         result.artifacts["governance"] = "none"
+    _explain_stop(objective, result)
     _emit_terminal(events, result)
     if persisted_row:
         _record_run_outcome(run_id, workspace_id, result)
         _maybe_tracker_writeback(objective, run_id, workspace_id, result)
 
 
+#: The stop reasons of a run whose model ended it by finishing.
+_MODEL_FINISHED = frozenset(
+    {
+        RunStopReason.CONFIDENCE_GATE,
+        RunStopReason.POLICY_DENIED,
+        RunStopReason.TOOL_FAILED,
+        RunStopReason.UNPROVEN,
+    }
+)
+
+
+def _explain_stop(objective: AgentObjective, result: AgentRunResult) -> None:
+    """Say why the run stopped short, and name each criterion it left unmet with why (#639)."""
+    if result.stop_reason is None and result.status is not RunStatus.SUCCEEDED:
+        result.stop_reason, result.stop_detail = RunStopReason.ERROR, result.error
+    why = result.stop_detail or result.error or "the run did not claim it"
+    if result.stop_reason in _MODEL_FINISHED:
+        why = f"The model finished the run without claiming it. {why}"
+    proofs = result.artifacts.get(CRITERIA_KEY)
+    unproven: dict[str, str] = {}
+    if isinstance(proofs, list):  # each criterion's own tests (#444)
+        unproven = {
+            str(p.get("id")): f"not proven by its tests: {p.get('reason') or p.get('verdict')}"
+            for p in proofs
+            if isinstance(p, dict)
+        }
+    elif isinstance(proofs, dict):  # the declared checks (#527)
+        claimed = [str(c) for c in proofs.get("claimed") or ()]
+        unproven = dict.fromkeys(claimed, "claimed by the agent, but no check proved it")
+    met = result.acceptance_criteria_satisfied
+    result.unmet_criteria = [
+        UnmetCriterion(id=ac.id, text=ac.text, reason=unproven.get(ac.id, why))
+        for ac in objective.acceptance_criteria
+        if ac.id not in met
+    ]
+
+
 def _mark_started(run_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
-    """Stamp ``started_at`` when a worker picks the run up (best effort)."""
+    """Mark the run running, and stamp when, as a worker picks it up (best effort)."""
     try:
         with create_session_factory()() as session:
-            row = session.get(AgentRun, run_id)
-            if row is not None and row.workspace_id == workspace_id and row.started_at is None:
+            row = session.get(AgentRun, run_id, with_for_update=True)
+            if row is None or row.workspace_id != workspace_id:
+                return
+            if row.status is DbRunStatus.PENDING:  # never reopens a run that ended
+                row.status = DbRunStatus.RUNNING
+            if row.started_at is None:
                 row.started_at = datetime.now(UTC)
-                session.commit()
+                agent_run_started(session, row)
+            session.commit()
     except Exception:
         logger.exception("could not mark agent run %s started", run_id)
 
@@ -1100,10 +1364,15 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
 
 
 def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:
+    from celery.exceptions import SoftTimeLimitExceeded
+
     if events is None:
         return
-    for draft in terminal_drafts(result):
-        events.emit(draft)
+    try:
+        for draft in terminal_drafts(result):
+            events.emit(draft)
+    except SoftTimeLimitExceeded:  # the run is over: what is left is to record its outcome
+        logger.warning("the time limit was reached as the run's last events were recorded")
 
 
 def _record_run_outcome(
@@ -1150,18 +1419,24 @@ def _write_run_outcome(
             # The bundle's refs travel with the recorded outcome (spec J §2.5).
             result.artifacts["context_refs"] = list(row.context_refs)
         row.status = DbRunStatus(result.status.value)
-        row.steps = [step.model_dump(mode="json") for step in result.steps]
+        if result.steps:  # a result made without the loop's keeps the steps already saved (#636)
+            row.steps = [step.model_dump(mode="json") for step in result.steps]
         # Preserve the write-back and executor claims: replacing output wholesale
         # would erase their at-most-once guards on a redelivery.
         previous = row.output or {}
         row.output = result.model_dump(mode="json") | {
             key: previous[key] for key in ("tracker_writeback", EXECUTOR_KEY) if previous.get(key)
         }
+        ran = (result.artifacts.get("model_usage") or {}).get("model") or ""
+        if ran.startswith("local-cli"):  # the CLI that answered; the row has the setting's label
+            row.model = ran
         row.confidence = result.confidence
         # The tier the run's commands ran in (#184); an unknown value never fails the record.
         sandbox_kind = result.artifacts.get("sandbox_kind")
         if isinstance(sandbox_kind, str) and sandbox_kind in DbSandboxKind.__members__.values():
             row.sandbox_kind = DbSandboxKind(sandbox_kind)
+        if row.completed_at is None:
+            agent_run_ended(session, row)
         row.completed_at = datetime.now(UTC)
         session.commit()
 
@@ -1239,9 +1514,12 @@ def _finalize(
     Records the outcome in ``result.artifacts["pull_request"]``: ``opened`` with
     the PR, ``no_changes``, ``not_configured`` (the workspace has no GitHub App
     credentials, #186), or a failure that fails the run — delivery that did not
-    happen is not success.
+    happen is not success. A target with ``delivery: branch`` (#638) pushes the
+    branch and opens no PR: ``result.artifacts["delivery"]`` names the branch, its
+    commit and ``pushed``, ``not_configured`` or ``failed``.
     """
     from scf_api.services.agent_dispatch import ungoverned_runs_allowed
+    from scf_api.services.repairs import RepairProposal
     from scf_api.services.workflow_engine import resolve_backend
 
     repo_full_name = objective.context.get("repo_full_name")
@@ -1260,6 +1538,31 @@ def _finalize(
         return
     workspace_id = uuid.UUID(str(objective.context["workspace_id"]))
     credentials = workspace_credentials(workspace_id, str(repo_full_name))
+    if target is not None and target.delivery == "branch":
+        delivery: dict[str, Any] = {
+            "mode": "branch",
+            "branch": branch,
+            "commit": result.artifacts.get("head_commit"),
+            "status": "not_configured" if credentials is None else "pushed",
+        }
+        result.artifacts["delivery"] = delivery
+        if credentials is None:
+            return
+        try:
+            push_branch(
+                repo_path=repo_path,
+                branch=branch,
+                repo_full_name=str(repo_full_name),
+                workspace_id=workspace_id,
+                credentials=credentials,
+                run_id=run_id,
+            )
+        except Exception as exc:  # the branch was not delivered
+            message = SecretRedactor().redact(_default_redactor()(f"{type(exc).__name__}: {exc}"))
+            result.status = RunStatus.FAILED
+            result.error = f"run branch could not be pushed: {message}"
+            delivery.update(status="failed", error=message)
+        return
     if credentials is None:
         result.artifacts["pull_request"] = {"status": "not_configured"}
         return
@@ -1271,6 +1574,8 @@ def _finalize(
         "development environment.\n\n"
         "Merging requires human approval through the SCF `pr` gate."
     )
+    if repair := (objective.context.get("intake") or {}).get("repair"):
+        body = f"{RepairProposal.model_validate(repair).pr_line}\n\n{body}"
     try:
         pr = push_and_open_pr(
             repo_path=repo_path,

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
 import uuid
+
+import pytest
+from pydantic import ValidationError
 
 import scf_contracts as fc
 
@@ -116,3 +120,59 @@ def test_unknown_repo_error_carries_repo() -> None:
     assert err.repo == "github.com/org/x"
     assert isinstance(err, fc.ScfError)
     assert isinstance(err, KeyError)
+
+
+@pytest.mark.parametrize(("given", "kept"), [("scf/", "scf"), ("scf", "scf"), ("a/b//", "a/b")])
+def test_branch_prefix_drops_its_trailing_slash(given: str, kept: str) -> None:
+    """#597: ``scf/`` joined to ``/run-<id>`` must not make ``scf//run-<id>``."""
+    assert fc.RepoTarget(repo="r", branch_prefix=given).branch_prefix == kept
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    ["scf", "scf/", "team/scf", "a..b", "-x", "/scf", "a//b", ".hidden", "a/.b", "x.lock",
+     "a.lock/b", "a b", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "a@{b", "a@b", "a\tb"],
+)  # fmt: skip
+def test_branch_prefix_is_refused_exactly_when_git_refuses_the_branch(prefix: str) -> None:
+    """#597: the prefix is checked as git checks ``<prefix>/x``, when the run is made."""
+    git = subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+        ["git", "check-ref-format", "--branch", f"{prefix.rstrip('/')}/x"], capture_output=True
+    )
+    if git.returncode == 0:
+        assert fc.RepoTarget(repo="r", branch_prefix=prefix).branch_prefix
+    else:
+        with pytest.raises(ValidationError, match="branch_prefix"):
+            fc.RepoTarget(repo="r", branch_prefix=prefix)
+
+
+@pytest.mark.parametrize(
+    ("extra", "reason"),
+    [
+        ({"repo_targets": []}, "exactly one repository"),
+        ({"repo_targets": [{"repo": "a/b"}, {"repo": "a/c"}]}, "exactly one repository"),
+        ({"execution_mode": "supervised_multi_agent"}, "single_agent"),
+        ({"task_id": str(uuid.uuid4())}, "task_id"),
+        ({"acceptance_criteria": [{"id": "AC1", "text": "t"}]}, "acceptance_criteria"),
+    ],
+)
+def test_a_report_run_takes_one_repository_and_nothing_to_change(
+    extra: dict[str, object], reason: str
+) -> None:
+    """#649: a setting that only makes sense for a change is refused, never ignored."""
+    report = {"objective": "x", "run_kind": "report", "repo_targets": [{"repo": "a/b"}]}
+    assert fc.AgentObjective.model_validate(report).run_kind == "report"
+    with pytest.raises(ValidationError, match=reason):
+        fc.AgentObjective.model_validate({**report, **extra})
+    assert fc.AgentObjective.model_validate({"objective": "x", **extra}).run_kind == "change"
+
+
+def test_a_report_run_reads_a_local_checkout_in_place_of_a_repository() -> None:
+    """#649: one source to read, a repository or a checkout, and only for a report."""
+    local = {"objective": "x", "run_kind": "report", "local_root": "sample"}
+    assert fc.AgentObjective.model_validate(local).repo_targets == []
+    with pytest.raises(ValidationError, match="exactly one repository"):
+        fc.AgentObjective.model_validate({**local, "repo_targets": [{"repo": "a/b"}]})
+    with pytest.raises(ValidationError, match="only a report run"):
+        fc.AgentObjective.model_validate({**local, "run_kind": "change"})
+    with pytest.raises(ValidationError, match="local_root"):
+        fc.AgentObjective.model_validate({**local, "local_root": ""})

@@ -34,7 +34,14 @@ from urllib.parse import parse_qs
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -51,7 +58,9 @@ from scf_api.schemas.repositories import RepositoryCreate, RepositoryOut, Reposi
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.change_outcomes import (
     ClientFactory,
+    Integration,
     Revision,
+    integration_for_delivery,
     record_change_event,
     record_revision,
     revision_for_review,
@@ -62,6 +71,7 @@ from scf_api.services.context_service import (
 )
 from scf_api.services.pull_request_status import workspace_github_client
 from scf_api.services.repositories import (
+    NO_APP,
     RepositoryExists,
     RepositoryNotFound,
     RepositoryRefused,
@@ -69,8 +79,14 @@ from scf_api.services.repositories import (
     find_repository,
     list_repositories,
     update_repository,
+    workspace_app,
 )
-from scf_api.services.slack_digest import DigestSettingIn, DigestSettingOut
+from scf_api.services.slack_digest import (
+    DigestSettingIn,
+    DigestSettingOut,
+    PagingSettingIn,
+    PagingSettingOut,
+)
 from scf_api.services.workflow_gate_hook import EngineFactory, _default_engine_factory
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
@@ -87,7 +103,7 @@ from scf_contracts import (
 )
 from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind, ApprovalStatus, RepoProvider
-from scf_db.models import AgentRun, SlackDigestSetting
+from scf_db.models import AgentRun, PagingSetting, SlackDigestSetting
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -418,7 +434,6 @@ def get_review_engine_factory() -> EngineFactory:
 GitHubDep = Annotated[GitHubClient, Depends(get_github_client)]
 ReviewClientDep = Annotated[ClientFactory, Depends(get_review_client_factory)]
 ReviewEngineDep = Annotated[EngineFactory, Depends(get_review_engine_factory)]
-GitHubOptionalDep = Annotated[GitHubClient | None, Depends(get_github_client_optional)]
 SlackDep = Annotated[SlackNotifier, Depends(get_slack_notifier)]
 WebhookSecretDep = Annotated[str | None, Depends(get_github_webhook_secret)]
 FeedbackFactoryDep = Annotated[sessionmaker[Session], Depends(get_feedback_session_factory)]
@@ -577,13 +592,17 @@ def open_pr(client: GitHubDep, request: PullRequestRequest) -> PullRequest:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
 
+#: GitHub returns both ids as JSON numbers; a whole number is taken as its digits (#600).
+_GitHubId = Annotated[str, BeforeValidator(lambda v: str(v) if type(v) is int else v)]
+
+
 class GitHubAppCredentialsIn(BaseModel):
     """A workspace's GitHub App: the ids are URL path segments, the key never echoes."""
 
     model_config = ConfigDict(extra="forbid")
 
-    app_id: str = Field(pattern=r"^[A-Za-z0-9.]{1,64}$")
-    installation_id: str | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
+    app_id: _GitHubId = Field(pattern=r"^[A-Za-z0-9.]{1,64}$")
+    installation_id: _GitHubId | None = Field(default=None, pattern=r"^[0-9]{1,20}$")
     private_key: SecretStr
 
 
@@ -602,7 +621,8 @@ async def _github_app_body(request: Request) -> GitHubAppCredentialsIn:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"invalid GitHub App credentials {fields}: expected app_id, an optional "
-            "numeric installation_id and private_key, and nothing else",
+            "installation_id of digits (either id a JSON number or a string) and "
+            "private_key, and nothing else",
         ) from None
 
 
@@ -673,26 +693,63 @@ def clear_github_app_credentials(principal: KeyManagerDep, service: AuthServiceD
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get(
-    "/github/health",
-    response_model=HealthResult,
-    dependencies=[ReadGate],
-)
-def github_health(client: GitHubOptionalDep) -> HealthResult:
-    """Live GitHub reachability probe (HARD-01 J2).
+#: Where the App a health check probed came from, as its message names it (#599).
+_APP_SOURCES = {
+    "workspace": "the workspace's GitHub App (PUT /integration/github/app-credentials)",
+    "environment": "the SCF_GITHUB_* GitHub App (development only: the workspace has none)",
+}
 
-    With App creds configured this mints an installation token and hits
-    ``/rate_limit``, turning the previously-mocked check into a real probe. When
-    GitHub is not configured it reports ``healthy:false`` with a redacted reason
-    (never the key). ``READ`` permission is required.
+
+@router.get("/github/health", response_model=HealthResult)
+def github_health(
+    principal: ReaderDep, service: AuthServiceDep, transport: HostTransportDep
+) -> HealthResult:
+    """Whether the GitHub App this workspace's runs use answers GitHub (HARD-01 J2, #599).
+
+    That is the App the runs and repository registration use: the workspace's own,
+    else, only in development, the ``SCF_GITHUB_*`` one. ``message`` says which it
+    probed, or why there is none. The probe signs an App JWT and reads ``GET /app``,
+    so a wrong id or key is unhealthy; the key is never echoed. ``READ`` permission.
     """
-    if client is None:
+    try:
+        app = workspace_app(service.vault, principal.workspace_id)
+    except (SecretNotFoundError, KeyError, TypeError, ValueError, GitHubError):
+        return HealthResult(
+            healthy=False, status="error", message="the GitHub App credentials are unusable"
+        )
+    if app is None:
+        settings = get_settings()
+        unused = " (SCF_GITHUB_APP_ID is set, but only development uses it)"
         return HealthResult(
             healthy=False,
             status="not_configured",
-            message="GitHub integration is not configured",
+            message=NO_APP + (unused if settings.github_app_id else ""),
         )
-    return client.health()
+    source, app_id, key = app
+    where = _APP_SOURCES[source]
+    started = datetime.now(UTC)
+    try:
+        jwt = build_app_jwt(app_id, key)
+        with httpx.Client(
+            base_url=get_settings().github_api_url, transport=transport, timeout=10.0
+        ) as client:
+            resp = client.get(
+                "/app",
+                headers={
+                    "Authorization": f"Bearer {jwt}",
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+    except Exception:  # a malformed key or no route to GitHub: unhealthy, never echoed
+        return HealthResult(healthy=False, status="error", message=f"{where} could not be checked")
+    healthy = resp.status_code < 400
+    return HealthResult(
+        healthy=healthy,
+        status="ok" if healthy else "error",
+        latency_ms=int((datetime.now(UTC) - started).total_seconds() * 1000),
+        message=where if healthy else f"{where}: GitHub answered {resp.status_code}",
+        checked_at=datetime.now(UTC),
+    )
 
 
 #: The ``(event, action)`` deliveries that say something about a run's change.
@@ -710,7 +767,7 @@ def _record_pr_feedback(
     factory: sessionmaker[Session],
     event: WebhookEvent,
     client_for: ClientFactory | None = None,
-) -> Revision | None:
+) -> Revision | Integration | None:
     """Write what a run's PR delivery says (spec J §2.5, spec 005 FR-009); else no-op.
 
     A ``pull_request`` ``closed``/``reopened``/``synchronize`` or
@@ -722,7 +779,8 @@ def _record_pr_feedback(
     idempotent under redelivery. A PR that maps to no run is ignored.
 
     A review that requests changes returns the revision to send the run back to
-    work with, when ``client_for`` can confirm the reviewer may write (#387).
+    work with, when ``client_for`` can confirm the reviewer may write (#387). A
+    merged governed run's pull request returns the integration to tell it of (#614).
     """
     event_type = (event.event_type or "").lower()
     payload: dict[str, Any] = event.payload or {}
@@ -763,6 +821,9 @@ def _record_pr_feedback(
         )
         if payload.get("action") == "closed":
             record_pull_request_outcome(session, run=run, merged=pull_request.get("merged") is True)
+            integration = integration_for_delivery(
+                session, run=run, pull_request=pull_request, repo_full_name=repo, number=number
+            )
         record_change_event(
             session,
             run=run,
@@ -771,6 +832,8 @@ def _record_pr_feedback(
             repo_full_name=repo,
             number=number,
         )
+        if payload.get("action") == "closed":
+            return integration
         review = payload.get("review")
         if (
             client_for is None
@@ -843,10 +906,22 @@ async def github_webhook(
     # Signature-verified by here: a closed PR writes outcome feedback for
     # the facts its run consumed (spec J §2.5). Every other event keeps
     # the long-standing pure CI-parsing behaviour and response.
-    revision = _record_pr_feedback(feedback_factory, event, client_for)
-    if revision is not None:
-        await _send_back_to_work(feedback_factory, engine_for, revision)
+    feedback = _record_pr_feedback(feedback_factory, event, client_for)
+    if isinstance(feedback, Integration):
+        await _complete_run(engine_for, feedback)
+    elif feedback is not None:
+        await _send_back_to_work(feedback_factory, engine_for, feedback)
     return parse_github_webhook(event)
+
+
+async def _complete_run(engine_for: EngineFactory, done: Integration) -> None:
+    """Tell the run's workflow its change is integrated: it waits for no one then (#614)."""
+    try:
+        with engine_for(done.workspace_id) as engine:
+            if hasattr(engine, "achange_integrated"):  # only the durable engine's runs wait
+                await engine.achange_integrated(done.workflow_run_id, done.change)
+    except Exception:  # the delivery is recorded all the same
+        logger.exception("run %s was not told its change is integrated", done.workflow_run_id)
 
 
 async def _send_back_to_work(
@@ -935,6 +1010,47 @@ def put_slack_digest(
     )
     session.commit()
     return _digest_out(row)
+
+
+def _paging_out(row: PagingSetting) -> PagingSettingOut:
+    return PagingSettingOut(workspace_id=row.workspace_id, enabled=row.enabled, channel=row.channel)
+
+
+@router.get("/slack/paging", response_model=PagingSettingOut, summary="Where pages go.")
+def get_slack_paging(principal: ReaderDep, session: DbSession) -> PagingSettingOut:
+    """404 until a workspace admin has set it: until then nothing is paged."""
+    row = session.scalar(
+        select(PagingSetting).where(PagingSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="no paging is set")
+    return _paging_out(row)
+
+
+@router.put("/slack/paging", response_model=PagingSettingOut, summary="Set where pages go.")
+def put_slack_paging(
+    principal: AdminDep, session: DbSession, body: PagingSettingIn
+) -> PagingSettingOut:
+    """Turn paging on or off and set its channel (admin)."""
+    row = session.scalar(
+        select(PagingSetting).where(PagingSetting.workspace_id == principal.workspace_id)
+    )
+    if row is None:
+        row = PagingSetting(workspace_id=principal.workspace_id, **body.model_dump())
+        session.add(row)
+    else:
+        row.enabled, row.channel = body.enabled, body.channel
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="integration.slack_paging.updated",
+            actor_id=principal.user_id,
+            target_type="paging_setting",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return _paging_out(row)
 
 
 @router.post(

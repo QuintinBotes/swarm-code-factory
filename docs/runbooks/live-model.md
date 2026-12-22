@@ -7,7 +7,7 @@ the frozen `scf_contracts.ModelClient` seam:
 - `AnthropicModelClient` — official `anthropic` SDK (reference/default provider,
   default model `claude-opus-4-8`, adaptive thinking + `output_config.effort`,
   streaming with `get_final_message()`).
-- `OpenAIModelClient` — official `openai` SDK (operator picks `FORGE_MODEL_NAME`).
+- `OpenAIModelClient` — official `openai` SDK (operator picks `SCF_MODEL_NAME`).
 
 The provider SDKs are an **optional extra** (`scf-agent[providers]`) imported
 lazily inside the adapters, so the default hermetic suite needs neither installed
@@ -17,7 +17,7 @@ and runs network-free. This runbook covers turning the live path on.
 
 ## 1. When it activates
 
-`FORGE_MODEL_PROVIDER` is the master switch. With it **unset**, the worker keeps
+`SCF_MODEL_PROVIDER` is the master switch. With it **unset**, the worker keeps
 the offline deterministic `ScriptedModelClient` — the agent still runs end-to-end
 (degraded, no network). Set it (plus a BYOK key) and the worker resolves a real
 client per run:
@@ -36,7 +36,7 @@ than crashing.
 The API-side, vault-backed path is
 `scf_api.auth.service.AuthService.resolve_model_client(workspace_id, secret_id=…)`:
 it reads the BYOK key from the per-workspace vault (`APIKeyKind.MODEL_PROVIDER`),
-merges the `FORGE_MODEL_*` provider/limits from env, and returns a client. The
+merges the `SCF_MODEL_*` provider/limits from env, and returns a client. The
 key is read per call, handed straight to the SDK client, and never held in a
 module global, logged, or written to a trace/audit row.
 
@@ -49,9 +49,9 @@ Copy the template and fill in a real key. `.env.integration` is gitignored.
 ```bash
 cp .env.integration.example .env.integration
 # edit .env.integration:
-#   FORGE_MODEL_PROVIDER=anthropic
-#   ANTHROPIC_API_KEY=sk-ant-…            (or OPENAI_API_KEY + FORGE_MODEL_NAME for openai)
-#   FORGE_MODEL_MAX_TOKENS=1024           (keep the live smoke run cheap)
+#   SCF_MODEL_PROVIDER=anthropic
+#   ANTHROPIC_API_KEY=sk-ant-…            (or OPENAI_API_KEY + SCF_MODEL_NAME for openai)
+#   SCF_MODEL_MAX_TOKENS=1024           (keep the live smoke run cheap)
 ```
 
 Env vars (names only — values live in the gitignored `.env.integration` or the
@@ -59,15 +59,15 @@ per-workspace vault):
 
 | Var | Meaning |
 |---|---|
-| `FORGE_MODEL_PROVIDER` | `anthropic` \| `openai` (master switch) |
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | provider BYOK key (or `FORGE_MODEL_API_KEY`) |
-| `FORGE_MODEL_NAME` | model id (anthropic default `claude-opus-4-8`; required for openai) |
-| `FORGE_MODEL_EFFORT` | `low\|medium\|high\|xhigh\|max` (anthropic) |
-| `FORGE_MODEL_MAX_TOKENS` | per-response cap (default 16000) |
-| `FORGE_MODEL_TIMEOUT_S` | SDK request timeout (default 600) |
-| `FORGE_MODEL_MAX_RETRIES` | SDK auto-retries on 429/5xx (default 2) |
-| `FORGE_MODEL_BASE_URL` | optional gateway/proxy base URL |
-| `FORGE_MODEL_PROMPT_CACHE` | anthropic system-prompt caching (default true) |
+| `SCF_MODEL_PROVIDER` | `anthropic` \| `openai` (master switch) |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | provider BYOK key (or `SCF_MODEL_API_KEY`) |
+| `SCF_MODEL_NAME` | model id (anthropic default `claude-opus-4-8`; required for openai) |
+| `SCF_MODEL_EFFORT` | `low\|medium\|high\|xhigh\|max` (anthropic) |
+| `SCF_MODEL_MAX_TOKENS` | per-response cap (default 16000) |
+| `SCF_MODEL_TIMEOUT_S` | SDK request timeout (default 600) |
+| `SCF_MODEL_MAX_RETRIES` | SDK auto-retries on 429/5xx (default 2) |
+| `SCF_MODEL_BASE_URL` | optional gateway/proxy base URL |
+| `SCF_MODEL_PROMPT_CACHE` | anthropic system-prompt caching (default true) |
 
 ---
 
@@ -76,7 +76,7 @@ per-workspace vault):
 ```bash
 uv sync --extra providers                 # installs anthropic + openai
 set -a; source .env.integration; set +a   # export the BYOK creds
-export FORGE_MODEL_PROVIDER=anthropic FORGE_MODEL_MAX_TOKENS=1024
+export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
 
 # Live model lane (creds-gated; skips cleanly without creds/SDK):
 uv run pytest -m live_model packages/agent-runtime apps/worker -q
@@ -106,7 +106,7 @@ uv run pytest -q -m "not live_model and not integration"   # network-free
 - **Cost visibility** — per-run token totals + a derived USD cost land in
   `AgentRunResult.artifacts["model_usage"]` (`input_tokens`, `output_tokens`,
   `cost_usd`, `calls`, `cache_read_input_tokens`), priced from
-  `scf_agent.providers.pricing.MODEL_PRICING`. Keep `FORGE_MODEL_MAX_TOKENS`
+  `scf_agent.providers.pricing.MODEL_PRICING`. Keep `SCF_MODEL_MAX_TOKENS`
   low for smoke runs.
 - **Refusal is fail-safe** — a provider safety stop (`stop_reason == "refusal"`)
   escalates to a human (`RunStatus.ESCALATED`, `needs_human`) with the refusal
@@ -126,6 +126,6 @@ a networked runner with a key configured to close it:
 ```bash
 uv sync --extra providers
 set -a; source .env.integration; set +a
-export FORGE_MODEL_PROVIDER=anthropic FORGE_MODEL_MAX_TOKENS=1024
+export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
 uv run pytest -m live_model packages/agent-runtime apps/worker -q
 ```

@@ -5,7 +5,7 @@
 the **same** :class:`~scf_api.middleware.idempotency.IdempotencyStore` protocol
 (``get`` / ``put_if_absent``) that :class:`~scf_api.middleware.idempotency.IdempotencyMiddleware`
 reserves and replays through. The composition root swaps it in behind
-``FORGE_IDEMPOTENCY_BACKEND=db``; the default stays ``memory`` and the in-memory
+``SCF_IDEMPOTENCY_BACKEND=db``; the default stays ``memory`` and the in-memory
 store remains the unit-test default, so no existing behaviour changes.
 
 Behaviour parity with the in-memory store is exact and *intentional*:
@@ -157,7 +157,7 @@ class DbIdempotencyStore:
 
 
 def build_idempotency_store(settings: Settings | None = None) -> IdempotencyStore:
-    """Return the idempotency store selected by ``FORGE_IDEMPOTENCY_BACKEND``.
+    """Return the idempotency store selected by ``SCF_IDEMPOTENCY_BACKEND``.
 
     ``memory`` (default) → the hermetic :class:`InMemoryIdempotencyStore` (unit-test
     default, no Postgres); ``db`` → the durable :class:`DbIdempotencyStore` bound to

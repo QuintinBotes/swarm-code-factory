@@ -27,6 +27,7 @@ from scf_contracts import UserRole
 
 WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-00000000c0de")
 USER_ID = uuid.UUID("00000000-0000-0000-0000-00000000beef")
+PROJECT_ID = uuid.UUID("00000000-0000-0000-0000-00000000cafe")
 
 # Secret-SHAPED sample values (the redactor is deliberately conservative: it
 # strips secret-named keys and secret-shaped substrings, so the samples below
@@ -47,8 +48,8 @@ def _principal(role: UserRole) -> Principal:
         user_id=USER_ID,
         workspace_id=WORKSPACE_ID,
         role=role,
-        email="matrix@forge.local",
-        auth_method="test",
+        email="matrix@scf.local",
+        auth_method="session_jwt",
         scopes=["*"],
     )
 
@@ -88,11 +89,11 @@ def _client(role: UserRole | None = None, settings: Settings | None = None) -> T
 
 
 def _sqlite() -> sessionmaker[Session]:
-    """An in-memory database with the whole schema and this module's workspace."""
+    """An in-memory database with the whole schema, this module's workspace and its project."""
     from sqlalchemy import StaticPool, create_engine
 
     from scf_db.base import Base
-    from scf_db.models import Workspace
+    from scf_db.models import Project, Workspace
 
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
@@ -101,6 +102,8 @@ def _sqlite() -> sessionmaker[Session]:
     db = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with db() as session:
         session.add(Workspace(id=WORKSPACE_ID, name="Matrix", slug="matrix"))
+        session.flush()
+        session.add(Project(id=PROJECT_ID, workspace_id=WORKSPACE_ID, name="Matrix", key="MTX"))
         session.commit()
     return db
 
@@ -326,7 +329,7 @@ def _alert_delivery_aimed_at(client: TestClient, workspace: uuid.UUID) -> int:
     headers = {adapter.signature_header: adapter.sign("matrix-home-workspace-alert-secret", body)}
 
     def deliver(target: uuid.UUID) -> int:
-        params = {"workspace_id": str(target), "project_id": str(uuid.uuid4())}
+        params = {"workspace_id": str(target), "project_id": str(PROJECT_ID)}
         route = "/integrations/alerts/datadog/webhook"
         return client.post(route, params=params, content=body, headers=headers).status_code
 
@@ -386,7 +389,7 @@ def check_workspace_selector_scoped() -> None:
     wrong: list[str] = []
     unauthenticated: set[str] = set()
     # The SSO config service keeps its keys under the master key.
-    master_key = {"FORGE_SECRET_KEY": "matrix-selector-master-key-0123456789"}
+    master_key = {"SCF_SECRET_KEY": "matrix-selector-master-key-0123456789"}
     with (
         mock.patch.dict(os.environ, master_key),
         TestClient(app, raise_server_exceptions=False) as client,
@@ -652,12 +655,14 @@ def check_secret_key_required_prod() -> None:
     from unittest import mock
 
     from scf_api.auth.service import _resolve_master_key
+    from scf_contracts.env import aliases
 
-    env = {k: v for k, v in os.environ.items() if k != "FORGE_SECRET_KEY"}
-    env["FORGE_ENVIRONMENT"] = "production"
+    unset = aliases(["SCF_SECRET_KEY", "SCF_ENVIRONMENT"])
+    env = {k: v for k, v in os.environ.items() if k not in unset}
+    env["SCF_ENVIRONMENT"] = "production"
     with (
         mock.patch.dict(os.environ, env, clear=True),
-        pytest.raises(RuntimeError, match="FORGE_SECRET_KEY"),
+        pytest.raises(RuntimeError, match="SCF_SECRET_KEY"),
     ):
         _resolve_master_key(None)
 

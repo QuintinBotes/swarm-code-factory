@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import logging
 import os
@@ -13,7 +14,7 @@ from functools import lru_cache
 from typing import Annotated, Any
 
 import yaml
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,7 +31,7 @@ from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.auth.rbac import Permission
 from scf_api.db import get_db
 from scf_api.deps import Principal, SettingsDep, get_current_principal
-from scf_api.enqueue import celery_app
+from scf_api.enqueue import WORKER_QUEUE, celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
 from scf_api.routers.knowledge import _workspace_root
@@ -46,6 +47,7 @@ from scf_api.services.agent_dispatch import (
     SERVER_OWNED_CONTEXT,  # noqa: F401  (re-export: historical import path)
     AgentEnqueueFailed,
     DurableEngineUnavailable,
+    FactoryPaused,
     GovernedRunRefused,
     RepoNotConnected,
     SpendCapRefused,
@@ -71,6 +73,7 @@ from scf_api.services.pull_request_status import (
     workspace_github_client,
 )
 from scf_api.services.replay_service import replay_recording
+from scf_api.services.run_hold import not_started
 from scf_api.services.workflow_engine import resolve_backend
 from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
@@ -167,11 +170,11 @@ class AgentRunStore:
 #: Raised when a run is requested on a deployment that cannot call a model.
 _NO_PROVIDER_DETAIL = (
     "no model provider is configured, so this run cannot be executed. Set "
-    "FORGE_MODEL_PROVIDER (anthropic|openai) and a key "
-    "(FORGE_MODEL_API_KEY, or the provider-native ANTHROPIC_API_KEY / "
+    "SCF_MODEL_PROVIDER (anthropic|openai) and a key "
+    "(SCF_MODEL_API_KEY, or the provider-native ANTHROPIC_API_KEY / "
     "OPENAI_API_KEY), or store one in the workspace vault. Note that the dev "
     "stack reads deploy/.env.dev, not the repo-root .env. To run offline with "
-    "canned output instead, set FORGE_ALLOW_SCRIPTED_AGENT=1 — never where a "
+    "canned output instead, set SCF_ALLOW_SCRIPTED_AGENT=1 — never where a "
     "run's result is trusted."
 )
 
@@ -186,7 +189,7 @@ def _scripted_fallback_runner() -> AgentRunner:
     model = ScriptedModelClient(
         responses=[],
         default=finish_response(
-            "Offline scripted agent (FORGE_ALLOW_SCRIPTED_AGENT=1): no model was "
+            "Offline scripted agent (SCF_ALLOW_SCRIPTED_AGENT=1): no model was "
             "called and no work was performed.",
         ),
     )
@@ -202,7 +205,7 @@ def _default_runner() -> AgentRunner:
     indistinguishable downstream from one that did the work.
 
     The offline client is still available, but only behind an explicit
-    ``FORGE_ALLOW_SCRIPTED_AGENT``, so it can never be reached by accident.
+    ``SCF_ALLOW_SCRIPTED_AGENT``, so it can never be reached by accident.
     """
     config = ModelClientConfig.from_env()
     if config is not None:
@@ -222,7 +225,7 @@ def _default_runner() -> AgentRunner:
             # Same class of deployment error, different cause: the provider is
             # configured but the client cannot be built from that config at all
             # — e.g. a local-CLI bridge URL with a blank
-            # `FORGE_CLI_BRIDGE_TOKEN`. Without this branch that misconfigured
+            # `SCF_CLI_BRIDGE_TOKEN`. Without this branch that misconfigured
             # env var surfaced as an unhandled 500 instead of the documented,
             # actionable 503 (final review, I1).
             raise HTTPException(
@@ -235,7 +238,7 @@ def _default_runner() -> AgentRunner:
 
     if get_settings().allow_scripted_agent:
         logger.warning(
-            "FORGE_ALLOW_SCRIPTED_AGENT is set and no model provider is configured: "
+            "SCF_ALLOW_SCRIPTED_AGENT is set and no model provider is configured: "
             "agent runs will return canned output and perform NO work. Never use "
             "this where a run's result is trusted."
         )
@@ -264,10 +267,10 @@ _celery_app = celery_app  # the seam tests monkeypatch
 
 def enqueue_agent_run(objective: AgentObjective) -> None:
     _celery_app().send_task(
-        "forge.agent.run",
+        "scf.agent.run",
         args=[objective.model_dump(mode="json")],
         kwargs={"idempotency_key": objective.context["agent_run_id"]},
-        queue="forge",
+        queue=WORKER_QUEUE,
     )
 
 
@@ -479,6 +482,21 @@ def _objective_from_tracker_ref(
     )
 
 
+def _check_local_root(settings: Settings, principal: Principal, root: str) -> None:
+    """A report run's checkout must be a directory in the workspace's sync directory.
+
+    403 outside it or with none configured, 422 when missing. The worker resolves it
+    again before it reads, so a link swapped in later is refused there too.
+    """
+    try:
+        if not os.path.isdir(_workspace_root(settings, principal.workspace_id, root)):
+            raise ValueError("local_root is missing or not a directory")
+    except ValueError as exc:  # also a NUL byte
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
 @router.post("/runs", response_model=CreateRunResponse, status_code=status.HTTP_202_ACCEPTED)
 def run(
     principal: RunnerPrincipalDep,
@@ -497,6 +515,11 @@ def run(
     402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
+    if body.tracker_ref and body.run_kind == "report":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="a report run takes an objective, not a tracker_ref",
+        )
     if body.tracker_ref:
         objective, server_context = _objective_from_tracker_ref(
             principal, store, tracker_adapters, body
@@ -512,6 +535,8 @@ def run(
             body.model_dump(exclude={"tracker_ref"}, exclude_unset=True)
         )
         _enforce_skill_profiles(objective, settings, principal)
+        if objective.local_root is not None:
+            _check_local_root(settings, principal, objective.local_root)
         try:
             objective = route_task_run(store.session, principal.workspace_id, objective)
         except NotRouted as exc:
@@ -522,6 +547,8 @@ def run(
         objective.primary_repo_target is not None
         # A supervised run stays on its direct path (ADR-0007), governed nowhere (#277).
         and objective.execution_mode != ExecutionMode.SUPERVISED_MULTI_AGENT
+        # A report run changes nothing, so no workflow gate applies to it (#649).
+        and objective.run_kind != "report"
     )
     try:
         if governable and resolve_backend() == "temporal":
@@ -556,6 +583,8 @@ def run(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="task not found") from exc
     except GovernedRunRefused as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=exc.reason) from exc
+    except FactoryPaused as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except SpendCapRefused as exc:
         # 402, not 429 or 503: the refusal holds until the cap's period rolls over or
         # an owner raises it; retrying sooner cannot succeed.
@@ -614,8 +643,13 @@ def list_runs(
 
 @router.get("/runs/{run_id}", response_model=AgentRunResult)
 def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRunResult:
-    """Fetch a recorded agent run result with its steps (own workspace only)."""
-    result = store.get(run_id, workspace_id=principal.workspace_id)
+    """Fetch a recorded agent run result with its steps (own workspace only).
+
+    A governed run whose agent has not started answers ``pending``, with why (#793).
+    """
+    result = store.get(run_id, workspace_id=principal.workspace_id) or not_started(
+        store.session, workspace_id=principal.workspace_id, run_id=run_id
+    )
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
     return result
@@ -668,6 +702,67 @@ def get_run_pull_request(
             status_code=status.HTTP_404_NOT_FOUND, detail=f"no pull request for run {run_id}"
         )
     return found
+
+
+#: The task that bundles a run's branch from the worker's mirror (#638).
+EXPORT_BRANCH_TASK = "scf.agent.export_branch"
+#: How long a bundle request waits for the worker.
+EXPORT_TIMEOUT_S = 60.0
+
+
+@router.get(
+    "/runs/{run_id}/branch-bundle",
+    response_class=Response,
+    responses={200: {"content": {"application/octet-stream": {}}}},
+)
+def export_run_branch(session: SessionDep, principal: ReaderDep, run_id: uuid.UUID) -> Response:
+    """The run's branch as a git bundle, for a stack that does not push it (#638).
+
+    Read like the run itself (own workspace only). The repository, the branch and
+    its commit are the ones the run recorded; the ``X-SCF-Branch`` and
+    ``X-SCF-Commit`` headers name them. The bundle holds the run's commits and
+    needs its base commit, so fetch it into a clone of the repository.
+    """
+    run = session.scalar(
+        select(AgentRun).where(
+            AgentRun.id == run_id, AgentRun.workspace_id == principal.workspace_id
+        )
+    )
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
+    artifacts = (run.output or {}).get("artifacts") or {}
+    repo = ((run.inputs or {}).get("context") or {}).get("repo_full_name")
+    branch, head = artifacts.get("branch"), artifacts.get("head_commit")
+    base = artifacts.get("base_commit")
+    if not (repo and branch and head) or head == base:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"run {run_id} committed no branch"
+        )
+    pending = _celery_app().send_task(
+        EXPORT_BRANCH_TASK,
+        args=[str(run.workspace_id), str(repo), str(branch), str(head), base],
+        queue=WORKER_QUEUE,
+        expires=EXPORT_TIMEOUT_S,  # a request no one waits for any more is not run
+    )
+    try:
+        answer = pending.get(timeout=EXPORT_TIMEOUT_S)
+    except Exception as exc:  # a timeout, or the task failed: the worker could not answer
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="worker_unavailable"
+        ) from exc
+    finally:
+        pending.forget()  # the bundle is the repository's code: drop it from the backend
+    if "bundle" not in answer:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(answer.get("error")))
+    return Response(
+        content=base64.b64decode(answer["bundle"]),
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f'attachment; filename="run-{run_id}.bundle"',
+            "X-SCF-Branch": str(branch),
+            "X-SCF-Commit": str(head),
+        },
+    )
 
 
 @router.post("/runs/{run_id}/replay", response_model=ReplayRunResponse)

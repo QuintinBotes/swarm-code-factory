@@ -72,7 +72,11 @@ def test_dump_manifest_is_valid_yaml_with_spec_schema_keys() -> None:
     assert data["id"] == "SPEC-17"
     assert data["status"] == "approved"  # StrEnum serialises to its wire value
     assert data["execution_mode"] == "single_agent"
-    assert data["requirements"][0] == {"id": "R1", "text": "Add customer search endpoint"}
+    assert data["requirements"][0] == {
+        "id": "R1",
+        "text": "Add customer search endpoint",
+        "depends_on": [],
+    }
     assert data["acceptance_criteria"][0]["req_refs"] == ["R1"]
 
 

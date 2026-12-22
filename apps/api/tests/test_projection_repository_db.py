@@ -11,7 +11,7 @@ the ``(spec_id)`` / ``(spec_id, criterion_ext_id)`` unique constraints, durabili
 across repository instances, byte-for-byte parity with the in-memory store, and
 structural conformance to the same protocol the in-memory store implements. Skips
 cleanly (parked) when no Postgres is reachable; runs under
-``FORGE_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
+``SCF_TEST_DATABASE_URL`` (pgvector :5433) in the gate.
 
 Each behaviour mirrors the in-memory contract, so both backends are proven to
 satisfy the same protocol identically.

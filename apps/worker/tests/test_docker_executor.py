@@ -40,26 +40,26 @@ REPO = "owner/repo"
 #: Built in parts so the secret scanner does not take this fake for a real credential.
 DATABASE_URL = "postgresql://scf:" + "db-password-must-not-leak" + "@db/scf"
 ENV = {
-    "FORGE_RUN_IMAGE": IMAGE,
-    "FORGE_RUN_NETWORK": "scf_run_units",
-    "FORGE_RUN_UNIT_DOCKER_HOST": "tcp://run-docker-proxy:2375",
-    "FORGE_RUN_CPUS": "1.5",
-    "FORGE_RUN_MEMORY_MB": "1024",
-    "FORGE_RUN_PIDS_LIMIT": "256",
-    "FORGE_RUN_TMPFS_MB": "128",
-    "FORGE_SANDBOX_DOCKER_HOST": "tcp://docker-proxy:2375",
-    "FORGE_SANDBOX_WORKTREE_VOLUME": "scf_repos",
-    "FORGE_SANDBOX_WORKTREE_ROOT": "/srv/scf/worktrees",
-    "FORGE_REPO_MIRRORS_DIR": "/srv/scf/worktrees/mirrors",
+    "SCF_RUN_IMAGE": IMAGE,
+    "SCF_RUN_NETWORK": "scf_run_units",
+    "SCF_RUN_UNIT_DOCKER_HOST": "tcp://run-docker-proxy:2375",
+    "SCF_RUN_CPUS": "1.5",
+    "SCF_RUN_MEMORY_MB": "1024",
+    "SCF_RUN_PIDS_LIMIT": "256",
+    "SCF_RUN_TMPFS_MB": "128",
+    "SCF_SANDBOX_DOCKER_HOST": "tcp://docker-proxy:2375",
+    "SCF_SANDBOX_WORKTREE_VOLUME": "scf_repos",
+    "SCF_SANDBOX_WORKTREE_ROOT": "/srv/scf/worktrees",
+    "SCF_REPO_MIRRORS_DIR": "/srv/scf/worktrees/mirrors",
 }
 
 
 @pytest.fixture(autouse=True)
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The worktree root, with the worker's mirrors under it as Compose sets them."""
-    monkeypatch.setitem(ENV, "FORGE_SANDBOX_WORKTREE_ROOT", str(tmp_path))
-    monkeypatch.setitem(ENV, "FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setitem(ENV, "SCF_SANDBOX_WORKTREE_ROOT", str(tmp_path))
+    monkeypatch.setitem(ENV, "SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
     return tmp_path
 
 
@@ -161,7 +161,7 @@ class FakeClient:
 
     def sandbox(self, run_id: uuid.UUID = RUN) -> FakeContainer:
         """A sandbox container of the same run, as the unit's own provider creates it."""
-        labels = {SANDBOX_LABEL: "true", "forge.agent_run_id": str(run_id)}
+        labels = {SANDBOX_LABEL: "true", "scf.agent_run_id": str(run_id)}
         container = FakeContainer(self, labels, status="running")
         self.store[container.id] = container
         return container
@@ -173,7 +173,7 @@ def _executor(client: FakeClient, env: dict[str, str] | None = None) -> DockerRu
 
 def _unit_env(**extra: str) -> dict[str, str]:
     """What the worker hands a unit: its allow-listed environment and its run token."""
-    return unit_environment("run-token", {**ENV, "FORGE_MODEL_API_KEY": "sk-model", **extra})
+    return unit_environment("run-token", {**ENV, "SCF_MODEL_API_KEY": "sk-model", **extra})
 
 
 # --------------------------------------------------------------------------- #
@@ -192,8 +192,8 @@ def test_launch_creates_one_hardened_container_running_the_run_entry_point() -> 
     assert str(RUN) in request["name"]
     assert request["labels"] == {
         RUN_UNIT_LABEL: "true",
-        "forge.agent_run_id": str(RUN),
-        "forge.workspace_id": str(WS),
+        "scf.agent_run_id": str(RUN),
+        "scf.workspace_id": str(WS),
     }
     assert request["user"] == "1000:1000"
     assert request["read_only"] is True and "/tmp" in request["tmpfs"]
@@ -215,10 +215,10 @@ def test_a_unit_that_does_not_start_is_removed_and_the_launch_fails() -> None:
         _executor(client).launch(RUN, WS, env=_unit_env())
 
     assert client.store == {} and len(client.removed) == 1
-    assert not docker_executor.run_area(ENV["FORGE_SANDBOX_WORKTREE_ROOT"], RUN).exists()
+    assert not docker_executor.run_area(ENV["SCF_SANDBOX_WORKTREE_ROOT"], RUN).exists()
 
 
-@pytest.mark.parametrize("name", ["FORGE_RUN_CPUS", "FORGE_RUN_MEMORY_MB", "FORGE_RUN_PIDS_LIMIT"])
+@pytest.mark.parametrize("name", ["SCF_RUN_CPUS", "SCF_RUN_MEMORY_MB", "SCF_RUN_PIDS_LIMIT"])
 @pytest.mark.parametrize("value", ["lots", "0", "-1", "inf"])
 def test_an_unusable_limit_is_refused_naming_it(name: str, value: str) -> None:
     with pytest.raises(ValueError, match=name):
@@ -241,8 +241,8 @@ def test_the_unit_environment_holds_allowed_names_only_and_no_database_credentia
     client = FakeClient()
     # Set in the worker's own environment: the unit must still not get them.
     env = _unit_env(
-        FORGE_DATABASE_URL=DATABASE_URL,
-        FORGE_REDIS_URL="redis://:pw@redis/0",
+        SCF_DATABASE_URL=DATABASE_URL,
+        SCF_REDIS_URL="redis://:pw@redis/0",
         PATH="/opt/host/bin",
         HOME="/srv/operator",
     )
@@ -251,15 +251,15 @@ def test_the_unit_environment_holds_allowed_names_only_and_no_database_credentia
 
     environment = client.created[0]["environment"]
     assert set(environment) <= RUN_PROCESS_ALLOWED_ENV
-    assert "FORGE_DATABASE_URL" not in environment
+    assert "SCF_DATABASE_URL" not in environment
     assert DATABASE_URL not in str(client.created[0])
     assert environment[RUN_TOKEN_ENV] == "run-token"
-    assert environment["FORGE_MODEL_API_KEY"] == "sk-model"
+    assert environment["SCF_MODEL_API_KEY"] == "sk-model"
     # The image sets these for its own user and interpreter; the worker's would break them.
     assert not {"PATH", "HOME"} & set(environment)
 
 
-@pytest.mark.parametrize("name", sorted(RUN_PROCESS_DENIED_ENV | {"FORGE_REDIS_URL"}))
+@pytest.mark.parametrize("name", sorted(RUN_PROCESS_DENIED_ENV | {"SCF_REDIS_URL"}))
 def test_a_create_request_carrying_a_name_off_the_allow_list_is_never_sent(name: str) -> None:
     client = FakeClient()
 
@@ -274,13 +274,13 @@ def test_the_unit_never_gets_the_workers_daemon_endpoint() -> None:
     """The worker's proxy allows exec into the worker; a unit gets its own filter or none."""
     client = FakeClient()
     _executor(client).launch(RUN, WS, env=_unit_env())
-    assert client.created[0]["environment"]["FORGE_SANDBOX_DOCKER_HOST"] == (
+    assert client.created[0]["environment"]["SCF_SANDBOX_DOCKER_HOST"] == (
         "tcp://run-docker-proxy:2375"
     )
 
-    without = {k: v for k, v in ENV.items() if k != "FORGE_RUN_UNIT_DOCKER_HOST"}
+    without = {k: v for k, v in ENV.items() if k != "SCF_RUN_UNIT_DOCKER_HOST"}
     _executor(client, without).launch(uuid.uuid4(), WS, env=_unit_env())
-    assert "FORGE_SANDBOX_DOCKER_HOST" not in client.created[1]["environment"]
+    assert "SCF_SANDBOX_DOCKER_HOST" not in client.created[1]["environment"]
 
 
 # --------------------------------------------------------------------------- #
@@ -313,8 +313,8 @@ def test_the_unit_mounts_its_runs_area_and_only_its_repositorys_mirror_read_only
     alternates = (clones / REPO / "objects" / "info" / "alternates").read_text()
     assert alternates.strip() == str(mirror / "objects")
     environment = request["environment"]
-    assert environment["FORGE_SANDBOX_WORKTREE_ROOT"] == area["Target"]
-    assert environment["FORGE_REPO_MIRRORS_DIR"] == f"{area['Target']}/mirrors"
+    assert environment["SCF_SANDBOX_WORKTREE_ROOT"] == area["Target"]
+    assert environment["SCF_REPO_MIRRORS_DIR"] == f"{area['Target']}/mirrors"
     assert not {"volumes", "volumes_from", "devices", "network", "networking_config"} & set(request)
     assert request["network_mode"] == "scf_run_units"
 
@@ -613,8 +613,8 @@ def test_preflight_passes_with_a_reachable_daemon_and_the_image_present() -> Non
     [
         (FakeClient(reachable=False), ENV, "docker daemon unreachable at tcp://docker-proxy:2375"),
         (FakeClient(images=set()), ENV, f"run image {IMAGE} is not on the docker host"),
-        (FakeClient(), {**ENV, "FORGE_RUN_IMAGE": ""}, "FORGE_RUN_IMAGE is not set"),
-        (FakeClient(), {"FORGE_RUN_IMAGE": IMAGE}, "FORGE_SANDBOX_WORKTREE_ROOT"),
+        (FakeClient(), {**ENV, "SCF_RUN_IMAGE": ""}, "SCF_RUN_IMAGE is not set"),
+        (FakeClient(), {"SCF_RUN_IMAGE": IMAGE}, "SCF_SANDBOX_WORKTREE_ROOT"),
     ],
 )
 def test_preflight_fails_with_a_clear_error(
@@ -625,9 +625,9 @@ def test_preflight_fails_with_a_clear_error(
 
 
 def test_preflight_refuses_mirrors_a_unit_could_not_see(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_REPO_MIRRORS_DIR", "/var/lib/scf/mirrors")
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", "/var/lib/scf/mirrors")
 
-    with pytest.raises(ExecutorUnavailable, match="FORGE_REPO_MIRRORS_DIR"):
+    with pytest.raises(ExecutorUnavailable, match="SCF_REPO_MIRRORS_DIR"):
         _executor(FakeClient()).preflight()
 
 

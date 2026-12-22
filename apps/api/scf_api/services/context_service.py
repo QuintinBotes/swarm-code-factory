@@ -44,7 +44,13 @@ from scf_db.models import (
 )
 from scf_knowledge import KnowledgeService
 from scf_knowledge.text import is_instruction_path, strip_uri_credentials
-from scf_spec import FileSpecEngine, SpecNotFoundError, is_spec_key, spec_id_for_key
+from scf_spec import (
+    FileSpecEngine,
+    SpecNotFoundError,
+    SpecUnreadableError,
+    is_spec_key,
+    spec_id_for_key,
+)
 from scf_world import (
     KNOWN_AS_KEY,
     EntityData,
@@ -73,6 +79,9 @@ KNOWLEDGE_K = 20
 
 #: Characters of the task sent to the knowledge search as its query.
 MAX_QUERY_CHARS = 4_000
+
+#: Dropped items a bundle lists per kind; ``dropped_total`` counts them all (#671).
+MAX_DROPPED_PER_KIND = 5
 
 #: Page size when scanning every workspace entity for task mentions.
 ENTITY_SCAN_LIMIT = 200
@@ -225,8 +234,10 @@ def _fact_text(
         target = labels.get(fact.object_id, str(fact.object_id))
     else:  # pragma: no cover - the DB CHECK makes this unreachable
         target = ""
+    # A plan, a requirement or a condition must never read as something that is so.
+    mood = f"{fact.mood.value.upper()}, not how things are: " if fact.mood is not None else ""
     lines = [
-        f"{subject} {fact.phrase} {target} "
+        f"{mood}{subject} {fact.phrase} {target} "
         f"[layer={fact.layer.value}, confidence={fact.confidence:.2f}, "
         f"effective_confidence={effective:.2f}]"
     ]
@@ -481,13 +492,21 @@ def _spec_candidates(
             continue
         try:
             manifest = engine.read_manifest(resolved)
-        except SpecNotFoundError:
+        except (SpecNotFoundError, SpecUnreadableError) as exc:
             # A key-shaped token in prose is not necessarily a spec; only a
             # caller-supplied id earns a dropped entry.
             if raw in caller_set:
                 dropped.append(
                     DroppedItemOut(
-                        kind="spec", id=raw, source=f"spec:{raw}", reason="spec_not_found", tokens=0
+                        kind="spec",
+                        id=raw,
+                        source=f"spec:{raw}",
+                        reason=(
+                            "spec_not_found"
+                            if isinstance(exc, SpecNotFoundError)
+                            else "spec_unreadable"
+                        ),
+                        tokens=0,
                     )
                 )
             continue
@@ -702,6 +721,12 @@ def assemble_context(
             break
         moved = kept
     dropped = [*spec_dropped, *dropped]
+    per_kind: dict[str, int] = {}
+    listed: list[DroppedItemOut] = []
+    for item in dropped:
+        per_kind[item.kind] = per_kind.get(item.kind, 0) + 1
+        if per_kind[item.kind] <= MAX_DROPPED_PER_KIND:
+            listed.append(item)
 
     refs: list[ContextRefOut] = []
     seen_refs: set[tuple[str, str]] = set()
@@ -737,7 +762,8 @@ def assemble_context(
             )
             for candidate in included
         ],
-        dropped=dropped,
+        dropped=listed,
+        dropped_total=len(dropped),
         context_refs=refs,
         agent_run_id=agent_run_id,
     )

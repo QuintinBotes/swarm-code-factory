@@ -54,7 +54,7 @@ class ObservabilityService:
         assembler: RunTraceAssembler | None = None,
         recorder: SpanRecorder | None = None,
     ) -> None:
-        # Backend chosen by ``FORGE_AUDIT_BACKEND`` (default ``memory`` → the
+        # Backend chosen by ``SCF_AUDIT_BACKEND`` (default ``memory`` → the
         # hermetic in-memory store, so existing tests stay green untouched; ``db``
         # → the durable Postgres-backed store behind the same protocol).
         self.audit = audit_log or default_audit_log()

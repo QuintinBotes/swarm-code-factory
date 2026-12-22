@@ -7,7 +7,7 @@ list/read writes a redacted ``MCP_CALL`` row to the platform audit log, and that
 a write is denied by default. Marked ``integration`` + ``live_mcp`` and skips
 cleanly unless ``MCP_LIVE_TRANSPORT`` is truthy — no external cred.
 
-The **durable-Postgres** row assertion (``FORGE_MCP_AUDIT_BACKEND=db`` against a
+The **durable-Postgres** row assertion (``SCF_MCP_AUDIT_BACKEND=db`` against a
 real ``AuditStore``) is parked to the integration lane with a live PG; this test
 proves the bridge against the in-memory platform store.
 

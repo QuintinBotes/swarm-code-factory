@@ -78,7 +78,7 @@ class TestSpInitiatedLogin:
         )
         assert response.status_code == 302
         assert response.headers["location"] == "/board"
-        assert "forge_session=" in response.headers.get("set-cookie", "")
+        assert "scf_session=" in response.headers.get("set-cookie", "")
 
         with session_factory() as session:
             user = session.execute(select(User).where(User.email == "dana@acme.com")).scalar_one()
@@ -89,7 +89,7 @@ class TestSpInitiatedLogin:
             assert link.external_id == "dana@acme.com"
 
         # The minted session cookie is a working SCF API credential.
-        cookie = response.headers["set-cookie"].split("forge_session=")[1].split(";")[0]
+        cookie = response.headers["set-cookie"].split("scf_session=")[1].split(";")[0]
         principal = get_auth_service().authenticate(cookie)
         assert principal.workspace_id == WS_ID
         # Spec L §6a: the login's key is the person, and says it came from the web.
@@ -262,8 +262,8 @@ class TestAuditAndNonRegression:
         self, client_factory, session_factory, idp_keypair, monkeypatch
     ):
         """AC22: the V1 OAuth path is unaffected by an enabled SAML config."""
-        monkeypatch.setenv("FORGE_OAUTH_GITHUB_CLIENT_ID", "cid")
-        monkeypatch.setenv("FORGE_OAUTH_GITHUB_CLIENT_SECRET", "sec")
+        monkeypatch.setenv("SCF_OAUTH_GITHUB_CLIENT_ID", "cid")
+        monkeypatch.setenv("SCF_OAUTH_GITHUB_CLIENT_SECRET", "sec")
         install_config(session_factory, idp_keypair)
         client = client_factory(authenticated=False)
         response = client.post("/auth/login", json={"provider": "github"})

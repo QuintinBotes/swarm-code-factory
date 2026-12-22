@@ -25,7 +25,7 @@ from scf_agent.replay import (
     ReplayDivergenceError,
     RunCassette,
 )
-from scf_agent.runtime import AgentRunner
+from scf_agent.runtime import DEFAULT_MAX_ITERATIONS, AgentRunner
 from scf_agent.tools import ToolRegistry
 from scf_api.services.replay_service import Boundary, ReplayDivergence
 from scf_contracts import (
@@ -82,7 +82,7 @@ def fork_recording(
     fork_index: int,
     new_client: ModelClient,
     tools: ToolRegistry | None = None,
-    max_iterations: int = 12,
+    max_iterations: int = DEFAULT_MAX_ITERATIONS,
 ) -> ForkOutcome:
     """Replay ``objective`` up to ``fork_index``, then run live off ``new_client``.
 

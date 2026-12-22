@@ -19,6 +19,7 @@ from functools import lru_cache
 from typing import Any
 
 from scf_contracts import Chunk, IndexResult
+from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient, KnowledgeStore
 from scf_knowledge import (
     KnowledgeService,
@@ -26,7 +27,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     chunk_file,
 )
-from scf_knowledge.sync import embed_backlog
+from scf_knowledge.sync import embed_backlog, refresh_counts
 from scf_worker.celery_app import celery_app
 from scf_worker.reliability import ScfTask
 
@@ -51,6 +52,7 @@ def index_source(store: KnowledgeStore, source_id: str, files: Mapping[str, str]
     """Chunk ``files`` and index them into ``store`` for ``source_id``."""
     result = store.index(source_id, chunk_files(files))
     embedded, errors = embed_backlog(store, source_id)
+    refresh_counts(store, source_id)
     return result.model_copy(
         update={"updated": result.updated + embedded, "errors": [*result.errors, *errors]}
     )
@@ -67,7 +69,6 @@ def get_configured_embedder() -> EmbeddingClient | None:
     through the api's SSRF guard seam; the key is read from the env on
     demand, never stored on settings.
     """
-    import os
     from functools import partial
 
     from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
@@ -76,7 +77,7 @@ def get_configured_embedder() -> EmbeddingClient | None:
     settings = get_settings()
     return build_embedding_client_from_settings(
         settings,
-        api_key=os.environ.get("FORGE_EMBEDDING_API_KEY"),
+        api_key=getenv("SCF_EMBEDDING_API_KEY"),
         url_validator=partial(
             assert_safe_url,
             allow_private=settings.ssrf_allow_private,
@@ -92,17 +93,18 @@ def build_knowledge_service() -> KnowledgeService:
     """Build the default knowledge service from configuration.
 
     Uses the *configured* production embedder (spec J §2.5, ADR-0018):
-    ``FORGE_EMBEDDING_PROVIDER`` unset means no embedder, so indexing stores
+    ``SCF_EMBEDDING_PROVIDER`` unset means no embedder, so indexing stores
     chunks without embeddings for honest BM25-only search — never the hash
     embedder. The reranker is resolved by the shared
     :func:`build_reranker_from_settings` factory (HARD-03) so a worker-side
     ``search`` uses the same budgeted, SSRF-guarded live reranker the API does
-    when ``FORGE_RERANK_PROVIDER`` is set — and no reranker (``"off"``)
+    when ``SCF_RERANK_PROVIDER`` is set — and no reranker (``"off"``)
     otherwise. Reranking is query-time only, so indexing throughput is
     unaffected.
     """
     import os
 
+    from scf_api.services.world_service import removal_key
     from scf_api.settings import get_settings
     from scf_db import create_session_factory
 
@@ -121,10 +123,11 @@ def build_knowledge_service() -> KnowledgeService:
         rerank_candidates=settings.rerank_candidates,
         rerank_enabled=settings.rerank_enabled,
         rerank_budget_ms=settings.rerank_timeout_ms,
+        removal_key=removal_key,
     )
 
 
-@celery_app.task(bind=True, base=ScfTask, name="forge.knowledge.index_source")
+@celery_app.task(bind=True, base=ScfTask, name="scf.knowledge.index_source")
 def index_source_task(
     self: ScfTask,
     source_id: str,

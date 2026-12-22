@@ -16,14 +16,14 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
-from scf_knowledge.chunking import DEFAULT_MAX_CHARS, _pack, weight_for
+from scf_knowledge.chunking import DEFAULT_MAX_CHARS, _fit_header, _pack, weight_for
 from scf_knowledge.redaction import redact_secrets
 
 __all__ = ["CommitRecord", "at_cutoff", "commit_chunks", "issue_chunks", "pull_chunks"]
@@ -82,23 +82,29 @@ def _entry(item: Item, where: str = "") -> str:
     return f"{head}\n{text}" if text else head
 
 
-def _chunks(path: str, header: str, entries: Sequence[str], max_chars: int) -> list[Chunk]:
+def _chunks(
+    path: str,
+    header: str,
+    entries: Sequence[str],
+    max_chars: int,
+    redact: Callable[[str], str],
+) -> list[Chunk]:
     """``header`` on every piece; whole entries packed, an over-long one cut on lines.
 
     The header and each entry are masked whole before packing, so no secret is cut.
     """
-    header = redact_secrets(header)
+    header = redact(header)
     lines: list[str] = []
     units: list[tuple[int, int]] = []
-    for entry in map(redact_secrets, entries):
+    for entry in map(redact, entries):
         if lines:
             lines.append("")
         start = len(lines)
         lines.extend(entry.splitlines() or [""])
         units.append((start, len(lines) - 1))
-    budget = max(max_chars - len(header) - 1, max_chars // 2)
+    header, budget = _fit_header(header, max_chars)
     out: list[Chunk] = []
-    for body, start, end in _pack(lines, units, budget, max_chars) or [("", 0, 0)]:
+    for body, start, end in _pack(lines, units, budget) or [("", 0, 0)]:
         content = f"{header}\n{body}".rstrip()
         out.append(
             Chunk(
@@ -128,6 +134,7 @@ def issue_chunks(
     *,
     cutoff: datetime | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
+    redact: Callable[[str], str] = redact_secrets,
 ) -> list[Chunk]:
     """``Issue #n [open|closed <date>] title (labels)``, then body and comments.
 
@@ -142,7 +149,7 @@ def issue_chunks(
     title = _one_line(issue.get("title"))
     header = f"Issue #{issue['number']} [{state}] {title}{_labels(issue)}"
     entries = [_entry(issue), *_in_time_order(cutoff, ((c, "") for c in comments))]
-    return _chunks(f"issues/{issue['number']}", header, entries, max_chars)
+    return _chunks(f"issues/{issue['number']}", header, entries, max_chars, redact)
 
 
 def pull_chunks(
@@ -152,6 +159,7 @@ def pull_chunks(
     *,
     cutoff: datetime | None = None,
     max_chars: int = DEFAULT_MAX_CHARS,
+    redact: Callable[[str], str] = redact_secrets,
 ) -> list[Chunk]:
     """``PR #n [merged <date>, merge commit <sha> | closed <date> | open] title (labels)``.
 
@@ -178,10 +186,15 @@ def pull_chunks(
             ((c, f" on {_one_line(c['path'])}" if c.get("path") else "") for c in review_comments),
         ),
     ]
-    return _chunks(f"pulls/{pull['number']}", header, entries, max_chars)
+    return _chunks(f"pulls/{pull['number']}", header, entries, max_chars, redact)
 
 
-def commit_chunks(record: CommitRecord, *, max_chars: int = DEFAULT_MAX_CHARS) -> list[Chunk]:
+def commit_chunks(
+    record: CommitRecord,
+    *,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    redact: Callable[[str], str] = redact_secrets,
+) -> list[Chunk]:
     """``sha date subject (#PR)``, then the message body and the touched paths."""
     match = _PR_REF_RE.search(record.subject) or _PR_REF_RE.search(record.body)
     pr = next((g for g in match.groups() if g), None) if match else None
@@ -192,7 +205,7 @@ def commit_chunks(record: CommitRecord, *, max_chars: int = DEFAULT_MAX_CHARS) -
     if len(record.paths) > MAX_COMMIT_PATHS:
         shown.append(f"... and {len(record.paths) - MAX_COMMIT_PATHS} more paths")
     entries = [e for e in (_quote(record.body), "\n".join(shown)) if e]
-    return _chunks(f"commits/{record.sha}", header, entries, max_chars)
+    return _chunks(f"commits/{record.sha}", header, entries, max_chars, redact)
 
 
 def at_cutoff(items: Iterable[Item], cutoff: datetime) -> Iterator[Item]:

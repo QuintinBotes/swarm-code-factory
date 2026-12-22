@@ -5,7 +5,7 @@
 **same** ``ProjectionRepository`` protocol (``replace_spec_links`` /
 ``upsert_rollup`` / ``get_rollup`` / ``get_projection_version`` /
 ``list_rollups`` / ``get_links`` / ``list_links``) — so the F23 composition root
-swaps it in behind ``FORGE_PROJECTION_BACKEND=db`` with no behavioural change.
+swaps it in behind ``SCF_PROJECTION_BACKEND=db`` with no behavioural change.
 The default stays ``memory`` and the in-memory store remains the unit-test
 default (the projection class docstring calls the DB repo the "parked" sync repo;
 this is that repo, now built).

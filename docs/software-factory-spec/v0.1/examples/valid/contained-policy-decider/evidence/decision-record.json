@@ -1,0 +1,25 @@
+{
+  "human_decisions": true,
+  "decisions": [
+    {
+      "subject": "AC-4",
+      "decider": {
+        "identity": "person:7f3a",
+        "kind": "person"
+      },
+      "decision": "approved",
+      "decided_at": "2026-11-20T11:02:00Z",
+      "rationale": "The wording of the export dialog reads as agreed."
+    },
+    {
+      "subject": "change",
+      "decider": {
+        "identity": "policy:low-risk@sha256:00d3ec25567761f66375cdf9a48fbde9c4c9ecce0c8cad51d1927f01cdd970e8",
+        "kind": "agent"
+      },
+      "decision": "approved",
+      "decided_at": "2026-11-20T11:03:00Z",
+      "rationale": "The change is classified low and met every check."
+    }
+  ]
+}

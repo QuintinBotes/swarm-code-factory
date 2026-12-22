@@ -26,17 +26,17 @@ _spec.loader.exec_module(conftest)
 
 
 def test_resolve_test_database_url_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("FORGE_TEST_DATABASE_URL", raising=False)
+    monkeypatch.delenv("SCF_TEST_DATABASE_URL", raising=False)
     assert conftest.resolve_test_database_url() is None
 
-    monkeypatch.setenv("FORGE_TEST_DATABASE_URL", "postgresql+psycopg://u:p@h:5432/db")
+    monkeypatch.setenv("SCF_TEST_DATABASE_URL", "postgresql+psycopg://u:p@h:5432/db")
     assert conftest.resolve_test_database_url() == "postgresql+psycopg://u:p@h:5432/db"
 
 
 def test_resolve_test_database_url_treats_empty_as_unset(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("FORGE_TEST_DATABASE_URL", "")
+    monkeypatch.setenv("SCF_TEST_DATABASE_URL", "")
     assert conftest.resolve_test_database_url() is None
 
 
@@ -62,10 +62,10 @@ def test_redis_url_or_skip_skips_with_a_reason_when_nothing_answers(
     with socket.socket() as sock:  # a port nothing listens on once closed
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    monkeypatch.setenv("FORGE_REDIS_URL", f"redis://127.0.0.1:{port}/0")
+    monkeypatch.setenv("SCF_REDIS_URL", f"redis://127.0.0.1:{port}/0")
     with pytest.raises(pytest.skip.Exception) as skipped:
         conftest.redis_url_or_skip()
-    assert "FORGE_REDIS_URL" in str(skipped.value)
+    assert "SCF_REDIS_URL" in str(skipped.value)
     assert "make test-services-up" in str(skipped.value)
 
 
@@ -88,7 +88,7 @@ def test_redis_url_or_skip_returns_the_configured_url_when_redis_answers(
         return _Answers()
 
     monkeypatch.setattr(redis.Redis, "from_url", _from_url)
-    monkeypatch.setenv("FORGE_REDIS_URL", "redis://example.test:6379/3")
+    monkeypatch.setenv("SCF_REDIS_URL", "redis://example.test:6379/3")
     assert conftest.redis_url_or_skip() == "redis://example.test:6379/3"
     assert seen == ["redis://example.test:6379/3"]
 
@@ -96,7 +96,7 @@ def test_redis_url_or_skip_returns_the_configured_url_when_redis_answers(
 def test_redis_url_or_skip_defaults_to_the_url_the_worker_uses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delenv("FORGE_REDIS_URL", raising=False)
+    monkeypatch.delenv("SCF_REDIS_URL", raising=False)
     assert conftest.resolve_test_redis_url() == "redis://localhost:6379/0"
 
 

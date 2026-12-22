@@ -43,7 +43,7 @@ def test_f08_consumes_supervised_result_unchanged(
     result = make_supervisor().run(obj)
 
     pr = _F08Fake().consume(result)
-    assert pr["branch_name"] == "forge/TASK-123"
+    assert pr["branch_name"] == "scf/TASK-123"
     assert pr["head_commit_sha"]
     assert "app/api.py" in pr["changed_files"]
     assert pr["diff_stat"]["files"] >= 1

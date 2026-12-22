@@ -26,7 +26,7 @@ from scf_api.services.context_service import (
     assemble_context,
 )
 from scf_api.services.world_service import get_world_service
-from scf_knowledge import KnowledgeService
+from scf_knowledge import KnowledgeService, SearchTimeoutError
 from scf_spec import FileSpecEngine
 from scf_world import WorldModelService
 
@@ -78,6 +78,10 @@ def assemble(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except RunFinishedError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except SearchTimeoutError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
     if body.agent_run_id is not None:
         session.commit()
     return bundle

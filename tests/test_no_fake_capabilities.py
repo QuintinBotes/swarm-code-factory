@@ -42,7 +42,7 @@ def test_no_shipped_code_mentions_a_fabricated_pr_url() -> None:
 
 # Construction sites of the retrieval fakes (ADR-0018). The defining modules
 # are exempt (they define the classes; the reranker factory no longer builds
-# the fixture at all — ``FORGE_RERANK_PROVIDER=fixture`` is refused, tests
+# the fixture at all — ``SCF_RERANK_PROVIDER=fixture`` is refused, tests
 # construct ``FixtureRerankerClient()`` directly), as are the two eval
 # harness modules whose deterministic-client path is a documented wiring
 # check. The rest of ``packages/evaluation`` — sweval, benchmark, golden and

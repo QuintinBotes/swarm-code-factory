@@ -54,7 +54,7 @@ def test_every_object_has_recommended_labels() -> None:
     for doc in render_docs("default"):
         labels = (doc.get("metadata") or {}).get("labels") or {}
         # Skip subchart (bundled datastore) objects — they carry their own labels.
-        if labels.get("app.kubernetes.io/part-of") != "forge":
+        if labels.get("app.kubernetes.io/part-of") != "scf":
             continue
         for key in RECOMMENDED_LABELS:
             assert key in labels, f"{doc['kind']}/{doc['metadata']['name']} missing {key}"
@@ -91,14 +91,14 @@ def test_secret_and_config_keys_are_disjoint() -> None:
     """AC9 — no key in the Secret also appears in the ConfigMap."""
     require_helm()
     docs = render_docs("default")
-    cm_keys = set(_named(docs, "ConfigMap", "forge-env").get("data") or {})
-    secret = _named(docs, "Secret", "forge-secret")
+    cm_keys = set(_named(docs, "ConfigMap", "scf-env").get("data") or {})
+    secret = _named(docs, "Secret", "scf-secret")
     sec_keys = set(secret.get("stringData") or {}) | set(secret.get("data") or {})
     assert cm_keys & sec_keys == set(), f"leaked keys: {cm_keys & sec_keys}"
     boot = {
-        "FORGE_SECRET_KEY",
+        "SCF_SECRET_KEY",
         "AUTH_SECRET",
-        "FORGE_VAULT_KEYS",
+        "SCF_VAULT_KEYS",
         "API_KEY_PEPPER",
         "INTERNAL_SERVICE_TOKEN",
     }
@@ -106,8 +106,8 @@ def test_secret_and_config_keys_are_disjoint() -> None:
     # The BYOK model key lives in the Secret but is OPTIONAL (blank -> offline
     # scripted model), so it is present-not-required: assert it renders as a key,
     # but do NOT require a non-blank value (that would break the offline default).
-    assert "FORGE_MODEL_API_KEY" in sec_keys
-    assert "FORGE_VAULT_ACTIVE_KEY_VERSION" in cm_keys
+    assert "SCF_MODEL_API_KEY" in sec_keys
+    assert "SCF_VAULT_ACTIVE_KEY_VERSION" in cm_keys
 
 
 def test_production_images_are_digest_pinned() -> None:
@@ -135,9 +135,9 @@ def test_production_emits_no_bundled_stateful_objects() -> None:
     docs = render_docs("production")
     assert _by_kind(docs, "StatefulSet") == []
     claims = [d["metadata"]["name"] for d in _by_kind(docs, "PersistentVolumeClaim")]
-    assert claims == ["forge-specs"]
-    cm = _named(docs, "ConfigMap", "forge-env")["data"]
-    assert cm["POSTGRES_HOST"] == "forge-postgres.managed.example.com"
+    assert claims == ["scf-specs"]
+    cm = _named(docs, "ConfigMap", "scf-env")["data"]
+    assert cm["POSTGRES_HOST"] == "scf-postgres.managed.example.com"
 
 
 @pytest.mark.parametrize("profile", list(PROFILES), ids=list(PROFILES))

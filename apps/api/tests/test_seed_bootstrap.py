@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.auth.service import AuthenticationError, AuthService
 from scf_api.scripts import seed as seed_module
 from scf_db.base import Base
-from scf_db.models import PlatformAPIKey, Project, User, Workspace
+from scf_db.models import PlatformAPIKey, Project, RoleGrant, User, Workspace
 
 
 @pytest.fixture
@@ -45,7 +45,7 @@ def factory(monkeypatch: pytest.MonkeyPatch) -> Iterator[sessionmaker[Session]]:
 @pytest.fixture
 def durable_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Select the Postgres-backed key store, as the compose files now do."""
-    monkeypatch.setenv("FORGE_APIKEY_BACKEND", "db")
+    monkeypatch.setenv("SCF_APIKEY_BACKEND", "db")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()
@@ -55,7 +55,7 @@ def durable_keys(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 def _token_from(capsys: pytest.CaptureFixture[str]) -> str | None:
     for word in capsys.readouterr().out.split():
-        if word.startswith("forge_"):
+        if word.startswith("scf_"):
             return word
     return None
 
@@ -66,7 +66,7 @@ def _token_from(capsys: pytest.CaptureFixture[str]) -> str | None:
 def test_seed_creates_the_demo_workspace_and_admin(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
 
     with factory() as session:
@@ -83,7 +83,7 @@ def test_seed_creates_a_default_project(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A task's project is a required FK, so no project means no work at all."""
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
 
     with factory() as session:
@@ -98,7 +98,7 @@ def test_seed_creates_a_default_project(
 def test_seed_is_idempotent(
     factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
     seed_module.seed()
 
@@ -106,6 +106,55 @@ def test_seed_is_idempotent(
         assert len(session.scalars(select(Workspace)).all()) == 1
         assert len(session.scalars(select(User)).all()) == 1
         assert len(session.scalars(select(Project)).all()) == 1
+
+
+def test_a_demo_admin_seeded_before_the_rename_stays_the_admin(
+    factory: sessionmaker[Session],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An install seeded as ``admin@forge.local`` keeps that user (until 0.2.0 and after):
+    a re-seed adds no second admin and names the existing one."""
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
+    with factory() as session:
+        workspace = Workspace(name="Demo", slug=seed_module.DEMO_WORKSPACE_SLUG)
+        session.add(workspace)
+        session.flush()
+        session.add(
+            User(
+                workspace_id=workspace.id,
+                email="admin@forge.local",
+                name="Demo Admin",
+                role=seed_module.DbUserRole.ADMIN,
+            )
+        )
+        session.commit()
+
+    seed_module.seed()
+
+    with factory() as session:
+        assert [u.email for u in session.scalars(select(User))] == ["admin@forge.local"]
+    assert "admin='admin@forge.local'" in capsys.readouterr().out
+
+
+def test_the_seeded_admin_lists_the_demo_project(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GET /projects reads role grants, so the admin needs one to see DEMO (#644)."""
+    from scf_api.services.authz_service import AuthzService
+
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
+    seed_module.seed()
+    seed_module.seed()  # a re-run adds no second grant
+
+    with factory() as session:
+        admin = session.scalar(select(User).where(User.email == seed_module.DEMO_ADMIN_EMAIL))
+        assert admin is not None
+        assert len(session.scalars(select(RoleGrant)).all()) == 1
+        service = AuthzService(session)
+        ctx = service.load_principal_context(admin.workspace_id, admin.id)
+        keys = [p.key for p in service.list_projects(ctx, admin.workspace_id)]
+    assert keys == [seed_module.DEMO_PROJECT_KEY]
 
 
 # --- the bootstrap key ------------------------------------------------------ #
@@ -117,25 +166,27 @@ def test_no_key_is_minted_unless_asked_for(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The token goes to stdout, which on compose is a log — never by default."""
-    monkeypatch.delenv("FORGE_SEED_ADMIN_KEY", raising=False)
+    monkeypatch.delenv("SCF_SEED_ADMIN_KEY", raising=False)
     seed_module.seed()
 
     out = capsys.readouterr().out
     assert "forge_" not in out
-    assert "FORGE_SEED_ADMIN_KEY=1" in out  # says how to get one
+    # Points to the supported sign-in, not to minting an admin key (#656).
+    assert "scf-cli admin sign-in-link --workspace demo --email admin@scf.local" in out
+    assert "SEED_ADMIN_KEY" not in out
 
 
 @pytest.mark.parametrize("flag", ["1", "true", "TRUE", "yes", "on"])
 def test_the_flag_accepts_the_usual_truthy_spellings(
     monkeypatch: pytest.MonkeyPatch, flag: str
 ) -> None:
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", flag)
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", flag)
     assert seed_module._mint_admin_key_enabled()
 
 
 @pytest.mark.parametrize("flag", ["", "0", "false", "no", "off", "maybe"])
 def test_the_flag_rejects_everything_else(monkeypatch: pytest.MonkeyPatch, flag: str) -> None:
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", flag)
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", flag)
     assert not seed_module._mint_admin_key_enabled()
 
 
@@ -145,11 +196,11 @@ def test_the_minted_key_is_printed_and_persisted(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", "1")
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", "1")
     seed_module.seed()
 
     token = _token_from(capsys)
-    assert token is not None and token.startswith("forge_")
+    assert token is not None and token.startswith("scf_")
 
     with factory() as session:
         rows = session.scalars(select(PlatformAPIKey)).all()
@@ -166,7 +217,7 @@ def test_the_minted_key_authenticates_as_a_workspace_admin(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The point of the whole feature: this token actually gets you in."""
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", "1")
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", "1")
     seed_module.seed()
     token = _token_from(capsys)
     assert token is not None
@@ -188,7 +239,7 @@ def test_reseeding_retires_the_previous_key(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A re-run must not leave a second live admin credential behind."""
-    monkeypatch.setenv("FORGE_SEED_ADMIN_KEY", "1")
+    monkeypatch.setenv("SCF_SEED_ADMIN_KEY", "1")
     seed_module.seed()
     first = _token_from(capsys)
     seed_module.seed()
@@ -211,20 +262,20 @@ def test_reseeding_retires_the_previous_key(
 
 
 def test_an_inmemory_backend_is_called_out(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_APIKEY_BACKEND", "memory")
+    monkeypatch.setenv("SCF_APIKEY_BACKEND", "memory")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()
     try:
         warning = seed_module.warn_if_key_is_ephemeral()
         assert warning is not None
-        assert "FORGE_APIKEY_BACKEND=db" in warning
+        assert "SCF_APIKEY_BACKEND=db" in warning
     finally:
         get_settings.cache_clear()
 
 
 def test_a_db_backend_warns_about_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("FORGE_APIKEY_BACKEND", "db")
+    monkeypatch.setenv("SCF_APIKEY_BACKEND", "db")
     from scf_api.settings import get_settings
 
     get_settings.cache_clear()

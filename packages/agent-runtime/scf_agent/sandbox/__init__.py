@@ -16,7 +16,7 @@ F34 additions: kernel-boundary isolation behind the same seam — gVisor
 (:class:`SandboxRuntimeUnavailable`, never a silent downgrade), and the
 VM-artifact sweep.
 
-#233 adds a backend setting: with ``FORGE_SANDBOX_BACKEND=kubernetes`` the
+#233 adds a backend setting: with ``SCF_SANDBOX_BACKEND=kubernetes`` the
 container-backed kinds run as pods (:class:`KubernetesSandboxProvider`).
 
 ``subprocess`` is re-exported so the legacy worktree test can monkeypatch
@@ -69,6 +69,8 @@ from scf_agent.sandbox.selection import (
 )
 from scf_agent.sandbox.settings import SandboxSettings, check_tier_allowed
 from scf_agent.sandbox.worktree import (
+    AGENTS_MD_MAX_BYTES,
+    INSTRUCTION_FILENAMES,
     WorktreeSandbox,
     _git,
     checkout_git,
@@ -79,6 +81,8 @@ from scf_agent.sandbox.worktree import (
 )
 
 __all__ = [
+    "AGENTS_MD_MAX_BYTES",
+    "INSTRUCTION_FILENAMES",
     "KERNEL_BOUNDARY_KINDS",
     "ArtifactStore",
     "CommandOutput",

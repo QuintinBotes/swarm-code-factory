@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from scf_contracts.env import getenv
 from scf_eval.release.model import Status
 
 # Env var names whose *values* must never appear in the rendered report.
@@ -64,7 +65,7 @@ def run_command_check(
 
     environ = dict(os.environ if env is None else env)
     required = check.get("required_env") or []
-    missing = [name for name in required if not environ.get(name)]
+    missing = [name for name in required if not getenv(name, environ=environ)]
     if missing:
         return (
             Status.SKIPPED_NO_CREDS,

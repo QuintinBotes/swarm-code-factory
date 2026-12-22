@@ -20,14 +20,17 @@ COPY apps ./apps
 # `sast`: bandit, which the SAST gate runs on agent diffs (#311).
 RUN uv sync --frozen --no-dev --group sast --no-editable
 
-RUN groupadd -g 1000 forge && useradd -u 1000 -g forge -m forge \
-    && chown -R forge:forge /app
+RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \
+    && chown -R scf:scf /app
 # Spec-engine store and worktree volume (run checkouts and repository mirrors).
-# Created here, owned by `forge`, so that when compose mounts
+# Created here, owned by `scf`, so that when compose mounts
 # a named volume over it Docker seeds the volume from this directory and the
 # non-root process can write. A volume mounted onto a path absent from the image
 # is created root-owned, and the engine then fails to write any spec.
-RUN mkdir -p /srv/forge/specs /srv/forge/worktrees && chown -R forge:forge /srv/forge
-USER forge
+# /srv/forge, /etc/forge: the paths before the rename, for settings that still name
+# them (until 0.2.0); the chart mounts its secrets under /etc/scf.
+RUN mkdir -p /srv/scf/specs /srv/scf/worktrees && chown -R scf:scf /srv/scf && ln -s /srv/scf /srv/forge \
+    && mkdir -p /etc/scf && ln -s /etc/scf /etc/forge
+USER scf
 
 CMD ["celery", "-A", "scf_worker", "worker", "--loglevel=info"]

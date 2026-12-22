@@ -226,7 +226,7 @@ jobs:
       - name: Build, push and sign (amd64 + arm64, BuildKit provenance)
         run: |
           set -euo pipefail
-          for img in base python node go; do
+          for img in base python node go rust dotnet polyglot; do
             ref="${REGISTRY}/sandbox-${img}"
             docker buildx build --platform linux/amd64,linux/arm64 --push \
               --provenance=mode=max \
@@ -252,7 +252,7 @@ jobs:
           fetch-depth: 0   # full history for the changelog
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - name: Set up Python

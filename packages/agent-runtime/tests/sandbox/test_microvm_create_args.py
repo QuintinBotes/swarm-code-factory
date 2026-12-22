@@ -58,7 +58,7 @@ async def test_f19_hardening_matrix_preserved(fake_docker_client, microvm_spec) 
     assert kwargs["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in kwargs["security_opt"]
     assert kwargs["network_mode"] == "none"
-    assert kwargs["labels"]["forge.sandbox"] == "true"
+    assert kwargs["labels"]["scf.sandbox"] == "true"
     mounts = kwargs["mounts"]
     assert len(mounts) == 1
     assert mounts[0]["Target"] == "/workspace"

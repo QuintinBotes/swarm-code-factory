@@ -1,4 +1,4 @@
-"""``GET /knowledge/sources`` on real Postgres: one grouped query over pgvector rows."""
+"""``GET /knowledge/sources`` on real Postgres: counts stored from pgvector rows."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from scf_db.base import Base
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
 from scf_db.models.enums import ChunkType
 from scf_db.models.knowledge import EMBEDDING_DIM
+from scf_knowledge import PgVectorStore
 
 pytestmark = pytest.mark.usefixtures("pg_engine")
 
@@ -64,6 +65,7 @@ def test_sources_counts_and_coverage_on_postgres(
         empty = _source(session, WS, "a-empty", [])
         _source(session, other, "c-foreign", [True])
         session.commit()
+    PgVectorStore(factory, None).refresh_counts(str(mine))
 
     app = create_app()
     authenticate_app(app)
@@ -74,5 +76,6 @@ def test_sources_counts_and_coverage_on_postgres(
     assert resp.status_code == 200, resp.text
     rows = resp.json()
     assert [r["id"] for r in rows] == [str(empty), str(mine)]
-    assert [(r["chunk_count"], r["embedded_chunk_count"]) for r in rows] == [(0, 0), (3, 2)]
+    counts = [(r["chunk_count"], r["embedded_chunk_count"], r["file_count"]) for r in rows]
+    assert counts == [(0, 0, 0), (3, 2, 3)]
     assert rows[0]["newest_chunk_at"] is None and rows[1]["newest_chunk_at"] is not None

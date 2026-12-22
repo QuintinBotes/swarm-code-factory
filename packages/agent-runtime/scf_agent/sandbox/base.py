@@ -47,11 +47,18 @@ class SandboxTierNotAllowed(SandboxError):
 
 
 class SandboxImageNotAllowed(SandboxError):
-    """The requested image is not on ``FORGE_SANDBOX_ALLOWED_IMAGES``."""
+    """The requested image is not on ``SCF_SANDBOX_ALLOWED_IMAGES``."""
 
 
 class SandboxExecError(SandboxError):
     """A command could not be executed inside the sandbox."""
+
+
+def known_status(exit_code: int | None) -> int:
+    """A command's exit status; one that reported none is an error."""
+    if exit_code is None:
+        raise SandboxExecError("the command's exit status is unknown")
+    return int(exit_code)
 
 
 @runtime_checkable
@@ -79,4 +86,5 @@ __all__ = [
     "SandboxSession",
     "SandboxSpec",
     "SandboxStartupError",
+    "known_status",
 ]

@@ -180,6 +180,18 @@ SAMPLE_CORPUS: dict[str, str] = {
         "    # langgraph state graph plan act observe single agent loop\n"
         "    return graph.invoke(objective)\n"
     ),
+    # A source file and a test that repeats its words more often (#676).
+    "infra/retry.py": (
+        "def retry_with_backoff(call):\n"
+        "    # retry a failing call with exponential backoff between attempts\n"
+        "    return backoff.run(call)\n"
+    ),
+    "tests/test_retry.py": (
+        "def test_retry_with_backoff():\n"
+        "    # retry a failing call with exponential backoff between attempts\n"
+        "    # retry a failing call: retry with exponential backoff, retry again\n"
+        "    assert retry_with_backoff(failing_call) == 'retried failing call with backoff'\n"
+    ),
     "docs/README.md": (
         "# Forge\n\nForge is an open source engineering orchestration platform for AI agents.\n"
     ),

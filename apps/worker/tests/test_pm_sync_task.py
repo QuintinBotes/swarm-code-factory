@@ -1,4 +1,4 @@
-"""Worker board-write path for PM webhooks (``forge.pm.process_webhook``).
+"""Worker board-write path for PM webhooks (``scf.pm.process_webhook``).
 
 The webhook intake (``pm_service.receive_webhook``) verifies, dedupes, and
 persists a delivery, then enqueues this task with the delivery row id. These
@@ -238,7 +238,7 @@ def _seed_other_tenant_link(
         link = PMTaskLink(
             workspace_id=OTHER_WS_ID,
             connection_id=uuid.uuid4(),  # a foreign connection, outside WS_ID's scope
-            forge_task_id=task.id,
+            scf_task_id=task.id,
             provider=DbPMProvider.LINEAR,
             external_id=external_id,
             external_key="OCORE-1",
@@ -289,7 +289,7 @@ def test_process_webhook_fetches_and_upserts_board_task(
     assert len(ws_links) == 1
     link = ws_links[0]
     assert link.connection_id == connection_id
-    assert link.forge_task_id == task.id
+    assert link.scf_task_id == task.id
     assert link.external_id == "ext-1"
 
     # The identically-keyed OTHER_WS_ID rows are untouched (no cross-tenant leak).
@@ -492,7 +492,7 @@ def test_transport_error_fetch_failure_is_retried_by_reliability_base(
 
 
 def test_task_registered_in_celery_app() -> None:
-    assert PM_SYNC_TASK == "forge.pm.process_webhook"
+    assert PM_SYNC_TASK == "scf.pm.process_webhook"
     assert PM_SYNC_TASK in celery_app.tasks
     assert "scf_worker.tasks.pm_sync" in celery_app.conf.include
     # Registered on the reliability base: acks_late + auto-retry of TransientError

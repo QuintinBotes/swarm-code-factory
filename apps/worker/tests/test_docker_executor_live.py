@@ -1,13 +1,13 @@
 """A run launched in its own container on a real daemon (#240, criterion 7).
 
-Opt in with ``FORGE_SANDBOX_DOCKER_TESTS=1``, a worker image with the one-run entry
-point in ``FORGE_RUN_IMAGE`` (``deploy/docker/worker.Dockerfile``) and a sandbox
-image in ``FORGE_SANDBOX_IMAGE_PYTHON`` (``deploy/sandbox/base.Dockerfile``).
+Opt in with ``SCF_SANDBOX_DOCKER_TESTS=1``, a worker image with the one-run entry
+point in ``SCF_RUN_IMAGE`` (``deploy/docker/worker.Dockerfile``) and a sandbox
+image in ``SCF_SANDBOX_IMAGE_PYTHON`` (``deploy/sandbox/base.Dockerfile``).
 
 The test plays the worker: SQLite holds the run and SCF's API serves the run-record
-routes from this process. The unit reaches the API at ``FORGE_RUN_TEST_HOST``
+routes from this process. The unit reaches the API at ``SCF_RUN_TEST_HOST``
 (default ``host.docker.internal``; on Linux use the test network's gateway address).
-The run units' daemon proxy runs from ``FORGE_RUN_IMAGE`` on the units' network, as
+The run units' daemon proxy runs from ``SCF_RUN_IMAGE`` on the units' network, as
 in Compose, since it tells its callers apart by their address there; it reaches the
 daemon through the socket at ``/var/run/docker.sock`` on the daemon's host. The
 model is the offline scripted client.
@@ -43,9 +43,9 @@ from scf_worker.run_executor import build_executor
 pytestmark = pytest.mark.docker
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000002a1")
-RUN_IMAGE = os.environ.get("FORGE_RUN_IMAGE", "")
-SANDBOX_IMAGE = os.environ.get("FORGE_SANDBOX_IMAGE_PYTHON", "")
-HOST = os.environ.get("FORGE_RUN_TEST_HOST", "host.docker.internal")
+RUN_IMAGE = os.environ.get("SCF_RUN_IMAGE", "")
+SANDBOX_IMAGE = os.environ.get("SCF_SANDBOX_IMAGE_PYTHON", "")
+HOST = os.environ.get("SCF_RUN_TEST_HOST", "host.docker.internal")
 POLICY = """\
 repo_id: app
 languages: [python]
@@ -56,10 +56,8 @@ commands:
 
 @pytest.fixture
 def daemon() -> Any:
-    if not (os.environ.get("FORGE_SANDBOX_DOCKER_TESTS") == "1" and RUN_IMAGE and SANDBOX_IMAGE):
-        pytest.skip(
-            "needs FORGE_SANDBOX_DOCKER_TESTS=1, FORGE_RUN_IMAGE and FORGE_SANDBOX_IMAGE_PYTHON"
-        )
+    if not (os.environ.get("SCF_SANDBOX_DOCKER_TESTS") == "1" and RUN_IMAGE and SANDBOX_IMAGE):
+        pytest.skip("needs SCF_SANDBOX_DOCKER_TESTS=1, SCF_RUN_IMAGE and SCF_SANDBOX_IMAGE_PYTHON")
     docker = pytest.importorskip("docker")
     try:
         client = docker.from_env()
@@ -85,8 +83,8 @@ def worktrees(tmp_path: Path, daemon: Any) -> Iterator[tuple[str, Path]]:
     """The worktree volume, bound to a directory here, with the workspace's mirror on it."""
     root = tmp_path / "worktrees"
     work = tmp_path / "work"
-    (work / ".forge").mkdir(parents=True)
-    (work / ".forge" / "policy.yaml").write_text(POLICY)
+    (work / ".scf").mkdir(parents=True)
+    (work / ".scf" / "policy.yaml").write_text(POLICY)
     (work / "README.md").write_text("app\n")
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "init"]):
         _git(work, *args)
@@ -171,10 +169,10 @@ def unit_proxy(daemon: Any, worktrees: tuple[str, Path], network: Any) -> Iterat
         name=name,
         user="0",  # to open the daemon's socket, which Compose reaches through docker-proxy
         environment={
-            "FORGE_SANDBOX_DOCKER_HOST": "unix:///var/run/docker.sock",
-            "FORGE_SANDBOX_WORKTREE_VOLUME": worktrees[0],
-            "FORGE_SANDBOX_IMAGE_PYTHON": SANDBOX_IMAGE,
-            "FORGE_RUN_NETWORK": network.name,
+            "SCF_SANDBOX_DOCKER_HOST": "unix:///var/run/docker.sock",
+            "SCF_SANDBOX_WORKTREE_VOLUME": worktrees[0],
+            "SCF_SANDBOX_IMAGE_PYTHON": SANDBOX_IMAGE,
+            "SCF_RUN_NETWORK": network.name,
         },
         volumes={"/var/run/docker.sock": {"bind": "/var/run/docker.sock", "mode": "rw"}},
         network=network.name,
@@ -201,21 +199,21 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     volume, root = worktrees
-    for name in ("FORGE_MODEL_PROVIDER", "FORGE_RECORD_RUNS", "FORGE_DATABASE_URL"):
+    for name in ("SCF_MODEL_PROVIDER", "SCF_RECORD_RUNS", "SCF_DATABASE_URL"):
         monkeypatch.delenv(name, raising=False)
     for name, value in {
-        "FORGE_RUN_EXECUTOR": "docker",
-        "FORGE_RUN_IMAGE": RUN_IMAGE,
-        "FORGE_RUN_NETWORK": network.name,
-        "FORGE_RUN_UNIT_DOCKER_HOST": unit_proxy,
-        "FORGE_RUN_API_URL": api,
-        "FORGE_RUN_TIME_LIMIT": "600",
-        "FORGE_SANDBOX_KIND": "container",
-        "FORGE_SANDBOX_DOCKER_HOST": _daemon_url(),
-        "FORGE_SANDBOX_WORKTREE_VOLUME": volume,
-        "FORGE_SANDBOX_WORKTREE_ROOT": str(root),
-        "FORGE_REPO_MIRRORS_DIR": str(root / "mirrors"),
-        "FORGE_SANDBOX_IMAGE_PYTHON": SANDBOX_IMAGE,
+        "SCF_RUN_EXECUTOR": "docker",
+        "SCF_RUN_IMAGE": RUN_IMAGE,
+        "SCF_RUN_NETWORK": network.name,
+        "SCF_RUN_UNIT_DOCKER_HOST": unit_proxy,
+        "SCF_RUN_API_URL": api,
+        "SCF_RUN_TIME_LIMIT": "600",
+        "SCF_SANDBOX_KIND": "container",
+        "SCF_SANDBOX_DOCKER_HOST": _daemon_url(),
+        "SCF_SANDBOX_WORKTREE_VOLUME": volume,
+        "SCF_SANDBOX_WORKTREE_ROOT": str(root),
+        "SCF_REPO_MIRRORS_DIR": str(root / "mirrors"),
+        "SCF_SANDBOX_IMAGE_PYTHON": SANDBOX_IMAGE,
     }.items():
         monkeypatch.setenv(name, value)
     run_id = uuid.uuid4()
@@ -245,7 +243,7 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
             decode=True,
         )
         attributes = [event["Actor"]["Attributes"] for event in created]
-        sandboxes = [a for a in attributes if a.get("forge.agent_run_id") == str(run_id)]
+        sandboxes = [a for a in attributes if a.get("scf.agent_run_id") == str(run_id)]
         logs = daemon.containers.get(unit).logs().decode(errors="replace")
         assert state.exit_code == 0, logs
         # The unit saw its run's area and its repository's mirror, no other.
@@ -268,7 +266,7 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         assert "thread.completed" in types and len(types) > 1
         # The declared command's toolchain was probed in a sandbox of the run's own.
         assert sandboxes, "no sandbox container ran for the run"
-        left = daemon.containers.list(all=True, filters={"label": f"forge.agent_run_id={run_id}"})
+        left = daemon.containers.list(all=True, filters={"label": f"scf.agent_run_id={run_id}"})
         assert left == [], [c.labels for c in left]
         # The unit worked on its own clone: its branch came back, its area is gone.
         branches = subprocess.run(
@@ -281,6 +279,6 @@ def test_a_run_in_its_own_container_is_recorded_closed_out_and_leaves_nothing_be
         assert not (root / "runs" / str(run_id)).exists()
     finally:
         for container in daemon.containers.list(
-            all=True, filters={"label": f"forge.agent_run_id={run_id}"}
+            all=True, filters={"label": f"scf.agent_run_id={run_id}"}
         ):
             container.remove(force=True)

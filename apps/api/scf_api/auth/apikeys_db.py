@@ -5,7 +5,7 @@
 :class:`~scf_api.auth.apikeys.APIKeyBackend` seam (``add`` / ``by_prefix`` /
 ``list`` / ``get``) the :class:`~scf_api.auth.apikeys.APIKeyStore` mints, verifies,
 lists, and revokes through. The composition root swaps it in behind
-``FORGE_APIKEY_BACKEND=db``; the default stays ``memory`` and the in-memory store
+``SCF_APIKEY_BACKEND=db``; the default stays ``memory`` and the in-memory store
 remains the unit-test default, so no existing behaviour changes.
 
 It maps the domain :class:`~scf_api.auth.apikeys.APIKeyRecord` onto the canonical

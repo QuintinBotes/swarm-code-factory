@@ -81,7 +81,9 @@ class AssembleOut(BaseModel):
     vector_leg: str
     rerank: str
     items: list[ContextItemOut]
+    #: The first few left-out items of each kind; ``dropped_total`` counts every one.
     dropped: list[DroppedItemOut]
+    dropped_total: int = 0
     context_refs: list[ContextRefOut]
     agent_run_id: uuid.UUID | None = None
 

@@ -22,6 +22,8 @@ from scf_contracts import RetrievedChunk
 __all__ = [
     "KnowledgeDocumentResponse",
     "KnowledgePassage",
+    "KnowledgeReading",
+    "KnowledgeReadingIn",
     "KnowledgeSearchResponse",
     "KnowledgeSourceSummary",
     "KnowledgeSyncEnqueued",
@@ -49,7 +51,8 @@ class KnowledgeDocumentResponse(BaseModel):
 
     ``passages`` are whole chunks in document order, each labelled with its
     source (ADR-0014), until the next would pass ``max_tokens``
-    (``ceil(len / 4)`` per passage); ``truncated`` says the rest was left out.
+    (``ceil(len / 4)`` of each serialized passage, metadata included);
+    ``truncated`` says the rest was left out.
     """
 
     source_id: str
@@ -104,9 +107,10 @@ class KnowledgeSourceSummary(BaseModel):
     ``stale`` is true past ``freshness_sla_minutes`` (or when never synced): an
     MCP source without its own SLA is held to 30 minutes, any other source only
     to an explicit one. ``syncable`` says ``POST /knowledge/sync`` can sync it
-    from its id alone (a GitHub tracker source). ``embedded_chunk_count`` of
+    from its id alone (a GitHub tracker or a local checkout source). ``embedded_chunk_count`` of
     ``chunk_count`` is the embedding coverage (ADR-0018: chunks without vectors
-    are shown, not hidden).
+    are shown, not hidden); ``file_count`` is their distinct paths. The counts
+    are those of the end of the source's last sync.
     """
 
     id: str
@@ -121,4 +125,30 @@ class KnowledgeSourceSummary(BaseModel):
     stale: bool = False
     chunk_count: int = 0
     embedded_chunk_count: int = 0
+    file_count: int = 0
     newest_chunk_at: datetime | None = None
+
+
+class KnowledgeReadingIn(BaseModel):
+    """``PUT /knowledge/sources/{id}/reading``: how many pages a day are read for facts; 0 is off.
+
+    A page is one model call over at most 6,000 characters. ``versions_kept`` is how many
+    versions of each document keep their text; left out, it stays as it is.
+    """
+
+    pages_per_day: int = Field(ge=0, le=10_000)
+    versions_kept: int | None = Field(default=None, ge=1, le=50)
+
+
+class KnowledgeReading(KnowledgeReadingIn):
+    """Reading a source's documents for facts: its limit, today's use and the cost so far.
+
+    ``documents`` counts them by status. The day is UTC.
+    """
+
+    versions_kept: int
+    pages_today: int
+    cost_usd: float
+    documents: dict[str, int]
+    #: Whether there is a model to read with; without one nothing is read.
+    model_configured: bool

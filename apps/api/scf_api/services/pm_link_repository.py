@@ -2,8 +2,8 @@
 
 :func:`build_link_repository` selects the ``LinkRepository`` backend that a
 :class:`~scf_integrations.pm.sync_engine.PMSyncEngine` links durably through,
-via ``FORGE_PM_LINK_BACKEND`` (default ``memory``), exactly like the sibling
-``FORGE_BOARD_BACKEND`` / ``FORGE_APPROVAL_BACKEND`` / ``FORGE_PROJECTION_BACKEND``
+via ``SCF_PM_LINK_BACKEND`` (default ``memory``), exactly like the sibling
+``SCF_BOARD_BACKEND`` / ``SCF_APPROVAL_BACKEND`` / ``SCF_PROJECTION_BACKEND``
 seams:
 
 * ``memory`` (default) -> the hermetic
@@ -28,7 +28,7 @@ __all__ = ["build_link_repository"]
 
 
 def build_link_repository() -> LinkRepository:
-    """Return the link repository selected by ``FORGE_PM_LINK_BACKEND``."""
+    """Return the link repository selected by ``SCF_PM_LINK_BACKEND``."""
     from scf_api.settings import get_settings
 
     if get_settings().pm_link_backend == "db":

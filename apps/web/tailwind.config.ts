@@ -63,6 +63,11 @@ const config: Config = {
         },
         // The bright "struck spark" highlight for focus + active accents.
         spark: "hsl(var(--spark))",
+        // /v2 only: waiting on a person. Nothing else there is orange.
+        "needs-you": {
+          DEFAULT: "hsl(var(--needs-you))",
+          foreground: "hsl(var(--needs-you-foreground))",
+        },
       },
       fontFamily: {
         sans: ["var(--font-sans)"],

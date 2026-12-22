@@ -6,7 +6,7 @@ It closes the GitHub half of release blocker #1 (BETA gate **G-GH**).
 
 > The hermetic default suite (`uv run pytest -q`) needs **none** of this — it is
 > network-free and every `live_github` test skips cleanly when the
-> `FORGE_GITHUB_*` credentials are absent. This runbook is only for the operator
+> `SCF_GITHUB_*` credentials are absent. This runbook is only for the operator
 > who wants to prove the surface against api.github.com.
 
 ---
@@ -24,6 +24,11 @@ It closes the GitHub half of release blocker #1 (BETA gate **G-GH**).
 
 ## 1. Create + install the GitHub App
 
+For your own repository, `scf-cli github create-app` does steps 1 to 5 in the browser and
+stores the App in the workspace (see
+[GitHub App credentials per workspace](../self-hosting/security.md#github-app-credentials-per-workspace)).
+By hand:
+
 1. Create a GitHub App (org → Settings → Developer settings → GitHub Apps → New),
    or use SCF's published App.
 2. Permissions (least privilege): **Contents: Read & write**, **Pull requests:
@@ -36,6 +41,19 @@ It closes the GitHub half of release blocker #1 (BETA gate **G-GH**).
 5. **Install** the App on a *disposable* test repo (e.g. `QuintinBotes/forge-ci-sandbox`)
    and note the **installation id** (the numeric id in the install URL, or via
    `GET /app/installations` with an App JWT).
+
+### Adding a repository to an existing installation
+
+An App installed with **Only select repositories** sees only those. Registering
+another one (`POST /api/integration/repositories`) is then refused with a 422
+that names the fix. To fix it, add the repository under **Repository access** on
+the installation's settings page, then register it again:
+
+- a personal account: `https://github.com/settings/installations/<installation_id>`
+- an organisation: `https://github.com/organizations/<org>/settings/installations/<installation_id>`
+
+If the App is not installed on the repository's owner at all, the 422 says so.
+Install it on that account first, with the repository selected.
 
 ## 2. Place the secret material (never committed)
 
@@ -52,20 +70,27 @@ never an env var, never logged, never persisted to the DB or an audit row.
 ## 3. Configure env
 
 ```bash
-cp .env.integration.example .env.integration    # then fill in the FORGE_GITHUB_* block
+cp .env.integration.example .env.integration    # then fill in the SCF_GITHUB_* block
 ```
 
-Required keys (all `FORGE_`-prefixed — the authoritative names; the spec's bare
+Required keys (all `SCF_`-prefixed — the authoritative names; the spec's bare
 `GITHUB_*` shorthands map onto these):
 
 | Env var | Meaning |
 |---|---|
-| `FORGE_GITHUB_APP_ID` | GitHub App id (the JWT `iss`). |
-| `FORGE_GITHUB_INSTALLATION_ID` | Installation to mint tokens for. |
-| `FORGE_GITHUB_APP_PRIVATE_KEY_PATH` | Path to the `.pem` (default `deploy/secrets/github-app.pem`). |
-| `FORGE_GITHUB_WEBHOOK_SECRET` | HMAC secret from step 1.3. |
-| `FORGE_GITHUB_TEST_REPO` | `owner/repo` of the disposable test repo. |
-| `FORGE_GITHUB_API_URL` | Optional; override for GitHub Enterprise Server. |
+| `SCF_GITHUB_APP_ID` | GitHub App id (the JWT `iss`). |
+| `SCF_GITHUB_INSTALLATION_ID` | Installation to mint tokens for. |
+| `SCF_GITHUB_APP_PRIVATE_KEY_PATH` | Path to the `.pem` (default `deploy/secrets/github-app.pem`). |
+| `SCF_GITHUB_WEBHOOK_SECRET` | HMAC secret from step 1.3. |
+| `SCF_GITHUB_TEST_REPO` | `owner/repo` of the disposable test repo. |
+| `SCF_GITHUB_API_URL` | Optional; override for GitHub Enterprise Server. |
+
+These variables drive this live lane. On a running stack, agent runs and
+repository registration use the workspace's own App, set with
+`PUT /integration/github/app-credentials`; only a development stack falls back
+to the `SCF_GITHUB_*` App when the workspace has none.
+`GET /integration/github/health` names the App it checked (see
+[GitHub App credentials per workspace](../self-hosting/security.md#github-app-credentials-per-workspace)).
 
 ## 4. Run the live lane
 
@@ -77,7 +102,7 @@ uv run pytest -m live_github -q
 Expected evidence to capture for G-GH:
 
 - token mint + `health()` OK with a real latency;
-- a PR number + URL printed for `forge/hardening-smoke-<runid>`;
+- a PR number + URL printed for `scf/hardening-smoke-<runid>`;
 - the review reads returning (possibly empty) lists;
 - the webhook real-delivery assertion passing (or a clear skip if the App has no
   delivery yet — see step 5);
@@ -114,14 +139,14 @@ https://<DOMAIN>/api/integration/github/webhooks
 ## 6. Docker Compose (production wiring)
 
 `deploy/docker-compose.yml` mounts the key **read-only** and passes the
-`FORGE_GITHUB_*` env into `api` + `worker`:
+`SCF_GITHUB_*` env into `api` + `worker`:
 
 ```yaml
     environment:
-      FORGE_GITHUB_APP_ID: ${FORGE_GITHUB_APP_ID:-}
-      FORGE_GITHUB_INSTALLATION_ID: ${FORGE_GITHUB_INSTALLATION_ID:-}
-      FORGE_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
-      FORGE_GITHUB_WEBHOOK_SECRET: ${FORGE_GITHUB_WEBHOOK_SECRET:-}
+      SCF_GITHUB_APP_ID: ${SCF_GITHUB_APP_ID:-}
+      SCF_GITHUB_INSTALLATION_ID: ${SCF_GITHUB_INSTALLATION_ID:-}
+      SCF_GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github-app.pem
+      SCF_GITHUB_WEBHOOK_SECRET: ${SCF_GITHUB_WEBHOOK_SECRET:-}
     volumes:
       - ./secrets/github-app.pem:/run/secrets/github-app.pem:ro
 ```
@@ -132,14 +157,14 @@ routes fail closed (`501 Not Configured` for writes; webhook stays `401`).
 ## 7. CI
 
 The `.github/workflows/ci.yml` `integration-github` job runs this lane **only**
-where the `FORGE_GITHUB_APP_ID` secret is present (protected context). It writes
+where the `SCF_GITHUB_APP_ID` secret is present (protected context). It writes
 the `.pem` at runtime with `add-mask` (no `set -x` around the write) and never
 echoes it. Forks / secret-less PRs skip the job entirely; the default `python`
 job stays network-free.
 
 ## 8. PARKED — live verification
 
-This sandbox has **no** `FORGE_GITHUB_*` credentials and no outbound network to
+This sandbox has **no** `SCF_GITHUB_*` credentials and no outbound network to
 api.github.com, so AC8–AC13 cannot run here (by design). Run, once real creds
 exist:
 

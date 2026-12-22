@@ -62,6 +62,7 @@ from scf_approval.registry import (
     GateRegistry,
     GateResolutionHook,
     MissingProviderError,
+    bare_context,
     default_actions,
 )
 from scf_approval.repository import (
@@ -124,6 +125,7 @@ __all__ = [
     "RiskFlag",
     "Role",
     "SlaPolicy",
+    "bare_context",
     "default_actions",
     "parse_codeowners",
     "quorum_met",

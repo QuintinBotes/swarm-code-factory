@@ -22,7 +22,7 @@ providers = [
     "anthropic>=0.49",
     "openai>=2.45.0",
 ]
-# #233: the Kubernetes pod sandbox backend (FORGE_SANDBOX_BACKEND=kubernetes).
+# #233: the Kubernetes pod sandbox backend (SCF_SANDBOX_BACKEND=kubernetes).
 # Imported lazily, so the Docker backend and the hermetic suite need none of it.
 kubernetes = [
     "kubernetes>=33.1.0",

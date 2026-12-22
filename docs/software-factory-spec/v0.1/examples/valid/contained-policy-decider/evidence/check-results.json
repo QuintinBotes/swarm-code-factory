@@ -1,0 +1,26 @@
+{
+  "checks": [
+    {
+      "id": "unit-tests",
+      "outcome": "passed",
+      "source": "gate",
+      "revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e",
+      "command_digest": {
+        "sha256": "22cc66aa7d2624b4eb4d5b61658614cd6c32477b123afbf7dbc7fc3d7d0f3713"
+      }
+    },
+    {
+      "id": "ci/build",
+      "outcome": "passed",
+      "source": "ci",
+      "revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e",
+      "conclusion": "success"
+    },
+    {
+      "id": "lint",
+      "outcome": "passed",
+      "source": "agent",
+      "revision": "9f2c1e7a5d3b8c0e6f4a2d1b9c8e7f6a5b4c3d2e"
+    }
+  ]
+}

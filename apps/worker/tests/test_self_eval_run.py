@@ -96,6 +96,10 @@ def test_coder_tools_read_write_list(tmp_path: Path) -> None:
     listed = _run_tool(tools, "list_files", {"path": "."})
     assert "a.py" in listed.output and "sub/b.py" in listed.output
 
+    edited = _run_tool(tools, "edit_file", {"path": "a.py", "old_text": "ell", "new_text": "ELL"})
+    assert edited.ok
+    assert (tmp_path / "a.py").read_text() == "hELLo"
+
 
 def test_coder_tools_reject_path_traversal(tmp_path: Path) -> None:
     tools = build_coder_tools(tmp_path)
@@ -304,8 +308,8 @@ def test_self_eval_run_task_is_noop_without_infra(monkeypatch: pytest.MonkeyPatc
     """The Celery task is an honest no-op until an operator provisions the clone."""
     from scf_worker.tasks.self_eval_run import _resolve_private_suite, self_eval_run_task
 
-    monkeypatch.delenv("FORGE_SELF_EVAL_REPO_ROOT", raising=False)
-    monkeypatch.delenv("FORGE_BENCHMARK_DIR", raising=False)
+    monkeypatch.delenv("SCF_SELF_EVAL_REPO_ROOT", raising=False)
+    monkeypatch.delenv("SCF_BENCHMARK_DIR", raising=False)
 
     assert _resolve_private_suite(uuid.uuid4()) is None
     result = self_eval_run_task(str(uuid.uuid4()), {"model": "x"})
@@ -326,19 +330,55 @@ async def test_execute_records_via_real_service() -> None:
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     Base.metadata.create_all(engine)
-    service = SelfEvalService(
-        session_factory=sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
-    )
+    factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    service = SelfEvalService(session_factory=factory)
 
     async def runner(_ws: uuid.UUID, _cfg: object) -> SelfEvalScorecard:
         return SelfEvalScorecard(total=4, resolved=3, resolution_rate=0.75)
 
+    from scf_db.models.benchmark import BenchmarkSuite
+
+    # Only a private suite's baseline is the self-eval gate's (#627).
+    suite = BenchmarkSuite(
+        slug="private-suite",
+        version="1.0.0",
+        title="t",
+        task_count=4,
+        content_hash="h",
+        private=True,
+    )
+    with factory() as session:
+        session.add(suite)
+        session.commit()
     ws = uuid.uuid4()
     await execute_self_eval_run(
         workspace_id=ws,
         proposed_config={"model": "claude-opus"},
-        benchmark_suite_id=uuid.uuid4(),
+        benchmark_suite_id=suite.id,
         runner=runner,
         record_baseline=service.record_baseline,
     )
     assert service.workspace_baseline(ws) == 0.75
+
+
+def test_self_eval_sandbox_refuses_worktree_outside_development(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside development the self-eval run refuses the host-process tier, as agent runs do."""
+    from scf_agent.sandbox.base import SandboxTierNotAllowed
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
+    with pytest.raises(SandboxTierNotAllowed):
+        _sandbox_provider()
+
+
+def test_self_eval_sandbox_uses_configured_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The self-eval run gets the configured sandbox tier, not a host-process one."""
+    from scf_agent.sandbox import ContainerSandboxProvider
+    from scf_worker.tasks.self_eval_run import _sandbox_provider
+
+    monkeypatch.setenv("SCF_SANDBOX_KIND", "container")
+    monkeypatch.setenv("SCF_ENVIRONMENT", "production")
+    assert isinstance(_sandbox_provider(), ContainerSandboxProvider)

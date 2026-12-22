@@ -390,7 +390,7 @@ def build_install_plan(
     manifest: PackageManifest,
     version: str,
     verification: VerificationResult,
-    forge_version: str,
+    scf_version: str,
     registry_id: UUID | None = None,
     override_name: str | None = None,
 ) -> InstallPlan:
@@ -416,13 +416,13 @@ def build_install_plan(
             block_reason=verification.detail or f"verification failed: {verification.status.value}",
         )
 
-    if not is_compatible(manifest.min_forge_version, forge_version):
+    if not is_compatible(manifest.min_forge_version, scf_version):
         return InstallPlan(
             **base,  # type: ignore[arg-type]
             resolved_config={},
             blocked=True,
             block_reason=(
-                f"requires Forge >= {manifest.min_forge_version} (running {forge_version})"
+                f"requires Forge >= {manifest.min_forge_version} (running {scf_version})"
             ),
         )
 

@@ -19,7 +19,7 @@ def teardown_function() -> None:
 
 def test_setup_gateway_telemetry_names_service() -> None:
     handle = setup_gateway_telemetry(ObsSettings(enabled=False))
-    assert handle.service_name == "forge-mcp-gateway"
+    assert handle.service_name == "scf-mcp-gateway"
 
 
 def test_extract_trace_context_picks_w3c_headers_case_insensitive() -> None:
@@ -40,11 +40,11 @@ def test_extract_trace_context_empty_when_absent() -> None:
 
 
 def test_record_tool_call_increments_facade() -> None:
-    metrics = RecordingMetrics(service="forge-mcp-gateway")
+    metrics = RecordingMetrics(service="scf-mcp-gateway")
     set_metrics(metrics)
     record_tool_call(connection="github", status="ok", latency_seconds=0.25)
-    assert metrics.counter_value("forge_mcp_calls_total", connection="github", status="ok") == 1
-    assert metrics.histogram_values("forge_mcp_call_latency_seconds", connection="github") == [0.25]
+    assert metrics.counter_value("scf_mcp_calls_total", connection="github", status="ok") == 1
+    assert metrics.histogram_values("scf_mcp_call_latency_seconds", connection="github") == [0.25]
 
 
 def test_record_tool_call_never_raises_on_bad_facade() -> None:

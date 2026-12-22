@@ -47,7 +47,7 @@ def test_open_pr_builds_correct_payload_and_parses_response() -> None:
         repo="github.com/org/api",
         title="Add customer search endpoint",
         body="Implements SPEC-17",
-        head="forge/TASK-123",
+        head="scf/TASK-123",
         base="main",
         draft=False,
     )
@@ -57,7 +57,7 @@ def test_open_pr_builds_correct_payload_and_parses_response() -> None:
     sent = json.loads(rec.last.content)
     assert sent == {
         "title": "Add customer search endpoint",
-        "head": "forge/TASK-123",
+        "head": "scf/TASK-123",
         "base": "main",
         "body": "Implements SPEC-17",
         "draft": False,
@@ -73,7 +73,7 @@ def test_open_pr_builds_correct_payload_and_parses_response() -> None:
     assert pr.number == 42
     assert pr.state is PRState.OPEN
     assert pr.url == "https://github.com/org/api/pull/42"
-    assert pr.head == "forge/TASK-123"
+    assert pr.head == "scf/TASK-123"
     assert pr.head_sha == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     assert pr.repo == "github.com/org/api"
 

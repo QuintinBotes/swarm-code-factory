@@ -6,7 +6,7 @@ Two tiers:
   red-flag guard, secret exclusion + redaction on a seeded corpus, and tenant
   isolation — all proven with the deterministic embedder, since redaction and the
   SQL scope filter are embedder-independent.
-* **``realeval``** (opt-in via ``FORGE_RUN_REALEVAL=1`` + the ``eval`` extra;
+* **``realeval``** (opt-in via ``SCF_RUN_REALEVAL=1`` + the ``eval`` extra;
   ``pytest.importorskip('sentence_transformers')``): the four honest metrics, the
   not-perfect guard on the *measured* run, the ablation, the regression gate, the
   no-call-time-network assertion, and the learned-embedder isolation/redaction
@@ -15,12 +15,13 @@ Two tiers:
 
 from __future__ import annotations
 
-import os
+from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine
 
 from scf_contracts.dtos import KnowledgeScope
+from scf_contracts.env import getenv
 from scf_db.base import Base
 from scf_db.models import KnowledgeSource, Workspace
 from scf_db.session import create_session_factory
@@ -31,6 +32,7 @@ from scf_eval.corpus_eval import (
     build_eval_context,
     format_eval_report,
     is_suspiciously_perfect,
+    main,
     mean_recall_at,
     resolve_embedder,
     resolve_reranker,
@@ -55,10 +57,10 @@ _FAKE_PEM = (
     "-----END RSA PRIVATE KEY-----"
 )
 
-RUN_REALEVAL = os.environ.get("FORGE_RUN_REALEVAL") == "1"
+RUN_REALEVAL = getenv("SCF_RUN_REALEVAL") == "1"
 requires_realeval = pytest.mark.skipif(
     not RUN_REALEVAL,
-    reason="set FORGE_RUN_REALEVAL=1 (and install the 'eval' extra) to run the "
+    reason="set SCF_RUN_REALEVAL=1 (and install the 'eval' extra) to run the "
     "learned-model real-corpus eval",
 )
 
@@ -194,6 +196,28 @@ def test_tenant_isolation_hermetic() -> None:
     assert all(h.source_id == ids["b"][1] for h in hits_b)
 
 
+def test_each_question_searches_the_corpus_once(tmp_path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "pool.md").write_text("pooled database connection\n", encoding="utf-8")
+    golden = tmp_path / "golden.json"
+    golden.write_text(
+        '[{"id": "c1", "query": "database connection", "expected_ids": ["docs/pool.md"]}]',
+        encoding="utf-8",
+    )
+    context = build_eval_context(
+        embedder=DeterministicEmbeddingClient(dimension=64),
+        reranker=FixtureRerankerClient(),
+        corpus_root=tmp_path,
+        golden_path=golden,
+    )
+    first = run_real_retrieval_eval(context=context), run_ablation(context=context)
+    # Nothing is left to find, so only a remembered answer scores the same again.
+    context.service.retriever._semantic_store = None
+    context.service.retriever._keyword_store = None  # type: ignore[assignment]
+    assert (run_real_retrieval_eval(context=context), run_ablation(context=context)) == first
+    assert first[0].mean_recall_at_k == 1.0
+
+
 def test_committed_floors_are_a_real_gate() -> None:
     """AC5: the committed floors are a meaningful (non-trivial, sub-perfect) gate."""
     assert 0.0 < DEFAULT_RECALL_FLOOR < 1.0
@@ -307,6 +331,15 @@ def test_regression_gate_from_real_baseline(real_context) -> None:
     assert not broken.passed
     with pytest.raises(AssertionError):
         broken.assert_threshold()
+
+
+@requires_realeval
+@pytest.mark.realeval
+def test_the_report_is_written_and_its_floors_hold(real_context, tmp_path) -> None:
+    """The CLI's gate, on the corpus already indexed here: CI uploads this report."""
+    report = Path(getenv("SCF_EVAL_REPORT", str(tmp_path / "EVAL_RESULTS.md")))
+    assert main(["--write-report", str(report)], context=real_context) == 0
+    assert "Current run vs floors: **PASS**" in report.read_text(encoding="utf-8")
 
 
 @requires_realeval

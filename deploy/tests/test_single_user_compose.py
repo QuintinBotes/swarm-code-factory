@@ -2,7 +2,8 @@
 
 ``deploy/docker-compose.single-user.yml`` runs the API, the worker, Postgres, the
 Redis broker the Celery worker needs, a one-shot migration and the Docker socket
-proxy the worker's container sandbox tier needs (#184), and nothing else.
+proxy the worker's container sandbox tier needs (#184), and nothing else. The web
+app and its edge start only with ``--profile web`` (#655).
 These tests parse the file; the last one also renders it with ``docker compose
 config`` when the docker CLI is available.
 """
@@ -17,6 +18,9 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from rename_env_prefix import without_fallbacks
+
+from scf_contracts.env import aliases
 
 yaml = pytest.importorskip("yaml")
 
@@ -24,6 +28,8 @@ DEPLOY = Path(__file__).resolve().parent.parent
 COMPOSE = DEPLOY / "docker-compose.single-user.yml"
 
 PROFILE_SERVICES = {"db", "redis", "migrate", "api", "worker", "docker-proxy"}
+#: Started only with ``--profile web`` (#655).
+WEB_SERVICES = {"web", "caddy"}
 ONE_SHOT = {"migrate"}
 PYTHON_SERVICES = ("migrate", "api", "worker")
 #: Images and Dockerfiles of what the profile leaves out: object store, reverse
@@ -32,22 +38,25 @@ EXCLUDED = re.compile(
     r"minio|caddy|nginx|web\.|temporal|otel|prometheus|grafana|loki|tempo|alertmanager"
 )
 #: Flags the code or the docs name as development-only (ADR-0007), plus the
-#: deprecated FORGE_ENV alias that mis-classified production as development.
+#: deprecated SCF_ENV alias that mis-classified production as development.
 DEV_ONLY = {
-    "FORGE_DEV_INSECURE",
-    "FORGE_ALLOW_SCRIPTED_AGENT",
-    "FORGE_ALLOW_FAKE_ACTIVITIES",
-    "FORGE_SEED_ADMIN_KEY",
-    "FORGE_DEBUG",
-    "FORGE_LOCAL_CLI_ENABLED",
-    "FORGE_ENV",
+    "SCF_DEV_INSECURE",
+    "SCF_ALLOW_SCRIPTED_AGENT",
+    "SCF_ALLOW_FAKE_ACTIVITIES",
+    "SCF_SEED_ADMIN_KEY",
+    "SCF_DEBUG",
+    "SCF_LOCAL_CLI_ENABLED",
+    "SCF_ENV",
 }
 SECRET_NAME = re.compile(r"(^|_)(SECRET|PASSWORD|TOKEN|KEY)$")
-API_PORT = re.compile(r"^127\.0\.0\.1:\$\{SCF_API_PORT:-\d+\}:8000$")
+PORTS = {
+    "api": re.compile(r"^127\.0\.0\.1:\$\{SCF_API_PORT:-\d+\}:8000$"),
+    "caddy": re.compile(r"^127\.0\.0\.1:\$\{SCF_WEB_PORT:-\d+\}:80$"),
+}
 
 
 def _compose() -> dict:
-    return yaml.safe_load(COMPOSE.read_text(encoding="utf-8"))
+    return yaml.safe_load(without_fallbacks(COMPOSE.read_text(encoding="utf-8")))
 
 
 def _services() -> dict:
@@ -68,13 +77,16 @@ def test_the_profile_runs_exactly_api_worker_database_migration_and_broker() -> 
     # Nothing that would make the resolved set differ from the parsed one.
     assert "include" not in compose
     for name, svc in compose["services"].items():
-        assert "profiles" not in svc, f"{name} is profile-gated"
+        # Compose starts a service with a profile only when that profile is asked for.
+        assert svc.get("profiles") == (["web"] if name in WEB_SERVICES else None), name
         assert "extends" not in svc, f"{name} extends another file"
-    assert set(compose["services"]) == PROFILE_SERVICES
+    assert set(compose["services"]) == PROFILE_SERVICES | WEB_SERVICES
 
 
 def test_the_profile_has_no_object_store_proxy_web_workflow_or_observability() -> None:
     for name, svc in _services().items():
+        if name in WEB_SERVICES:
+            continue
         image = svc.get("image", "")
         dockerfile = (svc.get("build") or {}).get("dockerfile", "")
         assert not EXCLUDED.search(f"{image} {dockerfile}"), f"{name}: {image} {dockerfile}"
@@ -96,8 +108,8 @@ def test_the_worker_runs_the_container_tier_through_the_socket_proxy() -> None:
     }
     assert holders == {"docker-proxy": "/var/run/docker.sock:/var/run/docker.sock:ro"}
     worker = _env("worker")
-    assert worker["FORGE_SANDBOX_KIND"] == "${FORGE_SANDBOX_KIND:-container}"
-    assert worker["DOCKER_HOST"] == worker["FORGE_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+    assert worker["SCF_SANDBOX_KIND"] == "${SCF_SANDBOX_KIND:-container}"
+    assert worker["DOCKER_HOST"] == worker["SCF_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
     assert services["worker"]["depends_on"]["docker-proxy"]["condition"] == "service_healthy"
     # Only the worker reaches the proxy, on a network with no route out.
     assert services["docker-proxy"]["networks"] == ["sandbox_ctl"]
@@ -105,18 +117,20 @@ def test_the_worker_runs_the_container_tier_through_the_socket_proxy() -> None:
     on_ctl = {n for n, svc in services.items() if "sandbox_ctl" in (svc.get("networks") or [])}
     assert on_ctl == {"worker", "docker-proxy"}
     # The proxy grants the production file's verbs, no more.
-    production = yaml.safe_load((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))
+    production = yaml.safe_load(
+        without_fallbacks((DEPLOY / "docker-compose.yml").read_text(encoding="utf-8"))
+    )
     assert (
         services["docker-proxy"]["environment"]
         == (production["services"]["docker-proxy"]["environment"])
     )
     # Sandbox containers mount the worktree volume by the name the worker passes.
     volume = _compose()["volumes"]["repos"]["name"]
-    assert worker["FORGE_SANDBOX_WORKTREE_VOLUME"] == volume
-    assert "repos:/srv/forge/worktrees" in services["worker"]["volumes"]
+    assert worker["SCF_SANDBOX_WORKTREE_VOLUME"] == volume
+    assert "repos:/srv/scf/worktrees" in services["worker"]["volumes"]
     # Run checkouts and mirrors are made on it, so a sandbox can mount one (#237).
-    assert worker["FORGE_SANDBOX_WORKTREE_ROOT"] == "/srv/forge/worktrees"
-    assert worker["FORGE_REPO_MIRRORS_DIR"] == "/srv/forge/worktrees/mirrors"
+    assert worker["SCF_SANDBOX_WORKTREE_ROOT"] == "/srv/scf/worktrees"
+    assert worker["SCF_REPO_MIRRORS_DIR"] == "/srv/scf/worktrees/mirrors"
 
 
 # --- criterion 2: healthchecks and start order ------------------------------ #
@@ -154,11 +168,12 @@ def test_the_profile_has_its_own_project_name() -> None:
     assert name not in others
 
 
-def test_only_the_api_port_is_published_on_loopback() -> None:
+def test_only_the_api_and_the_web_edge_are_published_on_loopback() -> None:
     published = {name: svc["ports"] for name, svc in _services().items() if svc.get("ports")}
-    assert list(published) == ["api"], published
-    assert len(published["api"]) == 1
-    assert API_PORT.match(published["api"][0]), published["api"]
+    assert set(published) == set(PORTS), published
+    for name, ports in published.items():
+        assert len(ports) == 1
+        assert PORTS[name].match(ports[0]), ports
     for name, svc in _services().items():
         assert svc.get("network_mode") != "host", f"{name} uses the host network"
 
@@ -169,7 +184,7 @@ def test_only_the_api_port_is_published_on_loopback() -> None:
 def test_no_development_only_bypass_is_set() -> None:
     for name in PYTHON_SERVICES:
         env = _env(name)
-        assert env.get("FORGE_ENVIRONMENT") == "production", name
+        assert env.get("SCF_ENVIRONMENT") == "production", name
         assert not DEV_ONLY & set(env), f"{name} sets {sorted(DEV_ONLY & set(env))}"
 
 
@@ -184,9 +199,9 @@ def test_no_secret_value_is_in_the_file() -> None:
             pattern = rf"\$\{{{key}(:\?[^}}]*|:-)\}}"
             assert re.fullmatch(pattern, str(value)), f"{name} {key}: {value!r}"
     assert secrets, "no secret-named variable found; the name pattern is stale"
-    assert _env("api")["FORGE_SECRET_KEY"].startswith("${FORGE_SECRET_KEY:?")
+    assert _env("api")["SCF_SECRET_KEY"].startswith("${SCF_SECRET_KEY:?")
     # The database password also travels inside the connection URL.
-    text = COMPOSE.read_text(encoding="utf-8")
+    text = without_fallbacks(COMPOSE.read_text(encoding="utf-8"))
     uses = re.findall(r"\$\{POSTGRES_PASSWORD([^}]*)\}", text)
     assert uses, "the database password is not read from the environment"
     assert all(use.startswith(":?") for use in uses), uses
@@ -206,12 +221,14 @@ def test_the_documented_secrets_file_is_never_committed() -> None:
 # --- the rendered file (docker compose config) ------------------------------ #
 
 
-def _render(**env: str) -> subprocess.CompletedProcess[str]:
+def _render(*options: str, **env: str) -> subprocess.CompletedProcess[str]:
     clean = {
-        k: v for k, v in os.environ.items() if k not in {"FORGE_SECRET_KEY", "POSTGRES_PASSWORD"}
+        k: v
+        for k, v in os.environ.items()
+        if k not in aliases(["SCF_SECRET_KEY", "POSTGRES_PASSWORD"])
     }
     # An empty env file: a local deploy/.env must not supply the secrets.
-    command = ["docker", "compose", "-f", str(COMPOSE), "--env-file", os.devnull]
+    command = ["docker", "compose", "-f", str(COMPOSE), "--env-file", os.devnull, *options]
     return subprocess.run(
         [*command, "config", "--format", "json"],
         capture_output=True,
@@ -225,15 +242,25 @@ def test_docker_compose_renders_the_single_user_profile() -> None:
     if shutil.which("docker") is None:
         pytest.skip("PARKED: docker CLI unavailable in this sandbox")
     assert _render().returncode != 0, "the profile renders without its secrets"
-    result = _render(
-        FORGE_SECRET_KEY="compose-config-validation-key-000",
-        POSTGRES_PASSWORD="compose-config-validation-password",
-        SCF_API_PORT="9123",
-    )
+    env = {
+        "SCF_SECRET_KEY": "compose-config-validation-key-000",
+        "POSTGRES_PASSWORD": "compose-config-validation-password",
+        "SCF_API_PORT": "9123",
+        "SCF_WEB_PORT": "9124",
+    }
+    result = _render(**env)
     assert result.returncode == 0, result.stderr
     rendered = json.loads(result.stdout)
     assert set(rendered["services"]) == PROFILE_SERVICES
     ports = rendered["services"]["api"]["ports"]
     assert [(p["host_ip"], p["published"], p["target"]) for p in ports] == [
         ("127.0.0.1", "9123", 8000)
+    ]
+    with_web = _render("--profile", "web", **env)
+    assert with_web.returncode == 0, with_web.stderr
+    services = json.loads(with_web.stdout)["services"]
+    assert set(services) == PROFILE_SERVICES | WEB_SERVICES
+    edge = services["caddy"]["ports"]
+    assert [(p["host_ip"], p["published"], p["target"]) for p in edge] == [
+        ("127.0.0.1", "9124", 80)
     ]
