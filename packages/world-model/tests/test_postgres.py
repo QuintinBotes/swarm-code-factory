@@ -854,6 +854,23 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
                 workspace_id=WS, conversation_id=chat.id, role=role, text=words_, sources=sources
             )
         )
+    # Another chat, that says it and rests on no fact: in its title, its text or a source.
+    other_chat = WorldConversation(
+        workspace_id=WS, user_id=user.id, title="Call Zanzibarite Ltd", last_asked_at=clock.now
+    )
+    session.add(other_chat)
+    session.flush()
+    passage = {"id": "a passage", "text": "Seen at Zanzibarite Ltd today"}
+    for text_, sources in (("I met zanzibarite ltd.", []), ("Someone did [1].", [passage])):
+        session.add(
+            WorldMessage(
+                workspace_id=WS,
+                conversation_id=other_chat.id,
+                role="assistant",
+                text=text_,
+                sources=sources,
+            )
+        )
     session.commit()
     return newest.id
 
@@ -880,6 +897,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_decision.outcome",
         "world_decision.links",
         "world_message.text",
+        "world_message.sources",
         "world_conversation.title",
         "retrieval_chunk.content",
         "retrieval_chunk.tsv",
@@ -898,7 +916,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 
     assert _marked(session) == []
     chat = session.scalars(select(WorldMessage.text)).all()
-    assert sorted(chat) == ["It sells nails [1].", "[removed]", "[removed]"]
+    assert sorted(chat) == ["It sells nails [1].", *["[removed]"] * 4]
     # Nothing was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages

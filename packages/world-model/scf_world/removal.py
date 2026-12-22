@@ -170,7 +170,11 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
-        edits["world_message"], edits["world_conversation"] = self._chats(covered, match)
+        # A thing that nothing else is said of loses its names, so a chat may not keep them.
+        lost = {words(name) for thing in things for name in names[thing]}
+        edits["world_message"], edits["world_conversation"] = self._chats(
+            covered, match._replace(values=match.values | lost)
+        )
         edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
@@ -513,35 +517,37 @@ class _Planner:
     def _chats(
         self, covered: dict[uuid.UUID, FactData], match: _Match
     ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
-        """The chat messages and titles that go (#774): an answer that rests on such a fact
-        says it in its own words, and the rest of its conversation may repeat the value."""
+        """The chat messages and titles that go (#774), in every conversation of the workspace.
+
+        Those that rest on such a fact, for they say it in their own words, and those that
+        repeat a quote, a value or a name that goes, in their sources too.
+        """
         of = WorldMessage
         cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
         ids = {str(fact_id) for fact_id in covered}
-        gone: set[uuid.UUID] = set()
-        talks: set[uuid.UUID] = set()
-        for row in self.session.scalars(
+
+        def goes(item: object) -> bool:
+            return match.holds(item) or match.says_any(item)
+
+        messages = self.session.scalars(
             select(of).where(
                 of.workspace_id == self.workspace_id,
-                or_(holds_any(match.needles, of.text, of.sources), *cites),
+                or_(holds_any(match.all_needles, of.text, of.sources), *cites),
             )
-        ):
-            if match.holds((row.text, row.sources)) or any(s["id"] in ids for s in row.sources):
-                gone.add(row.id)
-                talks.add(row.conversation_id)
-        for row_id, text in self.session.execute(
-            select(of.id, of.text).where(of.conversation_id.in_(talks))
-        ):
-            if match.says_any(text):
-                gone.add(row_id)
+        )
         titles = self.session.execute(
             select(WorldConversation.id, WorldConversation.title).where(
-                WorldConversation.id.in_(talks)
+                WorldConversation.workspace_id == self.workspace_id,
+                holds_any(match.all_needles, WorldConversation.title),
             )
         )
         return (
-            dict.fromkeys(gone, REMOVED_TEXT),
-            {i: REMOVED_TEXT for i, title in titles if match.holds(title) or match.says_any(title)},
+            {
+                row.id: REMOVED_TEXT
+                for row in messages
+                if goes((row.text, row.sources)) or any(s["id"] in ids for s in row.sources)
+            },
+            {row_id: REMOVED_TEXT for row_id, title in titles if goes(title)},
         )
 
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:

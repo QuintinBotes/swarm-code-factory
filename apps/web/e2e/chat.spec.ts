@@ -6,7 +6,7 @@ import { json, stubApi } from "./stub-api";
 
 const NOW = "2026-01-01T00:00:00Z";
 const CONVERSATION = { id: "c1", title: "Apollo", created_at: NOW, last_asked_at: NOW };
-const MESSAGE = { sources: [], at: null, as_of: null, error: "The model hung up.", retry_of: null, cost_usd: "0" };
+const MESSAGE = { sources: [], at: null, as_of: null, set_at: null, set_as_of: null, error: "The model hung up.", retry_of: null, cost_usd: "0" };
 const ANSWERS: Record<string, unknown> = {
   "auth/me": { user_id: "u1", workspace_id: "w1", role: "admin", email: "dev@example.com" },
   "world/settings/chat": { questions_per_day: 200 },

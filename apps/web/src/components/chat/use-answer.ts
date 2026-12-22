@@ -101,6 +101,8 @@ export function useAnswer(client: ScfApiClient) {
           sources: [],
           at: asked.at ?? null,
           as_of: asked.asOf ?? null,
+          set_at: asked.at ?? null,
+          set_as_of: asked.asOf ?? null,
           status: "running",
           error: null,
           retry_of: asked.retryOf ?? null,

@@ -554,6 +554,9 @@ class WorldMessage(WorkspaceScopedModel):
     #: The moment it is about: world time, and what was known by when. Null is now.
     at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The part of it that the person set; for the rest, the model chose. Asked again with.
+    set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    set_as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: ``running`` | ``done`` | ``stopped`` | ``failed``.
     status: Mapped[str] = mapped_column(String(16), default="done", nullable=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
