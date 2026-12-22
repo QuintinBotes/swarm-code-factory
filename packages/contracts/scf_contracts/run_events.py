@@ -45,7 +45,10 @@ OBSERVED_BY_SCF = "forge"
 #: The closed set of observers (ADR-0022): SCF, or one registered external runner.
 Observer = Annotated[
     str,
-    Field(pattern=r"^(forge|runner:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"),
+    Field(
+        pattern=rf"^({OBSERVED_BY_SCF}|runner:"
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    ),
 ]
 #: The payload key that names the gating authority of an event SCF did not observe.
 GATED_BY = "gated_by"
