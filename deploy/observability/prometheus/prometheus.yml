@@ -16,6 +16,7 @@ global:
 rule_files:
   - /etc/prometheus/rules/scf.rules.yml
   - /etc/prometheus/rules/scf.alerts.yml
+  - /etc/prometheus/rules/scf.slo.yml
   # The metric and rule names from before the rename, until 0.2.0.
   - /etc/prometheus/rules/legacy-names.rules.yml
 

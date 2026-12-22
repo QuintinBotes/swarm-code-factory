@@ -41,7 +41,7 @@ def client(authenticate_app: Callable[..., FastAPI]) -> Iterator[TestClient]:
     authenticate_app(app)
     # A manager whose every connection gets a fresh fixture transport: no live
     # MCP traffic ever happens (plan Task 1.12: "live transport mocked").
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     app.dependency_overrides[get_mcp_manager] = lambda: manager
     with TestClient(app) as c:
         yield c
@@ -191,13 +191,13 @@ def _approving_client(
     authenticate_app: Callable[..., FastAPI],
     *,
     principal: Principal | None = None,
-    transport_factory: Callable[[object], FakeTransport] | None = None,
+    transport_factory: Callable[[object, object], FakeTransport] | None = None,
     rate_limiter: RateLimiter | None = None,
 ) -> Iterator[TestClient]:
     app = create_app()
     authenticate_app(app, principal)
     manager = MCPConnectionManager(
-        transport_factory=transport_factory or (lambda conn: sample_transport()),
+        transport_factory=transport_factory or (lambda conn, _workspace: sample_transport()),
         policy=default_mcp_policy(),
         evaluator=MCPWriteApprovalEvaluator(),
         rate_limiter=rate_limiter,
@@ -288,7 +288,7 @@ def test_get_prompt_redacts_secret(client: TestClient) -> None:
 def test_elicitation_request_surfaced_as_428(
     authenticate_app: Callable[..., FastAPI],
 ) -> None:
-    def factory(conn: object) -> FakeTransport:
+    def factory(conn: object, _workspace: object) -> FakeTransport:
         return FakeTransport(
             elicitations={
                 "search_pages": {
