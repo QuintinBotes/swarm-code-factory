@@ -70,6 +70,7 @@ from scf_world.opinions import (
     parse_opinion,
     record_opinion,
 )
+from scf_world.service import REFRESH_ACTOR
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -162,8 +163,11 @@ def _refresh(
     factory: sessionmaker[Session], claim: JobClaim, clock: Callable[[], datetime]
 ) -> None:
     with factory() as session:
+        make_world_service(session, clock=clock).settle(claim.workspace_id)
+        session.commit()  # working out the rules can take long, and nobody waits for that
+    with factory() as session:
         world = make_world_service(session, clock=clock)
-        world.refresh(claim.workspace_id)
+        world.derive(claim.workspace_id, actor=REFRESH_ACTOR)
         suggest_vocabulary(world, claim.workspace_id)
         session.commit()
 

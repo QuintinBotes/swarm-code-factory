@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -454,3 +454,120 @@ def test_a_rule_past_its_limits_gives_nothing_and_says_so_alone() -> None:
 
     one = _run([rules[1], rules[0]])
     assert ([item.value for item in one.derived], list(one.problems)) == (["at risk"], ["s"])
+
+
+def test_a_rule_that_could_not_run_takes_along_those_it_feeds() -> None:
+    """Without its label, "is not at risk" would be so of everything."""
+    risk = _rule("risk", ("owes.sum", "gt", 1))
+    safe = _rule("a_safe", ("label", "ne", "at risk"), then="safe")
+    calm = _rule("calm", ("label", "eq", "safe"), then="calm")
+    other = _rule("zz", ("city", "is_null"), then="homeless")
+    rules, owes = [risk, safe, calm, other], _fact("owes", "5 EUR")
+
+    def broken(run: RuleRun) -> dict[str, str]:
+        assert [item.value for item in run.derived] == ["homeless"]
+        return run.problems
+
+    ticks = iter([0.0, 31.0, *[31.0] * 100])
+    slow = broken(_run(rules, owes, clock=lambda: next(ticks)))
+    assert "30 seconds" in slow["risk"]
+    assert "'risk'" in slow["a_safe"] and "'a_safe'" in slow["calm"]
+
+    back = _rule("risk", ("label", "eq", "round"))
+    round_ = _rule("round", ("label", "eq", "at risk"), then="round")
+    assert set(broken(_run([back, round_, safe, calm, other]))) == {
+        "risk",
+        "round",
+        "a_safe",
+        "calm",
+    }
+    unread = broken(_run(rules[1:], owes, unread={"risk": risk.definition.then}))
+    assert set(unread) == {"a_safe", "calm"}
+    everything = _run(rules[1:], owes, unread={"risk": None})
+    assert (everything.derived, len(everything.problems)) == ([], 3), "it could give anything"
+
+
+def test_many_events_give_one_fact_with_a_bounded_reason() -> None:
+    first = datetime(2024, 1, 1, tzinfo=UTC)
+    orders = [
+        _fact("ordered", "10", valid_from=first + timedelta(days=n), valid_to=None)
+        for n in range(800)
+    ]
+    rule = _rule("r", ("ordered.sum", "gt", 100))
+    [given] = _run([rule], *orders).derived
+    assert given.valid_from.instant == first + timedelta(days=10)
+    assert given.valid_to.instant is None
+    assert len(given.premise_ids) == 100
+    # One more changes neither the fact nor its reason.
+    [again] = _run([rule], *orders, _fact("ordered", "10", valid_from=JUNE)).derived
+    assert (again.id, set(again.premise_ids)) == (given.id, set(given.premise_ids))
+
+    ticks = iter(range(1_000))
+    slow = _run([rule], *orders, clock=lambda: float(next(ticks)))
+    assert (slow.derived, "30 seconds" in slow.problems["r"]) == ([], True)
+
+
+def test_a_rule_gives_only_so_many_facts(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("scf_world.rules.MAX_GIVEN", 2)
+    rule = _rule("r", ("city", "is_null"))
+    assert len(_run([rule], things=2).derived) == 2
+    many = _run([rule], things=3)
+    assert (many.derived, many.problems) == ([], {"r": "it gives more than 2 facts"})
+
+
+def test_events_are_counted_one_by_one() -> None:
+    orders = [
+        _fact("ordered", "10", valid_from=datetime(2026, month, 1, tzinfo=UTC))
+        for month in (1, 2, 3)
+    ]
+    assert _met(_rule("r", ("ordered.count", "eq", 3)), *orders)
+    assert _met(_rule("r", ("owes.count", "eq", 1)), _fact("owes", "€5"), _fact("owes", "5 EUR"))
+
+
+@pytest.mark.parametrize(
+    ("match", "city", "met"),
+    [
+        ("any", "Berlin", True),
+        ("any", "Rome", None),
+        ("all", "Berlin", None),
+        ("all", "Rome", False),
+        ("none", "Berlin", False),
+        ("none", "Rome", None),
+    ],
+)
+def test_what_nobody_can_tell_matters_only_when_the_rest_does_not_settle_it(
+    match: str, city: str, met: bool | None
+) -> None:
+    rule = _rule("r", ("city", "eq", "Berlin"), ("owes", "gt", 1), match=match)
+    unread = _fact("owes", "1,200 EUR")
+    assert _met(rule, _fact("city", city), unread) is met
+
+
+@pytest.mark.parametrize(
+    ("said", "op", "asked", "met"),
+    [
+        ("2026", "lt", "2026-05-03", None),
+        ("2026", "eq", "2026-05-03", None),
+        ("2026", "ne", "2026-05-03", None),
+        ("2026", "gte", "2026-01-01", True),
+        ("2026", "gt", "2026-01-01", None),
+        ("May 2026", "lt", "2026-06-01", True),
+        ("May 2026", "in", ["2026-05-03", "2025"], None),
+        ("May 2026", "in", ["2026-05-03", "2026"], True),
+        ("2026-05-03", "eq", "2026", True),
+        ("2026-05-03", "gt", "2026", False),
+        ("2026-05-03", "gt", "2025", True),
+        ("2026", "eq", "2027", False),
+    ],
+)
+def test_a_year_is_not_its_first_day(said: str, op: str, asked: Any, met: bool | None) -> None:
+    assert _met(_rule("r", ("ends", op, asked)), _fact("ends", said)) is met
+    if op != "in":
+        assert _met(_rule("r", ("ends.min", op, asked)), _fact("ends", said)) is met
+
+
+@pytest.mark.parametrize("number", [int("9" * 200), 1e300])
+@pytest.mark.parametrize("field", ["owes.sum", "ordered.sum"])
+def test_a_number_that_is_too_large_is_refused(field: str, number: float) -> None:
+    with pytest.raises(WorldValidationError, match="too large"):
+        check(_rule("r", (field, "gt", number)), (), RELATIONS, CLASSES)

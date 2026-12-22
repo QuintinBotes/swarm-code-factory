@@ -2716,10 +2716,8 @@ class WorldModelService:
             for fact in live
             if fact.id not in by_rule and (fact.dedup_key, fact.known_on) not in wanted
         }
-        premises = self._repo.facts_by_ids(
-            workspace_id, list({premise for made in by_rule.values() for premise in made})
-        )
-        dead = {fact.id for fact in premises.values() if not fact.is_live} | gone
+        rests_on = {premise for made in by_rule.values() for premise in made}
+        dead = (rests_on - self._repo.live_ids(workspace_id)) | gone
         while more := {f for f, made in by_rule.items() if f not in dead and dead & set(made)}:
             gone |= more
             dead |= more
@@ -2735,14 +2733,27 @@ class WorldModelService:
         New consequences are inserted with proofs; live derived facts no
         longer entailed are invalidated as ``underived``. A second run over
         an unchanged base changes nothing.
+
+        Others can write while it is worked out. What then rests on a fact that went is
+        left out; the change itself has the next refresh put the rest right.
         """
         now = self._now()
         derived, violations, capped = self._consequences(workspace_id, now=now)
+        run = rules.apply_rules(self, workspace_id, derived, now=now)
+        self._repo.lock_names(workspace_id)
+        now = self._now()
+        rules.keep_problems(self, workspace_id, run.problems)
+        founded = self._repo.live_ids(workspace_id)
+        kept: list[DerivedFact] = []
+        for item in (*derived, *run.derived):  # premises come before what follows from them
+            if founded.issuperset(item.premise_ids):
+                founded.add(item.id)
+                kept.append(item)
+        derived = [item for item in kept if not item.rule.startswith(rules.PREFIX)]
         invalidated = self._withdraw_unfounded(workspace_id, derived, now=now)
         existing = self._repo.group_facts(workspace_id, as_of=now, layer=Layer.DERIVED)
         proofs = self._repo.derivations_for(workspace_id, [fact.id for fact in existing])
-        run = rules.apply_rules(self, workspace_id, derived, now=now)
-        derived = [*derived, *run.derived]
+        derived = kept
 
         wanted = {_derived_key(item.to_statement()): item for item in derived}
         existing_by_key = {(fact.dedup_key, fact.known_on): fact for fact in existing}
@@ -2946,11 +2957,16 @@ class WorldModelService:
     def refresh(self, workspace_id: uuid.UUID) -> DeriveResult:
         """Bring what follows from the facts up to date: links, ends, then the rules.
 
-        Repeating it changes nothing.
+        Repeating it changes nothing. Whoever has other writers commits after :meth:`settle`,
+        as that keeps them waiting.
         """
+        self.settle(workspace_id)
+        return self.derive(workspace_id, actor=REFRESH_ACTOR)
+
+    def settle(self, workspace_id: uuid.UUID) -> None:
+        """The part of :meth:`refresh` before the rules: links and ends."""
         linking.refresh_links(self, workspace_id)
         self._close_all(workspace_id, now=self._now())
-        return self.derive(workspace_id, actor=REFRESH_ACTOR)
 
     # --- decisions -------------------------------------------------------- #
 
@@ -2995,13 +3011,19 @@ class WorldModelService:
         ordered = [rows[fact_id] for fact_id in decision.fact_ids if fact_id in rows]
         successors = self._repo.successors(workspace_id, list(decision.fact_ids))
         live_successors: dict[uuid.UUID, uuid.UUID] = {}
+        same: set[uuid.UUID] = set()
         for old_id, new_id in successors.items():
             successor = self._repo.get_fact(workspace_id, new_id)
             if successor is None:
                 live_successors[old_id] = new_id
             else:
-                live_successors[old_id] = self._live_version(workspace_id, successor).id
-        return drift(ordered, live_successors)
+                live = self._live_version(workspace_id, successor)
+                live_successors[old_id] = live.id
+                # Its words were only read again, as a value of its relation's type (#769).
+                said = replace(live.to_statement(), value_norm=rows[old_id].value_norm)
+                if live.is_live and said == rows[old_id].to_statement():
+                    same.add(old_id)
+        return drift(ordered, live_successors, same=same)
 
 
 __all__ = [

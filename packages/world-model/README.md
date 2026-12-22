@@ -54,7 +54,8 @@ decided X*.
   the things of a kind that meet its conditions. It is data and is never run as
   code. What it gives is a derived fact with proof `rule:<key>`, for as long as
   its facts hold. A thing the facts can't tell it of is left out, and a rule that
-  hits a limit says so (`scf_world.rules`).
+  hits a limit says so, as do the rules that need what it gives
+  (`scf_world.rules`).
 
 Persistence is `scf_db` (Postgres; SQLite on the unit lane); the HTTP surface
 is the `/world` router in `forge-api`. This package never imports the agent
