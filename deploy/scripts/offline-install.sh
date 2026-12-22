@@ -17,6 +17,8 @@ export SCF_IMAGE_REGISTRY="$PROJECT" SCF_VERSION=offline SCF_PUBLIC_URL=https://
 export SCF_WORKTREE_VOLUME="$PROJECT-repos" SCF_SANDBOX_EGRESS_NETWORK="$PROJECT-egress"
 SCF_SECRET_KEY="$(openssl rand -base64 32)" TEMPORAL_CODEC_KEY="$(openssl rand -base64 32)"
 export SCF_SECRET_KEY TEMPORAL_CODEC_KEY
+# Any free host ports: the machine may serve 80 or 443 itself, as some GitHub runners do.
+export CADDY_HTTP_PORT=0 CADDY_HTTPS_PORT=0
 OFFLINE=deploy/.offline.json
 trap 'rm -f "$OFFLINE"' EXIT
 dc() { docker compose -p "$PROJECT" -f deploy/docker-compose.yml "$@"; }
