@@ -371,7 +371,9 @@ class AgentRunEvent(WorkspaceScopedModel):
     """One event of an agent run, append-only (ADR-0013, spec L seam 3).
 
     ``seq`` increases by one per event within a run; ``enforcement`` is the
-    ADR-0013 flag (``gated`` / ``observed``) fixed by the event ``type``.
+    ADR-0013 flag (``gated`` / ``observed``) fixed by the event ``type``. An event an
+    external runner reported names it in ``observed_by`` and is always ``observed``
+    (ADR-0022).
     """
 
     __tablename__ = "agent_run_event"
@@ -383,6 +385,9 @@ class AgentRunEvent(WorkspaceScopedModel):
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
     type: Mapped[str] = mapped_column(String(64), nullable=False)
     enforcement: Mapped[str] = mapped_column(String(16), nullable=False)
+    observed_by: Mapped[str] = mapped_column(
+        String(64), default="forge", server_default=text("'forge'"), nullable=False
+    )
     summary: Mapped[str] = mapped_column(Text, nullable=False, default="")
     payload: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
