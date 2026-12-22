@@ -342,6 +342,14 @@ class RunnerResult(_Body):
         return None if summary is None else _storable(summary)
 
 
+def _result_schema() -> dict[str, Any]:
+    """The body's schema with its one nested model inline: ``$defs`` means nothing in OpenAPI."""
+    schema = RunnerResult.model_json_schema()
+    report = schema.pop("$defs")["RunnerReportBody"]
+    schema["properties"]["attestation"] = {"anyOf": [report, {"type": "null"}], "default": None}
+    return schema
+
+
 async def _result_body(request: Request, _caller: LeaseDep) -> RunnerResult:
     """The result, read only once the lease token is checked: it may be large."""
     try:
@@ -384,7 +392,7 @@ def _bundle(text: str, caller: RunnerCaller, limit: int) -> bytes:
     openapi_extra={
         "requestBody": {
             "required": True,
-            "content": {"application/json": {"schema": RunnerResult.model_json_schema()}},
+            "content": {"application/json": {"schema": _result_schema()}},
         }
     },
 )
