@@ -1689,7 +1689,7 @@ def tenants() -> Iterator[Tenants]:
                         workspace_id=world.workspace, name="t", token_hash="", token_prefix="t"
                     )
                     # Live servers stand in, so a call gets past "not configured" to its lookup.
-                    manager = MCPConnectionManager(transport_factory=lambda _: FakeTransport())
+                    manager = MCPConnectionManager(transport_factory=lambda *_: FakeTransport())
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
