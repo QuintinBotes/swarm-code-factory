@@ -12,10 +12,11 @@ implies semantic ranking that did not happen.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from scf_contracts import RetrievedChunk
 
@@ -35,6 +36,20 @@ class KnowledgePassage(RetrievedChunk):
     """A retrieved chunk with its label ``"{source kind}:{source uri}:{path}"`` (ADR-0014)."""
 
     source: str
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def url(self) -> str | None:
+        """Where a GitHub issue or pull request of a tracker source can be opened (#757)."""
+        item = _TRACKER_ITEM.fullmatch(self.path or "")
+        repo = (self.source_uri or "").removesuffix(".git").rstrip("/")
+        if item is None or not repo.startswith("https://github.com/"):
+            return None
+        return f"{repo}/{'pull' if item[1] == 'pulls' else 'issues'}/{item[2]}"
+
+
+#: A tracker item's path (:mod:`scf_knowledge.tracker`).
+_TRACKER_ITEM = re.compile(r"(issues|pulls)/([0-9]+)")
 
 
 class KnowledgeSearchResponse(BaseModel):
@@ -110,7 +125,8 @@ class KnowledgeSourceSummary(BaseModel):
     from its id alone (a GitHub tracker or a local checkout source). ``embedded_chunk_count`` of
     ``chunk_count`` is the embedding coverage (ADR-0018: chunks without vectors
     are shown, not hidden); ``file_count`` is their distinct paths. The counts
-    are those of the end of the source's last sync.
+    are those of the end of the source's last sync. ``sync_status`` and ``sync_error``
+    are those of its newest sync run: ``failed`` says why.
     """
 
     id: str
@@ -120,6 +136,8 @@ class KnowledgeSourceSummary(BaseModel):
     tracker: str | None = None
     syncable: bool = False
     sync_mode: str
+    sync_status: str | None = None
+    sync_error: str | None = None
     last_synced_at: datetime | None = None
     freshness_sla_minutes: int | None = None
     stale: bool = False
