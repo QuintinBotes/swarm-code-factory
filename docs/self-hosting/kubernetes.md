@@ -636,10 +636,11 @@ kubectl get pods -n scf
 
 ## Backup and restore
 
-Cluster backup/restore that preserves the (bundled or external) Postgres —
-including the immutable `audit_log` and the encrypted `api_key` rows — is covered
-in [backup.md](backup.md) and [restore.md](restore.md). The KEK
-(`SCF_VAULT_KEYS`) must be backed up alongside the database.
+`backup.enabled` schedules backups of the database, the spec store and the keys in the
+chart's Secret: see [backup.md](backup.md#scheduled-backups-kubernetes), and
+[restore.md](restore.md#kubernetes) for putting one back. With a managed Postgres you may
+prefer the provider's own backups for the database; the spec store and the keys still need
+this one.
 
 ## Troubleshooting
 
