@@ -37,6 +37,7 @@ from scf_db.models import (
 )
 from scf_integrations import sign_github_payload
 from scf_obs.analytics.factory import SqlFactoryMetricsReader
+from scf_obs.metrics import RecordingMetrics, render_prometheus, reset_metrics, set_metrics
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000196b1")
 WS2 = uuid.UUID("00000000-0000-0000-0000-0000000196b2")
@@ -143,6 +144,26 @@ def _closed(
 def _rows[T](factory: sessionmaker[Session], model: type[T]) -> list[T]:
     with factory() as session:
         return list(session.scalars(select(model)).all())
+
+
+def test_each_pull_request_outcome_is_counted_once(factory, client) -> None:
+    metrics = RecordingMetrics()
+    set_metrics(metrics)
+    try:
+        _run(factory, number=7)
+        _run(factory, number=8)
+        landed = _closed(7, merged=True)
+        landed["pull_request"]["created_at"] = "2026-06-11T09:00:00Z"
+        for delivery in (landed, _closed(8, merged=False), landed, _closed(9, merged=True)):
+            _deliver(client, "pull_request", delivery)  # 7 twice; no run opened 9
+    finally:
+        reset_metrics()
+    assert metrics.counters["scf_pr_outcomes_total"] == {
+        (("outcome", "landed"),): 1,
+        (("outcome", "closed"),): 1,
+    }
+    assert metrics.histogram_totals("scf_time_to_merge_seconds") == (1, 3600)
+    assert REPO not in render_prometheus(metrics)
 
 
 # --- criterion 4: the outcome, once ------------------------------------------ #

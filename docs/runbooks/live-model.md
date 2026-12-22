@@ -64,7 +64,7 @@ per-workspace vault):
 | `SCF_MODEL_NAME` | model id (anthropic default `claude-opus-4-8`; required for openai) |
 | `SCF_MODEL_EFFORT` | `low\|medium\|high\|xhigh\|max` (anthropic) |
 | `SCF_MODEL_MAX_TOKENS` | per-response cap (default 16000) |
-| `SCF_MODEL_TIMEOUT_S` | SDK request timeout (default 600) |
+| `SCF_MODEL_TIMEOUT_S` | SDK request timeout (default 600), [less in a worker task](../self-hosting/reliability.md#agent-run-time-limit) |
 | `SCF_MODEL_MAX_RETRIES` | SDK auto-retries on 429/5xx (default 2) |
 | `SCF_MODEL_BASE_URL` | optional gateway/proxy base URL |
 | `SCF_MODEL_PROMPT_CACHE` | anthropic system-prompt caching (default true) |
@@ -74,7 +74,7 @@ per-workspace vault):
 ## 3. Install the extra + run the live lane
 
 ```bash
-uv sync --extra providers                 # installs anthropic + openai
+uv sync --group providers                 # installs anthropic + openai
 set -a; source .env.integration; set +a   # export the BYOK creds
 export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
 
@@ -124,7 +124,7 @@ Anthropic **or** OpenAI key and outbound network. Run the exact command below on
 a networked runner with a key configured to close it:
 
 ```bash
-uv sync --extra providers
+uv sync --group providers
 set -a; source .env.integration; set +a
 export SCF_MODEL_PROVIDER=anthropic SCF_MODEL_MAX_TOKENS=1024
 uv run pytest -m live_model packages/agent-runtime apps/worker -q

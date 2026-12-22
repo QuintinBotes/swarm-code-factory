@@ -32,19 +32,27 @@ reported as :attr:`rerank_status` ``"off"`` (weighted-RRF order).
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass
 
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
 from scf_knowledge.removed import RemovalKey
 from scf_knowledge.retriever import HybridRetriever
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SessionFactory
+from scf_obs.metrics import get_metrics
 
 __all__ = ["KnowledgeService", "asks_about_tests", "is_test_path"]
 
 #: How many results each leg (semantic / keyword) contributes before fusion
 #: (spec pipeline: "top-50" per leg).
 DEFAULT_CANDIDATE_K: int = 50
+
+#: The same for a page past those (#753): what one keyword search scores
+#: (``stores._BM25_CANDIDATE_LIMIT``).
+#: shortcut: results end after this many hits per leg; raise both to page deeper.
+DEEP_CANDIDATE_K: int = 200
 
 #: How many fused candidates are sent to the (more expensive) reranker.
 DEFAULT_RERANK_CANDIDATES: int = 50
@@ -94,6 +102,17 @@ def asks_about_tests(query: str) -> bool:
 #: Default per-call reranker latency budget (ms) — matches
 #: :data:`scf_knowledge.reranker.DEFAULT_RERANK_TIMEOUT_MS`.
 DEFAULT_RERANK_BUDGET_MS: int = 800
+
+
+@dataclass(frozen=True)
+class SearchPage:
+    """One page of search results."""
+
+    results: list[RetrievedChunk]
+    #: There may be results after these.
+    more: bool
+    #: A configured reranker gave no scores, so the order is the fused one.
+    rerank_fell_back: bool
 
 
 class KnowledgeService:
@@ -266,13 +285,72 @@ class KnowledgeService:
         In BM25-only mode (no embedder) only the keyword leg runs; callers
         surface that via :attr:`legs` / :attr:`vector_leg` (ADR-0018).
         """
-        keyword = self._retriever.keyword(query, scope, self._candidate_k)
-        rankings = [keyword]
+        return self.search_page(query, scope, k).results
+
+    def search_page(
+        self, query: str, scope: KnowledgeScope, k: int = 10, offset: int = 0
+    ) -> SearchPage:
+        """The ``k`` results after the first ``offset``, one per file (#676, #753).
+
+        Every page cuts the same list, so over an unchanged index no file is on two
+        pages: first the files of the usual candidates, reranked, then those only found
+        with :data:`DEEP_CANDIDATE_K` hits per leg, in fused order. The second list is
+        read only by a page that needs it, so a first page costs what it always did.
+        """
+        began = time.perf_counter()
+        stages: dict[str, float] = {}
+        ranked, by_file, full = self._candidates(query, scope, self._candidate_k, stages)
+        reranked = _timed(
+            stages,
+            "rerank",
+            self._retriever.rerank,
+            query,
+            ranked[: self._rerank_candidates],
+            self._rerank_candidates,
+        )
+        # shortcut: a search at the same moment may have replaced it; return it from
+        # rerank() once more than a metric needs it.
+        rerank = self._retriever.last_rerank
+        results = _one_per_file(reranked, by_file)
+        end = offset + k
+        if full and offset and len(results) <= end:
+            deep, deep_by_file, _ = self._candidates(query, scope, DEEP_CANDIDATE_K, stages)
+            seen = {_file_key(chunk, chunk.id) for chunk in results}
+            rest = [
+                item.chunk.model_copy(update={"score": item.score}) for item in deep if item.chunk
+            ]
+            results += [
+                chunk
+                for chunk in _one_per_file(rest, deep_by_file)
+                if _file_key(chunk, chunk.id) not in seen
+            ]
+            full = False
+        get_metrics().record_retrieval(
+            hit=bool(results),
+            total_latency_seconds=time.perf_counter() - began,
+            stage_latencies=stages,
+            reranker_delta=(
+                rerank.rank_delta_mean if rerank is not None and not rerank.fallback_used else None
+            ),
+        )
+        return SearchPage(
+            results=results[offset:end],
+            more=len(results) > end or full,
+            rerank_fell_back=bool(reranked) and all(c.rerank_score is None for c in reranked),
+        )
+
+    def _candidates(
+        self, query: str, scope: KnowledgeScope, per_leg: int, stages: dict[str, float]
+    ) -> tuple[list[Ranked], dict[object, list[Ranked]], bool]:
+        """Fused hits, at most :data:`MAX_RESULTS_PER_FILE` a file; all hits by file; and
+        whether a leg gave all it was asked for, so that there may be more."""
+        legs = self._retriever
+        rankings = [_timed(stages, "keyword", legs.keyword, query, scope, per_leg)]
         if self._vector_configured:
             # Semantic first: RRF ties break by leg order, and the eval
             # "fused" ablation (corpus_eval) fuses [semantic, keyword].
-            rankings.insert(0, self._retriever.semantic(query, scope, self._candidate_k))
-        fused = self._retriever.fuse(rankings)
+            rankings.insert(0, _timed(stages, "semantic", legs.semantic, query, scope, per_leg))
+        fused = _timed(stages, "fusion", legs.fuse, rankings)
         if not asks_about_tests(query):
             fused = _demote_tests(fused)
         by_file: dict[object, list[Ranked]] = {}
@@ -282,28 +360,41 @@ class KnowledgeService:
             hits.append(item)
             if len(hits) <= MAX_RESULTS_PER_FILE:
                 diverse.append(item)
-        candidates = diverse[: self._rerank_candidates]
-        # One result per file, its best passage after the rerank; the file's
-        # other hits are listed under ``related`` (#676).
-        results: list[RetrievedChunk] = []
-        for chunk in self._retriever.rerank(query, candidates, len(candidates)):
-            key = _file_key(chunk, chunk.id)
-            if key not in by_file:  # the file's best passage is already a result
-                continue
-            hits = by_file.pop(key)
-            related = [
-                {"id": h.chunk.id, "start_line": h.chunk.start_line, "end_line": h.chunk.end_line}
-                for h in hits
-                if h.chunk is not None and h.chunk.id != chunk.id
-            ][:MAX_RELATED]
-            if related:
-                chunk = chunk.model_copy(
-                    update={"metadata": {**chunk.metadata, "related": related}}
-                )
-            results.append(chunk)
-            if len(results) == k:
-                break
-        return results
+        return diverse, by_file, any(len(ranking) >= per_leg for ranking in rankings)
+
+
+def _one_per_file(
+    chunks: Iterable[RetrievedChunk], by_file: Mapping[object, list[Ranked]]
+) -> list[RetrievedChunk]:
+    """The first of ``chunks`` for each file, its other hits under ``related`` (#676)."""
+    best: dict[object, RetrievedChunk] = {}
+    for chunk in chunks:
+        key = _file_key(chunk, chunk.id)
+        if key in best:
+            continue
+        related = [
+            {"id": h.chunk.id, "start_line": h.chunk.start_line, "end_line": h.chunk.end_line}
+            for h in by_file[key]
+            if h.chunk is not None and h.chunk.id != chunk.id
+        ][:MAX_RELATED]
+        if related:
+            chunk = chunk.model_copy(update={"metadata": {**chunk.metadata, "related": related}})
+        best[key] = chunk
+    return list(best.values())
+
+
+def _timed[**P, T](
+    stages: dict[str, float],
+    stage: str,
+    call: Callable[P, T],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> T:
+    """``call``'s result, its seconds added to ``stage``'s."""
+    began = time.perf_counter()
+    result = call(*args, **kwargs)
+    stages[stage] = stages.get(stage, 0.0) + time.perf_counter() - began
+    return result
 
 
 def _file_key(chunk: RetrievedChunk | None, chunk_id: object) -> object:

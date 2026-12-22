@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
+      - "deploy/observability/**"  # the chart's files/ link to it
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
@@ -12,6 +13,7 @@ on:
   pull_request:
     paths:
       - "deploy/helm/**"
+      - "deploy/observability/**"  # the chart's files/ link to it
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
@@ -55,12 +57,6 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-
-      - name: Add subchart repos (Bitnami postgres/redis)
-        run: helm repo add bitnami https://charts.bitnami.com/bitnami
-
-      - name: Build chart dependencies
-        run: helm dependency build ${CHART}
 
       - name: helm lint (defaults + production)
         run: |
@@ -112,25 +108,14 @@ jobs:
 
       # Build the four SCF images under the `swarm-code-factory/<svc>:<appVersion>` tags the
       # kind smoke overlay (deploy/helm/swarm-code-factory/tests/e2e/values.kind.yaml) expects.
-      # The test fixture loads these + the datastore/test images into the cluster
-      # and stands up the in-cluster external pgvector/redis (datastores.yaml), so
-      # no bundled Bitnami subchart images are pulled.
+      # The test fixture loads these + the chart's datastore images into the cluster.
       - name: Build the four SCF images
         run: |
           for svc in api worker web mcp-gateway; do
             docker build -t swarm-code-factory/$svc:0.1.0 -f deploy/docker/$svc.Dockerfile .
           done
 
-      # The chart declares postgresql/redis/minio subchart deps in Chart.yaml, so
-      # `helm install`/`upgrade` needs them vendored into charts/ before it runs —
-      # even though the kind overlay disables them (it stands up external in-cluster
-      # datastores). Without this, install fails "missing in charts/ directory".
-      - name: Add subchart repos + build chart dependencies
-        run: |
-          helm repo add bitnami https://charts.bitnami.com/bitnami
-          helm dependency build ${CHART}
-
-      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback)
+      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback + monitoring)
         env:
           FORGE_KIND_CLUSTER: forge-ci   # reuse the kind-action cluster
         run: uv run --with pyyaml pytest deploy/helm/tests/e2e -q -m kind

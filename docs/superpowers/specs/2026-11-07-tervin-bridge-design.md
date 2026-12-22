@@ -1,8 +1,8 @@
 # L — Tervin bridge
 
 **Date:** 2026-11-07
-**Status:** Seams 1–4 built on SCF's side; seam 6 (ACP shim, #203) next, then seam 5 (runner
-protocol, #208), in the order ADR-0022 fixes
+**Status:** Seams 1–4 and 6 built on SCF's side; seam 5 (runner protocol) started: lease, events and
+result (#208), off by default
 **Depends on:** I (forge MCP server), G (real runs and their events)
 **Blocks:** nothing in forge
 **Decisions:** ADR-0002 (forge is the system of record, tervin its desktop face), ADR-0013 (one
@@ -40,7 +40,7 @@ Tervin admits a tool only as a process, a CLI whose JSON it draws, MCP, or `.ter
 | 1 | **MCP** | Spec I. Adds `spec_get`, `spec_list`, `board_items`, `approvals_pending`, `run_status` tools through I's registry | HTTP MCP support, added on tervin's v3 line and tracked in tervin's repository (its MCP configuration is stdio-only and SCF's server speaks only HTTP; SCF ships no stdio proxy, ADR-0022); then a configuration entry with the token from a named env var |
 | 2 | **`forge --json`** | `forge-cli` subcommands `board`, `specs`, `approvals`, `runs` with `--json` (stable, versioned schema) | Draws them natively as a "CLI whose JSON tervin draws" |
 | 3 | **Run event stream** | `GET /agent/runs/{id}/events` (SSE) emitting the run-event vocabulary with an `enforcement: gated|observed` flag on each event (ADR-0013) | Renders a forge run as a Thread |
-| 4 | **Approval push** | Approval requested/resolved events on `/ws` for the principal's workspace | Inbox + Touch ID; posts the decision to `POST /approvals/{id}/decision` |
+| 4 | **Approval push** (built) | Approval requested/resolved events on `/ws` for the principal's workspace | Inbox + Touch ID; posts the decision to `POST /approvals/{id}/decision` |
 | 5 | **Runner protocol** | Register a runner, lease a task, stream events, submit result + attestation inputs | Runs the agent locally behind its own rules; SCF records what it reports as observed by `runner:<id>` and never as enforced by SCF (ADR-0022) |
 | 6 | **ACP shim** | `scf-cli acp`, a stdio shim that starts and follows a run on the SCF server: an approval SCF holds for the user maps to `session/request_permission`; every other event is a session update | Treats SCF as one more ACP agent it can watch and approve |
 

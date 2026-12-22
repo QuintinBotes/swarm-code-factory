@@ -19,6 +19,7 @@ the HARD-07 verification run set the env var explicitly:
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -33,6 +34,11 @@ SBOM_DIR = REPO_ROOT / "deploy" / "sbom"
 SCF_VERSION = getenv("SCF_VERSION", "0.1.0")
 IMAGE_REGISTRY = getenv("SCF_IMAGE_REGISTRY", "ghcr.io/quintinbotes/swarm-code-factory")
 PROJECT = "forge-prod-smoke"
+# As in smoke.sh: `down -v` must not remove the volume and network of another stack.
+OWN_NAMES = {
+    "SCF_WORKTREE_VOLUME": f"{PROJECT}_repos",
+    "SCF_SANDBOX_EGRESS_NETWORK": f"{PROJECT}_sandbox_egress",
+}
 BUILT_SERVICES = ("api", "worker", "mcp-gateway", "web")
 
 pytestmark = [
@@ -54,6 +60,7 @@ def _run(cmd: list[str], timeout: int = 1800) -> subprocess.CompletedProcess[str
         capture_output=True,
         text=True,
         cwd=str(REPO_ROOT),
+        env=os.environ | OWN_NAMES,
         timeout=timeout,
     )
 

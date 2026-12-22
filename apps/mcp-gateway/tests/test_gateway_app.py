@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from scf_mcp.reference_server import start_http_server
 from scf_mcp.testing import sample_connection, sample_transport
 from scf_mcp_gateway.app import create_gateway_app
 from scf_mcp_gateway.manager import MCPConnectionManager
@@ -18,7 +19,7 @@ from scf_mcp_gateway.manager import MCPConnectionManager
 
 @pytest.fixture
 def client() -> TestClient:
-    manager = MCPConnectionManager(transport_factory=lambda conn: sample_transport())
+    manager = MCPConnectionManager(transport_factory=lambda conn, _workspace: sample_transport())
     app = create_gateway_app(manager=manager)
     return TestClient(app)
 
@@ -120,3 +121,21 @@ def test_audit_endpoint_returns_redacted_entries(registered: TestClient) -> None
 def test_unknown_connection_404(client: TestClient) -> None:
     resp = client.get("/connections/does-not-exist/resources")
     assert resp.status_code == 404
+
+
+def test_a_live_gateway_refuses_a_token_reference_and_a_private_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MCP_LIVE_TRANSPORT", "true")
+    monkeypatch.setenv("MCP_TOKEN", "environment-token")
+    client = TestClient(create_gateway_app())
+    server = start_http_server()  # on loopback, which no operator allowed here
+    try:
+        # The gateway's connections belong to no workspace, so there is no vault to look in.
+        auth = {"type": "oauth", "token_ref": "secret://mcp/docs"}
+        body = {"id": "docs", "name": "docs", "endpoint": server.url}
+        assert client.post("/connections", json={**body, "auth": auth}).status_code == 422
+        assert client.post("/connections", json=body).status_code == 201
+        assert client.get("/connections/docs/resources").status_code == 503
+    finally:
+        server.shutdown()
