@@ -1548,6 +1548,7 @@ class WorldRepository:
         *,
         as_of: datetime | None = None,
     ) -> dict[uuid.UUID, list[EvidenceData]]:
+        """Each fact's quotes; with ``as_of``, those that were recorded by then."""
         if not fact_ids:
             return {}
         stmt = select(WorldEvidence).where(
@@ -2053,9 +2054,13 @@ class WorldRepository:
         return True
 
     def feedback_counts(
-        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        fact_ids: Sequence[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, tuple[int, int]]:
-        """``fact_id -> (reinforced, weakened)`` for the facts that have rows."""
+        """``fact_id -> (reinforced, weakened)`` for the facts that have rows (by ``as_of``)."""
         if not fact_ids:
             return {}
         rows = self._session.execute(
@@ -2067,6 +2072,7 @@ class WorldRepository:
             .where(
                 WorldFactFeedback.workspace_id == workspace_id,
                 WorldFactFeedback.fact_id.in_(list(fact_ids)),
+                *([WorldFactFeedback.created_at <= as_of] if as_of is not None else []),
             )
             .group_by(WorldFactFeedback.fact_id, WorldFactFeedback.outcome)
         ).all()

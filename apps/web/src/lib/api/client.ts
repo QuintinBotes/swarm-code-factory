@@ -58,6 +58,7 @@ import type {
   Constitution,
   CycleLeadTimeReport,
   DeploymentDecisionRequest,
+  DocumentAdded,
   DeploymentDetail,
   DeploymentListQuery,
   DeploymentRead,
@@ -86,6 +87,7 @@ import type {
   HelpGuide,
   HelpSearchResponse,
   KnowledgeDocumentResponse,
+  KnowledgeHistorySettings,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
   KnowledgeReading,
@@ -170,6 +172,7 @@ import type {
   TaskDTO,
   TaskStatus,
   ValidationReport,
+  WebFormat,
   WorldChangeQuery,
   WorldClassEditIn,
   WorldActivityListOut,
@@ -352,8 +355,10 @@ export class ScfApiClient {
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
-    let body: string | undefined;
-    if (options.body !== undefined) {
+    let body: BodyInit | undefined;
+    if (options.body instanceof Blob) {
+      body = options.body; // a file goes as it is
+    } else if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(options.body);
     }
@@ -546,6 +551,40 @@ export class ScfApiClient {
     });
   }
 
+  /** Create a source for a public web page or feed; its first sync starts at once. */
+  createWebKnowledgeSource(
+    url: string,
+    format: WebFormat,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { url, format, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: read the issues of a connected GitLab or Jira board; its first sync starts at once. */
+  createBoardKnowledgeSource(
+    connectionId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { pm_connection_id: connectionId, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Choose how often a source is read again; null is only by hand. */
+  updateKnowledgeSource(
+    sourceId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}`,
+      { method: "PATCH", body: { refresh_minutes: refreshMinutes } },
+    );
+  }
+
   /** Create a source for the issues and pull requests of a connected repository. */
   createIssuesKnowledgeSource(
     repositoryConnectionId: string,
@@ -598,13 +637,30 @@ export class ScfApiClient {
   listWorldDocuments(query: {
     source?: string;
     status?: string;
+    kind?: string;
+    /** Part of the document's name. */
+    q?: string;
     latest?: boolean;
     /** Only those that couldn't be read, oldest first. */
     failed?: boolean;
     limit?: number;
     offset?: number;
-  }): Promise<{ items: WorldDocumentOut[] }> {
+  }): Promise<{ items: WorldDocumentOut[]; next_cursor?: number | null }> {
     return this.request("/world/documents", { query });
+  }
+
+  /** Add a document from text; the same text is added once. */
+  addDocumentText(text: string, title?: string): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents", { method: "POST", body: { text, title } });
+  }
+
+  /** Add a text, Markdown or HTML file. */
+  addDocumentFile(file: File): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents/file", {
+      method: "POST",
+      query: { name: file.name },
+      body: file,
+    });
   }
 
   /** One version of a document, with its text. */
@@ -633,10 +689,23 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
-    cursor?: string,
+    { at, cursor }: { at?: string; cursor?: string } = {},
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path, cursor },
+      query: { source, path, at, cursor },
+    });
+  }
+
+  /** How many days documents that changed or went can be searched back. */
+  getKnowledgeHistory(): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history");
+  }
+
+  /** Set it (admin). What is older is deleted the next night. */
+  setKnowledgeHistory(days: number): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history", {
+      method: "PUT",
+      body: { days },
     });
   }
 

@@ -3753,6 +3753,7 @@ version = "0.1.0"
 source = { editable = "packages/knowledge-core" }
 dependencies = [
     { name = "httpx" },
+    { name = "lxml" },
     { name = "numpy" },
     { name = "scf-contracts" },
     { name = "scf-db" },
@@ -3771,6 +3772,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
+    { name = "lxml", specifier = ">=5.3" },
     { name = "numpy", specifier = ">=2.5.1" },
     { name = "scf-contracts", editable = "packages/contracts" },
     { name = "scf-db", editable = "packages/db" },

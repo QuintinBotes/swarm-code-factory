@@ -75,10 +75,11 @@ def _git(cwd: Path, *args: str) -> None:
     )
 
 
-def _mirror(mirrors: Path, tmp_path: Path, policy: str | None) -> None:
+def _mirror(mirrors: Path, tmp_path: Path, policy: str | None, source: str = "app.py") -> None:
     work = tmp_path / "work"
     work.mkdir()
     (work / "README.md").write_text("app\n")
+    (work / source).write_text("")
     if policy is not None:
         file = work / readiness.POLICY_RELATIVE_PATH
         file.parent.mkdir(parents=True)
@@ -114,6 +115,21 @@ def test_a_repository_with_everything_has_no_gap(
     _mirror(mirrors, tmp_path, READY_POLICY)
     _roles(factory)
     assert _codes(factory) == []
+
+
+@pytest.mark.parametrize(("source", "gaps"), [("App.cs", ["sast_missing"]), ("app.py", [])])
+def test_semgrep_is_a_gap_only_for_a_repository_it_analyses(
+    factory: sessionmaker[Session],
+    mirrors: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    gaps: list[str],
+) -> None:
+    _mirror(mirrors, tmp_path, READY_POLICY, source)
+    _roles(factory)
+    monkeypatch.setattr(shutil, "which", lambda n: None if n == "semgrep" else f"/usr/bin/{n}")
+    assert _codes(factory) == gaps
 
 
 def test_every_gap_is_listed_at_once(

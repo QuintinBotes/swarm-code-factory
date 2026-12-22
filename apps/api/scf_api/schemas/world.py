@@ -348,6 +348,11 @@ class DocumentOut(BaseModel):
     knowledge_source_id: uuid.UUID | None
     source_ref: str
     path: str | None
+    #: What it was called by who added it (#777); null for a synced one, known by its path.
+    title: str | None
+    #: ``pending`` until an added document is in search, then ``done``; null for a synced one.
+    index_state: str | None
+    index_error: str | None
     version: int
     #: When the document says it was written, how exactly, and the words it was read from.
     doc_date: datetime | None
@@ -373,6 +378,8 @@ class DocumentOut(BaseModel):
 
 class DocumentListOut(BaseModel):
     items: list[DocumentOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None = None
 
 
 class DocumentFactOut(RemovalFactOut):

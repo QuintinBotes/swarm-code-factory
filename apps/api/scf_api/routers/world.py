@@ -123,6 +123,7 @@ from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import User, Workspace, WorldDocument, WorldOpinion, WorldPhraseLink, WorldRule
+from scf_db.models.enums import KnowledgeSourceKind
 from scf_world import (
     ChangeEvent,
     ClassDef,
@@ -1153,10 +1154,13 @@ def list_documents(
     status_filter: Annotated[str | None, Query(alias="status", max_length=16)] = None,
     latest: bool = False,
     failed: bool = False,
+    kind: KnowledgeSourceKind | None = None,
+    q: Annotated[str | None, Query(max_length=200)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> DocumentListOut:
-    """The documents read for facts, newest first, by knowledge source and status.
+    """The documents added by hand or read for facts, newest first, by knowledge source,
+    its kind, status and a part of their name (``q``).
 
     A document has one item per version, or with ``latest`` only its newest. With ``failed``,
     the documents that are still there and couldn't be read, oldest first.
@@ -1168,10 +1172,15 @@ def list_documents(
         status=status_filter,
         latest=latest,
         failed_only=failed,
-        limit=limit,
+        kind=kind,
+        name=q,
+        limit=limit + 1,
         offset=offset,
     )
-    return DocumentListOut(items=[_document_out(row) for row in rows])
+    return DocumentListOut(
+        items=[_document_out(row) for row in rows[:limit]],
+        next_cursor=offset + limit if len(rows) > limit else None,
+    )
 
 
 def _document_out(row: WorldDocument) -> DocumentOut:

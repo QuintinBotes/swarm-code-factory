@@ -74,6 +74,7 @@ WORLD_TOOLS = {
     "world_rules",
     "world_rule_matches",
     "world_propose",
+    "world_remember",
 }
 
 
@@ -169,7 +170,7 @@ def test_every_reader_sees_the_five_factory_tools(world: World, role: UserRole) 
         names = {tool.name for tool in mcp.list_tools()}
     expected = WORLD_TOOLS | FACTORY_TOOLS
     if role is UserRole.VIEWER:
-        expected -= {"world_propose"}
+        expected -= {"world_propose", "world_remember"}
     assert names == expected
 
 

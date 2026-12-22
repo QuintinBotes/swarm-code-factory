@@ -9,7 +9,7 @@ import pytest
 from conftest import T0, make_fact
 
 from scf_world import Precision, held_at, holds_at, parse_bound
-from scf_world.time import DocumentDate, bucket_end, bucket_start, resolve_relative
+from scf_world.time import DocumentDate, bucket_end, bucket_start, ensure_utc, resolve_relative
 
 
 def _dt(
@@ -122,6 +122,12 @@ def test_held_at_edges() -> None:
 
     live = make_fact(subject=subject, recorded_at=T0)
     assert held_at(live, _dt(2999))
+
+
+def test_a_moment_outside_the_calendar_is_a_value_error() -> None:
+    for text in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"):
+        with pytest.raises(ValueError, match="out of range"):
+            ensure_utc(datetime.fromisoformat(text))
 
 
 #: Sunday 3 May 2026: the last day of its week, in the second quarter.

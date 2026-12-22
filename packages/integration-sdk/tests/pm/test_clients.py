@@ -17,7 +17,7 @@ from scf_contracts.pm import (
     StatusCategory,
 )
 from scf_integrations.pm import FixturePMTransport
-from scf_integrations.pm.errors import ProviderError, RateLimitError
+from scf_integrations.pm.errors import AnswerTooLarge, ProviderError, RateLimitError
 from scf_integrations.pm.jira.client import JiraClient
 
 
@@ -98,6 +98,15 @@ async def test_jira_health_error_on_auth_failure(jira_ctx) -> None:
     health = await adapter.get_connection_health()
     assert health.status == "error"
     assert health.error  # redacted message present
+
+
+async def test_jira_comments_stop_at_the_most_pages_when_there_is_always_a_next_one() -> None:
+    page = HttpResponse(status_code=200, json_body={"comments": [{"id": "1"}], "total": 10**9})
+    transport = FixturePMTransport({("GET", "/rest/api/3/issue/ENG-1/comment"): [page] * 4})
+    client = JiraClient(transport, base_url="https://x")
+    with pytest.raises(AnswerTooLarge):
+        await client.list_comments("ENG-1", max_pages=3)
+    assert len(transport.call_log) == 3
 
 
 # --- Linear ----------------------------------------------------------------- #

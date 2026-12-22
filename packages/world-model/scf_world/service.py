@@ -239,6 +239,9 @@ class IngestResult:
     document_id: uuid.UUID
     #: Facts that were only in the version before this one.
     facts_withdrawn: int = 0
+    #: The fact of each statement read, in order, and whether it is new; ``None`` for one
+    #: that was removed for good.
+    stored: tuple[tuple[uuid.UUID | None, bool], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1703,12 +1706,19 @@ class WorldModelService:
         )
 
     def evidence_for(
-        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        fact_ids: Sequence[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, list[EvidenceData]]:
-        """Each fact's quotes, and those of the words it came from (#762)."""
+        """Each fact's quotes, and those of the words it came from (#762); with ``as_of``,
+        those that were recorded by then."""
         words = linking.words_behind(self, workspace_id, fact_ids)
         found = self._repo.evidence_for(
-            workspace_id, [*fact_ids, *(fact.id for facts in words.values() for fact in facts)]
+            workspace_id,
+            [*fact_ids, *(fact.id for facts in words.values() for fact in facts)],
+            as_of=as_of,
         )
         return {
             fact_id: quotes
@@ -1778,13 +1788,16 @@ class WorldModelService:
         *,
         now: datetime | None = None,
     ) -> dict[uuid.UUID, float]:
-        """Every fact's effective confidence at ``now`` (default: the clock).
+        """Every fact's effective confidence at ``now`` (default: the clock), from the
+        feedback there was by then.
 
         One grouped feedback read for the whole batch; the decay/feedback
         arithmetic is :func:`scf_world.ledger.effective_confidence`.
         """
         moment = ensure_utc(now) if now is not None else self._now()
-        counts = self._repo.feedback_counts(workspace_id, [fact.id for fact in facts])
+        counts = self._repo.feedback_counts(
+            workspace_id, [fact.id for fact in facts], as_of=moment if now is not None else None
+        )
         result: dict[uuid.UUID, float] = {}
         for fact in facts:
             reinforced, weakened = counts.get(fact.id, (0, 0))
@@ -2165,8 +2178,13 @@ class WorldModelService:
         proposer_kind: SourceKind,
         proposer: str,
         rationale: str = "",
+        evidence: Mapping[str, Any] | None = None,
     ) -> ProposalData:
-        """Record a machine/person proposal; SCF's own opinion on it follows later (#766)."""
+        """Record a machine/person proposal; SCF's own opinion on it follows later (#766).
+
+        ``evidence``, the quote it is made from and where that stands, becomes the fact's
+        when it is accepted.
+        """
         if proposer_kind not in (SourceKind.PERSON, SourceKind.AGENT, SourceKind.MCP):
             raise WorldValidationError("proposer_kind must be person, agent or mcp")
         self._check_type(workspace_id, inp.subject_type)
@@ -2185,10 +2203,13 @@ class WorldModelService:
         ):
             raise RemovedError("this fact was removed for good, so it can't be suggested again")
         self._proposal_type_conflict(workspace_id, inp, now=now)  # refuses an unknown relation
+        payload: dict[str, Any] = {"statement": inp.to_payload(), "identity": inp.identity()}
+        if evidence is not None:
+            payload["evidence"] = dict(evidence)
         return self._repo.insert_proposal(
             workspace_id,
             kind="fact",
-            payload={"statement": inp.to_payload(), "identity": inp.identity()},
+            payload=payload,
             proposer_kind=proposer_kind,
             proposer=proposer,
             rationale=rationale,
@@ -2331,6 +2352,20 @@ class WorldModelService:
                 proposal_id=proposal.id,
             )
             fact = assert_result.fact
+            quoted = proposal.payload.get("evidence")
+            if isinstance(quoted, Mapping):
+                self._repo.insert_evidence(
+                    workspace_id,
+                    fact_id=fact.id,
+                    source_ref=quoted["source_ref"],
+                    document_id=uuid.UUID(quoted["document_id"]),
+                    chunk_index=0,
+                    quote=quoted["quote"],
+                    start_offset=quoted["start_offset"],
+                    end_offset=quoted["end_offset"],
+                    doc_time=None,
+                    now=now,
+                )
         decided = self._repo.decide_proposal(
             workspace_id,
             proposal_id,
@@ -2550,7 +2585,7 @@ class WorldModelService:
         dated = reading.document_date
         known_on = WorldBound(dated.instant, dated.precision) if dated else WorldBound.unknown()
 
-        fact_ids: list[uuid.UUID] = []
+        stored: list[tuple[uuid.UUID | None, bool]] = []
         facts_created = 0
         repeats = 0
         entities_created = 0
@@ -2644,6 +2679,7 @@ class WorldModelService:
                 REMOVED_TEXT in part for part in (verified.subject, verified.phrase, target)
             ):
                 drop_removed(index)
+                stored.append((None, False))
                 continue
             evidence: dict[str, Any] = {
                 "source_ref": source_ref,
@@ -2688,6 +2724,7 @@ class WorldModelService:
                 )
             except RemovedError:  # under another of its things' names
                 drop_removed(index)
+                stored.append((None, False))
                 continue
             if not created:
                 fact = self._known_since(workspace_id, fact, statement.known_on, now=now)
@@ -2701,7 +2738,7 @@ class WorldModelService:
                     duplicates.learn_name(
                         self, workspace_id, thing, other, fact=fact, evidence=evidence, now=now
                     )
-            fact_ids.append(fact.id)
+            stored.append((fact.id, created))
             if created:
                 facts_created += 1
             else:
@@ -2714,8 +2751,9 @@ class WorldModelService:
             entities_created=entities_created,
             drops=sum(drops_by_reason.values()),
             drops_by_reason=drops_by_reason,
-            fact_ids=tuple(fact_ids),
+            fact_ids=tuple(fact_id for fact_id, _ in stored if fact_id is not None),
             document_id=document_id,
+            stored=tuple(stored),
         )
 
     def _known_since(

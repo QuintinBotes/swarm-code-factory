@@ -35,7 +35,7 @@ from sqlalchemy.orm import Session, aliased
 
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, RetrievalChunk
-from scf_db.models.enums import ChunkType
+from scf_db.models.enums import ChunkType, KnowledgeSourceKind
 from scf_db.models.world import WorldAllowance, WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.reading import split_pages
@@ -189,6 +189,8 @@ def queue_documents(
         .with_for_update(skip_locked=True)
     )
     if source is None or not pages_per_day(source.config) or source.last_synced_at is None:
+        return 0
+    if source.kind is KnowledgeSourceKind.DOCUMENT:  # queued when it was added (#777)
         return 0
     world, synced = source.config["world"], source.last_synced_at.isoformat()
     if world.get("queued_sync") == synced:
@@ -353,6 +355,8 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     row.pages = len(pages)
     if row.attempts > len(RETRY_AFTER) + 1:
         row.status, row.error = "failed", "the reading was interrupted every time it was tried"
+    elif len(row.text) > MAX_DOCUMENT_CHARS:  # one added by hand keeps its text
+        row.status, row.error = "failed", f"longer than {MAX_DOCUMENT_CHARS:,} characters"
     elif len(pages) > limit:
         row.status = "failed"
         row.error = f"it has {len(pages)} pages, more than the daily limit of {limit}"
@@ -371,7 +375,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
         document_id,
         row.workspace_id,
         row.source_ref,
-        row.path or row.source_ref,
+        row.title or row.path or row.source_ref,
         row.text,
         pages,
         row.attempts,
@@ -438,7 +442,7 @@ def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> 
         update(WorldDocument)
         .where(
             WorldDocument.knowledge_source_id == source.id,
-            WorldDocument.status.in_(("waiting", "failed")),
+            WorldDocument.status.in_(("waiting", "failed", "unread")),
             WorldDocument.text.is_not(None),
         )
         .values(status="pending", attempts=0, next_attempt_at=None, error=None)
@@ -469,6 +473,8 @@ def documents_of(
     status: str | None,
     latest: bool = False,
     failed_only: bool = False,
+    kind: KnowledgeSourceKind | None = None,
+    name: str | None = None,
     limit: int,
     offset: int,
 ) -> list[WorldDocument]:
@@ -481,6 +487,14 @@ def documents_of(
         stmt = stmt.where(WorldDocument.knowledge_source_id == source_id)
     if status is not None:
         stmt = stmt.where(WorldDocument.status == status)
+    if kind is not None:
+        of_kind = select(KnowledgeSource.id).where(
+            KnowledgeSource.workspace_id == workspace_id, KnowledgeSource.kind == kind
+        )
+        stmt = stmt.where(WorldDocument.knowledge_source_id.in_(of_kind))
+    if name:
+        shown = func.coalesce(WorldDocument.title, WorldDocument.path, WorldDocument.source_ref)
+        stmt = stmt.where(func.lower(shown).contains(name.lower(), autoescape=True))
     if failed_only:
         stmt = stmt.where(failed_readings()).order_by(WorldDocument.created_at, WorldDocument.id)
         return list(session.scalars(stmt.limit(limit).offset(offset)))
@@ -568,7 +582,8 @@ def retry_document(session: Session, document_id: uuid.UUID) -> bool:
 def prune_versions(session: Session, *of: ColumnElement[bool], keep: int) -> None:
     """Blank the text of the versions of the documents ``of`` past the newest ``keep``.
 
-    The version that counts as current, the one read last, always keeps its text. So does
+    The version that counts as current, the one read last, always keeps its text. The newest
+    of a document that nobody reads does too, for ``keep`` is at least one. So does
     one that a live fact quotes, and one of a deleted document, for as long as it can return.
     """
     other = aliased(WorldDocument)
@@ -604,14 +619,19 @@ def prune_versions(session: Session, *of: ColumnElement[bool], keep: int) -> Non
 def is_stated(session: Session, workspace_id: uuid.UUID, quotes: Iterable[str]) -> set[str]:
     """Those of ``quotes`` that a document still holds, ignoring how it is spaced.
 
-    Only the version of a document that was read last counts, and none of a deleted one.
+    Only the version of a document that was read last counts, or that was added and is not
+    to be read, and none of a deleted one.
     """
     looked_for = {quote: "".join(quote.split()) for quote in quotes}
     newest = (
         select(WorldDocument.source_ref, func.max(WorldDocument.version).label("version"))
         .where(
             WorldDocument.workspace_id == workspace_id,
-            WorldDocument.status == "done",
+            # An added document can have statements before it is read (#777).
+            or_(
+                WorldDocument.status.in_(("done", "unread")),
+                and_(WorldDocument.index_state.is_not(None), WorldDocument.status != "cancelled"),
+            ),
             WorldDocument.text.is_not(None),
             WorldDocument.deleted_at.is_(None),
         )

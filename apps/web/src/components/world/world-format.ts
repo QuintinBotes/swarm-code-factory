@@ -293,9 +293,13 @@ export function proposedBy(proposal: ProposalOut): string {
     : (name ?? proposal.proposer);
 }
 
-/** Where a document is, without the source's id. */
-export function documentName(document: { path: string | null; source_ref: string }): string {
-  return document.path ?? sourceName(document.source_ref);
+/** What a document is called, or where it is without the source's id. */
+export function documentName(document: {
+  title?: string | null;
+  path: string | null;
+  source_ref: string;
+}): string {
+  return document.title ?? document.path ?? sourceName(document.source_ref);
 }
 
 export function sourceName(sourceRef: string): string {

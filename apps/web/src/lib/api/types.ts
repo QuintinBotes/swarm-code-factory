@@ -183,6 +183,20 @@ export interface KnowledgeSearchRequest {
   k?: number;
   /** `next_offset` of the page before. */
   offset?: number;
+  /** Search what the documents said at this moment instead of now. */
+  at?: string;
+}
+
+/** A source that can't say what it held at the moment asked for. */
+export interface KnowledgeHistoryStart {
+  source_id: string;
+  name: string;
+  starts_at: string;
+}
+
+/** `GET /knowledge/settings/history`: how long passages that changed or went are kept. */
+export interface KnowledgeHistorySettings {
+  days: number;
 }
 
 /** `POST /knowledge/search` (spec J §2.5): the hits plus which legs ran. */
@@ -193,6 +207,10 @@ export interface KnowledgeSearchResponse {
   vector_leg: string;
   /** "off", the provider name, or "fallback" when this call fell back to RRF. */
   rerank: string;
+  /** The moment that was searched, null for now. */
+  at?: string | null;
+  /** The sources whose history begins only after it. */
+  history_starts?: KnowledgeHistoryStart[];
   /** `offset` of the next page; null after the last one. */
   next_offset: number | null;
 }
@@ -252,7 +270,15 @@ export interface KnowledgeSourceSummary {
   chunk_count: number;
   embedded_chunk_count: number;
   newest_chunk_at: string | null;
+  /** How often it is read again, null for only by hand; and when next. */
+  refresh_minutes: number | null;
+  next_refresh_at: string | null;
+  /** Failed syncs in a row; each doubles the wait. */
+  failures: number;
 }
+
+/** What is at the address of a web source. */
+export type WebFormat = "page" | "feed" | "json_feed";
 
 /** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
 export interface KnowledgeReading {
@@ -272,6 +298,11 @@ export interface WorldDocumentOut {
   id: string;
   source_ref: string;
   path: string | null;
+  /** What it was called by who added it; null for a synced one. */
+  title?: string | null;
+  /** `pending` until an added document is in search. */
+  index_state?: string | null;
+  index_error?: string | null;
   version: number;
   /** When the document says it was written. */
   doc_date: string | null;
@@ -282,6 +313,12 @@ export interface WorldDocumentOut {
   deleted_at: string | null;
   /** Whether a person can undo its deletion. */
   can_restore: boolean;
+}
+
+/** A document that was added, or was here already (`created` is false). */
+export interface DocumentAdded {
+  created: boolean;
+  document: WorldDocumentOut;
 }
 
 /** `GET /world/documents/{id}`: one version, with the facts read from any version. */

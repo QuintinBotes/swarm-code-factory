@@ -77,7 +77,7 @@ binds every activity except `scf.resume_agent`:
   with a finding per line (file, line, rule), and fails on a finding or when it
   could not verify the change (`could_not_verify`, with the reason). A failed gate
   means no review and no pull request. A gate the worker could not run (no
-  `bandit`, a registry that errors or times out) pauses the run for a person with
+  `bandit` or `semgrep`, a registry that errors or times out) pauses the run for a person with
   the reason, instead of spending the builder's retries. What they allow comes from
   the run's policy: its base branch's `diff_gates` block, at the commit the run
   started from (#681), so a change cannot loosen its own
@@ -149,10 +149,19 @@ binds every activity except `scf.resume_agent`:
     a lockfile changed without its manifest. Install inputs
     outside that list are not seen: a Dockerfile, a CI workflow, `tox.ini`, a
     pre-commit config, or a script that runs an installer.
-  - **`sast`** runs `bandit` over the changed Python files, ignoring `# nosec`,
-    and fails on a finding at or above `sast_severity` (`high` by default; `low`
-    and `medium` are stricter). A changed Python path that is a symlink or not a
-    regular file, and a worker without `bandit`, cannot be verified.
+  - **`sast`** runs `bandit` over the changed Python files and `semgrep` over the
+    changed JavaScript, TypeScript, C#, Go, Java and Rust files (#946), ignoring
+    `# nosec` and `nosemgrep`, and fails on a finding at or above `sast_severity`
+    (`high` by default; `low` and `medium` are stricter). A changed path either
+    reads that is a symlink or not a regular file, and a worker without the
+    analyser, cannot be verified. Both are in the worker image. semgrep's rules are
+    SCF's own, in `packages/policy-sdk/scf_policy/sast_rules.yaml`: commands run in
+    a shell, code built at run time, TLS that is not verified, unsafe
+    deserialisers, SQL built from text, unescaped HTML, MD5 and SHA-1. It fetches
+    nothing and reports nothing. Where its parser does not know new syntax inside
+    a line, the check's output notes the line and the rest of the file still
+    counts; where it skips whole lines, the run pauses for a person. Other
+    languages (Vue, Kotlin, PHP, Ruby, shell...) are not analysed.
   - **`test_integrity`** (#390) finds tests the change weakens: a deleted test
     file; a test present at the base and gone at the head (Python `def test_*`,
     JavaScript and TypeScript `it(`/`test(` names); an added skip,

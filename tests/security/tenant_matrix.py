@@ -558,6 +558,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
+    "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
     # The other kinds of jobs: test_world_router.py.
@@ -825,6 +826,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "PUT /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
+    "PATCH /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
@@ -880,6 +882,7 @@ NAMED: dict[str, str] = {
     "POST /knowledge/index source_id": "KnowledgeSource",
     "POST /knowledge/sync source_id": "KnowledgeSource",
     "POST /knowledge/sources repository_connection_id": "RepositoryConnection",
+    "POST /knowledge/sources pm_connection_id": "PMConnection",
     "GET /knowledge/document source": "KnowledgeSource",
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
@@ -1259,6 +1262,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     ),
     "MCPIndexedResource": ("GET /mcp/connections/{connection_id}/index",),
     "RetrievalChunk": ("POST /knowledge/search", "GET /knowledge/document"),
+    "RetrievalChunkPast": ("POST /knowledge/search", "GET /knowledge/document"),
     "RetrievalTermStat": ("POST /knowledge/search",),
     "RetrievalWorkspaceStat": ("POST /knowledge/search",),
     "PMTaskLink": ("GET /integrations/pm/connections/{connection_id}/links",),

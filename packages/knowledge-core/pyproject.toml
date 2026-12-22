@@ -15,6 +15,8 @@ dependencies = [
     "scf-policy",
     "numpy>=2.5.1",
     "httpx>=0.27",
+    # Reads HTML pages (#777); scf-api already parses SAML with it.
+    "lxml>=5.3",
     # Tree-sitter multi-language code chunking backend (Task H2). The stdlib
     # ``ast`` path remains the Python fallback when these are unavailable.
     "tree-sitter>=0.26.0",

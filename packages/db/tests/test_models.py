@@ -47,6 +47,7 @@ EXPECTED_MODELS = [
     "SkillProfile",
     "KnowledgeSource",
     "RetrievalChunk",
+    "RetrievalChunkPast",
     "Project",
     "Constitution",
     "Epic",

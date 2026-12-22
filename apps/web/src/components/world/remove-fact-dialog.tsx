@@ -52,6 +52,7 @@ const COUNTED: Record<string, [one: string, many: string]> = {
   world_message: ["chat message", "chat messages"],
   world_conversation: ["chat title", "chat titles"],
   world_database_question: ["question to a database", "questions to a database"],
+  retrieval_chunk_past: ["earlier search passage", "earlier search passages"],
 };
 
 function says(fact: WorldRemovalFactOut): string {

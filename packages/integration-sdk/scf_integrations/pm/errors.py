@@ -49,11 +49,16 @@ class ProviderError(PMError):
         self.status_code = status_code
 
 
+class AnswerTooLarge(ProviderError):
+    """The provider's answer, or its number of pages, is more than the caller takes."""
+
+
 class NoTransition(ProviderError):
     """No workflow transition reaches the requested status category; nothing changed."""
 
 
 __all__ = [
+    "AnswerTooLarge",
     "ExternalNotFound",
     "MappingError",
     "NoTransition",

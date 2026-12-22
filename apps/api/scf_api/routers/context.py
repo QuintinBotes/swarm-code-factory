@@ -73,6 +73,7 @@ def assemble(
             entities=body.entities,
             spec_ids=body.spec_ids,
             repos=body.repos,
+            at=body.at,
         )
     except AgentRunNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

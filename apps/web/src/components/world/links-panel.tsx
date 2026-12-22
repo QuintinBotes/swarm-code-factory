@@ -402,7 +402,7 @@ function UpkeepLimit({ client }: { client: ScfApiClient }) {
       />
       <p className="text-muted-foreground">
         0 is off. {SUGGESTED_CALLS} is enough for most workspaces. A model only
-        suggests; a person decides.
+        suggests; a person decides. What an agent asks SCF to remember counts too.
       </p>
       {save.isError ? (
         <p role="alert" className="text-destructive">
