@@ -18,6 +18,8 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
+from sqlalchemy.orm import Session, sessionmaker
+
 from scf_contracts import Chunk, IndexResult
 from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient, KnowledgeStore
@@ -89,7 +91,9 @@ def get_configured_embedder() -> EmbeddingClient | None:
     )
 
 
-def build_knowledge_service() -> KnowledgeService:
+def build_knowledge_service(
+    session_factory: sessionmaker[Session] | None = None,
+) -> KnowledgeService:
     """Build the default knowledge service from configuration.
 
     Uses the *configured* production embedder (spec J §2.5, ADR-0018):
@@ -117,7 +121,7 @@ def build_knowledge_service() -> KnowledgeService:
         api_key = os.environ.get("COHERE_API_KEY")
 
     return KnowledgeService.from_session_factory(
-        create_session_factory(),
+        session_factory or create_session_factory(),
         get_configured_embedder(),
         build_reranker_from_settings(settings, api_key=api_key),
         rerank_candidates=settings.rerank_candidates,
