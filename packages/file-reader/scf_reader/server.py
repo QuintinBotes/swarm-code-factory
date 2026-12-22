@@ -60,9 +60,16 @@ def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any
             stdout=answer,
             stderr=subprocess.PIPE,
             cwd=room,
-            # One thread each for numpy, which openpyxl loads, and for Tesseract.
-            env={"HOME": room, "TMPDIR": room, "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"}
-            | {"OPENBLAS_NUM_THREADS": "1", "OMP_THREAD_LIMIT": "1"},
+            # The reading may start no thread, and numpy's library ends the process when it can't.
+            env={
+                "HOME": room,
+                "TMPDIR": room,
+                "LANG": "C.UTF-8",
+                "OPENBLAS_NUM_THREADS": "1",
+                # Tesseract, which reads scans, is found here and takes one thread as well.
+                "PATH": "/usr/bin:/bin",
+                "OMP_THREAD_LIMIT": "1",
+            },
             start_new_session=True,
         )
         try:

@@ -22,9 +22,12 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
-import { AddDocument, FIELD, Library as DocumentLibrary, UpkeepLimit } from "./library";
+import { HistoryDays } from "./history-days";
+import { AddDocument, FIELD, Library as DocumentLibrary } from "./library";
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
+import { BoardSourceForm } from "./board-source";
+import { SourceRefresh, WebSourceForm } from "./web-source";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -82,9 +85,12 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           <SourcesTable sources={sources.data} client={client} />
         )}
         <SourceForm client={client} />
+        <WebSourceForm client={client} />
+        <BoardSourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
+      <HistoryDays client={client} />
 
       <section aria-labelledby="knowledge-library" className="flex flex-col gap-2">
         <h2 id="knowledge-library" className="text-sm font-semibold text-foreground">
@@ -92,7 +98,6 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
         </h2>
         <AddDocument client={client} />
         <DocumentLibrary client={client} sources={sources.data} />
-        <UpkeepLimit client={client} />
       </section>
     </div>
   );
@@ -258,7 +263,7 @@ function SourcesTable({
           <tr>
             <th scope="col" className="px-3 py-2 font-medium">Source</th>
             <th scope="col" className="px-3 py-2 font-medium">Last synced</th>
-            <th scope="col" className="px-3 py-2 font-medium">Newest chunk</th>
+            <th scope="col" className="px-3 py-2 font-medium">Newest chunk, next read</th>
             <th scope="col" className="px-3 py-2 font-medium">Embedded</th>
             <th scope="col" className="px-3 py-2 font-medium">Facts</th>
             {isAdmin ? (
@@ -355,6 +360,7 @@ function SourceRow({
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-foreground">
         {source.newest_chunk_at ? formatTimestamp(source.newest_chunk_at) : "—"}
+        <SourceRefresh source={source} client={client} isAdmin={isAdmin} />
       </td>
       <td className="min-w-40 px-3 py-2">
         <div

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from scf_db.models.world import WorldEntityMerge, WorldFact, WorldProposal
 from scf_world import (
+    KNOWN_AS_KEY,
     ConflictError,
     ForbiddenError,
     InvalidatedReason,
@@ -27,6 +28,7 @@ from scf_world import (
     WorldRepository,
     WorldValidationError,
 )
+from scf_world.opinions import Opinion, Question, record_opinion
 
 PERSON = SourceKind.PERSON
 
@@ -838,11 +840,13 @@ def test_proposal_lifecycle_and_shadow_gate(service: WorldModelService, session:
         proposer_kind=SourceKind.AGENT,
         proposer="agent-1",
         rationale="the annual report says so",
-        verdict="accept",
-        confidence=0.9,
     )
     session.commit()
+    record_opinion(service, WS, Question(proposal.id, "", ""), Opinion("accept", 0.9), model="m")
+    session.commit()
+    [proposal] = service.list_proposals(WS)
     assert proposal.gate["decision"] == "auto"  # recorded, never applied
+    assert proposal.status.value == "proposed"
     assert service.query_facts(WS, predicate="based_in") == []
 
     outcome = service.decide_proposal(WS, proposal.id, decider="person-1", accept=True)
@@ -1555,7 +1559,9 @@ def test_ingest_described_objects_are_per_document(session: Session, clock: Fake
     assert {fact.object_id for fact in facts.values()} == {e.id for e in described}
 
 
-def test_ingest_types_only_non_state_phrase_matches(session: Session, clock: FakeClock) -> None:
+def test_ingest_shows_the_vocabularys_own_words_as_its_relations(
+    session: Session, clock: FakeClock
+) -> None:
     setup = WorldModelService(WorldRepository(session), clock=clock)
     setup.create_relation(
         WS,
@@ -1601,13 +1607,15 @@ def test_ingest_types_only_non_state_phrase_matches(session: Session, clock: Fak
     svc, _ = _ingest_service(session, clock, [_reply([founded, based])])
     result = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
     session.commit()
-    facts = svc.repository.facts_by_ids(WS, list(result.fact_ids))
-    by_phrase = {fact.phrase: fact for fact in facts.values()}
-    assert by_phrase["founded"].predicate_key == "founded"
-    assert by_phrase["founded"].layer is Layer.TYPED
-    assert by_phrase["founded"].valid_to == _dt(1991)  # event bucket
-    assert by_phrase["based in"].predicate_key is None  # state stays open
-    assert by_phrase["based in"].layer is Layer.OPEN
+    words = svc.repository.facts_by_ids(WS, list(result.fact_ids)).values()
+    assert {(fact.phrase, fact.layer) for fact in words} == {
+        ("founded", Layer.OPEN),
+        ("based in", Layer.OPEN),
+    }
+    [founding] = svc.query_facts(WS, predicate="founded", at=_dt(1990))
+    assert (founding.layer, founding.valid_to) == (Layer.TYPED, _dt(1991))  # event bucket
+    shown = {f.predicate_key for f in svc.query_facts(WS)}
+    assert shown == {KNOWN_AS_KEY, "based_in"}
 
 
 # --- tenancy and search ---------------------------------------------------------- #

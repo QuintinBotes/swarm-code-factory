@@ -10,8 +10,6 @@ source label (ADR-0014).
 
 from __future__ import annotations
 
-from datetime import datetime
-
 from pydantic import BaseModel, Field
 
 from scf_api.mcp_server.registry import McpTool, ToolContext
@@ -20,6 +18,7 @@ from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers.knowledge import MAX_DOCUMENT_TOKENS, MAX_SEARCH_K, get_knowledge_service
 from scf_api.schemas.knowledge import KnowledgeDocumentResponse, KnowledgeSearchResponse
 from scf_contracts import KnowledgeScope
+from scf_contracts.dtos import Moment
 from scf_contracts.enums import KnowledgeSourceKind
 
 
@@ -28,6 +27,9 @@ class KnowledgeSearchIn(BaseModel):
     k: int = Field(default=10, ge=1, le=MAX_SEARCH_K)
     kinds: list[KnowledgeSourceKind] | None = Field(
         default=None, description="Only these source kinds (repo, mcp, document, url)"
+    )
+    at: Moment | None = Field(
+        default=None, description="Search what the documents said at this moment (default now)"
     )
     source: str | None = Field(
         default=None, min_length=1, description="Only this knowledge source, by id, name or uri"
@@ -39,12 +41,12 @@ class KnowledgeSearchIn(BaseModel):
         description="Only this path and what is under it, or a pattern: * is any text, ? one "
         "character (docs/, *.md, */tests/*)",
     )
-    indexed_after: datetime | None = Field(
+    indexed_after: Moment | None = Field(
         default=None,
         description="Only passages indexed as new or changed since this time (ISO 8601, UTC "
         "without a zone)",
     )
-    indexed_before: datetime | None = Field(
+    indexed_before: Moment | None = Field(
         default=None, description="Only passages indexed before this time"
     )
     offset: int = Field(
@@ -59,6 +61,9 @@ class KnowledgeDocumentIn(BaseModel):
     )
     path: str = Field(min_length=1, description="Document path, as search results show it")
     max_tokens: int = Field(default=8_000, ge=1, le=MAX_DOCUMENT_TOKENS)
+    at: Moment | None = Field(
+        default=None, description="The document as it was at this moment (default now)"
+    )
     cursor: str | None = Field(
         default=None, max_length=64, description="next_cursor of the part before, to read on"
     )
@@ -78,6 +83,7 @@ def _search(ctx: ToolContext, args: KnowledgeSearchIn) -> KnowledgeSearchRespons
                 query=args.query,
                 k=args.k,
                 offset=args.offset,
+                at=args.at,
                 scope=KnowledgeScope(
                     source_types=[kind.value for kind in args.kinds or ()],
                     source_ids=source_ids,
@@ -99,6 +105,7 @@ def _document(ctx: ToolContext, args: KnowledgeDocumentIn) -> KnowledgeDocumentR
             source=args.source,
             path=args.path,
             max_tokens=args.max_tokens,
+            at=args.at,
             cursor=args.cursor,
         )
     )
@@ -111,7 +118,9 @@ KNOWLEDGE_TOOLS: tuple[McpTool, ...] = (
         "commits): up to 50 source-labelled passages, one per file (a file's other hits are "
         "listed in metadata.related), with the honest legs/vector_leg/rerank envelope. Filter by "
         "source, path or date, and pass next_offset as offset for the next page. Use it to "
-        "follow up after assemble_context.",
+        "follow up after assemble_context. `at` searches the documents as they were at a past "
+        "moment; code only as far as it did not change since. `history_starts` names the "
+        "sources that don't go back so far.",
         KnowledgeSearchIn,
         _search,
     ),

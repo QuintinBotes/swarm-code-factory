@@ -18,8 +18,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from scf_world.ledger import FactData, Layer, RelationDef, Statement, normalise_value
+from scf_world.ledger import FactData, Layer, RelationDef, Statement, value_key
 from scf_world.time import Precision, WorldBound, ensure_utc, intervals_overlap
+from scf_world.values import ValueNorm
 
 MAX_DEPTH = 12
 MAX_PER_PREDICATE = 20_000
@@ -60,12 +61,14 @@ class DerivedFact:
     predicate_key: str
     object_id: uuid.UUID | None
     value: str | None
+    value_norm: ValueNorm | None
     valid_from: WorldBound
     valid_to: WorldBound
     confidence: float
     rule: str
     premise_ids: tuple[uuid.UUID, ...]
     depth: int
+    known_on: WorldBound = field(default_factory=WorldBound.unknown)
 
     def to_statement(self) -> Statement:
         return Statement(
@@ -74,10 +77,12 @@ class DerivedFact:
             predicate_key=self.predicate_key,
             object_id=self.object_id,
             value=self.value,
+            value_norm=self.value_norm,
             layer=Layer.DERIVED,
             confidence=self.confidence,
             valid_from=self.valid_from,
             valid_to=self.valid_to,
+            known_on=self.known_on,
         )
 
 
@@ -104,6 +109,7 @@ class _Work:
     predicate_key: str
     object_id: uuid.UUID | None
     value: str | None
+    value_norm: ValueNorm | None
     valid_from: datetime | None
     valid_from_precision: Precision
     valid_to: datetime | None
@@ -111,11 +117,12 @@ class _Work:
     confidence: float
     depth: int
     asserted: bool
+    known_on: WorldBound
 
     def target(self) -> tuple[str, str]:
         if self.object_id is not None:
             return ("entity", str(self.object_id))
-        return ("value", normalise_value(self.value or ""))
+        return ("value", value_key(self.value, self.value_norm))
 
     def identity(self) -> tuple[str, str, str, str, str]:
         return (
@@ -132,7 +139,7 @@ class _Work:
         target: tuple[str, uuid.UUID | str] = (
             ("entity", self.object_id)
             if self.object_id is not None
-            else ("value", normalise_value(self.value or ""))
+            else ("value", value_key(self.value, self.value_norm))
         )
         return (
             self.subject_id,
@@ -151,6 +158,7 @@ def _from_asserted(fact: FactData) -> _Work:
         predicate_key=fact.predicate_key,
         object_id=fact.object_id,
         value=fact.value,
+        value_norm=fact.value_norm,
         valid_from=ensure_utc(fact.valid_from) if fact.valid_from else None,
         valid_from_precision=fact.valid_from_precision,
         valid_to=ensure_utc(fact.valid_to) if fact.valid_to else None,
@@ -158,13 +166,18 @@ def _from_asserted(fact: FactData) -> _Work:
         confidence=fact.confidence,
         depth=0,
         asserted=True,
+        known_on=fact.known_bound,
     )
 
 
 def _intersect(
     premises: Sequence[_Work],
-) -> tuple[WorldBound, WorldBound] | None:
-    """Interval intersection with precision provenance; None when empty."""
+) -> tuple[WorldBound, WorldBound, WorldBound] | None:
+    """Interval intersection with precision provenance; None when empty.
+
+    The third is the day it is known true on, when some premise is known true only from a
+    day after every known start: then its own start is unknown.
+    """
     froms: list[tuple[datetime, Precision]] = []
     tos: list[tuple[datetime, Precision]] = []
     for premise in premises:
@@ -188,7 +201,16 @@ def _intersect(
         and from_bound.instant >= to_bound.instant
     ):
         return None
-    return from_bound, to_bound
+    days = [(p.known_on.instant, p.known_on) for p in premises if p.known_on.instant is not None]
+    known_on = max(days, key=lambda pair: pair[0])[1] if days else WorldBound.unknown()
+    if known_on.instant is not None:
+        if to_bound.instant is not None and known_on.instant >= to_bound.instant:
+            return None
+        if from_bound.instant is not None and from_bound.instant >= known_on.instant:
+            known_on = WorldBound.unknown()
+        else:
+            from_bound = WorldBound.unknown()
+    return from_bound, to_bound, known_on
 
 
 @dataclass(frozen=True)
@@ -197,18 +219,20 @@ class _Candidate:
     predicate_key: str
     object_id: uuid.UUID | None
     value: str | None
+    value_norm: ValueNorm | None
     valid_from: WorldBound
     valid_to: WorldBound
     confidence: float
     rule: str
     premise_ids: tuple[uuid.UUID, ...]
     depth: int
+    known_on: WorldBound
 
     def identity(self) -> tuple[str, str, str, str, str]:
         target = (
             f"entity|{self.object_id}"
             if self.object_id is not None
-            else f"value|{normalise_value(self.value or '')}"
+            else f"value|{value_key(self.value, self.value_norm)}"
         )
         return (
             str(self.subject_id),
@@ -219,7 +243,9 @@ class _Candidate:
         )
 
     def sort_key(self) -> tuple[str, ...]:
-        return (*self.identity(), self.rule, ",".join(str(p) for p in self.premise_ids))
+        known_on = self.known_on.instant.isoformat() if self.known_on.instant else ""
+        premises = ",".join(str(p) for p in self.premise_ids)
+        return (*self.identity(), known_on, self.rule, premises)
 
     def key(
         self,
@@ -227,7 +253,7 @@ class _Candidate:
         target: tuple[str, uuid.UUID | str] = (
             ("entity", self.object_id)
             if self.object_id is not None
-            else ("value", normalise_value(self.value or ""))
+            else ("value", value_key(self.value, self.value_norm))
         )
         return (
             self.subject_id,
@@ -244,6 +270,7 @@ def _candidate(
     predicate_key: str,
     object_id: uuid.UUID | None,
     value: str | None,
+    value_norm: ValueNorm | None = None,
     premises: Sequence[_Work],
     rule: str,
     max_depth: int,
@@ -254,18 +281,20 @@ def _candidate(
     bounds = _intersect(premises)
     if bounds is None:
         return None
-    from_bound, to_bound = bounds
+    from_bound, to_bound, known_on = bounds
     return _Candidate(
         subject_id=subject_id,
         predicate_key=predicate_key,
         object_id=object_id,
         value=value,
+        value_norm=value_norm,
         valid_from=from_bound,
         valid_to=to_bound,
         confidence=min(p.confidence for p in premises),
         rule=rule,
         premise_ids=tuple(p.id for p in premises),
         depth=depth,
+        known_on=known_on,
     )
 
 
@@ -319,6 +348,7 @@ def _generate(
                 predicate_key=relation.sub_property_of,
                 object_id=entry.object_id,
                 value=entry.value,
+                value_norm=axioms.by_key[relation.sub_property_of].read(entry.value),
                 premises=(entry,),
                 rule="sub_property",
                 max_depth=max_depth,
@@ -376,7 +406,7 @@ def _contradiction(candidate: _Candidate, asserted: list[_Work], axioms: Axioms)
         candidate_target = (
             ("entity", str(candidate.object_id))
             if candidate.object_id is not None
-            else ("value", normalise_value(candidate.value or ""))
+            else ("value", value_key(candidate.value, candidate.value_norm))
         )
         if (
             relation.functional
@@ -484,12 +514,14 @@ def derive(
                 predicate_key=candidate.predicate_key,
                 object_id=candidate.object_id,
                 value=candidate.value,
+                value_norm=candidate.value_norm,
                 valid_from=candidate.valid_from,
                 valid_to=candidate.valid_to,
                 confidence=candidate.confidence,
                 rule=candidate.rule,
                 premise_ids=candidate.premise_ids,
                 depth=candidate.depth,
+                known_on=candidate.known_on,
             )
             derived.append(fact)
             per_predicate[candidate.predicate_key] = (
@@ -501,6 +533,7 @@ def derive(
                 predicate_key=candidate.predicate_key,
                 object_id=candidate.object_id,
                 value=candidate.value,
+                value_norm=candidate.value_norm,
                 valid_from=candidate.valid_from.instant,
                 valid_from_precision=candidate.valid_from.precision,
                 valid_to=candidate.valid_to.instant,
@@ -508,6 +541,7 @@ def derive(
                 confidence=candidate.confidence,
                 depth=candidate.depth,
                 asserted=False,
+                known_on=candidate.known_on,
             )
             work.append(new_entry)
             next_frontier.append(new_entry)

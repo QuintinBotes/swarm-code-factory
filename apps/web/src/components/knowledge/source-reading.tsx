@@ -3,7 +3,8 @@
 /**
  * Reading one source's documents for facts (#760): an admin's switch with its
  * daily limit beside it, what today has used, and the cost so far. Below them
- * its documents, and how many versions of each are kept (#761).
+ * its documents, and how many versions of each are kept (#761). Scans and pictures
+ * are read only when an admin switches that on as well (#785).
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -51,6 +52,12 @@ export function SourceReading({
     },
   });
 
+  const scans = useMutation({
+    mutationFn: (on: boolean) => client.setSourceReading(source.id, saved, kept, on),
+    onSuccess: (now) => queryClient.setQueryData(key, now),
+  });
+
+  const saved = reading.data?.pages_per_day ?? 0;
   const kept = reading.data?.versions_kept ?? 0;
   const versions = Number(typedVersions ?? kept);
 
@@ -63,7 +70,6 @@ export function SourceReading({
   }
   if (!reading.data) return <Skeleton className="h-5 w-32" />;
 
-  const saved = reading.data.pages_per_day;
   const on = saved > 0;
   const limit = typed ?? String(on ? saved : SUGGESTED_PAGES);
   const pages = Number(limit);
@@ -127,15 +133,25 @@ export function SourceReading({
               </Button>
             ) : null}
           </div>
+          {on ? (
+            <SsoSwitch
+              label={`Read scans and pictures of ${source.name}`}
+              description="Their text is read on your own server, and each page counts as one of the day. This needs the file reader with Tesseract."
+              checked={reading.data.read_scans}
+              disabled={scans.isPending || save.isPending}
+              onCheckedChange={(next) => scans.mutate(next)}
+              tone="success"
+            />
+          ) : null}
         </form>
       ) : null}
       <Progress reading={reading.data} />
       <Failures reading={reading.data} source={source} client={client} />
       <Documents reading={reading.data} source={source} client={client} />
       <div aria-live="polite" className="text-xs">
-        {save.isError ? (
+        {save.isError || scans.isError ? (
           <span role="alert" className="text-danger">
-            {errorDetail(save.error)}
+            {errorDetail(save.error ?? scans.error)}
           </span>
         ) : null}
       </div>

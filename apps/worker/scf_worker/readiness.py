@@ -23,9 +23,11 @@ from scf_contracts import Policy, SandboxNetwork
 from scf_contracts.dtos import DiffGateRules
 from scf_db.session import create_session_factory
 from scf_policy.loader import POLICY_RELATIVE_PATH
+from scf_policy.sast_gate import PYTHON_SUFFIXES, SAST_SUFFIXES
 from scf_worker.agent_runner import configured_model
 from scf_worker.celery_app import celery_app
 from scf_worker.criterion_proof import NO_TESTS_COMMAND
+from scf_worker.diff_gates import _git
 from scf_worker.dispatch import RepositoryUnavailable, run_mirror
 from scf_worker.red_team import ADVERSARY_OFF, adversary_model
 from scf_worker.review import (
@@ -52,6 +54,19 @@ READINESS_TASK = "scf.repository.readiness"
 DETAIL_CHARS = 500
 
 Gap = dict[str, str]
+#: The gaps of one repository; the others are the worker's or the project's (#381).
+REPOSITORY_GAPS = frozenset(
+    {
+        "repository_unavailable",
+        "policy_missing",
+        "policy_invalid",
+        "policy_unreadable",
+        NO_TESTS_COMMAND,
+        "no_checks_declared",
+        "toolchain_missing",
+        "sandbox_unavailable",
+    }
+)
 
 
 def _gap(code: str, detail: object) -> Gap:
@@ -76,6 +91,7 @@ def readiness_gaps(
     run_id = run_id or uuid.uuid4()
     gaps: list[Gap] = []
     policy: Policy | None = None
+    other_languages = False
     try:
         mirror = run_mirror(workspace_id, repo, run_id)
     except RepositoryUnavailable as exc:
@@ -97,10 +113,15 @@ def readiness_gaps(
             if not policy.commands:
                 gaps.append(_gap("no_checks_declared", "the policy declares no check command"))
             gaps += _toolchain_gaps(mirror, base, policy, workspace_id, run_id)
+            files = _git(mirror, "ls-tree", "-r", "--name-only", base).splitlines()
+            other_languages = any(
+                f.endswith(SAST_SUFFIXES) and not f.endswith(PYTHON_SUFFIXES) for f in files
+            )
     gaps += _role_gaps(factory, workspace_id, project_id)
     analyzer = (policy.diff_gates if policy else DiffGateRules()).sast_analyzer
-    if shutil.which(analyzer) is None:
-        gaps.append(_gap("sast_missing", f"{analyzer} is not installed on this worker"))
+    for name in [analyzer, *(["semgrep"] if other_languages else [])]:
+        if shutil.which(name) is None:
+            gaps.append(_gap("sast_missing", f"{name} is not installed on this worker"))
     return gaps
 
 

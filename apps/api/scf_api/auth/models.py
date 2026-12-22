@@ -31,19 +31,23 @@ class PersonalTokenCreateRequest(BaseModel):
 
     The token is bound to the caller with the caller's role, narrowed to reads,
     plus ``approvals:decide`` when ``decide`` is set or ``runs:execute`` when
-    ``start_runs`` is set; never both.
+    ``start_runs`` is set; never both. ``register_runners`` adds ``runners:register``
+    to a token that starts runs (#263).
     """
 
     name: str = Field(min_length=1, max_length=255)
     surface: Literal["tervin", "cli"]
     decide: bool = False
     start_runs: bool = False
+    register_runners: bool = False
     expires_in_days: int = Field(default=90, ge=1, le=365)
 
     @model_validator(mode="after")
     def _starts_or_decides(self) -> PersonalTokenCreateRequest:
         if self.decide and self.start_runs:
             raise ValueError("a token that starts runs cannot decide approvals")
+        if self.register_runners and not self.start_runs:
+            raise ValueError("a token that registers runners also starts runs")
         return self
 
 

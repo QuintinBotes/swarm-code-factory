@@ -24,8 +24,10 @@ __all__ = [
     "REMOVED_TEXT",
     "RemovalKey",
     "Removals",
+    "mask_passages",
     "redacted_chunks",
     "strings",
+    "title_of",
     "widened",
     "words",
 ]
@@ -168,12 +170,39 @@ class Removals:
         return not self._statements.isdisjoint(hashes)
 
     @property
+    def longest(self) -> int:
+        """How many words the longest removed quote has."""
+        return max(self._quotes, default=0)
+
+    @property
     def any_statements(self) -> bool:
         return bool(self._statements)
 
     def _hash(self, kind: str, parts: Sequence[str]) -> str:
         message = "\0".join((kind, *parts)).encode()
         return hmac.digest(self._key, message, "sha256").hex()
+
+
+def title_of(passage: Any) -> str:
+    """What a stored passage's document is called, or nothing."""
+    return (passage.chunk_metadata or {}).get("title") or ""
+
+
+def mask_passages(removals: Removals, path: str | None, passages: Sequence[Any]) -> list[str]:
+    """The texts of one document's passages, in their order, with every removed quote replaced:
+    also one that runs from one passage into the next."""
+    masked = [removals.mask(passage.content) for passage in passages]
+    if path is None:
+        return masked
+    # Past the line each piece repeats, so that a quote runs on.
+    starts, header = [], None
+    for passage, text in zip(passages, masked, strict=True):
+        first = passage.content.partition("\n")[0]
+        # It begins with the document's path, or the title of one that was added by hand.
+        repeated = first == header or first.startswith((path, title_of(passage) or path))
+        starts.append(len(text.partition("\n")[0]) if repeated else 0)
+        header = first
+    return removals.mask_pieces(masked, starts)
 
 
 def _cut(text: str, spans: list[tuple[int, int]]) -> str:

@@ -42,6 +42,7 @@ from scf_knowledge.allowance import used_today as used_today
 from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.extraction import table_row
 from scf_world.reading import split_pages
+from scf_world.time import DocumentDate
 
 #: Longest document that is read.
 MAX_DOCUMENT_CHARS = 200_000
@@ -174,6 +175,15 @@ def document_ref(source_id: uuid.UUID, path: str) -> str:
     """The ``source_ref`` of a synced document; a path too long for it is cut and hashed."""
     ref = f"knowledge:{source_id}/{path}"
     return ref if len(ref) <= 512 else f"{ref[:447]}:{hashlib.sha256(ref.encode()).hexdigest()}"
+
+
+def document_date_columns(dated: DocumentDate | None) -> dict[str, Any]:
+    """A document's own date as its row holds it."""
+    return {
+        "doc_date": dated.instant if dated else None,
+        "doc_date_precision": dated.precision.value if dated else None,
+        "doc_date_words": dated.words if dated else None,
+    }
 
 
 def latest_version(session: Session, workspace_id: uuid.UUID, source_ref: str) -> int:

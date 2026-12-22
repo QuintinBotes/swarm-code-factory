@@ -196,6 +196,9 @@ class GitLabCodeHost:
     def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
         self._call(token, "POST", f"/merge_requests/{number}/notes", json={"body": body})
 
+    def update_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        self._call(token, "PUT", f"/merge_requests/{number}", json={"description": body})
+
     def ci_verdict(
         self, repo: str, ref: str, *, token: str
     ) -> tuple[bool, str, list[dict[str, Any]]]:

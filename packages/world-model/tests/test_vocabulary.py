@@ -87,7 +87,7 @@ def test_a_change_gives_the_entry_before_and_after(service: WorldModelService) -
         service.update_class(WS, ClassDef(key="org", label="x", parent_keys=("nope",)))
     with pytest.raises(NotFoundError):
         service.update_relation(WS, RelationDef(key="nope", label="x", kind=RelationKind.STATE))
-    with pytest.raises(WorldValidationError, match="every name"):
+    with pytest.raises(WorldValidationError, match="SCF uses this relation itself"):
         service.delete_relation(WS, "known_as")
 
 
@@ -148,7 +148,7 @@ def test_entries_nothing_uses_simply_go(service: WorldModelService) -> None:
     assert service.delete_class(WS, "org").old.key == "org"
     assert service.delete_relation(WS, "sells").old.key == "sells"
     assert service.list_classes(WS) == []
-    assert [relation.key for relation in service.list_relations(WS)] == ["known_as"]
+    assert [relation.key for relation in service.list_relations(WS)] == ["known_as", "label"]
     with pytest.raises(NotFoundError):
         service.delete_class(WS, "org")
 

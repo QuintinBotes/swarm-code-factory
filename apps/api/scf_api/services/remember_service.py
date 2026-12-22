@@ -15,7 +15,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_api.schemas.world import UPKEEP_SETTING, UpkeepSettings
 from scf_api.services.world_service import make_world_service
 from scf_contracts import PROVIDER_FAILURE_STOP_REASONS, ModelClient, ModelResponse
 from scf_contracts.redaction import redact_secrets
@@ -26,12 +25,11 @@ from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
 from scf_world import RemovedError, SourceKind, StatementInput
 from scf_world.added import storable
-from scf_world.documents import content_hash, reserve
+from scf_world.documents import content_hash
 from scf_world.extraction import RawStatement, build_request, parse_reply, verify
+from scf_world.jobs import reserve_call, upkeep_limit
 from scf_world.ledger import ProposalData, WorldValidationError
 
-#: The bucket of ``world_allowance`` that upkeep's model calls are counted in.
-UPKEEP_BUCKET = "upkeep"
 PHASE = "world_remember"
 #: The most suggestions one sentence makes.
 MAX_SUGGESTIONS = 10
@@ -87,13 +85,11 @@ def remember(
         return known, []
 
     now = datetime.now(UTC)
-    settings = session.scalar(select(Workspace.settings).where(Workspace.id == workspace_id))
-    limit = UpkeepSettings.model_validate((settings or {}).get(UPKEEP_SETTING) or {}).calls_per_day
-    if not limit:
+    if not upkeep_limit(session.get_one(Workspace, workspace_id).settings):
         raise UpkeepLimitError(
             "this is off: an admin sets how many model calls a day SCF's upkeep may make"
         )
-    if not reserve(session, workspace_id, UPKEEP_BUCKET, 1, limit=limit, now=now):
+    if not reserve_call(session, workspace_id, now=now):
         raise UpkeepLimitError("today's limit of upkeep's model calls is reached")
     session.commit()  # no transaction is open while the model answers
 

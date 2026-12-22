@@ -92,6 +92,8 @@ _VISIT_WIDTHS = {"state": 64, "outcome": 48, "error_code": 64, "service_name": 6
 
 #: Seconds between activity heartbeats (the agent activity's heartbeat timeout is 120 s).
 AGENT_HEARTBEAT_EVERY = 30.0
+#: Seconds between two reads of a run parked for an external runner; below the heartbeat timeout.
+PARKED_POLL_SECONDS = 15.0
 
 #: An agent body holds its thread for the whole run, so agents get their own pool and
 #: the short services (persist, guards, approvals) keep the loop's default one. Sized
@@ -440,12 +442,21 @@ class WorkflowActivities:
 
     @activity.defn(name="scf.run_agent")
     async def run_agent(self, inp: RunAgentInput) -> AgentRunResultDTO:
-        return await _heartbeating(
-            self._run_agent_fn,
-            inp,
-            {"phase": "executing", "attempt": inp.attempt},
-            executor=_AGENT_THREADS,
-        )
+        """Run the agent; one parked for an external runner is asked for until it ended (#264).
+
+        No thread is held between two reads, and the workflow's timeout on this activity
+        bounds the wait whatever happens to the run.
+        """
+        while True:
+            result = await _heartbeating(
+                self._run_agent_fn,
+                inp,
+                {"phase": "executing", "attempt": inp.attempt},
+                executor=_AGENT_THREADS,
+            )
+            if result.status != "parked":
+                return result
+            await asyncio.sleep(PARKED_POLL_SECONDS)
 
     @activity.defn(name="scf.resume_agent")
     async def resume_agent(self, inp: ResumeAgentInput) -> AgentRunResultDTO:

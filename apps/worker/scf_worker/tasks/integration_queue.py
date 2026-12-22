@@ -48,6 +48,7 @@ from scf_db.base import in_workspace
 from scf_db.factory_pause import autonomy_disabled, pauses_in_force
 from scf_db.models import (
     AgentRun,
+    ExternalRun,
     IntegrationQueueEntry,
     RiskClassification,
     Task,
@@ -193,6 +194,25 @@ def eligibility_gaps(
     return missing
 
 
+def externally_executed(
+    session: Session, workspace_id: uuid.UUID, run: WorkflowRun | None, head: str
+) -> bool:
+    """Whether an external runner made the change, by ``run`` or by ``head`` (#263)."""
+    made = AgentRun.output["artifacts"]["head_commit"].as_string() == head
+    if run is not None:
+        made = made | (AgentRun.workflow_run_id == run.id)
+    return bool(
+        session.scalar(
+            select(
+                select(ExternalRun.id)
+                .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
+                .where(ExternalRun.workspace_id == workspace_id, made)
+                .exists()
+            )
+        )
+    )
+
+
 def change_gaps(
     session: Session,
     workspace_id: uuid.UUID,
@@ -206,7 +226,8 @@ def change_gaps(
     """The classification of ``head``, and what an automatic integration of it lacks.
 
     ``run`` is the governed run that built, reviewed and attested it, if one did. A
-    change riskier than that run's estimate from before the build waits for a person (#615).
+    change riskier than that run's estimate from before the build waits for a person (#615),
+    and so does every change an external runner made (#263).
     """
     context = run.context if run is not None else {}
     reviews = [r for r in context.get(REVIEWS_KEY) or [] if r.get("verdict")]
@@ -232,6 +253,8 @@ def change_gaps(
         and RiskClass(classification.final_class) > estimate
     ):
         missing.append("risk_class_within_estimate")
+    if externally_executed(session, workspace_id, run, head):
+        missing.append("not_externally_executed")
     return classification, missing
 
 
@@ -436,6 +459,8 @@ class AutoIntegrationDispatcher:
             task = in_workspace(session, Task, uuid.UUID(ref), workspace_id)
             if task is None:
                 raise LookupError(f"no task {ref} in this workspace")
+            if len(task.repo_targets or []) > 1:
+                raise LookupError(f"task {ref} spans several repositories: a person merges them")
             target = AgentObjective(
                 objective="auto integration", repo_targets=task.repo_targets
             ).primary_repo_target

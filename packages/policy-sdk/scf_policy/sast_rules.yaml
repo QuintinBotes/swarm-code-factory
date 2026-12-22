@@ -1,0 +1,342 @@
+# The SAST gate's rules for JavaScript, TypeScript, C#, Go, Java and Rust (#946), written
+# for this repository: the gate fetches none at run time. Python is bandit's.
+# ERROR, WARNING and INFO are the gate's high, medium and low, rated as bandit rates the
+# same flaw in Python. tests/security/test_sast_rules.py holds a line each rule must find.
+rules:
+  # --- JavaScript and TypeScript ------------------------------------------------------
+  - id: js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Code built at run time is executed.
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+          - pattern: Function(..., $X)
+          - pattern: vm.runInNewContext($X, ...)
+          - pattern: vm.runInThisContext($X, ...)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+      - pattern-not: Function(..., "...")
+      - pattern-not: vm.runInNewContext("...", ...)
+      - pattern-not: vm.runInThisContext("...", ...)
+  - id: js-shell-command
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A command that is not a constant runs in a shell. Use execFile or spawn with a list.
+    patterns:
+      - pattern-either:
+          - pattern: require("$MODULE").$EXEC($X, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      import * as $CP from "$MODULE"
+                      ...
+                  - pattern-inside: |
+                      import $CP from "$MODULE"
+                      ...
+                  - pattern-inside: |
+                      $CP = require("$MODULE")
+                      ...
+              - pattern: $CP.$EXEC($X, ...)
+          - patterns:
+              - pattern-either:
+                  - pattern-inside: |
+                      import { ..., $EXEC, ... } from "$MODULE"
+                      ...
+                  - pattern-inside: |
+                      const { ..., $EXEC, ... } = require("$MODULE")
+                      ...
+              - pattern: $EXEC($X, ...)
+      - metavariable-regex: { metavariable: $EXEC, regex: '^(exec|execSync)$' }
+      - metavariable-regex: { metavariable: $MODULE, regex: '^(node:)?child_process$' }
+      - pattern-not: $A.$B("...", ...)
+      - pattern-not: $A("...", ...)
+  - id: js-spawn-shell
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: A command that is not a constant runs in a shell. Leave the shell option out.
+    patterns:
+      - pattern-either:
+          - pattern: "$SPAWN($X, ..., {..., shell: true, ...}, ...)"
+          - pattern: "$CP.$SPAWN($X, ..., {..., shell: true, ...}, ...)"
+      - metavariable-regex: { metavariable: $SPAWN, regex: '^(spawn|spawnSync|execFile|execFileSync)$' }
+      - pattern-not: '$SPAWN("...", {...}, ...)'
+      - pattern-not: '$CP.$SPAWN("...", {...}, ...)'
+  - id: js-tls-not-verified
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: TLS certificates are not verified.
+    pattern-either:
+      - pattern: "{..., rejectUnauthorized: false, ...}"
+      - pattern: $X.rejectUnauthorized = false
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+      - pattern: process.env.NODE_TLS_REJECT_UNAUTHORIZED = 0
+      - pattern: process.env["NODE_TLS_REJECT_UNAUTHORIZED"] = "0"
+  - id: js-unescaped-html
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: HTML that is not a constant is put in the page without escaping.
+    patterns:
+      - pattern-either:
+          - pattern: $X.innerHTML = $HTML
+          - pattern: $X.outerHTML = $HTML
+          - pattern: $X.insertAdjacentHTML($WHERE, $HTML)
+          - pattern: document.write($HTML)
+          - pattern: "{__html: $HTML}"
+      - metavariable-pattern:
+          metavariable: $HTML
+          patterns:
+            - pattern: $V
+            - pattern-not: '"..."'
+  - id: js-sql-built-from-text
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: SQL is built from text. Pass the values as parameters.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$QUERY(`...${...}...`, ...)
+          - pattern: $DB.$QUERY("$SQL" + $X, ...)
+          - pattern: $DB.$QUERY("$SQL" + $X + $Y, ...)
+      - metavariable-regex:
+          metavariable: $QUERY
+          regex: ^(query|execute|raw|\$queryRawUnsafe|\$executeRawUnsafe)$
+  - id: js-weak-hash
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: MD5 and SHA-1 do not protect anything. Use SHA-256.
+    patterns:
+      - pattern: $X.createHash("$ALGORITHM", ...)
+      - metavariable-regex: { metavariable: $ALGORITHM, regex: '(?i)^(md5|sha-?1)$' }
+
+  # --- C# -----------------------------------------------------------------------------
+  - id: csharp-unsafe-deserializer
+    languages: [csharp]
+    severity: ERROR
+    message: This deserialiser runs code its input names.
+    pattern-either:
+      - pattern: new BinaryFormatter(...)
+      - pattern: new SoapFormatter(...)
+      - pattern: new NetDataContractSerializer(...)
+      - pattern: new LosFormatter(...)
+      - pattern: new ObjectStateFormatter(...)
+  - id: csharp-type-name-handling
+    languages: [csharp]
+    severity: WARNING
+    message: JSON input picks the types that are created. Use TypeNameHandling.None.
+    pattern-either:
+      - pattern: TypeNameHandling.All
+      - pattern: TypeNameHandling.Auto
+      - pattern: TypeNameHandling.Objects
+      - pattern: TypeNameHandling.Arrays
+  - id: csharp-shell-command
+    languages: [csharp]
+    severity: ERROR
+    message: A command that is not a constant runs in a shell. Start the program with ArgumentList.
+    patterns:
+      - pattern-either:
+          - pattern: Process.Start("$SHELL", $X)
+          - pattern: new ProcessStartInfo("$SHELL", $X)
+          - pattern: "new ProcessStartInfo { ..., FileName = \"$SHELL\", ..., Arguments = $X, ... }"
+      - metavariable-regex:
+          metavariable: $SHELL
+          regex: (?i)^(.*[/\\])?(cmd|powershell|pwsh|sh|bash|zsh)(\.exe)?$
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern: $V
+            - pattern-not: '"..."'
+  - id: csharp-tls-not-verified
+    languages: [csharp]
+    severity: ERROR
+    message: TLS certificates are not verified.
+    pattern-either:
+      - pattern: HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+      - patterns:
+          - pattern-either:
+              - pattern: $X.$CALLBACK = (...) => true
+              - pattern: $X.$CALLBACK += (...) => true
+              - pattern: "$CALLBACK = (...) => true"
+              - pattern: "$X.$CALLBACK = delegate { return true; }"
+              - pattern: "$X.$CALLBACK += delegate { return true; }"
+          - metavariable-regex:
+              metavariable: $CALLBACK
+              regex: ^((ServerCertificateCustom|ServerCertificate|RemoteCertificate)ValidationCallback)$
+  - id: csharp-sql-built-from-text
+    languages: [csharp]
+    severity: WARNING
+    message: SQL is built from text. Pass the values as parameters.
+    patterns:
+      - pattern-either:
+          - pattern: new $COMMAND($"...{$X}...", ...)
+          - pattern: new $COMMAND("..." + $X, ...)
+          - pattern: new $COMMAND($A + $X, ...)
+          - pattern: $DB.$COMMAND($"...{$X}...", ...)
+          - pattern: $DB.$COMMAND("..." + $X, ...)
+          - pattern: $DB.$COMMAND($A + $X, ...)
+          - pattern: $CMD.$COMMAND = $"...{$X}..."
+          - pattern: $CMD.$COMMAND = $A + $X
+      - metavariable-regex:
+          metavariable: $COMMAND
+          regex: ^((Sql|Npgsql|MySql|Sqlite|SQLite|Oracle|OleDb|Odbc)Command|CommandText|(FromSql|ExecuteSql|SqlQuery)Raw(Async)?)$
+  - id: csharp-weak-hash
+    languages: [csharp]
+    severity: WARNING
+    message: MD5 and SHA-1 do not protect anything. Use SHA-256.
+    pattern-either:
+      - pattern: MD5.$METHOD(...)
+      - pattern: SHA1.$METHOD(...)
+      - pattern: new MD5CryptoServiceProvider(...)
+      - pattern: new SHA1CryptoServiceProvider(...)
+      - pattern: new SHA1Managed(...)
+
+  # --- Go -----------------------------------------------------------------------------
+  - id: go-shell-command
+    languages: [go]
+    severity: ERROR
+    message: A command that is not a constant runs in a shell. Pass the program and its arguments.
+    patterns:
+      - pattern-either:
+          - pattern: exec.Command("$SHELL", "$FLAG", $X, ...)
+          - pattern: exec.CommandContext($CTX, "$SHELL", "$FLAG", $X, ...)
+      - metavariable-regex: { metavariable: $SHELL, regex: '^(.*/)?(sh|bash|zsh|cmd|cmd.exe|powershell)$' }
+      - metavariable-regex: { metavariable: $FLAG, regex: '(?i)^(-l?c|/c|-command)$' }
+      - pattern-not: exec.Command("...", "...", "...", ...)
+      - pattern-not: exec.CommandContext($CTX, "...", "...", "...", ...)
+  - id: go-tls-not-verified
+    languages: [go]
+    severity: ERROR
+    message: TLS certificates are not verified.
+    pattern-either:
+      - pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+      - pattern: $X.InsecureSkipVerify = true
+  - id: go-sql-built-from-text
+    languages: [go]
+    severity: WARNING
+    message: SQL is built from text. Pass the values as parameters.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$QUERY(..., fmt.Sprintf($SQL, ...), ...)
+          - pattern: $DB.$QUERY(..., "..." + $X, ...)
+      - metavariable-regex:
+          metavariable: $QUERY
+          regex: ^(Query|QueryRow|Exec|Prepare)(Context)?$
+  - id: go-unescaped-html
+    languages: [go]
+    severity: WARNING
+    message: HTML that is not a constant is put in the page without escaping.
+    patterns:
+      - pattern-either:
+          - pattern: template.HTML($X)
+          - pattern: template.JS($X)
+      - pattern-not: template.HTML("...")
+      - pattern-not: template.JS("...")
+  - id: go-weak-hash
+    languages: [go]
+    severity: WARNING
+    message: MD5 and SHA-1 do not protect anything. Use SHA-256.
+    pattern-either:
+      - pattern: md5.New()
+      - pattern: md5.Sum(...)
+      - pattern: sha1.New()
+      - pattern: sha1.Sum(...)
+
+  # --- Java ---------------------------------------------------------------------------
+  - id: java-shell-command
+    languages: [java]
+    severity: ERROR
+    message: A command that is not a constant runs in a shell or is split as one string.
+    patterns:
+      - pattern-either:
+          - pattern: Runtime.getRuntime().exec($A + $X, ...)
+          - pattern: (Runtime $R).exec($A + $X, ...)
+          - pattern: Runtime.getRuntime().exec(String.format(...), ...)
+          - patterns:
+              - pattern-either:
+                  - pattern: new ProcessBuilder("$SHELL", "$FLAG", $X, ...)
+                  - pattern: Runtime.getRuntime().exec(new String[] {"$SHELL", "$FLAG", $X, ...}, ...)
+              - metavariable-regex: { metavariable: $SHELL, regex: '^(.*/)?(sh|bash|zsh|cmd|cmd.exe|powershell)$' }
+              - pattern-not: new ProcessBuilder("...", "...", "...", ...)
+              - pattern-not: Runtime.getRuntime().exec(new String[] {"...", "...", "...", ...}, ...)
+  - id: java-tls-not-verified
+    languages: [java]
+    severity: ERROR
+    message: TLS certificates are not verified.
+    pattern-either:
+      - pattern: "public void checkServerTrusted(...) { }"
+      - pattern: NoopHostnameVerifier.INSTANCE
+      - pattern: new NoopHostnameVerifier(...)
+      - pattern: $X.setHostnameVerifier((...) -> true)
+      - pattern: $X.setDefaultHostnameVerifier((...) -> true)
+      - pattern: $X.hostnameVerifier((...) -> true)
+  - id: java-unsafe-deserializer
+    languages: [java]
+    severity: WARNING
+    message: Java deserialisation runs code its input names.
+    pattern-either:
+      - pattern: new ObjectInputStream(...)
+      - pattern: new XMLDecoder(...)
+  - id: java-sql-built-from-text
+    languages: [java]
+    severity: WARNING
+    message: SQL is built from text. Use a PreparedStatement with parameters.
+    patterns:
+      - pattern-either:
+          - pattern: $DB.$QUERY($A + $X, ...)
+          - pattern: $DB.$QUERY(String.format(...), ...)
+      - metavariable-regex:
+          metavariable: $QUERY
+          regex: ^(executeQuery|executeUpdate|prepareStatement|createNativeQuery|queryForObject|queryForList)$
+  - id: java-weak-hash
+    languages: [java]
+    severity: WARNING
+    message: MD5 and SHA-1 do not protect anything. Use SHA-256.
+    patterns:
+      - pattern: MessageDigest.getInstance("$ALGORITHM", ...)
+      - metavariable-regex: { metavariable: $ALGORITHM, regex: '(?i)^(md5|sha-?1)$' }
+
+  # --- Rust ---------------------------------------------------------------------------
+  - id: rust-shell-command
+    languages: [rust]
+    severity: ERROR
+    message: A command that is not a constant runs in a shell. Pass the program and its arguments.
+    patterns:
+      - pattern-either:
+          - pattern: Command::new("$SHELL").arg("$FLAG").arg($X)
+          - pattern: Command::new("$SHELL").args([..., $X])
+          - pattern: Command::new("$SHELL").args(&[..., $X])
+      - metavariable-regex: { metavariable: $SHELL, regex: '^(.*/)?(sh|bash|zsh|cmd|cmd.exe|powershell)$' }
+      - metavariable-pattern:
+          metavariable: $X
+          patterns:
+            - pattern: $V
+            - pattern-not: '"..."'
+  - id: rust-tls-not-verified
+    languages: [rust]
+    severity: ERROR
+    message: TLS certificates are not verified.
+    pattern-either:
+      - pattern: $X.danger_accept_invalid_certs(true)
+      - pattern: $X.danger_accept_invalid_hostnames(true)
+      - pattern: $X.set_verify(SslVerifyMode::NONE)
+  - id: rust-sql-built-from-text
+    languages: [rust]
+    severity: WARNING
+    message: SQL is built from text. Bind the values as parameters.
+    patterns:
+      - pattern-either:
+          - pattern: sqlx::query(&format!(...))
+          - pattern: sqlx::query_as(&format!(...))
+          - pattern: sql_query(format!(...))
+          - pattern: $DB.$QUERY(&format!(...), ...)
+      - metavariable-regex: { metavariable: $QUERY, regex: '^(execute|query|query_one|query_row|prepare)$' }
+  - id: rust-weak-hash
+    languages: [rust]
+    severity: WARNING
+    message: MD5 and SHA-1 do not protect anything. Use SHA-256.
+    pattern-either:
+      - pattern: md5::compute(...)
+      - pattern: Md5::new()
+      - pattern: Md5::digest(...)
+      - pattern: Sha1::new()
+      - pattern: Sha1::digest(...)

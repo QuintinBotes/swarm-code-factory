@@ -8,6 +8,7 @@ edited instead, for the rest of them stays.
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import json
 import uuid
@@ -16,12 +17,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, delete, func, or_, select, update
+from sqlalchemy.orm import Session, defer
 
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
-from scf_db.models import IdempotencyKey, RetrievalChunk
+from scf_db.models import IdempotencyKey, RetrievalChunk, RetrievalChunkPast
 from scf_db.models.world import (
     REMOVAL_BLANKS,
     REMOVED_TEXT,
@@ -31,19 +32,25 @@ from scf_db.models.world import (
     WorldEntity,
     WorldEntityMerge,
     WorldEntityPast,
+    WorldEntityVector,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
+    WorldFactLink,
+    WorldOpinion,
     WorldProposal,
     WorldRemoval,
+    WorldRule,
 )
-from scf_knowledge.removed import Removals, strings, widened, words
-from scf_knowledge.stores import PgVectorStore
+from scf_knowledge.removed import Removals, mask_passages, strings, title_of, widened, words
+from scf_knowledge.stores import Passage, PgVectorStore, in_document
 from scf_world.documents import content_hash, holds_any, needle
 from scf_world.extraction import table_row
+from scf_world.jobs import note_change
 from scf_world.ledger import (
     ALSO_ENTERED,
     KNOWN_AS_KEY,
+    LABEL_KEY,
     ConflictError,
     FactData,
     InvalidatedReason,
@@ -53,6 +60,7 @@ from scf_world.ledger import (
     normalise_value,
 )
 from scf_world.repository import _fact_data
+from scf_world.rules import PREFIX, REPEATED
 from scf_world.service import WorldModelService
 
 #: Why words are removed; the only reason that is kept.
@@ -69,6 +77,7 @@ _BLANKED: dict[str, Any] = {
     "world_decision": WorldDecision,
     "world_entity_merge": WorldEntityMerge,
     "world_entity_past": WorldEntityPast,
+    "world_opinion": WorldOpinion,
 }
 
 
@@ -95,6 +104,8 @@ class RemovalPlan:
     edits: dict[uuid.UUID, str]
     fingerprints: dict[uuid.UUID, dict[str, Any]]
     match: _Match
+    #: The name and the definition that each rule which repeats it is left with.
+    rules: dict[uuid.UUID, tuple[str, dict[str, Any]]]
 
     @property
     def counts(self) -> dict[str, int]:
@@ -131,6 +142,8 @@ class _Planner:
             raise RuntimeError("removing a fact needs the removal key")
         self.key = key()
         now = world._now()
+        #: What people's rules gave, unless it was chosen itself.
+        self.by_rule: set[uuid.UUID] = set()
         self.merges = world._merge_map(workspace_id, as_of=now)
         #: Blanked before: they hold no words any more.
         self.recorded = set(
@@ -151,34 +164,43 @@ class _Planner:
         fingerprints: dict[uuid.UUID, dict[str, Any]] = {
             fact_id: {"statement": self._statement(covered[fact_id], names)} for fact_id in chosen
         }
+        stated = {i: fact for i, fact in covered.items() if i not in self.by_rule}
         own = self._live_evidence(WorldEvidence.fact_id.in_(list(covered)))
         fingerprints |= self._quotes(own)
         match = _Match(
             Removals(self.key, fingerprints.values()),
             exact=frozenset(words(row.quote) for row in own),
             values=frozenset(
-                words(text) for fact in covered.values() for text in self._targets(fact, names)
+                words(text) for fact in stated.values() for text in self._targets(fact, names)
             ),
             needles=[needle(row.quote) for row in own],
         )
+        repeated = self._repeated(stated, names, match)
+        rules = self._rules(repeated)
+        covered |= self._given_with(repeated)
+        proposals = self._proposals(covered, match)
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
             "world_evidence": self._evidence(own, match),
             "world_extraction_drop": self._drops(match),
-            "world_proposal": self._proposals(covered, match),
+            "world_proposal": proposals,
+            "world_opinion": self._opinions(proposals, match),
             "world_decision": self._decisions(covered, match),
             "world_entity_merge": self._merge_rows(covered, match),
             "world_entity_past": self._past_names(covered, things),
+            "world_rule": rules,
         }
         edits = {
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
-        edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
+        documents = list(edits["world_document"])
+        edits["retrieval_chunk"] = self._passages(match, documents)
+        edits["retrieval_chunk_past"] = self._past_passages(match, documents)
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
         } | {table: tuple(sorted(texts, key=str)) for table, texts in edits.items()}
-        optional = self._optional(covered, found["world_evidence"])
+        optional = self._optional(covered, stated, found["world_evidence"])
         shown = {**found, "optional": [fact.id for fact in optional]}
         digest = hashlib.sha256(
             json.dumps({t: sorted(map(str, ids)) for t, ids in shown.items()}).encode()
@@ -191,6 +213,7 @@ class _Planner:
             edits={row: text for texts in edits.values() for row, text in texts.items()},
             fingerprints=fingerprints,
             match=match,
+            rules=rules,
         )
 
     # --- the facts ----------------------------------------------------- #
@@ -210,23 +233,40 @@ class _Planner:
     def _same_thing(self, entity_id: uuid.UUID) -> list[uuid.UUID]:
         return self.world._closure_ids(self.world._resolve_id(entity_id, self.merges), self.merges)
 
+    def _named_in(self, covered: dict[uuid.UUID, FactData]) -> set[uuid.UUID]:
+        """The things ``covered`` is about, in whichever of their merged forms."""
+        ends = {e for f in covered.values() for e in (f.subject_id, f.object_id) if e is not None}
+        return {same for end in ends for same in self._same_thing(end)}
+
     def _covered(
         self, seeds: Sequence[uuid.UUID]
     ) -> tuple[dict[uuid.UUID, FactData], set[uuid.UUID], set[uuid.UUID]]:
         """The facts that go: versions, copies and what was worked out from them.
 
         Then which of them were chosen, and the things nothing else is said of. Those lose
-        their names, which may be used again: only what was chosen stays away.
+        their names, which may be used again: only what was chosen stays away. What a
+        person's rule gave goes too, but may come back while other facts make it so.
         """
         # shortcut: reads every proof of the workspace; by premise once there are too many.
         proofs: dict[uuid.UUID, set[uuid.UUID]] = {}
-        for derived, premises in self.session.execute(
-            select(WorldDerivation.fact_id, WorldDerivation.premise_ids).where(
-                WorldDerivation.workspace_id == self.workspace_id
-            )
+        for derived, rule, premises in self.session.execute(
+            select(
+                WorldDerivation.fact_id, WorldDerivation.rule, WorldDerivation.premise_ids
+            ).where(WorldDerivation.workspace_id == self.workspace_id)
         ):
+            if rule.startswith(PREFIX) and derived not in seeds:
+                self.by_rule.add(derived)
             for premise in premises:
                 proofs.setdefault(uuid.UUID(str(premise)), set()).add(derived)
+
+        # And a fact in a document's words with the one it gave in the vocabulary's (#762).
+        for said, given in self.session.execute(
+            select(WorldFactLink.open_fact_id, WorldFactLink.typed_fact_id).where(
+                WorldFactLink.workspace_id == self.workspace_id
+            )
+        ):
+            proofs.setdefault(said, set()).add(given)
+            proofs.setdefault(given, set()).add(said)
 
         covered: dict[uuid.UUID, FactData] = {}
         chosen: set[uuid.UUID] = set()
@@ -238,10 +278,11 @@ class _Planner:
                 for fact in found:
                     covered[fact.id] = fact
                 for fact in found:
-                    todo |= self._versions(fact) | self._copies(fact)
+                    if fact.id not in self.by_rule:
+                        todo |= self._versions(fact) | self._copies(fact)
                     todo |= proofs.get(fact.id, set())
                 todo -= set(covered)
-            chosen = chosen or set(covered)
+            chosen = chosen or set(covered) - self.by_rule
             things, todo = self._left_unsaid(covered)
             if not todo:
                 return covered, chosen, things
@@ -296,9 +337,12 @@ class _Planner:
         return things, names
 
     def _optional(
-        self, covered: dict[uuid.UUID, FactData], evidence: Sequence[uuid.UUID]
+        self,
+        covered: dict[uuid.UUID, FactData],
+        stated: dict[uuid.UUID, FactData],
+        evidence: Sequence[uuid.UUID],
     ) -> list[FactData]:
-        values = {f.value.strip().lower() for f in covered.values() if f.value is not None}
+        values = {f.value.strip().lower() for f in stated.values() if f.value is not None}
         things = {
             same
             for f in covered.values()
@@ -335,7 +379,8 @@ class _Planner:
             for entity_id, ids in same.items()
         }
 
-    def _targets(self, fact: FactData, names: dict[uuid.UUID, set[str]]) -> set[str]:
+    @staticmethod
+    def _targets(fact: FactData, names: dict[uuid.UUID, set[str]]) -> set[str]:
         return names[fact.object_id] if fact.object_id is not None else {fact.value or ""}
 
     def _statement(self, fact: FactData, names: dict[uuid.UUID, set[str]]) -> list[str]:
@@ -405,6 +450,7 @@ class _Planner:
 
     def _proposals(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
         made = {fact.proposal_id for fact in covered.values() if fact.proposal_id is not None}
+        things = {str(thing) for thing in self._named_in(covered)}
         rows = self.session.scalars(
             select(WorldProposal).where(
                 WorldProposal.workspace_id == self.workspace_id,
@@ -425,9 +471,29 @@ class _Planner:
             statement = row.payload.get("statement")
             said = isinstance(statement, dict) and match.quotes.stated_in(statement)
             free = (row.payload, row.rationale, row.decision_reason or "")
-            if row.id in made or row.fact_id in covered or said or match.holds(free):
+            # Why two things may be one is a model's own words about their facts.
+            to_merge = {row.payload.get("survivor_id"), row.payload.get("merged_id")}
+            of_it = not things.isdisjoint(to_merge) and match.says_any(free)
+            if row.id in made or row.fact_id in covered or said or of_it or match.holds(free):
                 out.append(row.id)
         return out
+
+    def _opinions(self, proposals: Sequence[uuid.UUID], match: _Match) -> list[uuid.UUID]:
+        """What a model thought of those suggestions, and where it repeats what goes."""
+        rows = self.session.execute(
+            select(WorldOpinion.id, WorldOpinion.proposal_id, WorldOpinion.reason).where(
+                WorldOpinion.workspace_id == self.workspace_id,
+                or_(
+                    WorldOpinion.proposal_id.in_(proposals),
+                    holds_any(match.all_needles, WorldOpinion.reason),
+                ),
+            )
+        )
+        return [
+            row_id
+            for row_id, proposal_id, reason in rows
+            if proposal_id in proposals or match.holds(reason) or match.says_any(reason)
+        ]
 
     def _decisions(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
         ids = {str(fact_id) for fact_id in covered}
@@ -442,7 +508,7 @@ class _Planner:
         ]
 
     def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
-        things = {e for f in covered.values() for e in (f.subject_id, f.object_id)}
+        things = self._named_in(covered)
         rows = self.session.scalars(
             select(WorldEntityMerge).where(WorldEntityMerge.workspace_id == self.workspace_id)
         )
@@ -452,6 +518,64 @@ class _Planner:
             if match.holds(free := (row.reason, row.revert_reason or ""))
             or (not things.isdisjoint((row.survivor_id, row.merged_id)) and match.says_any(free))
         ]
+
+    @staticmethod
+    def _repeated(
+        stated: dict[uuid.UUID, FactData], names: dict[uuid.UUID, set[str]], match: _Match
+    ) -> _Match:
+        """What a rule, or what it gave, may not repeat: a quote or a value.
+
+        Not for a label, or a value that was read as a number, a date or a choice: a rule
+        that has the same one says nothing of whose it is.
+        """
+        return match._replace(
+            values=frozenset(
+                words(text)
+                for fact in stated.values()
+                if fact.predicate_key != LABEL_KEY
+                and (fact.value_norm is None or fact.value_norm["type"] == "unread")
+                for text in _Planner._targets(fact, names)
+            )
+        )
+
+    def _given_with(self, said: _Match) -> dict[uuid.UUID, FactData]:
+        """What people's rules gave, of anything, that repeats it."""
+        given = select(WorldDerivation.fact_id).where(
+            WorldDerivation.workspace_id == self.workspace_id,
+            WorldDerivation.rule.startswith(PREFIX),
+        )
+        return {
+            fact.id: fact
+            for fact in self._facts(
+                WorldFact.id.in_(given), holds_any(said.all_needles, WorldFact.value)
+            )
+            if said.holds(fact.value) or said.says_any(fact.value)
+        }
+
+    def _rules(self, said: _Match) -> dict[uuid.UUID, tuple[str, dict[str, Any]]]:
+        """The rules that repeat it, and what they are left with."""
+
+        def left(text: str) -> str:
+            return REMOVED_TEXT if said.holds(text) or said.says_any(text) else text
+
+        def values(item: Any) -> Any:
+            """Its values and labels; the rest of a definition is words of the vocabulary."""
+            if isinstance(item, dict):
+                return {
+                    key: _mapped(part, left) if key in ("value", "label") else values(part)
+                    for key, part in item.items()
+                }
+            return [values(part) for part in item] if isinstance(item, list) else item
+
+        rows = self.session.scalars(
+            select(WorldRule).where(WorldRule.workspace_id == self.workspace_id)
+        )
+        found = {}
+        for row in rows:
+            kept = (left(row.name), values(row.definition))
+            if kept != (row.name, row.definition) or left(row.problem or "") != (row.problem or ""):
+                found[row.id] = kept
+        return found
 
     def _labels(
         self, covered: dict[uuid.UUID, FactData], things: set[uuid.UUID]
@@ -512,41 +636,117 @@ class _Planner:
             if mask(text or "") != (text or "") or mask(title or "") != (title or "")
         }
 
+    def _places(
+        self,
+        match: _Match,
+        documents: Sequence[uuid.UUID],
+        of: type[RetrievalChunk] | type[RetrievalChunkPast],
+    ) -> set[tuple[uuid.UUID | None, str | None]]:
+        """The source and path of every text that may hold a quote."""
+        hold = select(of.knowledge_source_id, of.path).where(
+            of.workspace_id == self.workspace_id,
+            holds_any(match.needles, of.content, of.chunk_metadata["title"].as_string()),
+        )
+        read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
+            WorldDocument.id.in_(documents)
+        )
+        return {
+            (source_id, path)
+            for query in (hold, read_from)
+            for source_id, path in self.session.execute(query)
+        }
+
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""
         if not match.needles:
             return {}
         of = RetrievalChunk
-        hold = select(of.knowledge_source_id, of.path).where(
-            of.workspace_id == self.workspace_id, holds_any(match.needles, of.content)
-        )
-        read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
-            WorldDocument.id.in_(documents)
-        )
-        places = {
-            (source_id, path)
-            for query in (hold, read_from)
-            for source_id, path in self.session.execute(query)
-        }
         out: dict[uuid.UUID, str] = {}
-        for source_id, path in places:
+        for source_id, path in self._places(match, documents, of):
             rows = self.session.scalars(
-                select(of)
-                .where(of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path))
-                .order_by(of.start_line, of.end_line, of.id)
+                select(of).where(
+                    of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path)
+                )
             ).all()
-            texts = [match.quotes.mask(row.content) for row in rows]
-            if path is not None:
-                # Past the line each piece repeats, so that a quote runs on.
-                starts, header = [], None
-                for text in texts:
-                    first = text.partition("\n")[0]
-                    repeated = first == header or first.startswith(path)
-                    starts.append(len(first) if repeated else 0)
-                    header = first
-                texts = match.quotes.mask_pieces(texts, starts)
-            out |= {r.id: text for r, text in zip(rows, texts, strict=True) if text != r.content}
+            out |= _masked(match, path, sorted(rows, key=in_document))
         return out
+
+    def _past_passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Those that a search at a past date finds (#781), put together as they stood then."""
+        if not match.needles:
+            return {}
+        out: dict[uuid.UUID, str] = {}
+        for source_id, path in self._places(match, documents, RetrievalChunkPast):
+            rows: list[Passage] = []
+            for of in (RetrievalChunkPast, RetrievalChunk):
+                rows += self.session.scalars(
+                    select(of)
+                    .where(of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path))
+                    .options(defer(of.embedding), defer(of.tsv))
+                )
+            out |= _masked_then(match, path, rows)
+        return out
+
+
+def _masked(match: _Match, path: str | None, rows: Sequence[Passage]) -> dict[uuid.UUID, str]:
+    """The text, without it, of each of one document's passages that holds a quote, or whose
+    title does."""
+    texts = mask_passages(match.quotes, path, rows)
+    return {
+        row.id: text
+        for row, text in zip(rows, texts, strict=True)
+        if text != row.content or match.quotes.mask(title_of(row)) != title_of(row)
+    }
+
+
+def _masked_then(match: _Match, path: str | None, rows: Sequence[Passage]) -> dict[uuid.UUID, str]:
+    """:func:`_masked` for the past ones of ``rows``, whatever stood beside them when.
+
+    A document can have thousands of versions, most of which repeat the last one. So it is
+    read again only around a passage that may hold a quote, and only with new neighbours.
+    """
+    hold = {row.id for row in rows if match.may_hold(f"{title_of(row)}\n{row.content}")}
+    events: dict[datetime, tuple[list[Passage], list[Passage]]] = {}
+    for row in rows if hold else ():
+        events.setdefault(row.created_at, ([], []))[1].append(row)
+        if isinstance(row, RetrievalChunkPast):
+            events.setdefault(row.gone_at, ([], []))[0].append(row)
+    then: list[Passage] = []
+    sizes: dict[uuid.UUID, int] = {}
+
+    def reach(at: int, step: int) -> int:
+        """The last of the neighbours on one side that can share a quote with a passage."""
+        room = match.quotes.longest - 1
+        while room > 0 and 0 <= at + step < len(then):
+            at += step
+            row = then[at]
+            if row.id not in sizes:
+                # Without the line each piece repeats, which is no part of a quote.
+                first, cut, rest = row.content.partition("\n")
+                body = rest if cut or first.startswith(path or "\n") else first
+                sizes[row.id] = len(words(body).split())
+            room -= sizes[row.id]
+        return at
+
+    seen: set[tuple[uuid.UUID, ...]] = set()
+    out: dict[uuid.UUID, str] = {}
+    for moment in sorted(events):
+        gone, came = events[moment]
+        for row in came:
+            bisect.insort(then, row, key=in_document)
+        for row in gone:
+            if row in then:  # not so where two clocks disagree
+                then.remove(row)
+        for at, row in enumerate(then):
+            if row.id not in hold:
+                continue
+            near = then[reach(at, -1) : reach(at, 1) + 1]
+            ids = tuple(one.id for one in near)
+            if ids not in seen:
+                seen.add(ids)
+                out |= _masked(match, path, near)
+    past = {row.id for row in rows if isinstance(row, RetrievalChunkPast)}
+    return {row_id: text for row_id, text in out.items() if row_id in past}
 
 
 class _Match(NamedTuple):
@@ -561,6 +761,11 @@ class _Match(NamedTuple):
     @property
     def all_needles(self) -> list[str | None]:
         return [*self.needles, *map(needle, self.values)]
+
+    def may_hold(self, text: str) -> bool:
+        """A first cut, as :func:`~scf_world.documents.holds_any` makes it in the database."""
+        lower = text.lower()
+        return any(word is None or word in lower for word in self.needles)
 
     def holds(self, item: object) -> bool:
         """Whether it repeats a quote."""
@@ -644,6 +849,15 @@ def remove_fact(
     ):
         merge.reason = REMOVED_TEXT
         merge.revert_reason = merge.revert_reason and REMOVED_TEXT
+    for rule in session.scalars(select(WorldRule).where(WorldRule.id.in_(plan.rows["world_rule"]))):
+        name, definition = plan.rules[rule.id]
+        blocks = not rule.enabled and rule.problem is not None
+        if definition != rule.definition:  # it no longer says what its writer meant
+            blocks, rule.enabled = blocks or rule.enabled, False
+        rule.name, rule.definition = name, definition
+        rule.problem = REPEATED if blocks else None
+        rule.version += 1
+        note_change(session, workspace_id)
     for entity in session.scalars(
         select(WorldEntity).where(WorldEntity.id.in_(plan.rows["world_entity"]))
     ):
@@ -659,6 +873,9 @@ def remove_fact(
             document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    # Its words are in the numbers of the things it names, and of those near them. The next
+    # comparison makes them again; what was judged stays judged.
+    session.execute(delete(WorldEntityVector).where(WorldEntityVector.workspace_id == workspace_id))
     session.flush()
     _rewrite_passages(world, plan)
     _forget_responses(session, plan)
@@ -733,6 +950,10 @@ def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
                 end_line=row.end_line,
                 language=row.language,
                 weight=row.weight,
+                # With only another title, it must not pass for the row it replaces.
+                content_hash=content_hash(f"{row.id}\0{row.content}")
+                if plan.edits[row.id] == row.content
+                else None,
                 metadata=_mapped(row.chunk_metadata or {}, plan.match.quotes.mask),
             )
             for row in rows
@@ -742,12 +963,26 @@ def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
             raise RuntimeError("the search passages could not be rewritten")
         store.delete_chunk_ids(str(source_id), [row.id for row in rows])
         store.refresh_counts(str(source_id))
+    # What was replaced since is not rewritten: a search at a past date finds it no more. Last,
+    # so that it takes what a sync that ran meanwhile moved here from the index.
+    session.execute(
+        delete(RetrievalChunkPast)
+        .where(
+            RetrievalChunkPast.id.in_(
+                [*plan.rows["retrieval_chunk_past"], *plan.rows["retrieval_chunk"]]
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
     session.expire_all()
 
 
 def _forget_responses(session: Session, plan: RemovalPlan) -> None:
     """Delete the stored answers of the API that name a row it changed, or repeat a quote."""
+    # An answer with an opinion names the suggestion it is on, not the opinion's own row.
+    judged = select(WorldOpinion.proposal_id).where(WorldOpinion.id.in_(plan.rows["world_opinion"]))
     changed = {str(row_id) for ids in plan.rows.values() for row_id in ids}
+    changed |= {str(proposal_id) for proposal_id in session.scalars(judged)}
     for row in session.scalars(select(IdempotencyKey)):
         body = base64.b64decode(row.response.get("body_b64", "")).decode(errors="replace")
         if plan.match.holds(body) or any(row_id in body for row_id in changed):

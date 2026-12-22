@@ -58,6 +58,8 @@ class GateResult(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     #: Why the worker could not verify it (no analyser, no registry): a person fixes these.
     unavailable: list[str] = Field(default_factory=list)
+    #: What a reader should know about a result it does not change.
+    notes: list[str] = Field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -69,6 +71,7 @@ class GateResult(BaseModel):
         lines = [self.status, *(f"- could not verify: {r}" for r in why)]
         lines += [f"- {f.file}:{f.line} [{f.rule}] {f.message}".rstrip() for f in self.findings]
         lines += [f"- allowed by policy: {f.file}:{f.line} [{f.rule}]" for f in self.allowed]
+        lines += [f"- note: {n}" for n in self.notes]
         return "\n".join(lines)
 
 
@@ -78,12 +81,18 @@ def gate_result(
     allowed: Iterable[GateFinding] = (),
     reasons: Iterable[str] = (),
     unavailable: Iterable[str] = (),
+    notes: Iterable[str] = (),
 ) -> GateResult:
     """``could_not_verify`` with any reason, else ``failed`` with any finding."""
     found, why, down = list(findings), list(reasons), list(unavailable)
     status: GateStatus = "could_not_verify" if why or down else "failed" if found else "passed"
     return GateResult(
-        status=status, findings=found, allowed=list(allowed), reasons=why, unavailable=down
+        status=status,
+        findings=found,
+        allowed=list(allowed),
+        reasons=why,
+        unavailable=down,
+        notes=list(notes),
     )
 
 

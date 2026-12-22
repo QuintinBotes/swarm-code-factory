@@ -6,7 +6,8 @@ non-mood facts, a fact's derived end is the earliest later start of a
 order facts arrived in (the computation is a pure function of the set).
 Explicit (non-derived) ends are never rewritten. A pair that cannot be
 ordered because one start is unknown closes nothing and is reported as an
-unordered-succession conflict for a person. The service applies the diff as
+unordered-succession conflict for a person; that it was known true on some day
+(``known_on``) says nothing of when it started. The service applies the diff as
 supersessions; this module only computes it.
 """
 
@@ -29,9 +30,11 @@ _FINEST_FIRST: dict[Precision, int] = {
     Precision.MINUTE: 1,
     Precision.HOUR: 2,
     Precision.DAY: 3,
-    Precision.MONTH: 4,
-    Precision.YEAR: 5,
-    Precision.UNKNOWN: 6,
+    Precision.WEEK: 4,
+    Precision.MONTH: 5,
+    Precision.QUARTER: 6,
+    Precision.YEAR: 7,
+    Precision.UNKNOWN: 8,
 }
 
 

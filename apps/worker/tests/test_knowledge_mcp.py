@@ -7,14 +7,14 @@ the ``mcp_indexed_resource`` ledger + ``knowledge_sync_run`` rows.
 
 Covers AC3 (persist chunks/ledger/run), AC4 (namespace scoping), AC6 (incremental
 no-op by hash), AC8 (tombstone), AC9 (index-served retrieval, zero live calls),
-AC10 (provenance), AC11 (redaction at rest), AC12 (freshness beat), AC17 (read-only).
+AC10 (provenance), AC11 (redaction at rest), AC17 (read-only).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 
 import pytest
 from sqlalchemy import func, select
@@ -39,11 +39,12 @@ from scf_knowledge import (
     KnowledgeService,
     SyncDirection,
 )
+from scf_knowledge.schedule import OpenRunError
 from scf_mcp.client import MCPGatewayClient
 from scf_mcp.reference_server import start_http_server
 from scf_mcp.testing import FakeTransport, sample_connection, sample_transport
 from scf_worker.adapters.gateway_fetcher import GatewayMcpResourceFetcher
-from scf_worker.tasks.knowledge_mcp import refresh_stale_mcp_sources, run_sync
+from scf_worker.tasks.knowledge_mcp import run_sync
 
 pytestmark = pytest.mark.usefixtures("pg_engine")
 
@@ -394,50 +395,31 @@ def test_a_source_whose_server_cannot_be_reached_says_why(
     assert reason in error
 
 
-# --------------------------------------------------------------------------- #
-# Freshness beat (AC12)                                                       #
-# --------------------------------------------------------------------------- #
+def test_a_source_has_one_open_run_however_its_sync_is_asked_for(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    ws_id, src_id = _seed_source(pg_factory)
+    with pg_factory() as session:
+        session.add(
+            KnowledgeSyncRun(workspace_id=ws_id, knowledge_source_id=src_id, status="pending")
+        )
+        session.commit()
+    with pytest.raises(OpenRunError, match="is pending"):
+        run_sync(
+            str(src_id), SyncDirection.full, session_factory=pg_factory, store=_store(pg_factory)
+        )
 
 
-def test_refresh_enqueues_only_stale_ready_sources(pg_factory: sessionmaker[Session]) -> None:
-    now = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
-    _, stale_id = _seed_source(pg_factory, status="ready", last_synced_at=now - timedelta(hours=2))
-    _, fresh_id = _seed_source(
-        pg_factory, status="ready", last_synced_at=now - timedelta(minutes=1)
-    )
-    enqueued: list[str] = []
-    result = refresh_stale_mcp_sources(session_factory=pg_factory, enqueue=enqueued.append, now=now)
+def test_a_server_that_lists_nothing_is_not_believed(pg_factory: sessionmaker[Session]) -> None:
+    _, src_id = _seed_source(pg_factory)
+    store = _store(pg_factory)
+    kwargs = {"session_factory": pg_factory, "store": store}
+    run_sync(str(src_id), SyncDirection.full, fetcher=_fetcher(), **kwargs)
+    _, indexed, _ = _state(pg_factory, src_id)
 
-    assert str(stale_id) in enqueued
-    assert str(fresh_id) not in enqueued
-    assert result["enqueued"] == enqueued
+    empty = _fetcher(FakeTransport(resources=[]))
+    run_sync(str(src_id), SyncDirection.incremental, fetcher=empty, **kwargs)
 
-
-def test_refresh_tries_a_failed_source_again(pg_factory: sessionmaker[Session]) -> None:
-    now = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
-    _, failed_id = _seed_source(pg_factory, status="error", last_synced_at=now - timedelta(hours=2))
-    enqueued: list[str] = []
-    refresh_stale_mcp_sources(session_factory=pg_factory, enqueue=enqueued.append, now=now)
-    assert enqueued == [str(failed_id)]
-
-
-def test_refresh_ignores_non_ready_sources(pg_factory: sessionmaker[Session]) -> None:
-    now = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
-    _, pending_id = _seed_source(
-        pg_factory, status="pending", last_synced_at=now - timedelta(hours=5)
-    )
-    enqueued: list[str] = []
-    refresh_stale_mcp_sources(session_factory=pg_factory, enqueue=enqueued.append, now=now)
-    assert str(pending_id) not in enqueued
-
-
-def test_refresh_isolates_per_source_enqueue_failure(pg_factory: sessionmaker[Session]) -> None:
-    now = datetime(2026, 6, 27, 12, 0, tzinfo=UTC)
-    _seed_source(pg_factory, status="ready", last_synced_at=now - timedelta(hours=2))
-
-    def boom(_source_id: str) -> None:
-        raise RuntimeError("broker down")
-
-    # Must not raise: an isolated enqueue failure never aborts the batch.
-    result = refresh_stale_mcp_sources(session_factory=pg_factory, enqueue=boom, now=now)
-    assert result["enqueued"] == []
+    status, kept, error = _state(pg_factory, src_id)
+    assert (status, kept) == ("error", indexed)
+    assert error == "nothing was listed where there were 3 documents; they are kept"

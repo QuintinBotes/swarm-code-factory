@@ -83,7 +83,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           key={added}
           id="knowledge-add-file"
           type="file"
-          accept=".md,.markdown,.txt,.html,.htm,.csv,.pdf,.docx,.pptx,.xlsx"
+          accept=".md,.markdown,.txt,.html,.htm,.csv,.pdf,.docx,.pptx,.xlsx,.png,.jpg,.jpeg,.tif,.tiff"
           onChange={(event) => setFile(event.target.files?.[0] ?? null)}
           className={FIELD}
         />
@@ -294,61 +294,5 @@ function Row({ document }: { document: WorldDocumentOut }) {
         {state} · {formatTimestamp(document.created_at)}
       </span>
     </li>
-  );
-}
-
-/** Admin only: how many model calls a day `world_remember` may make. */
-export function UpkeepLimit({ client }: { client: ScfApiClient }) {
-  const isAdmin = useCurrentUser(client).data?.role === "admin";
-  const queryClient = useQueryClient();
-  const key = ["world", "settings", "upkeep"];
-  const [typed, setTyped] = useState<string | null>(null);
-  const settings = useQuery({
-    queryKey: key,
-    queryFn: () => client.getUpkeepSettings(),
-    enabled: isAdmin,
-  });
-  const save = useMutation({
-    mutationFn: (calls: number) => client.setUpkeepSettings({ calls_per_day: calls }),
-    onSuccess: (saved) => {
-      queryClient.setQueryData(key, saved);
-      setTyped(null);
-    },
-  });
-  if (!isAdmin || !settings.data) return null;
-  const value = typed ?? String(settings.data.calls_per_day);
-  const calls = Number(value);
-  const valid = value !== "" && Number.isInteger(calls) && calls >= 0 && calls <= 10_000;
-
-  return (
-    <form
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (valid) save.mutate(calls);
-      }}
-      className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-    >
-      <label htmlFor="world-upkeep">
-        Model calls a day for remembering what agents say over MCP (0 is off)
-      </label>
-      <input
-        id="world-upkeep"
-        type="number"
-        min={0}
-        max={10_000}
-        required
-        value={value}
-        onChange={(event) => setTyped(event.target.value)}
-        className={`w-24 ${FIELD}`}
-      />
-      <Button type="submit" size="sm" variant="outline" disabled={!valid || save.isPending}>
-        Save limit
-      </Button>
-      {save.isError ? (
-        <span role="alert" className="text-danger">
-          {errorDetail(save.error)}
-        </span>
-      ) : null}
-    </form>
   );
 }

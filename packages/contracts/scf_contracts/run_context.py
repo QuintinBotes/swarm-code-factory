@@ -20,9 +20,11 @@ __all__ = [
     "PLAN_KEY",
     "POLICY_HELD_KEY",
     "PRECONDITIONS_UNMET_KEY",
+    "PR_GROUP_KEY",
     "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
+    "REPOSITORIES_KEY",
     "REVIEWS_KEY",
     "SCOPE_KEY",
     "TESTS_MODIFIED_KEY",
@@ -51,6 +53,12 @@ DELIVERY_KEY = "delivery"
 #: Every pull request a run opened when it opened more than one, a list shaped
 #: like :data:`PULL_REQUEST_KEY`; its issue's comment lists them all (#379).
 PULL_REQUESTS_KEY = "pull_requests"
+#: A run over several repositories (#381): ``{"merge_order", "unchanged"}``, the order its
+#: pull requests merge in and the repositories its agent left as they were.
+PR_GROUP_KEY = "pr_group"
+#: On the objective's context and the agent run's artifacts, one entry per repository of
+#: a run over several (#381): its mirror, base, branch and commits.
+REPOSITORIES_KEY = "repositories"
 #: Each independent review's verdict, findings and model ids (#173).
 REVIEWS_KEY = "reviews"
 #: The check id the independent review is reported under (#173).
