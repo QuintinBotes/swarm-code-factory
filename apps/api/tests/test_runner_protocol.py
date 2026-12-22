@@ -35,8 +35,11 @@ from scf_db.models import (
     ExternalRunner,
     ExternalRunnerOptIn,
     FactoryPause,
+    Project,
     RepositoryConnection,
+    Task,
     User,
+    WorkflowRun,
     Workspace,
 )
 from scf_db.models.audit import AuditLog
@@ -238,18 +241,76 @@ def test_what_only_the_worker_applies_is_refused_and_nothing_is_parked(
         assert s.scalars(select(AgentRun)).all() == []
 
 
-def test_a_governed_run_is_refused_rather_than_run_outside_its_workflow(
-    api: Api, db: Any, monkeypatch: pytest.MonkeyPatch
+def _board_task(db: Any, **kw: Any) -> str:
+    with db.factory() as s:
+        project = Project(workspace_id=WS, name="Core", key="CORE")
+        s.add(project)
+        s.add(RepositoryConnection(workspace_id=WS, repo_id="acme/w", name="acme/w"))
+        s.flush()
+        task = Task(workspace_id=WS, project_id=project.id, key="CORE-1", title="Widgets", **kw)
+        s.add(task)
+        s.commit()
+        return str(task.id)
+
+
+def test_a_governed_run_is_parked_by_its_workflow_and_not_before(
+    api: Api, db: Any, fake_temporal: Any
 ) -> None:
-    monkeypatch.setattr("scf_api.routers.agent.resolve_backend", lambda: "temporal")
+    """#264: the workflow starts with its gates; its agent step parks the run."""
+    body = {"task_id": _board_task(db), "repo_targets": [{"repo": "acme/w"}]}
+    api.start(**body)
+    assert api.enqueued == [] and len(fake_temporal.started) == 1
+    with db.factory() as s:
+        [run] = s.scalars(select(WorkflowRun)).all()
+        assert run.context["trigger"]["execution_target"] == "external_runner"
+        assert run.context["trigger"]["started_by"] == f"user:{OWNER}"
+        assert s.scalars(select(ExternalRun)).all() == []
+
+
+def test_a_governed_run_whose_task_a_runner_would_ignore_is_refused(
+    api: Api, db: Any, fake_temporal: Any
+) -> None:
+    task = _board_task(db, restricted_actions=["run_command"])
     body = {
         "objective": "x",
         "execution_target": "external_runner",
-        "repo_targets": [{"repo": "acme/widgets"}],
+        "task_id": task,
+        "repo_targets": [{"repo": "acme/w"}],
     }
     resp = api.http.post("/agent/runs", headers=bearer(OWNER), json=body)
     assert resp.status_code == 409
-    assert "external_runner_unsupported" in resp.json()["detail"]
+    assert "external_run_unsupported: restricted_actions" in resp.json()["detail"]
+    assert fake_temporal.started == []
+
+
+def test_a_lease_carries_what_an_earlier_attempt_left_and_no_key_of_scf(api: Api, db: Any) -> None:
+    run, runner = api.start(), api.register()
+    with db.factory() as s:
+        row = s.get(AgentRun, run)
+        own = {"policy_commit": "c", "workflow_run_id": "w", "repo_path": "/srv/mirrors/x"}
+        guidance = {"approved_plan": {"steps": ["a"]}, "failing_checks": [{"name": "tests"}]}
+        row.inputs = {**row.inputs, "context": {**own, **guidance}}
+        s.commit()
+    leased = api.lease(runner, run).json()
+    assert (leased["context"], leased["guidance"]) == ({}, guidance)
+
+
+def test_a_result_names_the_tests_of_each_criterion(api: Api, db: Any) -> None:
+    run, _, token = api.leased()
+    refused = (
+        {"AC-1": {"tests": ["t"] * 11}},
+        {"AC-1": {"tests": ["a\x00b"]}},
+        {"AC-1": {"kind": "trust me"}},
+        {"AC-1": {"verdict": "proven"}},
+    )
+    for proof in refused:
+        body = {"status": "succeeded", "criterion_proof": proof}
+        assert api.post(run, "result", token, body).status_code == 422, proof
+    body = {"status": "succeeded", "criterion_proof": {"AC-1": {"tests": ["tests/test_a.py::t"]}}}
+    assert api.post(run, "result", token, body).status_code == 204
+    assert _run(db, run).output["artifacts"]["criterion_proof"] == {
+        "AC-1": {"kind": "change", "tests": ["tests/test_a.py::t"]}
+    }
 
 
 # --- criterion 4: leasing ------------------------------------------------------ #

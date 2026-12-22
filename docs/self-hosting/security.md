@@ -901,6 +901,8 @@ What SCF then holds to:
   owner started, unless the opt-in sets `any_runner`.
 - A runner never gets a source-control credential. SCF checks its commits and opens the pull request.
 - Its change always opens a `pr` gate for a person, and is never integrated automatically.
+- A run governed by a workflow keeps every check, the independent reviewer and the adversary. That the
+  reviewer is of another model family rests on the model the runner reports; without one, a person decides.
 - Registrations, leases, refused leases and changes of the opt-in are in the audit chain.
 - Turning the opt-in off ends every parked and leased run of the workspace.
 

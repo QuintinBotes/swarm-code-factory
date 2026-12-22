@@ -1099,7 +1099,7 @@ signed + verified, signed + verification-failed, and confirmed-absent ("not
 attested"). A failed fetch renders nothing: an error is not proof of absence.
 
 Verification is offline-first via the `scf-verify` CLI (`python -m
-scf_api.cli_verify`, `apps/api/scf_api/cli_verify.py`). Three
+scf_api.cli_verify`, `apps/api/scf_api/cli_verify.py`). Four
 mutually-exclusive modes, all exiting **non-zero on any verification failure** so
 they can gate a release:
 
@@ -1108,6 +1108,12 @@ they can gate a release:
 | `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `SCF_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
 | `--run <id>` | Load every `Attestation` of the run (or only the one `--attestation-id` names), re-derive each `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored). It prints `missing:` for a head commit attested when its pull request opened but not yet once CI was read; that alone does not fail it | Yes |
 | `--audit-export <ndjson>` | Re-walk an F39 audit-chain export offline: recompute each row's `payload_hash`/`entry_hash` and re-check the per-workspace `prev_hash` linkage | No |
+| `--observability-audit <json>` | Check an answer of `GET /observability/audit`, the chain that holds approval decisions (#209): recompute each entry's `entry_hash`, and compare it with the `prev_hash` of the entry after it. It lists each approval with who decided it and where | No |
+
+The `/observability/audit` chain runs across workspaces, and an answer holds one workspace's entries, the
+newest 1,000 at most. So entries in between can be missing. `CHAIN INTACT WHERE PRESENT` then names the
+number of gaps. An entry marked `not linked` has none after it in the export: its own hash matches, but a
+change that also recomputed that hash would not show.
 
 Exit codes: `0` verified / chain intact, `1` rejected or tampered, `3` no
 database or no key to verify against (a "can't check" distinguished from a

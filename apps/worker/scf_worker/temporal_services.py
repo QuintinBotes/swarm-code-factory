@@ -27,9 +27,16 @@ from scf_agent.sandbox import resolve_sandbox_settings
 from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
 from scf_api.observability.redaction import redact_text
 from scf_api.realtime.approval_events import create_published, decided, publish_sync, relay_url
-from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repo_connected
+from scf_api.services.agent_dispatch import (
+    EXECUTION_TARGET_KEY,
+    EXTERNAL_RUNNER,
+    STRIPPED_CONTEXT,
+    repo_connected,
+    runner_ignores,
+)
 from scf_api.services.attestation_service import AttestationService
 from scf_api.services.change_audit import select_for_audit
+from scf_api.services.external_runs import RUNNER_REPORT_KEY
 from scf_api.services.held_out import record_result, scenarios_for_run
 from scf_api.services.projection_service import (
     criteria_without_task,
@@ -85,6 +92,7 @@ from scf_db.models import (
     ApprovalRequest,
     ApprovalStatus,
     Attestation,
+    ExternalRun,
     KnowledgeSource,
     KnowledgeSyncRun,
     SkillProfile,
@@ -124,6 +132,7 @@ from scf_worker.dispatch import (
     workspace_mirrors,
 )
 from scf_worker.dispatch import run_mirror as _mirror
+from scf_worker.external_delivery import prepare_external_run
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
@@ -976,8 +985,20 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
         with factory() as session:
             workflow_run = _owned_run(session, inp.workflow_run_id, inp.workspace_id)
             row = session.get(AgentRun, agent_run_id)
+            external = (workflow_run.context.get("trigger") or {}).get(
+                EXECUTION_TARGET_KEY
+            ) == EXTERNAL_RUNNER
             if row is not None:
+                if external and row.completed_at is None:
+                    return AgentRunResultDTO(agent_run_id=agent_run_id, status="parked")
                 recorded = AgentRunResult.model_validate(row.output or {})
+                if (
+                    external
+                    and recorded.status == ResultStatus.SUCCEEDED
+                    and not recorded.artifacts.get("head_commit")
+                ):
+                    recorded.status = ResultStatus.FAILED
+                    recorded.error = "the external runner handed in no change"
                 if recorded.status == ResultStatus.PENDING:  # an earlier call never finished
                     recorded.status, recorded.error = ResultStatus.FAILED, "run did not finish"
                 return _workflow_result(agent_run_id, recorded)
@@ -995,6 +1016,12 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     f"task {task.id} runs supervised multi-agent, which scf.run_agent "
                     "does not support yet (ADR-0007)",
                     type="ExecutionModeNotSupported",
+                    non_retryable=True,
+                )
+            if external and (ignored := runner_ignores(task)):
+                raise ApplicationError(
+                    f"task {task.id} sets {', '.join(ignored)}, which an external runner ignores",
+                    type="RunnerSettingsNotSupported",
                     non_retryable=True,
                 )
             if target is not None and not repo_connected(session, inp.workspace_id, target.repo):
@@ -1052,11 +1079,13 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                         "branch": opened["branch"],
                         "head": opened["head"],
                     }
-            supplied = supply_knowledge(
-                factory, inp.workspace_id, target.repo if target else None, objective
-            )
-            objective.context["knowledge"] = supplied.items
-            objective.context["knowledge_status"] = supplied.status
+            supplied = None
+            if not external:  # a lease sends the context to a machine SCF does not run
+                supplied = supply_knowledge(
+                    factory, inp.workspace_id, target.repo if target else None, objective
+                )
+                objective.context["knowledge"] = supplied.items
+                objective.context["knowledge_status"] = supplied.status
             session.add(
                 AgentRun(
                     id=agent_run_id,
@@ -1066,12 +1095,28 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     skill_profile=task.skill_profile,
                     inputs=objective.model_dump(mode="json"),
                     status=RunStatus.PENDING,
-                    # The independent reviewer must be of another family (#173).
-                    model=configured_model(),
-                    context_refs=supplied.refs,
+                    # The independent reviewer must be of another family (#173). SCF does
+                    # not know the model an external runner uses.
+                    model=None if external else configured_model(),
+                    context_refs=supplied.refs if supplied else [],
                 )
             )
+            if external:
+                assert target is not None  # only a run with a repository is governed
+                session.flush()
+                started_by = str(workflow_run.context["trigger"]["started_by"])
+                session.add(
+                    ExternalRun(
+                        workspace_id=inp.workspace_id,
+                        agent_run_id=agent_run_id,
+                        started_by=uuid.UUID(started_by.removeprefix("user:")),
+                        repo=target.repo,
+                    )
+                )
             session.commit()
+        if external:
+            prepare_external_run(agent_run_id)
+            return AgentRunResultDTO(agent_run_id=agent_run_id, status="parked")
         result, _ = run_agent_objective(objective, deliver=False)
         return _workflow_result(agent_run_id, result)
 
@@ -1221,6 +1266,10 @@ def run_checks_service(
                 type="AgentRunNotFound",
                 non_retryable=True,
             )
+        if agent_run.model is None:
+            # The family rules of the reviewers below need a model, and only the runner can
+            # name the one it used (#262). Never stored: SCF did not see it.
+            agent_run.model = (artifacts.get(RUNNER_REPORT_KEY) or {}).get("model")
         target = AgentObjective(objective="checks", repo_targets=targets).primary_repo_target
         assert target is not None  # the agent run resolved this repository
         reviewer_, adversary_, verifier_ = (
@@ -2035,12 +2084,18 @@ def open_pr_service(
         if repair := proposal_for(workflow_run):
             title = repair.objective
             body = f"{repair.pr_line}\n\n{body}"
+        executed_by = artifacts.get("executed_by")
+        if executed_by:
+            body += (
+                f"\n\nAn external runner (`{executed_by}`) made this change. SCF checked it, "
+                "but did not see how it was made."
+            )
         if reviews:  # the verdict that let the change through (#173)
             review = max(reviews, key=lambda r: r.get("attempt", 0))
+            ran = "the runner says it ran on" if executed_by else "the builder ran on"
             body += (
                 f"\n\nIndependent review: `{review['verdict']}` by "
-                f"`{review.get('reviewer_model')}`; the builder ran on "
-                f"`{review.get('builder_model')}`."
+                f"`{review.get('reviewer_model')}`; {ran} `{review.get('builder_model')}`."
             )
         if flaky:  # passed only because the policy allows a flaky pass (#402)
             body += (
