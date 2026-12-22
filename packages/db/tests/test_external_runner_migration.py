@@ -19,12 +19,12 @@ def test_migration_0098_adds_the_tables_and_its_downgrade_removes_them(tmp_path:
     cfg.set_main_option("sqlalchemy.url", url)
     engine = create_engine(url)
 
-    command.upgrade(cfg, "0098_external_runner")
+    command.upgrade(cfg, "0101_external_runner")
     assert set(inspect(engine).get_table_names()) >= TABLES
 
     command.downgrade(cfg, "0097_run_event_observer")
     assert not set(inspect(engine).get_table_names()) & TABLES
 
-    command.upgrade(cfg, "0098_external_runner")
+    command.upgrade(cfg, "0101_external_runner")
     assert set(inspect(engine).get_table_names()) >= TABLES
     engine.dispose()

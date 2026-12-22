@@ -6,8 +6,8 @@ its lease. The downgrade drops both.
 Idempotent like 0094: the baseline is metadata-driven, so on a fresh chain the
 tables already exist and ``upgrade`` changes nothing.
 
-Revision ID: 0098_external_runner
-Revises: 0097_run_event_observer
+Revision ID: 0101_external_runner
+Revises: 0100_run_event_observer
 Create Date: 2026-12-22
 """
 
@@ -22,8 +22,8 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
-revision: str = "0098_external_runner"
-down_revision: str | None = "0097_run_event_observer"
+revision: str = "0101_external_runner"
+down_revision: str | None = "0100_run_event_observer"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
