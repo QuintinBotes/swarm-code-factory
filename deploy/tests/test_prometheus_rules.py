@@ -67,7 +67,7 @@ _PROMQL_KEYWORDS = frozenset(
 #: Prometheus builtin series that are always available.
 _BUILTIN_METRICS = frozenset({"up"})
 
-#: Instruments that never had a ``forge_`` name (#941).
+#: Instruments added after the rename: they have no old name (#941).
 ADDED_SINCE_THE_RENAME = frozenset(
     {
         "scf_http_requests_total",
