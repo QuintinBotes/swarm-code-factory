@@ -305,6 +305,20 @@ def test_records_of_another_commit_or_an_unfinished_review_do_not_count(workflow
     assert "ci" not in {c["source"] for c in items["check-results"]["checks"]}
 
 
+def test_the_review_of_another_repository_does_not_count(workflow_db) -> None:
+    """A run over several repositories (#381): the bundle is about the primary's change."""
+    context = copy.deepcopy(CONTEXT)
+    for record in (*context["checks"], *context["reviews"]):
+        record["repository"] = REPO
+    own = context["reviews"][-1]
+    context["reviews"].insert(0, {**own, "repository": "acme/web", "verdict": "request_changes"})
+    items = _items(_export(workflow_db, _seed(workflow_db, context=context)))
+    assert items["review-verdict"]["verdict"] == own["verdict"] == "approve"
+
+    context["reviews"] = context["reviews"][:1]
+    assert "review-verdict" not in _items(_export(workflow_db, _seed(workflow_db, context=context)))
+
+
 def test_a_change_only_a_policy_approved_says_no_person_decided(workflow_db) -> None:
     run_id = _seed(workflow_db, decided=False)
     with workflow_db.factory() as session:

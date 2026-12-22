@@ -47,6 +47,7 @@ EXPECTED_MODELS = [
     "SkillProfile",
     "KnowledgeSource",
     "RetrievalChunk",
+    "RetrievalChunkPast",
     "Project",
     "Constitution",
     "Epic",
@@ -242,6 +243,14 @@ EXPECTED_MODELS = [
     "WorldDocument",
     "WorldAllowance",
     "KnowledgeUpload",
+    # #762: upkeep in the background, and what documents' words mean in the vocabulary.
+    "WorldJob",
+    "WorldPhraseLink",
+    "WorldFactLink",
+    "WorldCheck",
+    "WorldEntityVector",
+    "WorldRule",
+    "WorldOpinion",
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
@@ -255,6 +264,7 @@ EXPECTED_MODELS = [
     "RepositoryAutonomy",
     # #208: external runners, and the runs parked for one of them.
     "ExternalRunner",
+    "ExternalRunnerOptIn",
     "ExternalRun",
 ]
 

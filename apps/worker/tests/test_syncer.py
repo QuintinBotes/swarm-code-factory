@@ -472,11 +472,11 @@ def test_a_deletion_that_fails_part_way_is_reported_and_a_second_one_finishes_it
     delete_in = store._delete_in
     pages: list[int] = []
 
-    def fail_on_the_second_page(*args: Any) -> int:
+    def fail_on_the_second_page(*args: Any, **options: Any) -> int:
         if pages:
             raise ConnectionError("the database went away")
         pages.append(1)
-        return delete_in(*args)
+        return delete_in(*args, **options)
 
     with monkeypatch.context() as broken:
         broken.setattr(store, "_delete_in", fail_on_the_second_page)
@@ -663,6 +663,8 @@ def test_the_sweep_fails_sync_runs_with_no_progress_past_a_configurable_timeout(
         run = _run(session_factory, run_id)
         assert run.status == RunStatus.FAILED and run.error == ABANDONED
         assert run.finished_at is not None
+    with session_factory() as session:  # and the source waits longer, as after any failure
+        assert session.get_one(KnowledgeSource, source_id).failures == 1
     assert _run(session_factory, fresh).status == RunStatus.RUNNING
     assert _run(session_factory, ended).status == RunStatus.SUCCEEDED
     assert sweep_abandoned_sync_runs(session_factory, now=now) == 0

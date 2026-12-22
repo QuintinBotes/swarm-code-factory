@@ -17,7 +17,7 @@ import subprocess
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,9 +30,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.db
 import scf_worker.agent_runner as agent_runner_module
+import scf_worker.external_delivery as external_delivery_module
 import scf_worker.readiness as readiness_module
 import scf_worker.temporal_main as tm
 import scf_worker.temporal_services as temporal_services_module
+import scf_workflow.temporal.activities as activities_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
@@ -41,6 +43,13 @@ from scf_api.services import pm_service as pm_service_module
 from scf_api.services import workflow_engine as workflow_engine_module
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
 from scf_api.services.approval_service import build_gate_registry
+from scf_api.services.external_runs import (
+    claim_end,
+    end_unawaited_runs,
+    expire_leases,
+    lease_run,
+    verify_runner_token,
+)
 from scf_api.services.workflow_gate_hook import sync_gate_event
 from scf_approval import ApprovalAuthorizer, ApprovalService
 from scf_approval.models import (
@@ -52,7 +61,8 @@ from scf_approval.models import (
     Role,
 )
 from scf_approval.providers import InMemoryGrantStore
-from scf_contracts import PullRequest, PullRequestRequest
+from scf_contracts import AgentRunResult, PullRequest, PullRequestRequest
+from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.attestation import decode_statement
 from scf_contracts.enums import Direction
 from scf_contracts.orchestration_config import AgentRole, Effort
@@ -63,17 +73,20 @@ from scf_db.models import (
     AgentRunEvent,
     ApprovalRequest,
     Attestation,
+    ExternalRun,
+    ExternalRunner,
     HeldOutScenario,
     Project,
     RedTeamRecord,
     RepositoryConnection,
     RunRecording,
     Task,
+    User,
     WorkflowRun,
     Workspace,
 )
 from scf_db.models.audit import AuditLog as DbAuditLog
-from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus
+from scf_db.models.enums import PMConnectionStatus, PMDeliveryStatus, UserRole
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMWebhookDelivery
 from scf_db.models.role_config import AgentRoleConfig
@@ -1238,3 +1251,405 @@ async def test_requested_changes_past_the_revision_budget_stop_for_a_person(
         "revision_budget_exhausted",
     )
     assert len(github.created) == 1 and len(github.comments) == 2
+
+
+# --- a governed run an external runner executes (#264) ------------------------- #
+
+OWNER = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
+RUNNER = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+
+
+@pytest.fixture
+def parked_run(
+    factory: sessionmaker[Session], remotes: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    """A registered runner, no model of SCF's own, and the start arguments of a parked run."""
+
+    def no_agent(*_: Any, **__: Any) -> Any:
+        raise AssertionError("SCF's own agent must not run")
+
+    monkeypatch.setattr(external_delivery_module, "create_session_factory", lambda: factory)
+    monkeypatch.setattr(temporal_services_module, "run_agent_objective", no_agent)
+    monkeypatch.setattr(activities_module, "PARKED_POLL_SECONDS", 0.05)
+    task_id = _seed(factory)
+    with factory() as s:
+        s.add(User(id=OWNER, workspace_id=WS, email="o@a.test", role=UserRole.MEMBER))
+        s.flush()
+        s.add(ExternalRunner(id=RUNNER, workspace_id=WS, owner_user_id=OWNER, name="laptop"))
+        s.commit()
+    started_by = f"user:{OWNER}"
+    trigger = {"source": "api", "started_by": started_by, "execution_target": "external_runner"}
+    return {"task_id": task_id, "trigger": trigger, "started_by": started_by}
+
+
+async def _lease(factory: sessionmaker[Session]) -> Any:
+    for _ in range(600):
+        with factory() as s:
+            runner = s.get(ExternalRunner, RUNNER)
+            assert runner is not None
+            leased = lease_run(s, runner, run_id=None, seconds=300)
+            if leased is not None:
+                return leased
+        await asyncio.sleep(0.05)
+    raise AssertionError("no run was parked")
+
+
+async def _runner_changes(
+    factory: sessionmaker[Session], work: Path, files: dict[str, str], model: str | None
+) -> dict[str, Any]:
+    """The runner: lease the parked run, commit ``files`` and hand them in; the run's inputs."""
+    leased = await _lease(factory)
+    run, row = leased.run, leased.row
+    _git(work, "checkout", "-q", "-B", row.branch, row.base_commit)
+    for name, text in files.items():
+        (work / name).parent.mkdir(exist_ok=True)
+        (work / name).write_text(text)
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "Runner change")
+    file = work.parent / "run.bundle"
+    _git(work, "bundle", "create", "-q", str(file), f"{row.base_commit}..{row.branch}")
+    artifacts: dict[str, Any] = {"executed_by": f"runner:{RUNNER}"}
+    if model:
+        artifacts["runner_reported"] = {"model": model}
+    result = AgentRunResult(run_id=run.id, status=ResultStatus.SUCCEEDED, artifacts=artifacts)
+    with factory() as s:
+        caller = verify_runner_token(s, leased.token, run.id)
+        assert caller is not None and claim_end(s, caller, result, file.read_bytes())
+    assert await asyncio.to_thread(external_delivery_module.close_out_external_run, run.id)
+    return dict(run.inputs)
+
+
+def _engine(session: Session, env: Any) -> TemporalWorkflowEngine:
+    return TemporalWorkflowEngine(
+        workspace_id=WS,
+        store=SqlAlchemyWorkflowStore(session, workspace_id=WS),
+        client=env.client,
+        task_queue=TASK_QUEUE,
+    )
+
+
+async def _past_the_plan(
+    session: Session,
+    engine: TemporalWorkflowEngine,
+    factory: sessionmaker[Session],
+    start: dict[str, Any],
+) -> uuid.UUID:
+    approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
+    approve = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
+    run = await engine.astart(**start)
+    session.commit()
+    assert run.id is not None
+    for gate, event in (
+        (GateType.SPEC, "spec_approved_by_human"),
+        (GateType.PLAN, "plan_approved_by_human"),
+    ):
+        await _wait_awaiting(engine.workflow_handle(run.id), event)
+        [request] = await _pending(factory, gate)
+        await _approvals(factory, engine).resolve(request.id, approve, approver, workspace_id=WS)
+    return run.id
+
+
+async def test_a_runner_executes_the_agent_step_of_a_governed_run(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    remotes: Path,
+    github: FakeGitHub,
+    independent_reviewer: None,
+    parked_run: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runner's change passes SCF's checks, reviewer and adversary, is attested as
+    external and waits at the one pr gate; a requested change goes to a runner too."""
+    green = [{"name": "tests", "status": "completed", "conclusion": "success"}]
+    monkeypatch.setattr(
+        temporal_services_module, "commit_ci", lambda *_a, **_k: check_runs_verdict(green)
+    )
+    work, remote = remotes.parent / "work", remotes / "acme" / "app.git"
+    with factory() as session:
+        engine = _engine(session, time_skip_env)
+        async with build_temporal_worker(
+            time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
+        ):
+            run_id = await _past_the_plan(session, engine, factory, parked_run)
+            handle = engine.workflow_handle(run_id)
+            first = await _runner_changes(
+                factory, work, {"health.py": "def health():\n    return 'ok'\n"}, "claude-opus-5-5"
+            )
+            assert first["context"]["approved_plan"]
+            # A lease sends the context to the runner: no workspace knowledge in it (#936).
+            assert not {"knowledge", "knowledge_status"} & first["context"].keys()
+            await _wait_awaiting(handle, "review_approved_by_human")
+
+            [opened] = github.created
+            head = _git(work, "rev-parse", "HEAD")
+            assert _git(remote, "rev-parse", opened["head"]) == head
+            assert f"An external runner (`runner:{RUNNER}`) made this change" in opened["body"]
+            assert "the runner says it ran on `claude-opus-5-5`" in opened["body"]
+            assert len(await _pending(factory, GateType.PR)) == 1
+            with factory() as s:
+                [row] = s.scalars(select(AgentRun).join(ExternalRun)).all()
+                assert row.model is None, "SCF never records the model as its own finding"
+                assert "governance" not in row.output["artifacts"]
+                assert "diff_gates" not in row.output["artifacts"], "the workflow ran them"
+                context = s.get(WorkflowRun, run_id).context
+                [record] = s.scalars(select(Attestation)).all()
+            assert context["checks"][-1]["head_commit"] == head
+            assert context["reviews"][-1]["verdict"] == "approve"
+            predicate = decode_statement(record.envelope["payload"]).predicate
+            assert predicate["external_execution"]["runner"] == f"runner:{RUNNER}"
+
+            await engine.atransition(run_id, "changes_requested", actor="github:rev", **REVIEW)
+            second = await _runner_changes(
+                factory, work, {"health.py": "def health():\n    return 'up'\n"}, "claude-opus-5-5"
+            )
+            assert second["context"]["requested_changes"]
+            await _wait_awaiting(handle, "review_approved_by_human")
+            assert len(github.created) == 1
+            assert _git(remote, "rev-parse", f"{opened['head']}^") == head
+
+            decider = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
+            [pr] = await _pending(factory, GateType.PR)
+            approve = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
+            await _approvals(factory, engine).resolve(pr.id, approve, decider, workspace_id=WS)
+            result = await handle.result()  # type: ignore[union-attr]
+    assert result.final_state.value == "closed"
+
+
+async def _stopped(factory: sessionmaker[Session], run_id: uuid.UUID) -> WorkflowRun:
+    for _ in range(600):
+        with factory() as s:
+            run = s.get(WorkflowRun, run_id)
+            assert run is not None
+            if run.current_state == "needs_human_input":
+                return run
+        await asyncio.sleep(0.05)
+    raise AssertionError("the workflow went on waiting")
+
+
+async def test_a_runner_that_names_no_model_leaves_the_review_to_a_person(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    remotes: Path,
+    github: FakeGitHub,
+    independent_reviewer: None,
+    parked_run: dict[str, Any],
+) -> None:
+    with factory() as session:
+        engine = _engine(session, time_skip_env)
+        async with build_temporal_worker(
+            time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
+        ):
+            run_id = await _past_the_plan(session, engine, factory, parked_run)
+            await _runner_changes(factory, remotes.parent / "work", {"health.py": "ok\n"}, None)
+            await _stopped(factory, run_id)
+    assert github.created == []
+
+
+@pytest.mark.parametrize("how", ["expired", "too_long"])
+async def test_a_runner_that_goes_away_fails_the_agent_step(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    github: FakeGitHub,
+    independent_reviewer: None,
+    parked_run: dict[str, Any],
+    how: str,
+) -> None:
+    """Never a workflow that waits for ever: SCF's sweep ends the run, and the step with it."""
+    later = datetime.now(UTC) + timedelta(hours=1 if how == "expired" else 2)
+    with factory() as session:
+        engine = _engine(session, time_skip_env)
+        async with build_temporal_worker(
+            time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
+        ):
+            run_id = await _past_the_plan(session, engine, factory, parked_run)
+            leased = await _lease(factory)
+            with factory() as s:
+                assert end_unawaited_runs(s) == 0, "a workflow that waits keeps its run"
+                sweep = expire_leases if how == "expired" else end_unawaited_runs
+                assert sweep(s, now=later) == 1
+            await _stopped(factory, run_id)
+    with factory() as s:
+        row = s.get(AgentRun, leased.run.id)
+        assert row is not None and row.status.value == "failed"
+        assert row.output["stop_detail"] == (
+            "runner lease expired"
+            if how == "expired"
+            else "no external runner finished the run in time"
+        )
+        lease = s.scalar(select(ExternalRun))
+        assert lease is not None and lease.ended_at is not None
+    assert github.created == []
+
+
+async def test_a_cancelled_workflow_ends_the_run_its_runner_holds(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    github: FakeGitHub,
+    independent_reviewer: None,
+    parked_run: dict[str, Any],
+) -> None:
+    with factory() as session:
+        engine = _engine(session, time_skip_env)
+        async with build_temporal_worker(
+            time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
+        ):
+            run_id = await _past_the_plan(session, engine, factory, parked_run)
+            leased = await _lease(factory)
+            with factory() as s:  # as the workflow's cancellation records it
+                s.get(WorkflowRun, run_id).current_state = "cancelled"
+                s.commit()
+                assert end_unawaited_runs(s) == 1
+                assert verify_runner_token(s, leased.token, leased.run.id) is None
+
+
+WEB = "acme/web"
+
+
+class GroupCodeHost(FakeCodeHost):
+    """The fake host, with a list of pull requests per repository."""
+
+    def __init__(self, remotes: Path) -> None:
+        super().__init__(remotes)
+        self.bodies: dict[str, str] = {}
+
+    def find_pr(self, repo: str, head: str, *, token: str) -> PullRequest | None:
+        return next((pr for pr in self.created if (pr.repo, pr.head) == (repo, head)), None)
+
+    def open_pr(self, request: PullRequestRequest, *, token: str) -> PullRequest:
+        pr = PullRequest(repo=request.repo, number=1, url=f"fake://{request.repo}/1")
+        self.created.append(pr.model_copy(update={"head": request.head}))
+        return pr
+
+    def update_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        self.bodies[repo] = body
+
+
+async def test_an_issue_routed_to_two_repositories_waits_at_one_pr_gate_with_two_linked_prs(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    remotes: Path,
+    tmp_path: Path,
+    independent_reviewer: None,
+    tracker: tuple[FakeTracker, pm_service_module.PMConnectionService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#381: one agent changes both repositories, each in its own worktree; each gets its
+    checks and pull request, and one approval waits for both."""
+    from scf_contracts.enums import APIKeyKind
+    from scf_db.models import AgentRepoWorkspace, PRGroup
+    from scf_db.models.enums import RepoProvider
+    from scf_worker import code_hosts, finalizer
+
+    # The second repository, with a check and instructions of its own.
+    work = tmp_path / "web"
+    (work / ".scf").mkdir(parents=True)
+    policy = 'repo_id: web\ntests_command: "sh"\ncommands:\n  page: "test -f health.py"\n'
+    (work / ".scf" / "policy.yaml").write_text(policy)
+    (work / "AGENTS.md").write_text("Pages are written in Python.\n")
+    _git(work, "init", "-q", "-b", "main")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "init")
+    for bare in (remotes / f"{WEB}.git", tmp_path / "mirrors" / str(WS) / WEB):
+        _git(tmp_path, "clone", "-q", "--bare", str(work), str(bare))
+
+    def write(repo: str, path: str, content: str) -> Any:
+        return tool_response("write_file", {"repo": repo, "path": path, "content": content})
+
+    builders: list[ScriptedModelClient] = []
+
+    def scripted() -> ScriptedModelClient:
+        health = "def health():\n    return 'ok'\n"
+        steps = [
+            write(REPO, "health.py", health),
+            write(REPO, "tests/health_ok.sh", "grep -q ok health.py\n"),
+            write(WEB, "health.py", "PAGE = 'health'\n"),
+            tool_response("git_commit", {"repo": REPO, "message": "Add a health endpoint"}),
+            tool_response("git_commit", {"repo": WEB, "message": "Show the health"}),
+            _proving_finish("Changed both"),
+        ]
+        builders.append(ScriptedModelClient(responses=steps, default=_proving_finish("Done")))
+        return builders[-1]
+
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", scripted)
+    host = GroupCodeHost(remotes)
+    monkeypatch.setitem(code_hosts.CODE_HOSTS, "bitbucket", lambda *_a, **_k: host)
+    vault = SecretVault(cipher=HmacAeadCipher(b"f" * 32))
+    vault.put_secret(
+        workspace_id=WS, name="host-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
+    )
+    monkeypatch.setattr(finalizer, "_workspace_vault", lambda: vault)
+    monkeypatch.setattr(finalizer, "create_session_factory", lambda: factory)
+    fake_tracker, connections = tracker
+    delivery_id = _seed_issue_delivery(factory)
+    with factory() as s:
+        web = RepositoryConnection(workspace_id=WS, repo_id=WEB, name=WEB)
+        s.add(web)
+        s.flush()
+        for connection in s.scalars(select(RepositoryConnection)):
+            connection.provider = RepoProvider.BITBUCKET
+        route = s.scalars(select(BoardRoute)).one()
+        s.add(
+            BoardRouteTarget(
+                route_id=route.id, repository_connection_id=web.id, role="secondary", position=1
+            )
+        )
+        s.commit()
+    activities = tm.build_activities(factory)
+    approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
+    approve = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
+
+    with factory() as session:
+        engine = TemporalWorkflowEngine(
+            workspace_id=WS,
+            store=SqlAlchemyWorkflowStore(session, workspace_id=WS),
+            client=time_skip_env.client,
+            task_queue=TASK_QUEUE,
+        )
+        approvals = _approvals(factory, engine)
+        async with build_temporal_worker(time_skip_env.client, activities, task_queue=TASK_QUEUE):
+            outcome = await asyncio.to_thread(
+                process_webhook, factory, delivery_id, connections=connections, payload=LABELED
+            )
+            assert outcome["dispatch_action"] == "dispatched", outcome
+            run_id = uuid.UUID(str(outcome["run_id"]))
+            handle = time_skip_env.client.get_workflow_handle(workflow_id(run_id))
+            for event, gate in (
+                ("spec_approved_by_human", GateType.SPEC),
+                ("plan_approved_by_human", GateType.PLAN),
+            ):
+                await _wait_awaiting(handle, event)
+                [pending] = await _pending(factory, gate)
+                await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
+            await _wait_awaiting(handle, "review_approved_by_human", tries=1200)
+
+            [gate] = await _pending(factory, GateType.PR)
+            assert gate.workflow_run_id == run_id
+            with factory() as fresh:
+                shown = await approvals.get_context(gate.id, workspace_id=WS, session=fresh)
+
+    # The agent worked in two worktrees of one run, told which repositories it has.
+    [builder] = builders
+    prompt = builder.requests[0].system or ""
+    assert f"- {REPO} (primary, base main)" in prompt and f"- {WEB} (secondary" in prompt
+    assert f"# AGENTS.md of {WEB}" in prompt and "Pages are written in Python." in prompt
+    with factory() as s:
+        rows = {row.repo_id: row for row in s.scalars(select(AgentRepoWorkspace))}
+        [group] = s.scalars(select(PRGroup)).all()
+        assert (group.workflow_run_id, group.merge_order) == (run_id, [REPO, WEB])
+    assert set(rows) == {REPO, WEB}
+    assert rows[REPO].worktree_path != rows[WEB].worktree_path
+    # Two pull requests, each with its own repository's change only, linked in merge order.
+    assert [pr.repo for pr in host.created] == [REPO, WEB]
+    for pr, written in zip(host.created, ("def health()", "PAGE = 'health'"), strict=True):
+        assert pr.head is not None
+        remote = remotes / f"{pr.repo}.git"
+        assert _git(remote, "show", f"{pr.head}:health.py").startswith(written)
+        assert _git(remote, "rev-parse", pr.head) == rows[pr.repo].head_commit_sha
+        assert f"1. `{REPO}` #1" in host.bodies[pr.repo]
+        assert f"2. `{WEB}` #1" in host.bodies[pr.repo]
+    # The gate shows both, and so does the issue.
+    assert shown.diff is not None and shown.verification is not None
+    assert [f["path"] for f in shown.diff["files"]].count("health.py") == 2
+    assert shown.verification[f"{WEB}: page"]["passed"]
+    [(_, comment)] = fake_tracker.comments
+    assert f"fake://{REPO}/1" in comment and f"fake://{WEB}/1" in comment

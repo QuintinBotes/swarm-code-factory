@@ -41,9 +41,12 @@ import { ConflictsPanel } from "./conflicts-panel";
 import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
 import { ExportMenu } from "./export-menu";
+import { LinksPanel } from "./links-panel";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
+import { OpinionOnDecided } from "./opinion";
 import { ProposalsPanel } from "./proposals-panel";
+import { RulesPanel } from "./rules-panel";
 import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph } from "./world-graph";
@@ -55,14 +58,23 @@ import {
 } from "./world-format";
 
 type WorldTab =
-  "explore" | "conflicts" | "proposals" | "merges" | "vocabulary" | "drops";
+  | "explore"
+  | "conflicts"
+  | "proposals"
+  | "links"
+  | "merges"
+  | "vocabulary"
+  | "rules"
+  | "drops";
 
 const TABS: { id: WorldTab; label: string }[] = [
   { id: "explore", label: "Explore" },
   { id: "conflicts", label: "Conflicts" },
   { id: "proposals", label: "Proposals" },
+  { id: "links", label: "Links" },
   { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
+  { id: "rules", label: "Rules" },
   { id: "drops", label: "Thrown out" },
 ];
 
@@ -137,7 +149,10 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const profileQuery = useWorldEntityProfile(focusedId, time, client);
   const changesQuery = useWorldEntityChanges(focusedId, undefined, client);
   const conflictsQuery = useWorldConflicts(at, client);
-  const proposalsQuery = useWorldProposals({ status: "proposed" }, client);
+  const proposalsQuery = useWorldProposals(
+    { status: "proposed", kind: ["fact", "withdraw", "merge"] },
+    client,
+  );
   const decideProposal = useDecideWorldProposal(client);
   const canEdit = useCanEditWorld(client);
 
@@ -453,6 +468,8 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             onRetry={() => void conflictsQuery.refetch()}
             resolveLabel={resolveLabel}
             onFocusEntity={focusEntity}
+            editor={canEdit ? client : undefined}
+            at={at}
           />
         </div>
       ) : null}
@@ -463,6 +480,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           id="world-panel-proposals"
           aria-labelledby="world-tab-proposals"
         >
+          <OpinionOnDecided decided={decideProposal.data?.proposal} />
           <ProposalsPanel
             proposals={proposalsQuery.data?.items}
             isLoading={proposalsQuery.isLoading}
@@ -476,6 +494,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             decisionError={decisionError}
             onDecide={canEdit ? onDecide : undefined}
           />
+        </div>
+      ) : null}
+
+      {tab === "links" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-links"
+          aria-labelledby="world-tab-links"
+        >
+          <LinksPanel client={client} />
         </div>
       ) : null}
 
@@ -496,6 +524,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           aria-labelledby="world-tab-vocabulary"
         >
           <VocabularyPanel client={client} />
+        </div>
+      ) : null}
+
+      {tab === "rules" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-rules"
+          aria-labelledby="world-tab-rules"
+        >
+          <RulesPanel client={client} time={time} />
         </div>
       ) : null}
 

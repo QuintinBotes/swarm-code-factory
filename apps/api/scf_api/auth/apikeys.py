@@ -34,6 +34,8 @@ _PREFIX_VISIBLE = 8
 APPROVALS_DECIDE = "approvals:decide"
 #: The scope that lets a key bound to a person start runs (spec L §6b).
 RUNS_EXECUTE = "runs:execute"
+#: The scope that lets such a key also register external runners (#263).
+RUNNERS_REGISTER = "runners:register"
 #: The narrowed scope sets a key may carry; ``None`` (no scopes) is a full-role key.
 #: No set holds both ``approvals:decide`` and ``runs:execute``: a token that starts
 #: work never approves it.
@@ -41,6 +43,7 @@ ALLOWED_SCOPE_SETS: tuple[frozenset[str], ...] = (
     frozenset({"read"}),
     frozenset({"read", APPROVALS_DECIDE}),
     frozenset({"read", RUNS_EXECUTE}),
+    frozenset({"read", RUNS_EXECUTE, RUNNERS_REGISTER}),
 )
 #: The surface of an agent's token (``AuthService.mint_agent_token``), which marks it.
 AGENT_SURFACE = "agent"
@@ -262,6 +265,7 @@ __all__ = [
     "ALLOWED_SCOPE_SETS",
     "APPROVALS_DECIDE",
     "KEY_SURFACES",
+    "RUNNERS_REGISTER",
     "RUNS_EXECUTE",
     "APIKeyBackend",
     "APIKeyInfo",

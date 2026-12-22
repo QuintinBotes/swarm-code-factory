@@ -23,6 +23,9 @@ from scf_contracts import UserRole
 from scf_db.models import User, Workspace, WorldFact, WorldProposal
 from scf_mcp.transports.http import HttpMcpTransport
 from scf_world import SourceKind, StatementInput
+from scf_world.ledger import Layer, Statement
+from scf_world.rules import RuleDefinition, create_rule
+from scf_world.time import Precision, WorldBound
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000cc01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000cc02")
@@ -38,6 +41,7 @@ WORLD_TOOLS = {
     "world_decision_drift",
     "world_paths",
     "world_rules",
+    "world_rule_matches",
     "world_propose",
     "world_remember",
 }
@@ -156,6 +160,39 @@ def test_world_facts_returns_the_seeded_fact_with_evidence_fields(factory, audit
 
         past = mcp.call_tool("world_facts", {"predicate": "based_in", "at": "2019-01-01T00:00:00Z"})
         assert _structured(past)["items"] == []
+
+
+def test_facts_give_a_value_with_its_unit_and_the_words(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    relation = {
+        "key": "weighs",
+        "label": "weighs",
+        "kind": "eternal",
+        "range_class": "value",
+        "value_type": "amount",
+        "value_unit": "kg",
+    }
+    created = client.post("/world/ontology/relations", json=relation)
+    assert created.status_code == 201, created.text
+    assert (created.json()["value_type"], created.json()["value_unit"]) == ("amount", "kg")
+    wrong = {**relation, "key": "other", "value_type": "number"}
+    assert client.post("/world/ontology/relations", json=wrong).status_code == 422
+
+    said = _say(client, "Orion", "weighs", predicate_key="weighs", value="5,500.0 g")
+    assert said["value_shown"] == "5.5 kg"
+    _say(client, "Orion", "weighs", predicate_key="weighs", value="quite a lot")
+
+    with _mcp(client) as mcp:
+        facts = _structured(mcp.call_tool("world_facts", {"predicate": "weighs"}))["items"]
+        thing = _structured(mcp.call_tool("world_entity", {"entity_id": said["subject_id"]}))
+        relations = _structured(mcp.call_tool("world_rules", {}))["relations"]
+    for shown in (facts, thing["facts"]):
+        assert {
+            (fact["value"], fact["value_shown"], fact["value_norm"]["type"])
+            for fact in shown
+            if fact["predicate_key"] == "weighs"
+        } == {("5,500.0 g", "5.5 kg", "amount"), ("quite a lot", None, "unread")}
+    assert {"weighs": "amount"}.items() <= {r["key"]: r["value_type"] for r in relations}.items()
 
 
 def _say(client: TestClient, subject: str, phrase: str, **rest: object) -> dict:
@@ -370,6 +407,7 @@ def test_rules_lists_the_vocabulary_and_what_it_implies(factory, audit) -> None:
     assert [relation["key"] for relation in rules["relations"]] == [
         "based_in",
         "known_as",
+        "label",
         "part_of",
         "supplies",
     ]
@@ -383,6 +421,52 @@ def test_rules_lists_the_vocabulary_and_what_it_implies(factory, audit) -> None:
         "If A part_of B, then B supplies A.",
         "If A part_of B, then A supplies B.",
     ]
+
+
+def test_rule_matches_gives_what_a_rule_matches_or_a_things_rules_by_page(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    _vocabulary(client)
+    acme, bolt = (
+        _claim(client, name, "Berlin", subject_type="supplier")["subject_id"]
+        for name in ("Acme", "Bolt")
+    )
+    with factory() as session:
+        for key, op, enabled in (("placed", "is_not_null", True), ("lost", "is_null", False)):
+            definition = {
+                "class": "company",
+                "when": {"conditions": [{"field": "based_in", "op": op}]},
+                "then": {"label": key},
+            }
+            create_rule(
+                make_world_service(session),
+                WS,
+                key=key,
+                name=key.title(),
+                definition=RuleDefinition.model_validate(definition),
+                enabled=enabled,
+            )
+        session.commit()
+    with _mcp(client) as mcp:
+        own = _structured(mcp.call_tool("world_rules", {}))["own"]
+        assert [(rule["key"], rule["enabled"]) for rule in own] == [
+            ("lost", False),
+            ("placed", True),
+        ]
+        pages, cursor = [], 0
+        while cursor is not None:
+            page = {"rule": "placed", "limit": 1, "cursor": cursor}
+            found = _structured(mcp.call_tool("world_rule_matches", page))
+            pages.append(found["items"])
+            cursor = found["next_cursor"]
+        assert {item["thing"]["id"] for [item] in pages} == {acme, bolt}
+        assert pages[0][0]["facts"][0]["text"].endswith("based in Berlin")
+
+        mine = _structured(mcp.call_tool("world_rule_matches", {"entity_id": acme}))
+        assert [(item["rule"], item["thing"]["label"]) for item in mine["items"]] == [
+            ("placed", "Acme")
+        ]
+        neither = mcp.call_tool("world_rule_matches", {})
+        assert neither["isError"] is True
 
 
 def _claim(client: TestClient, subject: str, value: str, **rest: object) -> dict:
@@ -476,6 +560,46 @@ def test_a_corrected_fact_stays_in_the_timeline_with_its_quote(factory, audit) -
             "Munich",
             None,
         )
+
+
+def test_known_true_on_is_told_apart_from_since(factory, audit) -> None:
+    client = _client(factory, audit, UserRole.MEMBER)
+    since = _seed(client)
+    with factory() as session:
+        make_world_service(session).repository.insert_fact(
+            WS,
+            Statement(
+                subject_id=uuid.UUID(since["subject_id"]),
+                phrase="led by",
+                predicate_key=None,
+                object_id=None,
+                value="Ada",
+                layer=Layer.OPEN,
+                known_on=WorldBound(datetime(2026, 4, 14, tzinfo=UTC), Precision.DAY),
+            ),
+            source_kind=SourceKind.DOCUMENT,
+            actor="reader",
+            proposal_id=None,
+            now=datetime.now(UTC),
+        )
+        session.commit()
+    with _mcp(client) as mcp:
+        on_the_day = _structured(
+            mcp.call_tool("world_entity", {"entity_id": since["subject_id"], "at": "2026-04-14"})
+        )
+        before = _structured(
+            mcp.call_tool("world_entity", {"entity_id": since["subject_id"], "at": "2026-04-13"})
+        )
+        listed = _structured(mcp.call_tool("world_facts", {"subject_id": since["subject_id"]}))
+    dates = {f["phrase"]: (f["valid_from"], f["known_on"]) for f in on_the_day["facts"]}
+    assert dates["based in"][0].startswith("2020-01-01")
+    assert dates["based in"][1] is None
+    assert dates["led by"][0] is None
+    assert dates["led by"][1].startswith("2026-04-14")
+    assert on_the_day["unknown"] == []
+    assert "led by" not in {f["phrase"] for f in before["facts"]}
+    assert [f["phrase"] for f in before["unknown"]] == ["led by"]
+    assert {f["phrase"] for f in listed["items"] if f["known_on"]} == {"led by"}
 
 
 def test_changes_are_the_newest_first_of_one_thing_or_all(factory, audit) -> None:

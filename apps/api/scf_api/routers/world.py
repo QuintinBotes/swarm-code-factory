@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.responses import StreamingResponse
@@ -35,7 +35,8 @@ from scf_api.deps import DbSession, Principal, get_current_principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.world import (
     RUN_LESSONS_SETTING,
-    UPKEEP_SETTING,
+    AgreementListOut,
+    AgreementOut,
     ChangeOut,
     ChangesOut,
     ClassEditIn,
@@ -74,11 +75,17 @@ from scf_api.schemas.world import (
     MergeListOut,
     MergeOut,
     NeighbourOut,
+    OpinionOut,
+    PhraseLinkOut,
+    PhraseLinksOut,
+    PhraseLinkUndoneOut,
     ProposalDecisionIn,
     ProposalDecisionOut,
     ProposalIn,
     ProposalListOut,
     ProposalOut,
+    ProposalThingFactOut,
+    ProposalThingOut,
     RelationEditIn,
     RelationIn,
     RelationOut,
@@ -89,6 +96,13 @@ from scf_api.schemas.world import (
     RemovalPreviewOut,
     RetractIn,
     RevertIn,
+    RuleEditIn,
+    RuleIn,
+    RuleListOut,
+    RuleMatchesOut,
+    RuleMatchOut,
+    RuleOut,
+    RulePreviewIn,
     RunLessonsSettings,
     StatementIn,
     UpkeepSettings,
@@ -98,6 +112,8 @@ from scf_api.schemas.world import (
     WhyOut,
 )
 from scf_api.services.audit import SqlAuditWriter
+from scf_api.services.auto_approver import agreement_lower_bound
+from scf_api.services.autonomy import MIN_GATE_BOUND, MIN_GATE_DECISIONS
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -106,7 +122,7 @@ from scf_api.services.world_service import (
 from scf_contracts import ModelClient, UserRole
 from scf_contracts.audit import AuditEvent
 from scf_contracts.redaction import redact_secrets
-from scf_db.models import User, Workspace, WorldDocument
+from scf_db.models import User, Workspace, WorldDocument, WorldOpinion, WorldPhraseLink, WorldRule
 from scf_db.models.enums import KnowledgeSourceKind
 from scf_world import (
     ChangeEvent,
@@ -129,9 +145,15 @@ from scf_world import (
     VocabularyRemoval,
     WorldModelService,
     WorldValidationError,
+    rules,
+    show_value,
 )
 from scf_world.documents import content_hash, documents_of, latest_version
+from scf_world.duplicates import describe
 from scf_world.export import Counts, ExportFormat, export_facts, export_vocabulary
+from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
+from scf_world.linking import most_used_first, undo_link, uses_of, words_behind
+from scf_world.opinions import agreement, opinions_on
 from scf_world.reading import split_pages
 from scf_world.removal import (
     MAX_OPTIONAL,
@@ -304,7 +326,9 @@ def _fact_out(
     evidence: Mapping[uuid.UUID, Sequence[EvidenceData]] | None = None,
     *,
     effective_confidence: float,
+    unit: str | None,
     removed_reason: str | None = None,
+    words: Sequence[str] = (),
     why: WhyOut | None = None,
 ) -> FactOut:
     return FactOut(
@@ -314,6 +338,8 @@ def _fact_out(
         predicate_key=fact.predicate_key,
         object_id=fact.object_id,
         value=fact.value,
+        value_norm=dict(fact.value_norm) if fact.value_norm is not None else None,
+        value_shown=show_value(fact.value_norm, unit),
         layer=fact.layer.value,
         mood=fact.mood.value if fact.mood is not None else None,
         qualifiers=dict(fact.qualifiers),
@@ -323,6 +349,8 @@ def _fact_out(
         valid_from_precision=fact.valid_from_precision.value,
         valid_to=fact.valid_to,
         valid_to_precision=fact.valid_to_precision.value,
+        known_on=fact.known_on,
+        known_on_precision=fact.known_on_precision.value,
         end_derived=fact.end_derived,
         end_after_period=fact.end_after_period,
         source_kind=fact.source_kind.value,
@@ -337,6 +365,7 @@ def _fact_out(
         removed_at=fact.removed_at,
         removed_reason=removed_reason,
         evidence=[_evidence_out(item) for item in (evidence or {}).get(fact.id, [])],
+        words=list(words),
         why=why,
     )
 
@@ -371,6 +400,14 @@ def _whys_out(
     }
 
 
+def _unit_of(service: WorldModelService, workspace_id: uuid.UUID, fact: FactData) -> str | None:
+    """The unit the amounts of a fact's relation are shown in."""
+    if fact.predicate_key is None:
+        return None
+    relation = service.get_relation(workspace_id, fact.predicate_key)
+    return relation.value_unit if relation is not None else None
+
+
 def _facts_out(
     service: WorldModelService, workspace_id: uuid.UUID, facts: Sequence[FactData]
 ) -> dict[uuid.UUID, FactOut]:
@@ -378,6 +415,8 @@ def _facts_out(
     evidence = service.evidence_for(workspace_id, [fact.id for fact in facts])
     effective = _effective(service, workspace_id, facts)
     whys = _whys_out(service, workspace_id, facts)
+    words = words_behind(service, workspace_id, [fact.id for fact in facts])
+    units = {row.key: row.value_unit for row in service.list_relations(workspace_id)}
     reasons = service.repository.removal_reasons(
         workspace_id, [fact.id for fact in facts if fact.removed_at is not None]
     )
@@ -386,7 +425,9 @@ def _facts_out(
             fact,
             evidence,
             effective_confidence=effective[fact.id],
+            unit=units.get(fact.predicate_key or ""),
             removed_reason=reasons.get(fact.id),
+            words=list(dict.fromkeys(said.phrase for said in words.get(fact.id, ()))),
             why=whys.get(fact.id),
         )
         for fact in facts
@@ -435,7 +476,10 @@ def _fact_write_out(
 ) -> FactWriteOut:
     effective = _effective(service, workspace_id, [fact])[fact.id]
     return FactWriteOut(
-        **_fact_out(fact, effective_confidence=effective).model_dump(), created=created
+        **_fact_out(
+            fact, effective_confidence=effective, unit=_unit_of(service, workspace_id, fact)
+        ).model_dump(),
+        created=created,
     )
 
 
@@ -480,10 +524,21 @@ def _proposals_out(
         workspace_id,
         [ref for item in proposals for ref in (item.proposer, item.decided_by)],
     )
-    return [_proposal_out(proposal, names) for proposal in proposals]
+    opinions = opinions_on(service, workspace_id, [item.id for item in proposals])
+    return [_proposal_out(item, names, opinions.get(item.id)) for item in proposals]
 
 
-def _proposal_out(proposal: ProposalData, names: Mapping[str, str]) -> ProposalOut:
+def _proposal_out(
+    proposal: ProposalData, names: Mapping[str, str], opinion: WorldOpinion | None
+) -> ProposalOut:
+    decided = proposal.status is not ProposalStatus.PROPOSED
+    shown = None
+    if opinion is not None:
+        shown = OpinionOut()
+        if decided:
+            shown = OpinionOut(
+                verdict=opinion.verdict, confidence=opinion.confidence, reason=opinion.reason
+            )
     return ProposalOut(
         id=proposal.id,
         kind=proposal.kind,
@@ -493,7 +548,8 @@ def _proposal_out(proposal: ProposalData, names: Mapping[str, str]) -> ProposalO
         proposer=proposal.proposer,
         proposer_name=names.get(proposal.proposer),
         rationale=proposal.rationale,
-        gate=dict(proposal.gate),
+        gate=dict(proposal.gate) if decided else {},
+        opinion=shown,
         decided_by=proposal.decided_by,
         decided_by_name=names.get(proposal.decided_by or ""),
         decided_at=proposal.decided_at,
@@ -561,6 +617,11 @@ def _relation_out(definition: RelationDef) -> RelationOut:
         inverse_functional=definition.inverse_functional,
         transitive=definition.transitive,
         symmetric=definition.symmetric,
+        asymmetric=definition.asymmetric,
+        irreflexive=definition.irreflexive,
+        value_type=definition.value_type,
+        value_unit=definition.value_unit,
+        value_choices=list(definition.value_choices),
         inverse_of=definition.inverse_of,
         sub_property_of=definition.sub_property_of,
         iri=definition.iri,
@@ -603,6 +664,8 @@ def _decision_out(decision: DecisionData) -> DecisionOut:
 # Entities and facts (reads)                                                  #
 # --------------------------------------------------------------------------- #
 
+#: How many facts of each of two things a suggested merge shows.
+_FACTS_OF_A_THING = 5
 # Keeps OFFSET inside a 32-bit signed integer, which every backend binds.
 _MAX_OFFSET = 2**31 - 1
 
@@ -645,7 +708,9 @@ def get_entity(
     """One entity profile: resolved id, names, and facts on both clocks."""
     with _world_errors():
         profile = service.get_entity_profile(principal.workspace_id, entity_id, at=at, as_of=as_of)
-    facts = _facts_out(service, principal.workspace_id, [*profile.facts, *profile.object_of])
+    facts = _facts_out(
+        service, principal.workspace_id, [*profile.facts, *profile.object_of, *profile.unknown]
+    )
     return EntityProfileOut(
         entity=_entity_out(profile.entity),
         resolved_id=profile.resolved_id,
@@ -653,6 +718,7 @@ def get_entity(
         facts=[facts[fact.id] for fact in profile.facts],
         object_of=[facts[fact.id] for fact in profile.object_of],
         neighbours=_things_out(profile.neighbours),
+        unknown=[facts[fact.id] for fact in profile.unknown],
     )
 
 
@@ -847,7 +913,11 @@ def retract_fact(
     )
     service.session.commit()
     effective = _effective(service, principal.workspace_id, [fact])
-    return _fact_out(fact, effective_confidence=effective[fact.id])
+    return _fact_out(
+        fact,
+        effective_confidence=effective[fact.id],
+        unit=_unit_of(service, principal.workspace_id, fact),
+    )
 
 
 def _shown(
@@ -1218,15 +1288,85 @@ def list_proposals(
     principal: ReaderDep,
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
+    kind: Annotated[list[str] | None, Query(max_length=8)] = None,
+    sort: Annotated[Literal["newest", "uses"], Query()] = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
-    """The review queue, newest first, optionally filtered by status."""
+    """The review queue, newest first or most used words first, optionally filtered by status
+    and by kinds."""
+    workspace_id = principal.workspace_id
     with _world_errors():
-        proposals = service.list_proposals(
-            principal.workspace_id, status=status_filter, limit=limit, offset=offset
-        )
-    return ProposalListOut(items=_proposals_out(service, principal.workspace_id, proposals))
+        if sort == "uses":
+            # shortcut: sorts the whole queue in memory, until it holds many thousands
+            waiting = service.list_proposals(
+                workspace_id, status=status_filter, kinds=kind or (), limit=None
+            )
+            proposals = most_used_first(service, workspace_id, waiting)[offset : offset + limit]
+        else:
+            proposals = service.list_proposals(
+                workspace_id, status=status_filter, kinds=kind or (), limit=limit, offset=offset
+            )
+    items = _proposals_out(service, workspace_id, proposals)
+    used = uses_of(service, workspace_id, proposals)
+    for item in items:
+        if item.id in used:
+            item.uses, item.quotes = used[item.id].uses, list(used[item.id].quotes)
+    _add_facts_to_withdraw(service, workspace_id, items)
+    _add_things_to_merge(service, workspace_id, items)
+    return ProposalListOut(items=items)
+
+
+def _add_facts_to_withdraw(
+    service: WorldModelService, workspace_id: uuid.UUID, items: Sequence[ProposalOut]
+) -> None:
+    """Say which fact each suggestion to withdraw one is about, with its quotes."""
+    ids = [item.fact_id for item in items if item.kind == "withdraw" and item.fact_id]
+    facts = service.repository.facts_by_ids(workspace_id, ids)
+    things = service.things_in(workspace_id, facts.values())
+    evidence = service.evidence_for(workspace_id, ids)
+    for item in items:
+        if item.kind == "withdraw" and item.fact_id in facts:
+            item.about = _fact_text(facts[item.fact_id], things)
+            item.quotes = [quote.quote for quote in evidence.get(item.fact_id, ())]
+
+
+def _add_things_to_merge(
+    service: WorldModelService, workspace_id: uuid.UUID, items: Sequence[ProposalOut]
+) -> None:
+    """Show the two things of each suggested merge, and the quote that says they are one."""
+    merges = [item for item in items if item.kind == "merge" and item.payload]
+    if not merges:
+        return
+    ends = {
+        item.id: [uuid.UUID(item.payload[end]) for end in ("survivor_id", "merged_id")]
+        for item in merges
+    }
+    things = describe(service, workspace_id, [end for pair in ends.values() for end in pair])
+    shown = {thing.id: thing.fact_ids[:_FACTS_OF_A_THING] for thing in things.values()}
+    said = [item.fact_id for item in merges if item.fact_id]
+    evidence = service.evidence_for(
+        workspace_id, [*said, *(fact_id for ids in shown.values() for fact_id in ids)]
+    )
+
+    def quotes(fact_id: uuid.UUID) -> list[str]:
+        return [row.quote for row in evidence.get(fact_id, ()) if row.quote]
+
+    for item in merges:
+        item.quotes = quotes(item.fact_id) if item.fact_id else []
+        item.things = [
+            ProposalThingOut(
+                id=thing.id,
+                label=thing.label,
+                type_key=thing.kind,
+                names=list(thing.names),
+                facts=[
+                    ProposalThingFactOut(text=text, quotes=quotes(fact_id))
+                    for fact_id, text in zip(shown[thing.id], thing.facts, strict=False)
+                ],
+            )
+            for thing in (things[end] for end in ends[item.id] if end in things)
+        ]
 
 
 @router.post("/proposals", response_model=ProposalOut, status_code=status.HTTP_201_CREATED)
@@ -1242,8 +1382,6 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
             proposer_kind=proposer_kind,
             proposer=_actor(principal),
             rationale=body.rationale,
-            verdict=body.verdict,
-            confidence=body.gate_confidence,
         )
     _audit(
         service,
@@ -1254,7 +1392,6 @@ def create_proposal(principal: ProposerDep, service: ServiceDep, body: ProposalI
         details={
             "proposer_kind": proposal.proposer_kind.value,
             "predicate_key": body.predicate_key,
-            "gate_decision": proposal.gate.get("decision"),
         },
     )
     service.session.commit()
@@ -1276,6 +1413,8 @@ def decide_proposal(
             decider=_actor(principal),
             accept=body.accept,
             reason=body.reason,
+            target_key=body.target_key,
+            inverse=body.inverse,
         )
     _audit(
         service,
@@ -1305,6 +1444,16 @@ def decide_proposal(
                 else []
             ),
             "gate_decision": outcome.proposal.gate.get("decision"),
+            **(
+                {"link_id": str(outcome.link.id), "target_key": outcome.link.target_key}
+                if outcome.link is not None
+                else {}
+            ),
+            **(
+                {end: outcome.proposal.payload[end] for end in ("survivor_id", "merged_id")}
+                if outcome.proposal.kind == "merge"
+                else {}
+            ),
         },
     )
     service.session.commit()
@@ -1316,10 +1465,82 @@ def decide_proposal(
                 effective_confidence=_effective(service, principal.workspace_id, [outcome.fact])[
                     outcome.fact.id
                 ],
+                unit=_unit_of(service, principal.workspace_id, outcome.fact),
             )
             if outcome.fact is not None
             else None
         ),
+    )
+
+
+@router.get("/agreement", response_model=AgreementListOut)
+def get_agreement(principal: ReaderDep, service: ServiceDep) -> AgreementListOut:
+    """How often people decide suggestions as SCF's opinion and gate would have (#766)."""
+    out = []
+    for item in agreement(service, principal.workspace_id):
+        bound = agreement_lower_bound(item.accepts_agreed, item.accepts) if item.accepts else None
+        out.append(
+            AgreementOut(
+                kind=item.kind,
+                n=item.accepts,
+                agreed=item.accepts_agreed,
+                bound=bound,
+                meets_bar=item.accepts >= MIN_GATE_DECISIONS
+                and bound is not None
+                and bound >= MIN_GATE_BOUND,
+                rejects=item.rejects,
+                rejects_agreed=item.rejects_agreed,
+            )
+        )
+    return AgreementListOut(items=out)
+
+
+@router.get("/links", response_model=PhraseLinksOut)
+def list_links(principal: ReaderDep, service: ServiceDep) -> PhraseLinksOut:
+    """What the words in documents mean in the vocabulary."""
+    rows = service.repository.phrase_links(principal.workspace_id)
+    names = _people(service, principal.workspace_id, [row.decided_by for row in rows])
+    return PhraseLinksOut(items=[_link_out(row, names) for row in rows])
+
+
+def _link_out(row: WorldPhraseLink, names: Mapping[str, str]) -> PhraseLinkOut:
+    return PhraseLinkOut(
+        id=row.id,
+        kind=row.kind,
+        phrase=row.phrase_norm,
+        target_key=row.target_key,
+        inverse=row.inverse,
+        state=row.state,
+        decided_by=row.decided_by,
+        decided_by_name=names.get(row.decided_by),
+        created_at=row.created_at,
+    )
+
+
+@router.delete("/links/{link_id}", response_model=PhraseLinkUndoneOut)
+def undo_a_link(
+    principal: PersonDep, service: ServiceDep, link_id: uuid.UUID
+) -> PhraseLinkUndoneOut:
+    """Undo a link (WRITE, signed in on the web): the facts it gave are withdrawn, and those
+    in the documents' own words show again."""
+    with _world_errors():
+        row, refreshed = undo_link(
+            service, principal.workspace_id, link_id, actor=_actor(principal)
+        )
+    link = _link_out(row, _people(service, principal.workspace_id, [row.decided_by]))
+    _audit(
+        service,
+        principal,
+        "link_undone",
+        target_type="world_phrase_link",
+        target_id=link_id,
+        details={"target_key": link.target_key, "facts_withdrawn": refreshed.withdrawn},
+    )
+    service.session.commit()
+    return PhraseLinkUndoneOut(
+        link=link,
+        facts_withdrawn=refreshed.withdrawn,
+        things_changed=refreshed.things_typed,
     )
 
 
@@ -1443,7 +1664,7 @@ def list_conflicts(
     service: ServiceDep,
     at: Annotated[datetime | None, Query()] = None,
 ) -> ConflictsOut:
-    """Functional conflicts, unordered successions, reasoning violations."""
+    """What can't all be true at once, but for what a person dismissed."""
     with _world_errors():
         conflicts = service.conflicts(principal.workspace_id, at=at)
     facts = service.repository.facts_by_ids(
@@ -1453,6 +1674,7 @@ def list_conflicts(
     return ConflictsOut(
         items=[
             ConflictOut(
+                key=conflict.key,
                 kind=conflict.kind,
                 predicate_key=conflict.predicate_key,
                 subject_id=conflict.subject_id,
@@ -1464,6 +1686,29 @@ def list_conflicts(
             for conflict in conflicts
         ]
     )
+
+
+@router.post("/conflicts/{key}/dismiss", status_code=status.HTTP_204_NO_CONTENT)
+def dismiss_conflict(
+    principal: PersonDep,
+    service: ServiceDep,
+    key: str,
+    at: Annotated[datetime | None, Query()] = None,
+) -> None:
+    """Leave a contradiction be until its facts change (WRITE, signed in on the web)."""
+    with _world_errors():
+        conflict = service.dismiss_conflict(
+            principal.workspace_id, key, actor=_actor(principal), at=at
+        )
+    _audit(
+        service,
+        principal,
+        "conflict_dismissed",
+        target_type="world_conflict",
+        target_id=None,
+        details={"kind": conflict.kind, "fact_ids": [str(i) for i in conflict.fact_ids]},
+    )
+    service.session.commit()
 
 
 # --------------------------------------------------------------------------- #
@@ -1566,6 +1811,11 @@ def create_relation(principal: WriterDep, service: ServiceDep, body: RelationIn)
             inverse_functional=body.inverse_functional,
             transitive=body.transitive,
             symmetric=body.symmetric,
+            asymmetric=body.asymmetric,
+            irreflexive=body.irreflexive,
+            value_type=body.value_type,
+            value_unit=body.value_unit,
+            value_choices=body.value_choices,
             inverse_of=body.inverse_of,
             sub_property_of=body.sub_property_of,
             iri=body.iri,
@@ -1630,6 +1880,135 @@ def check_vocabulary(principal: ReaderDep, service: ServiceDep) -> VocabularyChe
     """What is wrong with the vocabulary: loops, gaps, contradictions, entries nothing uses."""
     problems = service.check_vocabulary(principal.workspace_id)
     return VocabularyCheckOut(items=[VocabularyProblemOut(**asdict(item)) for item in problems])
+
+
+# --- people's own rules (#770) ---------------------------------------------- #
+
+
+def _rule_out(row: WorldRule) -> RuleOut:
+    return RuleOut(
+        id=row.id,
+        key=row.key,
+        name=row.name,
+        definition=row.definition,
+        enabled=row.enabled,
+        version=row.version,
+        problem=row.problem,
+    )
+
+
+def _matches_out(
+    service: WorldModelService,
+    workspace_id: uuid.UUID,
+    found: rules.RuleMatches,
+    *,
+    limit: int,
+    offset: int,
+) -> RuleMatchesOut:
+    page = found.matches[offset : offset + limit]
+    things = service.things_in(workspace_id, [fact for match in page for fact in match.facts])
+    missing = [match.thing_id for match in page if match.thing_id not in things]
+    things = things | service.repository.entities_by_ids(workspace_id, missing)
+    return RuleMatchesOut(
+        items=[
+            RuleMatchOut(
+                rule=match.rule,
+                thing=_neighbour_out(things[match.thing_id]),
+                facts=[_fact_text(fact, things) for fact in match.facts],
+            )
+            for match in page
+        ],
+        total=len(found.matches),
+        unclear=found.unclear,
+        problem=found.problem,
+        next_cursor=offset + limit if len(found.matches) > offset + limit else None,
+    )
+
+
+@router.get("/rules", response_model=RuleListOut)
+def list_rules(principal: ReaderDep, service: ServiceDep) -> RuleListOut:
+    """The rules people wrote."""
+    return RuleListOut(
+        items=[_rule_out(row) for row in rules.list_rules(service, principal.workspace_id)]
+    )
+
+
+@router.post("/rules/preview", response_model=RuleMatchesOut)
+def preview_rule(
+    principal: PersonDep,
+    service: ServiceDep,
+    body: RulePreviewIn,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+) -> RuleMatchesOut:
+    """What a rule would match now. Keeps nothing; a rule that can't work is a 422."""
+    with _world_errors():
+        found = rules.preview(service, principal.workspace_id, body.definition, key=body.key or "")
+    return _matches_out(service, principal.workspace_id, found, limit=limit, offset=0)
+
+
+@router.post("/rules", response_model=RuleOut, status_code=status.HTTP_201_CREATED)
+def create_rule(principal: PersonDep, service: ServiceDep, body: RuleIn) -> RuleOut:
+    """Add a rule, off unless the person says otherwise."""
+    with _world_errors():
+        row = rules.create_rule(
+            service,
+            principal.workspace_id,
+            key=body.key,
+            name=body.name,
+            definition=body.definition,
+            enabled=body.enabled,
+        )
+    return _keep_rule(service, principal, "rule_created", row)
+
+
+@router.put("/rules/{key}", response_model=RuleOut)
+def update_rule(principal: PersonDep, service: ServiceDep, key: str, body: RuleEditIn) -> RuleOut:
+    """Change a rule, or switch it on or off. What it gave follows at the next refresh."""
+    with _world_errors():
+        row = rules.update_rule(
+            service,
+            principal.workspace_id,
+            key,
+            name=body.name,
+            definition=body.definition,
+            enabled=body.enabled,
+        )
+    return _keep_rule(service, principal, "rule_updated", row)
+
+
+@router.delete("/rules/{key}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_rule(principal: PersonDep, service: ServiceDep, key: str) -> None:
+    """Remove a rule. What it gave goes at the next refresh."""
+    with _world_errors():
+        row = rules.delete_rule(service, principal.workspace_id, key)
+    _keep_rule(service, principal, "rule_deleted", row)
+
+
+def _keep_rule(
+    service: WorldModelService, principal: Principal, action: str, row: WorldRule
+) -> RuleOut:
+    out = _rule_out(row)
+    # Not the definition: its values can be a fact's words, which the log would keep for good.
+    details = {"key": row.key, "version": row.version, "enabled": row.enabled}
+    _audit(service, principal, action, target_type="world_rule", target_id=row.id, details=details)
+    service.session.commit()
+    return out
+
+
+@router.get("/rules/{key}/matches", response_model=RuleMatchesOut)
+def list_rule_matches(
+    principal: ReaderDep,
+    service: ServiceDep,
+    key: str,
+    at: Annotated[datetime | None, Query()] = None,
+    as_of: Annotated[datetime | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
+) -> RuleMatchesOut:
+    """What a rule matches, on or off, worked out now: at a moment, as SCF knew it at another."""
+    with _world_errors():
+        found = rules.rule_matches(service, principal.workspace_id, key=key, at=at, as_of=as_of)
+    return _matches_out(service, principal.workspace_id, found, limit=limit, offset=offset)
 
 
 @router.post("/decisions", response_model=DecisionOut, status_code=status.HTTP_201_CREATED)
@@ -1697,6 +2076,35 @@ def _workspace(session: DbSession, principal: Principal) -> Workspace:
     if workspace is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="workspace not found")
     return workspace
+
+
+@router.get("/settings/upkeep", response_model=UpkeepSettings)
+def get_upkeep_settings(principal: ReaderDep, session: DbSession) -> UpkeepSettings:
+    """How many model calls a day upkeep may make; 0, the default, is off."""
+    return UpkeepSettings(calls_per_day=upkeep_limit(_workspace(session, principal).settings))
+
+
+@router.put("/settings/upkeep", response_model=UpkeepSettings)
+def put_upkeep_settings(
+    principal: AdminDep, session: DbSession, body: UpkeepSettings
+) -> UpkeepSettings:
+    """Set the daily limit of model calls for upkeep (admin, audited)."""
+    workspace = _workspace(session, principal)
+    set_upkeep_limit(workspace, body.calls_per_day)
+    mark_due(session, principal.workspace_id, now=datetime.now(UTC))
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="world.upkeep_settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            result="success",
+            details=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
 
 
 def get_export_session_factory() -> sessionmaker[Session]:
@@ -1826,35 +2234,6 @@ def put_run_lessons_settings(
         AuditEvent(
             workspace_id=principal.workspace_id,
             action="world.run_lessons_settings_updated",
-            actor_id=principal.user_id,
-            target_type="workspace",
-            target_id=workspace.id,
-            result="success",
-            details=body.model_dump(),
-        )
-    )
-    session.commit()
-    return body
-
-
-@router.get("/settings/upkeep", response_model=UpkeepSettings)
-def get_upkeep_settings(principal: ReaderDep, session: DbSession) -> UpkeepSettings:
-    """How many model calls a day the world model's own upkeep may make; 0 is off."""
-    stored = (_workspace(session, principal).settings or {}).get(UPKEEP_SETTING)
-    return UpkeepSettings.model_validate(stored or {})
-
-
-@router.put("/settings/upkeep", response_model=UpkeepSettings)
-def put_upkeep_settings(
-    principal: AdminDep, session: DbSession, body: UpkeepSettings
-) -> UpkeepSettings:
-    """Set the daily limit of upkeep's model calls for the workspace (admin, audited)."""
-    workspace = _workspace(session, principal)
-    workspace.settings = {**(workspace.settings or {}), UPKEEP_SETTING: body.model_dump()}
-    SqlAuditWriter(session).emit(
-        AuditEvent(
-            workspace_id=principal.workspace_id,
-            action="world.upkeep_settings_updated",
             actor_id=principal.user_id,
             target_type="workspace",
             target_id=workspace.id,

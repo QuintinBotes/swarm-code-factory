@@ -8,7 +8,12 @@
 import { useState } from "react";
 
 import type { ScfApiClient } from "@/lib/api/client";
-import type { EntityOut, FactOut, WorldWithdrawReason } from "@/lib/api/types";
+import type {
+  EntityOut,
+  FactOut,
+  WorldRelationOut,
+  WorldWithdrawReason,
+} from "@/lib/api/types";
 import {
   useWorldEntities,
   useWorldEntityProfile,
@@ -267,7 +272,9 @@ export function FactEdits({
         client={client}
         focusAfter={THING_HEADING}
       >
-        {(form) => <CorrectForm {...form} fact={fact} object={object} />}
+        {(form) => (
+          <CorrectForm {...form} fact={fact} object={object} client={client} />
+        )}
       </EditDialog>
       <EditDialog
         button="Withdraw"
@@ -300,9 +307,13 @@ function typedBounds(fact: FactOut): { from: string; to: string } {
 function CorrectForm({
   fact,
   object,
+  client,
   onSubmit,
   ...form
-}: FormProps & { fact: FactOut; object: string }) {
+}: FormProps & { fact: FactOut; object: string; client: ScfApiClient }) {
+  const relation = useWorldVocabulary(client).data?.relations.find(
+    (entry) => entry.key === fact.predicate_key,
+  );
   const dates = typedBounds(fact);
   const [phrase, setPhrase] = useState(fact.phrase);
   const [value, setValue] = useState(object);
@@ -345,7 +356,11 @@ function CorrectForm({
           maxLength={512}
         />
       ) : null}
-      <TextField label="Value" value={value} onChange={setValue} required />
+      <ValueField
+        relation={fact.object_id === null ? relation : undefined}
+        value={value}
+        onChange={setValue}
+      />
       <TextField
         label="From (year, year-month or year-month-day)"
         value={from}
@@ -357,6 +372,47 @@ function CorrectForm({
         onChange={setTo}
       />
     </EntryForm>
+  );
+}
+
+/** The control for what a relation's values are. */
+function ValueField({
+  relation,
+  value,
+  onChange,
+}: {
+  relation: WorldRelationOut | undefined;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const type = relation?.value_type ?? "text";
+  if (relation && (type === "boolean" || type === "choice")) {
+    const choices = type === "boolean" ? ["yes", "no"] : relation.value_choices;
+    return (
+      <SelectField
+        label="Value"
+        required
+        value={value}
+        options={choices.map((choice): [string, string] => [choice, choice])}
+        onChange={onChange}
+      />
+    );
+  }
+  const hint = {
+    text: null,
+    number: "a number",
+    amount: relation?.value_unit
+      ? `an amount in ${relation.value_unit}, or with its unit`
+      : "an amount with its unit",
+    date: "year, year-month or year-month-day",
+  }[type as "text" | "number" | "amount" | "date"];
+  return (
+    <TextField
+      label={hint ? `Value (${hint})` : "Value"}
+      value={value}
+      onChange={onChange}
+      required
+    />
   );
 }
 

@@ -258,7 +258,7 @@ def add_statements(
         source_ref=document.source_ref,
         actor=actor,
         document_id=document.id,
-    )[0]
+    )
     stored = iter(result.stored)
     out: list[StatementOutcome] = []
     for outcome in outcomes:

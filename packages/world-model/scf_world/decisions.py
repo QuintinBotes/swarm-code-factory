@@ -9,7 +9,7 @@ successor fact.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -39,12 +39,17 @@ class DriftReport:
 def drift(
     fact_rows: Sequence[FactData],
     successors: Mapping[uuid.UUID, uuid.UUID] | None = None,
+    *,
+    same: Container[uuid.UUID] = (),
 ) -> DriftReport:
-    """Report drift for ``fact_rows`` (successors keyed by superseded id)."""
+    """Report drift for ``fact_rows`` (successors keyed by superseded id).
+
+    Those in ``same`` are still stated as they were, by a live copy.
+    """
     successor_of = successors or {}
     items: list[DriftItem] = []
     for fact in fact_rows:
-        if fact.invalidated_at is None:
+        if fact.invalidated_at is None or fact.id in same:
             items.append(DriftItem(fact_id=fact.id, status="unchanged"))
         elif fact.invalidated_reason is InvalidatedReason.SUPERSEDED:
             items.append(

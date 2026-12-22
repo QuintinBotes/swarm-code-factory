@@ -95,7 +95,7 @@ from scf_db.models.enums import (
     UserRole,
     WorkflowState,
 )
-from scf_db.models.external_runner import ExternalRun, ExternalRunner
+from scf_db.models.external_runner import ExternalRun, ExternalRunner, ExternalRunnerOptIn
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
 from scf_db.models.factory_pause import FactoryPause, FactoryStop
 from scf_db.models.feature_flag import FeatureFlag
@@ -115,6 +115,7 @@ from scf_db.models.knowledge import (
     EMBEDDING_DIM,
     KnowledgeSource,
     RetrievalChunk,
+    RetrievalChunkPast,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
@@ -215,6 +216,7 @@ from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, Use
 from scf_db.models.world import (
     KnowledgeUpload,
     WorldAllowance,
+    WorldCheck,
     WorldClass,
     WorldDecision,
     WorldDerivation,
@@ -222,13 +224,19 @@ from scf_db.models.world import (
     WorldEntity,
     WorldEntityMerge,
     WorldEntityPast,
+    WorldEntityVector,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
     WorldFactFeedback,
+    WorldFactLink,
+    WorldJob,
+    WorldOpinion,
+    WorldPhraseLink,
     WorldProposal,
     WorldRelation,
     WorldRemoval,
+    WorldRule,
 )
 
 __all__ = [
@@ -296,6 +304,7 @@ __all__ = [
     "ExternalIdentityProvider",
     "ExternalRun",
     "ExternalRunner",
+    "ExternalRunnerOptIn",
     "FactoryPause",
     "FactoryStop",
     "FeatureFlag",
@@ -372,6 +381,7 @@ __all__ = [
     "RepositoryAutonomy",
     "RepositoryConnection",
     "RetrievalChunk",
+    "RetrievalChunkPast",
     "RetrievalTermStat",
     "RetrievalWorkspaceStat",
     "RevisionStatus",
@@ -433,6 +443,7 @@ __all__ = [
     "WorkflowStationVisit",
     "Workspace",
     "WorldAllowance",
+    "WorldCheck",
     "WorldClass",
     "WorldDecision",
     "WorldDerivation",
@@ -440,12 +451,18 @@ __all__ = [
     "WorldEntity",
     "WorldEntityMerge",
     "WorldEntityPast",
+    "WorldEntityVector",
     "WorldEvidence",
     "WorldExtractionDrop",
     "WorldFact",
     "WorldFactFeedback",
+    "WorldFactLink",
+    "WorldJob",
+    "WorldOpinion",
+    "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
+    "WorldRule",
     "enums",
 ]

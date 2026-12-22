@@ -9,7 +9,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 revision = "0121_knowledge_upload"
-down_revision = "0111_added_documents"
+down_revision = "0113_past_passages"
 branch_labels = None
 depends_on = None
 

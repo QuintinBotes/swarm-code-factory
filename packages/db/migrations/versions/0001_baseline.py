@@ -93,6 +93,16 @@ DEFERRED_TABLES = frozenset(
         # #784 uploaded files (FK -> world_document, which 0089 drops on downgrade) — created by
         # 0121_knowledge_upload.
         "knowledge_upload",
+        # #762 linking documents' words (FK -> world_fact and world_proposal, which 0041 drops
+        # on downgrade) — created by 0103_world_links.
+        "world_job",
+        "world_phrase_link",
+        "world_fact_link",
+        "world_check",
+        # #765 (FK -> world_entity) — created by 0107_world_entity_vector.
+        "world_entity_vector",
+        # #766 (FK -> world_proposal) — created by 0110_world_opinion.
+        "world_opinion",
         # Spec K station visits — created by 0045_workflow_lines.
         "workflow_station_visit",
         # #373 board routes (FK -> pm_connection, itself deferred) — created by

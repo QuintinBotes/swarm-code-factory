@@ -389,6 +389,89 @@ def test_a_cancel_sent_with_the_prompt_is_answered() -> None:
     assert client.reply(2)["result"] == {"stopReason": "cancelled"}
 
 
+def test_a_run_works_on_the_repository_and_task_the_command_names() -> None:
+    server, client = Server(sse(DONE)), Client()
+    drive(server, client, "--repo", "acme/widgets", "--task-id", GATE)
+    (start,) = server.calls("POST", "/agent/runs")
+    assert json.loads(start.content) == {
+        "objective": "fix it",
+        "repo_targets": [{"repo": "acme/widgets"}],
+        "task_id": GATE,
+    }
+
+
+def test_a_governed_run_is_followed_from_before_its_agent_starts() -> None:
+    server, waits = Server(sse(event(1, "agent.message", text="a"), DONE)), [404, 404]
+
+    def governed(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/events") and waits:
+            return httpx.Response(waits.pop())
+        answer = server(request)
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": RUN, "workflow_run_id": GATE})
+        return answer
+
+    client = Client()
+    drive(governed, client, "--repo", "acme/widgets", "--task-id", GATE)  # type: ignore[arg-type]
+    assert client.reply(2)["result"]["stopReason"] == "end_turn"
+    texts = [u["content"]["text"] for u in client.updates()]
+    assert texts[:2] == ["This run waits for its workflow. Decide its approvals in SCF.", "a"]
+
+
+def _governed(states: list[str], then: Server) -> Callable[[httpx.Request], httpx.Response]:
+    """A run no agent has started: its workflow goes through ``states``, then ``then`` answers."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(202, json={"run_id": RUN, "workflow_run_id": GATE})
+        if states and request.url.path.endswith("/events"):
+            return httpx.Response(404)
+        if states and request.url.path.endswith(f"/agent/runs/{RUN}"):
+            state = states[0] if states[0] in cli_acp._WORKFLOW_ENDED else states.pop(0)
+            body = {"status": "pending", "artifacts": {"workflow_state": state}}
+            return httpx.Response(200, json=body)
+        return then(request)
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("state", "status", "how"),
+    [
+        ("cancelled", "cancelled", "was cancelled"),  # by a person, or by a rejected plan
+        ("failed", "failed", "failed"),  # such as at admission
+        ("needs_human_input", "escalated", "stopped and needs a person"),
+    ],
+)
+def test_a_workflow_that_ends_before_its_agent_ends_the_turn(
+    state: str, status: str, how: str
+) -> None:
+    client = Client()
+    drive(_governed(["plan_review", state], Server()), client)  # type: ignore[arg-type]
+    result = client.reply(2)["result"]
+    assert (result["stopReason"], result["_meta"]["scf"]["status"]) == ("refusal", status)
+    said = [u["content"]["text"] for u in client.updates()][1:]
+    assert said == [f"The run's workflow {how} before an agent started. See the run in SCF."]
+
+
+def test_a_rejected_spec_keeps_the_turn_because_its_workflow_asks_again() -> None:
+    client = Client()
+    states = ["spec_review", "clarification", "spec_review", "executing"]
+    drive(_governed(states, Server(sse(DONE))), client)  # type: ignore[arg-type]
+    assert client.reply(2)["result"]["stopReason"] == "end_turn"
+
+
+def test_a_run_nobody_knows_ends_the_turn() -> None:
+    server = Server()
+
+    def gone(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404) if request.url.path.endswith("/events") else server(request)
+
+    client = Client()
+    drive(gone, client)  # type: ignore[arg-type]
+    assert "cannot follow run" in client.reply(2)["error"]["message"]
+
+
 def test_a_refused_run_is_a_json_rpc_error() -> None:
     def refuse(request: httpx.Request) -> httpx.Response:
         return httpx.Response(402, json={"detail": "the cap is spent"})

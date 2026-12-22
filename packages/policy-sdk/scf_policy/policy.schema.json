@@ -45,7 +45,7 @@
       "type": "object"
     },
     "ConditionGroup": {
-      "description": "A nested all/any tree of conditions. An empty group is always ``True``.",
+      "description": "A nested all/any/none tree of conditions. An empty group is always ``True``.",
       "properties": {
         "conditions": {
           "items": {
@@ -65,7 +65,8 @@
           "default": "all",
           "enum": [
             "all",
-            "any"
+            "any",
+            "none"
           ],
           "title": "Match",
           "type": "string"

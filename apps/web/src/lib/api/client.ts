@@ -81,6 +81,7 @@ import type {
   HelpGuide,
   HelpSearchResponse,
   KnowledgeDocumentResponse,
+  KnowledgeHistorySettings,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
   KnowledgeReading,
@@ -130,7 +131,6 @@ import type {
   RunEvidence,
   StationVisit,
   StartRunResult,
-  UpkeepSettings,
   SelfEvalRunAccepted,
   SelfEvalStatusOut,
   ServiceInfo,
@@ -161,8 +161,10 @@ import type {
   TaskDTO,
   TaskStatus,
   ValidationReport,
+  WebFormat,
   WorldChangeQuery,
   WorldClassEditIn,
+  WorldAgreementOut,
   WorldClassIn,
   WorldClassOut,
   WorldDocumentOut,
@@ -171,10 +173,15 @@ import type {
   WorldEntityQuery,
   WorldMergeOut,
   WorldMergesOut,
+  WorldPhraseLinkOut,
   WorldProposalQuery,
   WorldRelationEditIn,
   WorldRelationIn,
   WorldRelationOut,
+  WorldRuleDefinition,
+  WorldRuleIn,
+  WorldRuleMatchesOut,
+  WorldRuleOut,
   WorldTimeQuery,
   WorldStatementIn,
   WorldVocabularyProblemOut,
@@ -239,7 +246,8 @@ export class ApiError extends Error {
 export interface RequestOptions {
   method?: string;
   body?: unknown;
-  query?: Record<string, string | number | boolean | undefined>;
+  /** A list gives the parameter once for each of its items. */
+  query?: Record<string, string | string[] | number | boolean | undefined>;
   signal?: AbortSignal;
   /** Bearer token / API key forwarded as the `Authorization` header. */
   token?: string;
@@ -268,7 +276,9 @@ function buildUrl(
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) {
-        url.searchParams.set(key, String(value));
+        for (const item of [value].flat()) {
+          url.searchParams.append(key, String(item));
+        }
       }
     }
   }
@@ -510,6 +520,40 @@ export class ScfApiClient {
     });
   }
 
+  /** Create a source for a public web page or feed; its first sync starts at once. */
+  createWebKnowledgeSource(
+    url: string,
+    format: WebFormat,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { url, format, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: read the issues of a connected GitLab or Jira board; its first sync starts at once. */
+  createBoardKnowledgeSource(
+    connectionId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { pm_connection_id: connectionId, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Choose how often a source is read again; null is only by hand. */
+  updateKnowledgeSource(
+    sourceId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}`,
+      { method: "PATCH", body: { refresh_minutes: refreshMinutes } },
+    );
+  }
+
   /** Create a source for the issues and pull requests of a connected repository. */
   createIssuesKnowledgeSource(
     repositoryConnectionId: string,
@@ -593,15 +637,6 @@ export class ScfApiClient {
     });
   }
 
-  /** How many model calls a day the world model's own upkeep may make; 0 is off. */
-  getUpkeepSettings(): Promise<UpkeepSettings> {
-    return this.request("/world/settings/upkeep");
-  }
-
-  setUpkeepSettings(body: UpkeepSettings): Promise<UpkeepSettings> {
-    return this.request("/world/settings/upkeep", { method: "PUT", body });
-  }
-
   /** One version of a document, with its text. */
   getWorldDocument(id: string): Promise<WorldDocumentPageOut> {
     return this.request(`/world/documents/${encodeURIComponent(id)}`);
@@ -628,10 +663,23 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
-    cursor?: string,
+    { at, cursor }: { at?: string; cursor?: string } = {},
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path, cursor },
+      query: { source, path, at, cursor },
+    });
+  }
+
+  /** How many days documents that changed or went can be searched back. */
+  getKnowledgeHistory(): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history");
+  }
+
+  /** Set it (admin). What is older is deleted the next night. */
+  setKnowledgeHistory(days: number): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history", {
+      method: "PUT",
+      body: { days },
     });
   }
 
@@ -2034,6 +2082,14 @@ export class ScfApiClient {
     });
   }
 
+  /** Leave a contradiction be until its facts change. */
+  dismissWorldConflict(key: string, query?: { at?: string }): Promise<unknown> {
+    return this.request(`/world/conflicts/${encodeURIComponent(key)}/dismiss`, {
+      method: "POST",
+      query,
+    });
+  }
+
   /** What removing a fact for good takes with it (admin, signed in). */
   previewWorldRemoval(
     factId: string,
@@ -2058,6 +2114,88 @@ export class ScfApiClient {
     return this.request<ProposalListOut>("/world/proposals", {
       query: query as RequestOptions["query"],
     });
+  }
+
+  /** The words that wait for a link or a place in the vocabulary, most used first. */
+  listWorldWords(): Promise<ProposalListOut> {
+    return this.request("/world/proposals", {
+      query: {
+        status: "proposed",
+        kind: ["link", "vocabulary"],
+        sort: "uses",
+      },
+    });
+  }
+
+  /** What the words in documents mean in the vocabulary. */
+  listWorldLinks(): Promise<{ items: WorldPhraseLinkOut[] }> {
+    return this.request("/world/links");
+  }
+
+  /** Undo a link: the facts it gave go, and the documents' own words show again. */
+  undoWorldLink(linkId: string): Promise<unknown> {
+    return this.request(`/world/links/${encodeURIComponent(linkId)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** The rules people wrote. */
+  listWorldRules(): Promise<{ items: WorldRuleOut[] }> {
+    return this.request("/world/rules");
+  }
+
+  /** What a rule would match now. Keeps nothing. */
+  previewWorldRule(body: {
+    definition: WorldRuleDefinition;
+    key?: string;
+  }): Promise<WorldRuleMatchesOut> {
+    return this.request("/world/rules/preview", { method: "POST", body });
+  }
+
+  createWorldRule(body: WorldRuleIn): Promise<WorldRuleOut> {
+    return this.request("/world/rules", { method: "POST", body });
+  }
+
+  updateWorldRule(
+    key: string,
+    body: Omit<WorldRuleIn, "key">,
+  ): Promise<WorldRuleOut> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  deleteWorldRule(key: string): Promise<void> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    });
+  }
+
+  listWorldRuleMatches(
+    key: string,
+    query?: WorldTimeQuery,
+  ): Promise<WorldRuleMatchesOut> {
+    return this.request(`/world/rules/${encodeURIComponent(key)}/matches`, {
+      query: query as RequestOptions["query"],
+    });
+  }
+
+  /** How many model calls a day keeping the world model up may take; 0 is off. */
+  getWorldUpkeep(): Promise<{ calls_per_day: number }> {
+    return this.request("/world/settings/upkeep");
+  }
+
+  setWorldUpkeep(callsPerDay: number): Promise<unknown> {
+    return this.request("/world/settings/upkeep", {
+      method: "PUT",
+      body: { calls_per_day: callsPerDay },
+    });
+  }
+
+  /** How often people decide suggestions as SCF would have. */
+  getWorldAgreement(): Promise<{ items: WorldAgreementOut[] }> {
+    return this.request("/world/agreement");
   }
 
   /** Accept or reject a proposal (people decide; never its proposer). */
