@@ -1089,6 +1089,12 @@ workspace's API and the deployment's public key, and no access to its database:
 4. Check that a subject's `gitCommit` is the full id of the commit, and that its
    name is the repository and branch expected.
 
+**A run's evidence as a bundle.** `scf-verify --export-evidence <run> --workspace <id>
+--out <dir>` writes what SCF recorded for a completed workflow run in the
+[Software Factory Specification](./software-factory-spec/v0.1/spec.md)'s format, which
+its conformance suite checks offline. What it holds and the level SCF claims are in
+[SCF's conformance](./software-factory-spec/scf-conformance.md).
+
 The envelope is a standard DSSE envelope with an in-toto v1 Statement and an
 Ed25519 signature over the PAE. Other DSSE and in-toto tooling can verify it with
 the same public key. The signature's `keyid` is the sha256 of the raw public key,
