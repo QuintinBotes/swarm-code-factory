@@ -609,8 +609,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   - `change` (the default): each test must fail on the code before the change and
     pass on the change;
   - `keep`: each test must pass on both;
-  - `check`: proven when the named declared policy command passed on the head in
-    the same run;
+  - `check`: proven when the named declared policy command, or `e2e` for the
+    policy's end-to-end check (#404), passed on the head in the same run. A change
+    that touches no path in `e2e.paths` runs no journey, so `e2e` proves nothing there;
   - `person`: neither run nor proven; listed as waiting for a person.
 
   An unknown criterion id or a malformed entry invalidates the whole map
