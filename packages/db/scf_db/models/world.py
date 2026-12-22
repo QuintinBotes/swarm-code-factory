@@ -332,6 +332,7 @@ class WorldFact(WorkspaceScopedModel):
         Index("ix_world_fact_object", "workspace_id", "object_id"),
         Index("ix_world_fact_predicate", "workspace_id", "predicate_key"),
         Index("ix_world_fact_supersedes", "workspace_id", "supersedes_id"),
+        Index("ix_world_fact_proposal_id", "proposal_id"),
     )
 
     subject_id: Mapped[uuid.UUID] = mapped_column(
@@ -554,6 +555,7 @@ class WorldFactLink(WorkspaceScopedModel):
     __table_args__ = (
         UniqueConstraint("open_fact_id", "typed_fact_id", name="uq_world_fact_link_pair"),
         Index("ix_world_fact_link_typed", "workspace_id", "typed_fact_id"),
+        Index("ix_world_fact_link_typed_fact_id", "typed_fact_id"),
     )
 
     open_fact_id: Mapped[uuid.UUID] = mapped_column(
@@ -575,6 +577,7 @@ class WorldCheck(WorkspaceScopedModel):
             "kind IN ('phrase','vocabulary','pair','fact','conflict')", name="world_check_kind"
         ),
         UniqueConstraint("workspace_id", "kind", "key", name="uq_world_check_key"),
+        Index("ix_world_check_proposal_id", "proposal_id"),
     )
 
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -643,6 +646,7 @@ class WorldProposal(WorkspaceScopedModel):
             "kind IN ('fact','link','merge','vocabulary','withdraw')", name="world_proposal_kind"
         ),
         Index("ix_world_proposal_status", "workspace_id", "status"),
+        Index("ix_world_proposal_fact_id", "fact_id"),
     )
 
     #: ``fact`` | ``link`` | ``merge`` | ``vocabulary`` | ``withdraw``.
@@ -727,7 +731,10 @@ class WorldDerivation(WorkspaceScopedModel):
     """The proof of a derived fact: the rule and its premises (append-only)."""
 
     __tablename__ = "world_derivation"
-    __table_args__ = (Index("ix_world_derivation_fact", "workspace_id", "fact_id"),)
+    __table_args__ = (
+        Index("ix_world_derivation_fact", "workspace_id", "fact_id"),
+        Index("ix_world_derivation_fact_id", "fact_id"),
+    )
 
     fact_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("world_fact.id", ondelete="CASCADE"), nullable=False

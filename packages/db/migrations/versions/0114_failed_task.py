@@ -4,7 +4,7 @@ Idempotent like 0092: the baseline is metadata-driven, so on a fresh chain the t
 already exists and ``upgrade`` changes nothing.
 
 Revision ID: 0114_failed_task
-Revises: 0096_repair_items
+Revises: 0110_world_opinion
 Create Date: 2026-12-22
 """
 
@@ -17,7 +17,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base
 
 revision = "0114_failed_task"
-down_revision = "0096_repair_items"
+down_revision = "0110_world_opinion"
 branch_labels = None
 depends_on = None
 

@@ -70,6 +70,7 @@ What stays:
 - The checkout of a run whose worker crashed, on the worktrees volume (`scf-wt-*`). In
   Kubernetes it goes with the pod; elsewhere remove it by hand while no run is active.
 - Workflow histories in Temporal, until its retention ends (30 days by default), and
-  responses cached for repeated requests, which hold no workspace id.
+  responses cached for repeated requests, which hold no workspace id and are deleted
+  each night once they expired.
 - Whatever is outside SCF: backups, branches and pull requests, the GitHub App's
   installation, webhooks and API tokens at trackers. Remove or revoke those there.

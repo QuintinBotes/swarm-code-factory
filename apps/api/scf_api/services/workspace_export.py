@@ -35,6 +35,7 @@ FORMAT = "scf-workspace-export/1"
 SECRET_COLUMNS = {
     "api_key": {"encrypted_secret", "key_prefix"},
     "device_authorization": {"device_code_hash", "user_code_hash", "user_code_selector"},
+    "external_run": {"token_sha256"},
     "oidc_configuration": {"client_secret_encrypted", "client_secret_ref"},
     "platform_api_key": {"key_hash", "key_id", "key_prefix"},
     "pm_connection": {"credential_ref", "webhook_secret_ref"},
@@ -44,7 +45,10 @@ SECRET_COLUMNS = {
     "sso_configuration": {"sp_private_key_encrypted"},
 }
 #: Large columns that indexing builds from the row's own text.
-DERIVED_COLUMNS = {"retrieval_chunk": {"embedding", "tsv"}}
+DERIVED_COLUMNS = {
+    "retrieval_chunk": {"embedding", "tsv"},
+    "world_entity_vector": {"embedding"},
+}
 
 
 def exported_columns(table: Table) -> list[Any]:

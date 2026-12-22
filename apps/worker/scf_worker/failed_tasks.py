@@ -41,6 +41,7 @@ from scf_db.models import (
     WorkflowRun,
     Workspace,
     WorldDocument,
+    WorldJob,
 )
 from scf_db.paging import raise_page
 from scf_db.session import create_session_factory
@@ -63,6 +64,7 @@ OWNERS: dict[str, Any] = {
     "delivery_row_id": PMWebhookDelivery,
     "document_id": WorldDocument,
     "incident_id": Incident,
+    "job_id": WorldJob,
     "registry_id": MarketplaceRegistry,
     "run_id": WorkflowRun,
     "source_id": KnowledgeSource,

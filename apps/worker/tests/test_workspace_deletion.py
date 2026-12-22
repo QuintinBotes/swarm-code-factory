@@ -75,7 +75,7 @@ def migrated(postgres_url: str, monkeypatch: pytest.MonkeyPatch) -> Iterator[Eng
         config = build_alembic_config(url.render_as_string(hide_password=False))
         command.upgrade(config, "head")
         # Down and up again, for a database older than the models (the baseline is them).
-        command.downgrade(config, "0104_external_run_delivery")
+        command.downgrade(config, "0114_failed_task")
         assert len(_audit_keys(engine)) == 4
         command.upgrade(config, "head")
         assert _audit_keys(engine) == []

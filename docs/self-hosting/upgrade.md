@@ -100,11 +100,12 @@ It never writes to the base branch. Claims end when the run finishes or is cance
 already in flight keep the version they started with. A worker from before #183 ends a
 version 2 run at `claim` (`not_configured`), so upgrade the workers first.
 
-Migration `0115_workspace_deletion` (#949) builds eight indexes. While it runs, it
-**blocks writes to `workflow_run`, `agent_run`, `cost_event`, `approval_request` and
-`pm_task_link`**, so runs and board syncs wait for it. That takes seconds on most
-installations. With millions of cost events, [pause the factory](factory-pause.md) first
-and upgrade at a quiet time.
+Migration `0115_workspace_deletion` (#949) builds thirteen indexes. While it runs, it
+**blocks writes to `workflow_run`, `agent_run`, `cost_event`, `approval_request`,
+`pm_task_link`, `world_fact`, `world_fact_link`, `world_derivation`, `world_proposal` and
+`world_check`**, so runs, board syncs and reading into the world model wait for it. That
+takes seconds on most installations. With millions of cost events or facts,
+[pause the factory](factory-pause.md) first and upgrade at a quiet time.
 
 Since the same release, a request to the API that waits more than 3 seconds for a locked
 row is answered `503` with a `Retry-After` header instead of waiting on.

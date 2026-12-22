@@ -20,7 +20,7 @@ def test_migration_0114_adds_and_drops_failed_task(tmp_path: Path) -> None:
     engine = create_engine(url, poolclass=NullPool)
     try:
         command.upgrade(cfg, "0114_failed_task")
-        command.downgrade(cfg, "0096_repair_items")
+        command.downgrade(cfg, "0110_world_opinion")
         assert not inspect(engine).has_table("failed_task")
 
         command.upgrade(cfg, "0114_failed_task")

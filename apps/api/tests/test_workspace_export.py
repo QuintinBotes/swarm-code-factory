@@ -124,10 +124,10 @@ def test_no_secret_is_in_it(
 #: Columns whose name reads like a credential and that a person looked at.
 NOT_SECRET = re.compile(
     # Hashes of content and of the audit chain, ids and names, counts, public parts.
-    r"(content|payload|entry|prev|last|leaf|manifest|inbound|outbound)_hash(es)?$"
+    r"(content|payload|entry|prev|last|leaf|manifest|inbound|outbound|text)_hash(es)?$"
     r"|(^|_)tokens(_used)?$|^token_(count|usage)$|^sign_authn_requests$"
     r"|^(key|keyid|key_version|auth_type|auth_provider|auth_subject|public_key)$"
-    r"|(type|spec|dedup|idempotency|source|predicate|project|external)_key$"
+    r"|(type|spec|dedup|idempotency|source|predicate|project|external|target)_key$"
     r"|_endpoint$|^sp_cert_pem$|^idp_x509_certs$|^authorisation_id$|^change_token$"
 )
 _CREDENTIAL = re.compile(r"secret|token|hash|cipher|passw|credential|key(_|$)|cert|auth", re.I)

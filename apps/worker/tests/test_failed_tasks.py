@@ -200,8 +200,9 @@ def test_a_failure_waits_in_the_queue_while_the_database_is_away(
 
 
 #: Tasks with arguments that lead to no workspace: a benchmark suite is minted for the
-#: deployment, and a failure's own record is not itself recorded.
-UNOWNED = {"scf.self_eval.mint", failed_tasks.RECORD_TASK}
+#: deployment, the retention sweep goes over every workspace, and a failure's own record is
+#: not itself recorded.
+UNOWNED = {"scf.self_eval.mint", "scf.retention.sweep", failed_tasks.RECORD_TASK}
 #: Their dict argument carries the workspace.
 IN_A_DICT = {"scf.agent.run", "scf.automations.evaluate_trigger", "audit.record"}
 
