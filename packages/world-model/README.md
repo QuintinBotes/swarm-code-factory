@@ -28,6 +28,12 @@ decided X*.
 - **Reasoning and drift.** Symmetric/inverse/sub-property/transitive
   consequences are derived with proofs (asserted always beats derived), and a
   recorded decision can be checked for drift against the facts it rested on.
+- **Kept up to date in the background.** Every change marks the workspace's jobs
+  (`scf_world.jobs`); the worker runs the rules again at most once a minute.
+  Contradictions are worked out on read, and one a person dismissed stays away
+  until its facts change. Within the same daily limit as links, a model reads
+  doubtful facts again and suggests withdrawing the wrong ones
+  (`scf_world.checking`).
 
 Persistence is `scf_db` (Postgres; SQLite on the unit lane); the HTTP surface
 is the `/world` router in `forge-api`. This package never imports the agent

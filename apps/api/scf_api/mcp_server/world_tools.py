@@ -300,6 +300,8 @@ def _logic(kinds: list[ClassOut], relations: list[RelationOut]) -> list[LogicRul
             "inverse_functional": f"One thing at a time has a given value of {key}.",
             "transitive": f"If A {key} B and B {key} C, then A {key} C.",
             "symmetric": f"If A {key} B, then B {key} A.",
+            "asymmetric": f"If A {key} B, then not B {key} A.",
+            "irreflexive": f"Nothing {key} itself.",
             "inverse_of": f"If A {key} B, then B {inverse} A.",
             "sub_property_of": f"If A {key} B, then A {general} B.",
         }

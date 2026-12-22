@@ -1255,6 +1255,8 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
     "POST /benchmarks/{slug}/{version}/baseline": "The slug and version name a shared suite, "
     "no stored resource: the route accepts the newest check of the caller's own workspace "
     "(test_benchmark_schedule.py)",
+    "POST /world/conflicts/{key}/dismiss": "The key of a contradiction is looked up only among "
+    "those the caller's own facts have now; any other key is 404 and nothing is stored",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
     "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
     **dict.fromkeys(

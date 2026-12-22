@@ -26,7 +26,7 @@ from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink
 from scf_world import linking
-from scf_world.conflicts import Conflict, functional_conflicts
+from scf_world.conflicts import Conflict, functional_conflicts, structural_conflicts
 from scf_world.decisions import DriftReport, drift
 from scf_world.documents import (
     VERSIONS_KEPT,
@@ -360,6 +360,8 @@ def _check_relation(
         raise WorldValidationError(f"unknown domain class {definition.domain_class!r}")
     if definition.range_class not in (None, "value") and definition.range_class not in classes:
         raise WorldValidationError(f"unknown range class {definition.range_class!r}")
+    if definition.asymmetric and definition.symmetric:
+        raise WorldValidationError("a relation can't always and never be both ways")
     inverse_of, general = definition.inverse_of, definition.sub_property_of
     for ref, what in ((inverse_of, "inverse_of"), (general, "sub_property_of")):
         if ref is not None and ref != KNOWN_AS_KEY:
@@ -379,6 +381,10 @@ def _in_use(what: str, facts: str, named_by: Sequence[str]) -> str:
     """Why an entry can't simply be removed."""
     also = f", and named by {', '.join(sorted(named_by))}" if named_by else ""
     return f"{what} is in use: {facts}{also}. Replace it with another to remove it"
+
+
+#: Who works out what follows from the facts in the background.
+REFRESH_ACTOR = "scf:refresh"
 
 
 class WorldModelService:
@@ -535,6 +541,8 @@ class WorldModelService:
         inverse_functional: bool = False,
         transitive: bool = False,
         symmetric: bool = False,
+        asymmetric: bool = False,
+        irreflexive: bool = False,
         inverse_of: str | None = None,
         sub_property_of: str | None = None,
         iri: str | None = None,
@@ -553,6 +561,8 @@ class WorldModelService:
             inverse_functional=inverse_functional,
             transitive=transitive,
             symmetric=symmetric,
+            asymmetric=asymmetric,
+            irreflexive=irreflexive,
             inverse_of=inverse_of,
             sub_property_of=sub_property_of,
             iri=iri,
@@ -2136,6 +2146,10 @@ class WorldModelService:
                 target_key=target_key,
                 inverse=inverse,
             )
+        elif proposal.kind == "withdraw":
+            wrong = self.get_fact(workspace_id, proposal.fact_id) if proposal.fact_id else None
+            if accept and wrong is not None and wrong.is_live:
+                self.retract(workspace_id, wrong.id, actor=decider)
         elif proposal.kind == "vocabulary":
             link = linking.decide_vocabulary(
                 self, workspace_id, proposal, decider=decider, accept=accept
@@ -2158,7 +2172,7 @@ class WorldModelService:
             accept=accept,
             decided_by=decider,
             reason=reason,
-            fact_id=fact.id if fact is not None else None,
+            fact_id=fact.id if fact is not None else proposal.fact_id,
             now=now,
         )
         return ProposalDecisionOutcome(proposal=decided, fact=fact, result=assert_result, link=link)
@@ -2616,7 +2630,10 @@ class WorldModelService:
         at: datetime | None = None,
         entity_ids: Sequence[uuid.UUID] | None = None,
     ) -> list[Conflict]:
-        """Functional overlaps + unordered successions + reasoning violations.
+        """What can't all be true, but for what a person dismissed; a plan never counts.
+
+        Overlapping values, successions without an order, what the vocabulary rules out, and
+        stated facts against worked-out ones.
 
         With ``entity_ids``, only facts touching those entities (merge
         closures included, as subject or object) are considered, so a
@@ -2658,7 +2675,23 @@ class WorldModelService:
         else:
             holding = self._repo.query_facts(workspace_id, at=at_moment, as_of=now)
             held_all = self._repo.group_facts(workspace_id, as_of=now)
-        found = functional_conflicts(self._merged_view(workspace_id, holding, as_of=now), relations)
+        merged = self._merged_view(workspace_id, holding, as_of=now)
+        found = functional_conflicts(merged, relations)
+        things = self._things(
+            workspace_id,
+            {end for fact in merged for end in (fact.subject_id, fact.object_id) if end},
+            merge_map,
+            as_of=now,
+        )
+        found.extend(
+            structural_conflicts(
+                merged,
+                relations,
+                self._classes_map(workspace_id),
+                kinds={thing_id: thing.type_key for thing_id, thing in things.items()},
+                said=linking.kinds_said(self, workspace_id, merged),
+            )
+        )
 
         held = self._merged_view(
             workspace_id,
@@ -2706,8 +2739,29 @@ class WorldModelService:
                     detail=violation.detail,
                 )
             )
+        dismissed = self._repo.dismissed_conflicts(workspace_id)
+        found = [conflict for conflict in found if conflict.key not in dismissed]
         found.sort(key=lambda c: (c.kind, c.predicate_key or "", tuple(str(i) for i in c.fact_ids)))
         return found
+
+    def dismiss_conflict(
+        self, workspace_id: uuid.UUID, key: str, *, actor: str, at: datetime | None = None
+    ) -> Conflict:
+        """Leave a contradiction be, until its facts change: then it has another key."""
+        conflict = next((c for c in self.conflicts(workspace_id, at=at) if c.key == key), None)
+        if conflict is None:
+            raise NotFoundError("no such contradiction any more")
+        self._repo.dismiss_conflict(workspace_id, key, decided_by=actor)
+        return conflict
+
+    def refresh(self, workspace_id: uuid.UUID) -> DeriveResult:
+        """Bring what follows from the facts up to date: links, ends, then the rules.
+
+        Repeating it changes nothing.
+        """
+        linking.refresh_links(self, workspace_id)
+        self._close_all(workspace_id, now=self._now())
+        return self.derive(workspace_id, actor=REFRESH_ACTOR)
 
     # --- decisions -------------------------------------------------------- #
 

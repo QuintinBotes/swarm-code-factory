@@ -23,7 +23,7 @@ from scf_db.models.world import WorldJob
 from scf_world.documents import LEASE, RETRY_AFTER, _changed, reserve
 
 #: The jobs a change to the ledger calls for: ``refresh`` calls no model, the others do.
-JOB_KINDS = ("refresh", "link")
+JOB_KINDS = ("refresh", "link", "fact_check")
 #: Where ``Workspace.settings`` holds the daily limit of model calls for upkeep.
 _LIMIT_KEY = "world_upkeep_calls_per_day"
 _BUCKET = "upkeep"

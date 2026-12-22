@@ -560,6 +560,8 @@ def _relation_out(definition: RelationDef) -> RelationOut:
         inverse_functional=definition.inverse_functional,
         transitive=definition.transitive,
         symmetric=definition.symmetric,
+        asymmetric=definition.asymmetric,
+        irreflexive=definition.irreflexive,
         inverse_of=definition.inverse_of,
         sub_property_of=definition.sub_property_of,
         iri=definition.iri,
@@ -1164,7 +1166,22 @@ def list_proposals(
     for item in items:
         if item.id in used:
             item.uses, item.quotes = used[item.id].uses, list(used[item.id].quotes)
+    _add_facts_to_withdraw(service, workspace_id, items)
     return ProposalListOut(items=items)
+
+
+def _add_facts_to_withdraw(
+    service: WorldModelService, workspace_id: uuid.UUID, items: Sequence[ProposalOut]
+) -> None:
+    """Say which fact each suggestion to withdraw one is about, with its quotes."""
+    ids = [item.fact_id for item in items if item.kind == "withdraw" and item.fact_id]
+    facts = service.repository.facts_by_ids(workspace_id, ids)
+    things = service.things_in(workspace_id, facts.values())
+    evidence = service.evidence_for(workspace_id, ids)
+    for item in items:
+        if item.kind == "withdraw" and item.fact_id in facts:
+            item.about = _fact_text(facts[item.fact_id], things)
+            item.quotes = [quote.quote for quote in evidence.get(item.fact_id, ())]
 
 
 @router.post("/proposals", response_model=ProposalOut, status_code=status.HTTP_201_CREATED)
@@ -1437,7 +1454,7 @@ def list_conflicts(
     service: ServiceDep,
     at: Annotated[datetime | None, Query()] = None,
 ) -> ConflictsOut:
-    """Functional conflicts, unordered successions, reasoning violations."""
+    """What can't all be true at once, but for what a person dismissed."""
     with _world_errors():
         conflicts = service.conflicts(principal.workspace_id, at=at)
     facts = service.repository.facts_by_ids(
@@ -1447,6 +1464,7 @@ def list_conflicts(
     return ConflictsOut(
         items=[
             ConflictOut(
+                key=conflict.key,
                 kind=conflict.kind,
                 predicate_key=conflict.predicate_key,
                 subject_id=conflict.subject_id,
@@ -1458,6 +1476,29 @@ def list_conflicts(
             for conflict in conflicts
         ]
     )
+
+
+@router.post("/conflicts/{key}/dismiss", status_code=status.HTTP_204_NO_CONTENT)
+def dismiss_conflict(
+    principal: PersonDep,
+    service: ServiceDep,
+    key: str,
+    at: Annotated[datetime | None, Query()] = None,
+) -> None:
+    """Leave a contradiction be until its facts change (WRITE, signed in on the web)."""
+    with _world_errors():
+        conflict = service.dismiss_conflict(
+            principal.workspace_id, key, actor=_actor(principal), at=at
+        )
+    _audit(
+        service,
+        principal,
+        "conflict_dismissed",
+        target_type="world_conflict",
+        target_id=None,
+        details={"kind": conflict.kind, "fact_ids": [str(i) for i in conflict.fact_ids]},
+    )
+    service.session.commit()
 
 
 # --------------------------------------------------------------------------- #
@@ -1560,6 +1601,8 @@ def create_relation(principal: WriterDep, service: ServiceDep, body: RelationIn)
             inverse_functional=body.inverse_functional,
             transitive=body.transitive,
             symmetric=body.symmetric,
+            asymmetric=body.asymmetric,
+            irreflexive=body.irreflexive,
             inverse_of=body.inverse_of,
             sub_property_of=body.sub_property_of,
             iri=body.iri,

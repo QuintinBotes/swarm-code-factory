@@ -18,7 +18,7 @@ from scf_db.models import CostEvent, Workspace
 from scf_db.models.cost import ModelPrice
 from scf_db.models.world import WorldFact, WorldJob, WorldPhraseLink, WorldProposal
 from scf_worker.world_upkeep import run_job, sweep_jobs
-from scf_world import RelationKind
+from scf_world import RelationKind, SourceKind, StatementInput
 from scf_world.jobs import set_upkeep_limit
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007621")
@@ -140,7 +140,7 @@ def test_words_are_asked_about_once_and_become_suggestions(
     _limit(factory, 50)
     _read(factory, "sits in", "dreams of")
     client = ScriptedClient(factory, _matches(None, "based_in"))
-    assert _run(factory, client) == {"refresh": "done", "link": "done"}
+    assert _run(factory, client) == {"refresh": "done", "link": "done", "fact_check": "done"}
 
     [request] = client.requests
     assert (request.tools, request.model, request.temperature) == ([], "cheap-model", 0.0)
@@ -163,8 +163,67 @@ def test_words_are_asked_about_once_and_become_suggestions(
     with factory() as s:
         s.execute(update(WorldJob).values(dirty_at=later))
         s.commit()
-    assert _run(factory, client, later) == {"refresh": "done", "link": "done"}
+    assert _run(factory, client, later) == {"refresh": "done", "link": "done", "fact_check": "done"}
     assert len(client.requests) == 1
+
+
+def _doubt(factory: sessionmaker[Session], *values: str) -> None:
+    """Facts recorded with little confidence, each with a quote."""
+    with factory() as s:
+        world = make_world_service(s)
+        for value in values:
+            fact = world.assert_input(
+                WS,
+                StatementInput(phrase="likes", subject_name="Acme", value=value, confidence=0.4),
+                source_kind=SourceKind.PERSON,
+                actor="u",
+            ).fact
+            world.repository.insert_evidence(
+                WS,
+                fact_id=fact.id,
+                source_ref="a.md",
+                chunk_index=0,
+                quote=f"Acme may like {value}",
+                start_offset=0,
+                end_offset=9,
+                doc_time=None,
+                now=fact.recorded_at,
+            )
+        s.commit()
+
+
+def test_doubtful_facts_are_read_again_once_and_only_suggested_to_withdraw(
+    factory: sessionmaker[Session],
+) -> None:
+    _doubt(factory, *(f"v{n}" for n in range(12)))
+    client = ScriptedClient(factory, _verdicts(10, wrong=3), _verdicts(2))
+    assert "fact_check" not in _run(factory, client), "off until an admin sets a limit"
+    _limit(factory, 50)
+    with factory() as s:  # words are the other job's
+        s.execute(update(WorldJob).where(WorldJob.kind == "link").values(dirty_at=None))
+        s.commit()
+    assert _run(factory, client) == {"fact_check": "done"}
+    assert [len(request.tools) for request in client.requests] == [0, 0]
+    with factory() as s:
+        [proposal] = s.scalars(select(WorldProposal)).all()
+        assert (proposal.kind, proposal.proposer) == ("withdraw", "scf:fact_check")
+        wrong = s.get_one(WorldFact, proposal.fact_id)
+        assert wrong.invalidated_at is None, "it changes nothing itself"
+        s.execute(update(WorldJob).values(dirty_at=LATER))
+        s.commit()
+    _run(factory, client, LATER + timedelta(days=1))
+    assert len([r for r in client.requests if "check facts" in (r.system or "")]) == 2
+
+
+def _verdicts(facts: int, *, wrong: int | None = None) -> str:
+    return json.dumps(
+        {
+            "answers": [
+                {"n": n, "supported": n != wrong, "why": "It says may."}
+                for n in range(1, facts + 1)
+            ]
+        }
+    )
 
 
 def test_a_run_stops_at_the_daily_limit_and_goes_on_the_next_day(

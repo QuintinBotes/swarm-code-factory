@@ -54,6 +54,8 @@ const RELATION_RULES = [
   ["inverse_functional", "One thing at a time per value"],
   ["transitive", "Carries on: A to B and B to C gives A to C"],
   ["symmetric", "Works both ways"],
+  ["asymmetric", "Never both ways"],
+  ["irreflexive", "Never to itself"],
 ] as const;
 
 type Editing =
@@ -486,6 +488,8 @@ function RelationForm({
     inverse_functional: item?.inverse_functional ?? false,
     transitive: item?.transitive ?? false,
     symmetric: item?.symmetric ?? false,
+    asymmetric: item?.asymmetric ?? false,
+    irreflexive: item?.irreflexive ?? false,
     inverse_of: item?.inverse_of ?? null,
     sub_property_of: item?.sub_property_of ?? null,
     iri: item?.iri ?? null,

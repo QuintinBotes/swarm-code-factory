@@ -45,6 +45,7 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     event,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -235,6 +236,13 @@ class WorldRelation(WorkspaceScopedModel):
     inverse_functional: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     transitive: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     symmetric: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: Never both ways at once, and never from a thing to itself (#768).
+    asymmetric: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    irreflexive: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
     inverse_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     sub_property_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)

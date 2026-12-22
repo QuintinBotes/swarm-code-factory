@@ -104,7 +104,22 @@ export function ProposalsPanel({
             key={proposal.id}
             className="flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3"
           >
-            {entries.length > 0 ? (
+            {proposal.kind === "withdraw" ? (
+              <div className="flex flex-col gap-2 text-sm text-foreground">
+                <p>
+                  Withdraw “{proposal.about?.text ?? "a fact that is gone"}”?
+                  Its quotes:
+                </p>
+                {proposal.quotes?.map((quote) => (
+                  <blockquote
+                    key={quote}
+                    className="border-l-2 border-border pl-3 text-muted-foreground"
+                  >
+                    {quote}
+                  </blockquote>
+                ))}
+              </div>
+            ) : entries.length > 0 ? (
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
                 {entries.map((entry) => (
                   <div key={entry.key} className="contents">

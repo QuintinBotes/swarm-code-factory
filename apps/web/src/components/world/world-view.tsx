@@ -145,7 +145,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const changesQuery = useWorldEntityChanges(focusedId, undefined, client);
   const conflictsQuery = useWorldConflicts(at, client);
   const proposalsQuery = useWorldProposals(
-    { status: "proposed", kind: "fact" },
+    { status: "proposed", kind: ["fact", "withdraw"] },
     client,
   );
   const decideProposal = useDecideWorldProposal(client);
@@ -462,6 +462,8 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             onRetry={() => void conflictsQuery.refetch()}
             resolveLabel={resolveLabel}
             onFocusEntity={focusEntity}
+            editor={canEdit ? client : undefined}
+            at={at}
           />
         </div>
       ) : null}

@@ -185,7 +185,8 @@ const proposal: ProposalOut = {
 };
 
 const conflict: ConflictOut = {
-  kind: "functional",
+  key: "k1",
+  kind: "functional_overlap",
   predicate_key: "born_in",
   subject_id: "e1",
   object_id: null,
@@ -672,6 +673,53 @@ describe("WorldView", () => {
     );
   });
 
+  it("says what contradicts what, and dismisses it", async () => {
+    const client = makeClient({
+      dismissWorldConflict: vi.fn(() => Promise.resolve()),
+    });
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Conflicts" }));
+    expect(await screen.findByText("Two values at once")).toBeInTheDocument();
+    expect(screen.getByText("Charles Babbage born in York")).toBeVisible();
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Dismiss: Ada Lovelace born in London; Charles Babbage born in York",
+      }),
+    );
+    await waitFor(() =>
+      expect(client.dismissWorldConflict).toHaveBeenCalledWith("k1", {}),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "Conflicts" })).toHaveFocus(),
+    );
+  });
+
+  it("shows the fact and quotes of a suggestion to withdraw it", async () => {
+    const client = makeClient({
+      listWorldProposals: vi.fn(() =>
+        Promise.resolve({
+          items: [
+            {
+              ...proposal,
+              kind: "withdraw",
+              payload: {},
+              rationale: "It says coffee.",
+              about: { fact_id: "f1", subject_id: "e1", text: "Acme likes tea" },
+              quotes: ["Acme likes coffee."],
+            },
+          ],
+        }),
+      ),
+    });
+    renderView(client);
+    fireEvent.click(screen.getByRole("tab", { name: "Proposals" }));
+    expect(
+      await screen.findByText(/Withdraw “Acme likes tea”/),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Acme likes coffee.")).toBeInTheDocument();
+    expect(screen.getByText("It says coffee.")).toBeInTheDocument();
+  });
+
   it("Accept posts {accept: true}", async () => {
     const client = makeClient();
     renderView(client);
@@ -1108,6 +1156,8 @@ function relation(over: Partial<WorldRelationOut>): WorldRelationOut {
     inverse_functional: false,
     transitive: false,
     symmetric: false,
+    asymmetric: false,
+    irreflexive: false,
     inverse_of: null,
     sub_property_of: null,
     iri: null,
@@ -1311,6 +1361,8 @@ describe("Vocabulary", () => {
       inverse_functional: false,
       transitive: false,
       symmetric: false,
+    asymmetric: false,
+    irreflexive: false,
       inverse_of: null,
       sub_property_of: null,
       iri: "https://example.test/works-for",

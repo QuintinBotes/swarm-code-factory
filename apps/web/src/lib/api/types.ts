@@ -3175,6 +3175,8 @@ export interface ProposalOut {
   /** For words to link or add: how many facts use them, and quotes that do. */
   uses?: number | null;
   quotes?: string[];
+  /** The fact it is about, for a suggestion to withdraw one. */
+  about?: WorldFactText | null;
 }
 
 /** One page of entity search results (GET /world/entities). */
@@ -3224,6 +3226,8 @@ export interface ChangesOut {
 
 /** One functional conflict / unordered succession / reasoning violation. */
 export interface ConflictOut {
+  /** Stands for it while its facts stay as they are. */
+  key: string;
   kind: string;
   predicate_key: string | null;
   subject_id: string | null;
@@ -3396,6 +3400,8 @@ export interface WorldRelationEditIn {
   inverse_functional: boolean;
   transitive: boolean;
   symmetric: boolean;
+  asymmetric: boolean;
+  irreflexive: boolean;
   inverse_of: string | null;
   sub_property_of: string | null;
   iri: string | null;
@@ -3422,7 +3428,7 @@ export interface WorldVocabularyProblemOut {
 /** Query parameters accepted by GET /world/proposals (all optional). */
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
-  kind?: string;
+  kind?: string[];
   limit?: number;
   offset?: number;
 }

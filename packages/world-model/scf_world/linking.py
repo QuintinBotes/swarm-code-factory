@@ -717,6 +717,26 @@ def refresh_links(world: WorldModelService, workspace_id: uuid.UUID) -> LinksRef
     )
 
 
+def kinds_said(
+    world: WorldModelService, workspace_id: uuid.UUID, facts: Iterable[FactData]
+) -> dict[uuid.UUID, str]:
+    """The kind each of ``facts`` gives its subject, for those that say "is a" with a word
+    that is linked to one."""
+    links = {
+        row.phrase_norm: row.target_key
+        for row in world.repository.phrase_links(workspace_id)
+        if row.kind == "class"
+    }
+    return {
+        fact.id: links[normalise_phrase(fact.value)]
+        for fact in facts
+        if fact.predicate_key is None
+        and fact.value
+        and normalise_phrase(fact.phrase) in IS_A
+        and normalise_phrase(fact.value) in links
+    }
+
+
 def withdraw_unlinked(
     world: WorldModelService, workspace_id: uuid.UUID, *, now: datetime
 ) -> list[FactData]:
@@ -832,6 +852,7 @@ __all__ = [
     "WordUse",
     "decide",
     "decide_vocabulary",
+    "kinds_said",
     "link_same_words",
     "look_again",
     "make_link",

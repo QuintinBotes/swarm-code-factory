@@ -50,6 +50,7 @@ from scf_db.models import (
 from scf_db.models.world import WorldDocument
 from scf_knowledge.stores import PgVectorStore
 from scf_world import SourceKind, StatementInput, WorldModelService
+from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
@@ -461,6 +462,58 @@ def test_a_link_is_accepted_as_something_else_listed_and_undone(factory, clock, 
     with factory() as session:
         [row] = session.scalars(select(AuditLog).where(AuditLog.action == "world.link_undone"))
         assert row.details == {"target_key": "based_in", "facts_withdrawn": 1}
+
+
+def test_a_contradiction_is_dismissed_by_a_person_and_audited(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    body = {"key": "above", "label": "above", "kind": "state", "asymmetric": True}
+    made = client.post("/world/ontology/relations", json={**body, "irreflexive": True})
+    assert (made.json()["asymmetric"], made.json()["irreflexive"]) == (True, True)
+    assert (
+        client.post(
+            "/world/ontology/relations", json={**body, "key": "x", "symmetric": True}
+        ).status_code
+        == 422
+    )
+    for one, other in (("Up", "Down"), ("Down", "Up")):
+        said = {"subject": one, "phrase": "above", "predicate_key": "above", "object": other}
+        assert client.post("/world/facts", json=said).status_code == 201
+
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    [conflict] = people.get("/world/conflicts", headers=me).json()["items"]
+    assert conflict["kind"] == "both_ways"
+    path = f"/world/conflicts/{conflict['key']}/dismiss"
+    assert people.post(path, headers=_bearer(_key(auth, "person-bound"))).status_code == 403
+    assert people.post(path, headers=me).status_code == 204
+    assert people.get("/world/conflicts", headers=me).json()["items"] == []
+    assert people.post(path, headers=me).status_code == 404
+    with factory() as session:
+        [row] = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.conflict_dismissed")
+        )
+        assert row.details == {"kind": "both_ways", "fact_ids": conflict["fact_ids"]}
+
+
+def test_a_suggestion_to_withdraw_says_which_fact_and_does_it(factory, clock, auth) -> None:
+    client = _client(factory, clock, _principal())
+    said = {"subject": "Acme", "phrase": "likes", "value": "tea"}
+    fact = client.post("/world/facts", json=said).json()
+    with factory() as session:
+        world = make_world_service(session, clock=clock)
+        record_verdicts(world, WS, [Verdict(uuid.UUID(fact["id"]), False, "It says coffee.")])
+        session.commit()
+    people = _client(factory, clock, None)
+    me = _bearer(_jwt())
+    [proposal] = people.get("/world/proposals?kind=withdraw", headers=me).json()["items"]
+    assert (proposal["about"]["text"], proposal["rationale"]) == (
+        "Acme likes tea",
+        "It says coffee.",
+    )
+    resp = _decide(people, proposal, _jwt())
+    assert resp.status_code == 200, resp.text
+    phrases = {f["phrase"] for f in people.get("/world/facts", headers=me).json()["items"]}
+    assert "likes" not in phrases
 
 
 # --- proposals ---------------------------------------------------------------- #

@@ -38,6 +38,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from scf_contracts.redaction import REDACTED, redact_secrets
 from scf_db.models.world import (
+    WorldCheck,
     WorldClass,
     WorldDecision,
     WorldDerivation,
@@ -257,6 +258,8 @@ def _relation_def(row: WorldRelation) -> RelationDef:
         inverse_functional=row.inverse_functional,
         transitive=row.transitive,
         symmetric=row.symmetric,
+        asymmetric=row.asymmetric,
+        irreflexive=row.irreflexive,
         inverse_of=row.inverse_of,
         sub_property_of=row.sub_property_of,
         iri=row.iri,
@@ -390,6 +393,8 @@ class WorldRepository:
             inverse_functional=definition.inverse_functional,
             transitive=definition.transitive,
             symmetric=definition.symmetric,
+            asymmetric=definition.asymmetric,
+            irreflexive=definition.irreflexive,
             inverse_of=definition.inverse_of,
             sub_property_of=definition.sub_property_of,
             iri=definition.iri,
@@ -452,6 +457,8 @@ class WorldRepository:
         row.inverse_functional = definition.inverse_functional
         row.transitive = definition.transitive
         row.symmetric = definition.symmetric
+        row.asymmetric = definition.asymmetric
+        row.irreflexive = definition.irreflexive
         row.inverse_of = definition.inverse_of
         row.sub_property_of = definition.sub_property_of
         row.iri = definition.iri
@@ -1157,6 +1164,27 @@ class WorldRepository:
             )
         )
 
+    def dismissed_conflicts(self, workspace_id: uuid.UUID) -> set[str]:
+        return set(
+            self._session.scalars(
+                select(WorldCheck.key).where(
+                    WorldCheck.workspace_id == workspace_id, WorldCheck.kind == "conflict"
+                )
+            )
+        )
+
+    def dismiss_conflict(self, workspace_id: uuid.UUID, key: str, *, decided_by: str) -> None:
+        self._session.add(
+            WorldCheck(
+                workspace_id=workspace_id,
+                kind="conflict",
+                key=key,
+                verdict="dismissed",
+                decided_by=decided_by,
+            )
+        )
+        self._session.flush()
+
     def insert_fact_link(
         self,
         workspace_id: uuid.UUID,
@@ -1477,6 +1505,7 @@ class WorldRepository:
         rationale: str,
         gate: Mapping[str, Any],
         now: datetime,
+        fact_id: uuid.UUID | None = None,
     ) -> ProposalData:
         row = WorldProposal(
             workspace_id=workspace_id,
@@ -1487,6 +1516,7 @@ class WorldRepository:
             proposer=proposer,
             rationale=_masked(rationale),
             gate=dict(gate),
+            fact_id=fact_id,
             created_at=now,
             updated_at=now,
         )

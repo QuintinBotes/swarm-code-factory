@@ -29,7 +29,15 @@ from scf_world import (
     WorldRepository,
     WorldValidationError,
 )
-from scf_world.jobs import claim_job, due_jobs, fail_job, finish_job, pause_job, set_upkeep_limit
+from scf_world.jobs import (
+    JOB_KINDS,
+    claim_job,
+    due_jobs,
+    fail_job,
+    finish_job,
+    pause_job,
+    set_upkeep_limit,
+)
 from scf_world.linking import (
     LINK_ACTOR,
     LinksRefreshed,
@@ -742,10 +750,10 @@ def test_a_change_marks_the_workspaces_jobs_and_a_rolled_back_one_does_not(
         assert jobs() == set()
         service.create_class(WS, key="a", label="A")
         session.commit()
-        assert jobs() == {(WS, "refresh"), (WS, "link")}
+        assert jobs() == {(WS, kind) for kind in JOB_KINDS}
         service.query_facts(WS2)
         session.commit()
-        assert len(jobs()) == 2
+        assert len(jobs()) == len(JOB_KINDS)
 
 
 def test_a_job_is_due_after_a_change_and_only_with_an_allowance_when_it_needs_a_model(
@@ -764,14 +772,14 @@ def test_a_job_is_due_after_a_change_and_only_with_an_allowance_when_it_needs_a_
 
     set_upkeep_limit(session.get_one(Workspace, WS), 5)
     session.flush()
-    assert (due(), due(model=False)) == (["link", "refresh"], ["refresh"])
+    assert (due(), due(model=False)) == (sorted(JOB_KINDS), ["refresh"])
 
     [link] = [job_id for job_id, kind in kinds.items() if kind == "link"]
     claim = claim_job(session, link, now=now)
     assert claim is not None
     assert claim_job(session, link, now=now) is None, "one worker at a time"
     assert finish_job(session, claim)
-    assert due() == ["refresh"]
+    assert due() == sorted(set(JOB_KINDS) - {"link"})
 
 
 def test_a_failed_job_is_tried_three_more_times_and_then_waits_for_a_change(

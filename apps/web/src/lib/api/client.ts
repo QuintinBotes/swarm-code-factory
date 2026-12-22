@@ -236,7 +236,8 @@ export class ApiError extends Error {
 export interface RequestOptions {
   method?: string;
   body?: unknown;
-  query?: Record<string, string | number | boolean | undefined>;
+  /** A list gives the parameter once for each of its items. */
+  query?: Record<string, string | string[] | number | boolean | undefined>;
   signal?: AbortSignal;
   /** Bearer token / API key forwarded as the `Authorization` header. */
   token?: string;
@@ -265,7 +266,9 @@ function buildUrl(
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) {
-        url.searchParams.set(key, String(value));
+        for (const item of [value].flat()) {
+          url.searchParams.append(key, String(item));
+        }
       }
     }
   }
@@ -1963,6 +1966,14 @@ export class ScfApiClient {
     });
   }
 
+  /** Leave a contradiction be until its facts change. */
+  dismissWorldConflict(key: string, query?: { at?: string }): Promise<unknown> {
+    return this.request(`/world/conflicts/${encodeURIComponent(key)}/dismiss`, {
+      method: "POST",
+      query,
+    });
+  }
+
   /** What removing a fact for good takes with it (admin, signed in). */
   previewWorldRemoval(
     factId: string,
@@ -1991,9 +2002,13 @@ export class ScfApiClient {
 
   /** The words that wait for a link or a place in the vocabulary, most used first. */
   listWorldWords(): Promise<ProposalListOut> {
-    return this.request(
-      "/world/proposals?status=proposed&kind=link&kind=vocabulary&sort=uses",
-    );
+    return this.request("/world/proposals", {
+      query: {
+        status: "proposed",
+        kind: ["link", "vocabulary"],
+        sort: "uses",
+      },
+    });
   }
 
   /** What the words in documents mean in the vocabulary. */

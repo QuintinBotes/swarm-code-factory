@@ -1,10 +1,11 @@
 """Keep the world model up to date after it changes, in the background (#762).
 
-The world sweep starts each job that is due: ``refresh`` rebuilds what the links between
-words and the vocabulary give, without a model, and ``link`` asks a model what the words
-that have no link mean. What the model answers is only ever a suggestion (ADR-0005), it
-gets no tools (ADR-0014), and no call is made inside a database transaction. ``link`` is
-off until an admin sets a daily limit of model calls.
+The world sweep starts each job that is due, at most once a minute: ``refresh`` rebuilds
+what follows from the facts, without a model (#768); ``link`` asks a model what the words
+that have no link mean; ``fact_check`` asks it whether the quotes of doubtful facts support
+them. What the model answers is only ever a suggestion (ADR-0005), it gets no tools
+(ADR-0014), and no call is made inside a database transaction. The jobs that ask a model
+are off until an admin sets a daily limit of calls.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import datetime
+from itertools import batched
 from typing import TYPE_CHECKING
 
 from scf_api.services.world_service import make_world_service
@@ -24,6 +26,13 @@ from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
 from scf_worker.celery_app import celery_app
 from scf_worker.world_reading import MAX_TOKENS, TIME_LIMIT, Reader, default_reader, utc_now
+from scf_world.checking import (
+    FACTS_PER_CALL,
+    build_check_request,
+    doubtful_facts,
+    parse_check_reply,
+    record_verdicts,
+)
 from scf_world.jobs import (
     JobClaim,
     claim_job,
@@ -34,7 +43,7 @@ from scf_world.jobs import (
     reserve_call,
     update_job,
 )
-from scf_world.linking import refresh_links, suggest_links, suggest_vocabulary, words_to_ask
+from scf_world.linking import suggest_links, suggest_vocabulary, words_to_ask
 from scf_world.links import WORDS_PER_CALL, build_link_request, parse_link_reply
 
 if TYPE_CHECKING:
@@ -89,7 +98,10 @@ def run_job(
         if claim.kind == "refresh":
             _refresh(factory, claim, clock)
         else:
-            _link(factory, claim, reader, meter, clock)
+            if reader is None:
+                raise RuntimeError("no model is configured")
+            ask = _metered(factory, claim, reader, meter, clock)
+            _ASKING[claim.kind](factory, claim, ask, reader[1], clock)
     except _NoLongerHeldError:
         return "dropped"
     except _LimitReachedError:
@@ -117,7 +129,7 @@ def _refresh(
 ) -> None:
     with factory() as session:
         world = make_world_service(session, clock=clock)
-        refresh_links(world, claim.workspace_id)
+        world.refresh(claim.workspace_id)
         suggest_vocabulary(world, claim.workspace_id)
         session.commit()
 
@@ -125,14 +137,11 @@ def _refresh(
 def _link(
     factory: sessionmaker[Session],
     claim: JobClaim,
-    reader: Reader | None,
-    meter: UsageMeter | None,
+    complete: Callable[[ModelRequest], ModelResponse],
+    model: str,
     clock: Callable[[], datetime],
 ) -> None:
     """Ask what the words without a link mean, a call for every ``WORDS_PER_CALL``."""
-    if reader is None:
-        raise RuntimeError("no model is configured")
-    complete = _metered(factory, claim, reader, meter, clock)
     while True:
         with factory() as session:
             world = make_world_service(session, clock=clock)
@@ -141,11 +150,34 @@ def _link(
             classes = {c.key: c for c in world.list_classes(claim.workspace_id)}
         if not words:
             return
-        response = complete(build_link_request(words, relations, classes, model=reader[1]))
+        response = complete(build_link_request(words, relations, classes, model=model))
         answers = parse_link_reply(response.content, words, relations, classes)
         with factory() as session:
             suggest_links(make_world_service(session, clock=clock), claim.workspace_id, answers)
             session.commit()
+
+
+def _fact_check(
+    factory: sessionmaker[Session],
+    claim: JobClaim,
+    complete: Callable[[ModelRequest], ModelResponse],
+    model: str,
+    clock: Callable[[], datetime],
+) -> None:
+    """Ask whether the quotes of doubtful facts support them."""
+    with factory() as session:
+        doubtful = doubtful_facts(make_world_service(session, clock=clock), claim.workspace_id)
+    for facts in batched(doubtful, FACTS_PER_CALL):
+        verdicts = parse_check_reply(
+            complete(build_check_request(facts, model=model)).content, facts
+        )
+        with factory() as session:
+            record_verdicts(make_world_service(session, clock=clock), claim.workspace_id, verdicts)
+            session.commit()
+
+
+#: The jobs that ask a model, by kind.
+_ASKING = {"link": _link, "fact_check": _fact_check}
 
 
 def _metered(

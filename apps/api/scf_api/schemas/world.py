@@ -409,6 +409,8 @@ class ProposalOut(BaseModel):
     #: For words to link or add: how many facts use them, and quotes that do (lists only).
     uses: int | None = None
     quotes: list[str] = Field(default_factory=list)
+    #: The fact it is about, in words, for a suggestion to withdraw one (lists only).
+    about: FactTextOut | None = None
 
 
 class ProposalListOut(BaseModel):
@@ -523,6 +525,8 @@ class DeriveOut(BaseModel):
 
 
 class ConflictOut(BaseModel):
+    #: Stands for it while its facts stay as they are: dismissing takes it.
+    key: str
     kind: str
     predicate_key: str | None
     subject_id: uuid.UUID | None
@@ -583,6 +587,10 @@ class RelationEditIn(BaseModel):
     inverse_functional: bool = False
     transitive: bool = False
     symmetric: bool = False
+    #: Never both ways at once.
+    asymmetric: bool = False
+    #: Never from a thing to itself.
+    irreflexive: bool = False
     inverse_of: str | None = None
     sub_property_of: str | None = None
     iri: str | None = Field(default=None, max_length=512)
@@ -608,6 +616,8 @@ class RelationOut(BaseModel):
     inverse_functional: bool
     transitive: bool
     symmetric: bool
+    asymmetric: bool
+    irreflexive: bool
     inverse_of: str | None
     sub_property_of: str | None
     iri: str | None

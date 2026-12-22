@@ -325,6 +325,8 @@ class RelationDef:
     inverse_functional: bool = False
     transitive: bool = False
     symmetric: bool = False
+    asymmetric: bool = False
+    irreflexive: bool = False
     inverse_of: str | None = None
     sub_property_of: str | None = None
     iri: str | None = None
