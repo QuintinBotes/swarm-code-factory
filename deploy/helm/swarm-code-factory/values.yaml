@@ -519,6 +519,45 @@ metrics:
     labels: {}
     # Where Prometheus runs: the network policies let only it reach the metrics port.
     namespace: monitoring
+  # Compose's alert and recording rules, as Prometheus Operator PrometheusRules. They
+  # read what the ServiceMonitor scrapes: turn both on.
+  prometheusRule:
+    enabled: false
+    labels: {}
+  # Compose's Grafana dashboards, in a ConfigMap that Grafana's sidecar loads by label.
+  dashboards:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+    # The uids of the data sources in your Grafana.
+    datasources:
+      prometheus: prometheus
+      loki: loki
+
+# An OpenTelemetry collector, and the api, the workers and the MCP gateway sending
+# their traces to it. It runs Compose's configuration
+# (deploy/observability/otel-collector/config.yaml) with `config` merged over it.
+otelCollector:
+  enabled: false
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.115.1"
+    digest: sha256:d2da12c4336a79758826700be9e21ecf4a9f7d945b7f8a58ba55ee3fa45427c8
+  # A Secret whose keys become environment variables, for ${env:NAME} in `config`.
+  existingSecret: ""
+  config:
+    exporters:
+      otlp/tempo:
+        endpoint: tempo.monitoring:4317
+      otlphttp/loki:
+        endpoint: http://loki.monitoring:3100/otlp
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
 
 # --------------------------------------------------------------------------- #
 # Durable workflow engine (Temporal, F25 / #277).                              #
@@ -625,6 +664,9 @@ sandbox:
     # NetworkPolicy peers (podSelector / namespaceSelector) that a sandbox whose
     # network is `egress` may reach, besides cluster DNS. No ipBlock.
     egressTo: []
+    # host:port that any pod without a network policy can reach. A sandbox gets its first
+    # command once it can no longer reach it. Empty: the API server's address.
+    policyCheckAddress: ""
   runtimeClasses:
     gvisor:
       enabled: false

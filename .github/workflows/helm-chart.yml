@@ -5,16 +5,20 @@ on:
     branches: [main]
     paths:
       - "deploy/helm/**"
+      - "deploy/observability/**"  # the chart's files/ link to it
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
+      - "packages/agent-runtime/scf_agent/sandbox/**"
       - ".github/workflows/helm-chart.yml"
   pull_request:
     paths:
       - "deploy/helm/**"
+      - "deploy/observability/**"  # the chart's files/ link to it
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
+      - "packages/agent-runtime/scf_agent/sandbox/**"
       - ".github/workflows/helm-chart.yml"
   workflow_dispatch:
 
@@ -119,7 +123,7 @@ jobs:
             --build-arg SCF_SANDBOX_BASE=swarm-code-factory/sandbox-base:0.1.0 \
             -f deploy/sandbox/python.Dockerfile deploy/sandbox
 
-      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback)
+      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback + monitoring)
         env:
           FORGE_KIND_CLUSTER: forge-ci   # reuse the kind-action cluster
         run: uv run --with pyyaml pytest deploy/helm/tests/e2e -q -m kind

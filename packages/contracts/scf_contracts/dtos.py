@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import uuid
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -268,9 +269,8 @@ class RepoTarget(_Model):
     branch_prefix: str | None = None
     base_branch: str = "main"
     worktree: bool = True
-    #: How a run that is not inside a workflow run delivers its commit (#638):
-    #: ``pull_request`` pushes the run branch and opens a pull request; ``branch``
-    #: pushes the run branch and opens none.
+    #: How a run delivers its commit (#638, #931): ``pull_request`` pushes the run branch
+    #: and opens a pull request; ``branch`` pushes the run branch and opens none.
     delivery: Literal["pull_request", "branch"] = "pull_request"
     # --- F22 multi-repo coordination ---------------------------------------- #
     #: Exactly one target in a multi-repo task is ``primary`` (the dependency
@@ -627,6 +627,8 @@ class DiffGateRules(_Model):
 
     ``min_dependency_age_days`` is the youngest a dependency the change adds may be;
     ``allowed_packages`` names packages exempt from that age (they must still exist).
+    ``vulnerability_severity`` is the mildest known vulnerability that fails a version
+    the change adds (#945); one its advisory does not rate fails it at any setting.
 
     ``secret_allowed_files`` names files whose secret-scan matches are allowed, and
     recorded as allowed. Each is one file path relative to the repository root,
@@ -642,6 +644,7 @@ class DiffGateRules(_Model):
     min_dependency_age_days: int = Field(default=MIN_DEPENDENCY_AGE_DAYS, ge=0)
     allowed_packages: list[str] = Field(default_factory=list)
     secret_allowed_files: list[str] = Field(default_factory=list)
+    vulnerability_severity: Literal["low", "medium", "high", "critical"] = "high"
     sast_analyzer: Literal["bandit"] = "bandit"
     sast_severity: Literal["low", "medium", "high"] = "high"
     test_integrity: Literal["hold", "report"] = "hold"
@@ -770,6 +773,29 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class PolicyMutation(_Model):
+    """The ``mutation`` block: a declared mutation-testing command (#401).
+
+    ``command`` writes a mutation-testing-report-schema JSON report at ``report_path``,
+    a path from the repository root. Mutants that survive on lines the change adds are
+    shown to the reviewer and attested; they block nothing.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    report_path: str = Field(min_length=1)
+    timeout_seconds: int = Field(default=900, gt=0)
+
+    @field_validator("report_path")
+    @classmethod
+    def _inside_the_repository(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if path.is_absolute() or ".." in path.parts or not path.name or path.parts[0] == ".git":
+            raise ValueError("report_path must be a file path from the repository root")
+        return value
+
+
 class PolicySetup(_Model):
     """The ``setup`` block: installs the repository's dependencies before its checks (#693).
 
@@ -847,6 +873,8 @@ class Policy(_Model):
     risk_rules: RiskRules | None = None
     #: #404: absent means no end-to-end check is declared (``e2e: none_declared``).
     e2e: E2ECheck | None = None
+    #: #401: absent means no mutation testing is declared.
+    mutation: PolicyMutation | None = None
 
     @model_validator(mode="after")
     def _validate_rules(self) -> Policy:
@@ -1552,6 +1580,7 @@ __all__ = [
     "OpenQuestion",
     "PRGroup",
     "Policy",
+    "PolicyMutation",
     "PolicySkillProfiles",
     "ProviderFailureStopReason",
     "PullRequest",

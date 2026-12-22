@@ -55,7 +55,7 @@ def test_the_worker_may_manage_pods_in_the_sandbox_namespace_and_nothing_else() 
     assert role["metadata"]["namespace"] == binding["metadata"]["namespace"] == "scf-sandbox"
     granted = {r: set(rule["verbs"]) for rule in role["rules"] for r in rule["resources"]}
     assert granted == {
-        "pods": {"create", "get", "list", "watch", "delete"},
+        "pods": {"create", "get", "list", "delete"},
         "pods/exec": {"create", "get"},
         "namespaces": {"get"},
     }
@@ -109,6 +109,13 @@ def test_a_namespace_of_the_operators_is_used_and_not_created() -> None:
     assert _of(docs, "Namespace") == {}
     assert _of(docs, "Role")["scf-sandbox"]["metadata"]["namespace"] == "mine"
     assert _config(docs)["SCF_SANDBOX_K8S_NAMESPACE"] == "mine"
+
+
+def test_the_policy_check_address_is_set_only_when_given() -> None:
+    key = "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS"
+    assert key not in _config(_render(*ON))
+    docs = _render(*ON, "sandbox.kubernetes.policyCheckAddress=1.1.1.1:443")
+    assert _config(docs)[key] == "1.1.1.1:443"
 
 
 def test_sandbox_pods_take_no_traffic_and_reach_only_the_named_peers() -> None:

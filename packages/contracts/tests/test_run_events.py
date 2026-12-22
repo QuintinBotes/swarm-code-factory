@@ -93,3 +93,62 @@ def test_model_text_is_observed_and_tool_observations_fold_into_their_call() -> 
         == []
     )
     assert events_for_step(Step(kind=StepKind.MESSAGE)) == []
+
+
+RUNNER = f"runner:{uuid.UUID(int=7)}"
+
+
+def _external(event_type: RunEventType, **over: object) -> RunEvent:
+    fields = {
+        "run_id": uuid.uuid4(),
+        "seq": 1,
+        "type": event_type,
+        "ts": NOW,
+        "summary": "x",
+        "enforcement": "observed",
+        "observed_by": RUNNER,
+        "payload": {"gated_by": "none"},
+    }
+    return RunEvent.model_validate({**fields, **over})
+
+
+@pytest.mark.parametrize("event_type", list(RunEventType))
+def test_an_external_observer_never_makes_an_event_enforced_by_scf(
+    event_type: RunEventType,
+) -> None:
+    event = _external(event_type)
+    assert (event.observed_by, event.enforceable) == (RUNNER, False)
+    for lie in ({"enforceable": True}, {"enforcement": "gated"}, {"payload": {}}):
+        with pytest.raises(ValueError):
+            _external(event_type, **lie)
+    # Its own rules may have gated only what the table says is gated at all.
+    own_gate = {"payload": {"gated_by": RUNNER}}
+    if ENFORCEMENT[event_type] == "gated":
+        assert _external(event_type, **own_gate).payload["gated_by"] == RUNNER
+    else:
+        with pytest.raises(ValueError):
+            _external(event_type, **own_gate)
+
+
+@pytest.mark.parametrize("gate", ["forge", "scf", f"runner:{uuid.UUID(int=8)}", None])
+def test_an_external_event_names_no_other_gate(gate: str | None) -> None:
+    with pytest.raises(ValueError):
+        _external(RunEventType.TOOL_COMPLETED, payload={"gated_by": gate})
+
+
+@pytest.mark.parametrize(
+    "observer",
+    [
+        "tervin",
+        "scf",
+        "",
+        "runner:",
+        "runner:laptop",
+        f"runner:{uuid.UUID(int=7)}\n",
+        f"runner:{uuid.UUID(int=7).hex}",
+        "runner:ABCDEF00-0000-0000-0000-000000000000",
+    ],
+)
+def test_an_unknown_observer_is_refused(observer: str) -> None:
+    with pytest.raises(ValueError):
+        _external(RunEventType.AGENT_MESSAGE, observed_by=observer)

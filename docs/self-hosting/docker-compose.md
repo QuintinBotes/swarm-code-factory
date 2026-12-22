@@ -130,6 +130,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Expire pending approvals past their `expires_at` SLA | 60s | `SCF_APPROVAL_EXPIRE_INTERVAL_SECONDS` |
 | Reconcile runs launched to a non-inline executor | 60s | `SCF_RUN_RECONCILE_INTERVAL_SECONDS` |
 | Dispatch due scheduled (cron) automation rules | every minute | none |
+| Dispatch, once, an automation trigger left unprocessed for `SCF_AUTOMATION_SWEEP_AFTER_SECONDS` (default 300); delete processed triggers after 30 days | 300s | none |
 | Reap orphaned sandbox containers | 300s | `SCF_SANDBOX_REAP_INTERVAL_SECONDS` |
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
