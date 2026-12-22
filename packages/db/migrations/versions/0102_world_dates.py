@@ -68,10 +68,9 @@ def downgrade() -> None:
             for column in columns:
                 batch_op.drop_column(column.name)
     if postgres:
+        there = _there("world_fact")
         blanks = {
-            name: blank
-            for name, blank in REMOVAL_BLANKS["world_fact"].items()
-            if not name.startswith("known_on")
+            name: blank for name, blank in REMOVAL_BLANKS["world_fact"].items() if name in there
         }
         op.execute(
             "CREATE TRIGGER world_fact_tombstone BEFORE UPDATE OR DELETE ON world_fact "
