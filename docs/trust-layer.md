@@ -210,6 +210,26 @@ binds every activity except `scf.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Mutation testing** (#401) shows the reviewer where the tests pin nothing. A policy may
+  declare a command that writes a
+  [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements)
+  JSON report, which several engines produce:
+
+  ```yaml
+  mutation:
+    command: "npx stryker run"
+    report_path: "reports/mutation/mutation.json"   # from the repository root
+    timeout_seconds: 900       # the default; never above the sandbox's limit
+  ```
+
+  It runs once the checks and the criterion proof passed, on a fresh worktree of the
+  head commit, with the same network as the checks: none. Paths in the report are read
+  from the repository root. Mutants that survive on lines the change adds go to the
+  reviewer, up to 20 of them, and to the attestation with their counts. They block
+  nothing. A report that is missing, malformed or late is recorded as `not_run` with
+  its reason, and a policy without the block as `none_declared`; neither counts as a
+  pass. Like every check, the block is read from the base branch, so a change cannot
+  alter it for itself.
 - **Admission** (#609) is a governed run's first step, before any model spend. It
   checks what every later step needs of the repository: a readable policy on the base
   branch that declares a `tests_command` and at least one check, a usable reviewer and
@@ -342,7 +362,8 @@ binds every activity except `scf.resume_agent`:
   `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
   request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
-  - names a task already on another repository (`task_repository_mismatch`);
+  - names a task already on another repository (`task_repository_mismatch`), or
+    asks for another `delivery` than the task's target (`task_delivery_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
@@ -385,13 +406,17 @@ binds every activity except `scf.resume_agent`:
   - A report run (`run_kind: report`, #649) changes no repository, so it takes the
     direct path on every stack. Its checkout is mounted read-only and the agent has no
     tool that writes, commits or pushes; its report is in `artifacts.report`.
-  - A repository target's `delivery` (#638) says how the direct path delivers:
+  - A repository target's `delivery` (#638, #931) says how a run delivers:
     `pull_request` (the default) pushes the run branch and opens a pull
     request; `branch` pushes the branch with a `contents:write` token and opens
     none, and records `delivery: {"mode": "branch", "branch", "commit",
     "status"}` with `pushed`, `not_configured` (no credentials) or `failed`
-    (which fails the run). A governed run always opens its pull request, so
-    the `pr` gate has one to decide on.
+    (which fails the run). A governed run takes the task's target. With `branch`
+    it still passes its gates, checks, review and adversary and gets its signed
+    attestation; it then pushes the branch, or keeps it in the mirror when the
+    workspace has no code host credentials (`not_configured`), records `delivery`
+    on the workflow run and ends `closed` (event `branch_delivered`). It opens no
+    `pr` gate: SCF merges nothing, so there is nothing for that gate to decide.
 - **A cancel** at a gate expires that gate's open request with the reason
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
@@ -613,8 +638,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   - `change` (the default): each test must fail on the code before the change and
     pass on the change;
   - `keep`: each test must pass on both;
-  - `check`: proven when the named declared policy command passed on the head in
-    the same run;
+  - `check`: proven when the named declared policy command, or `e2e` for the
+    policy's end-to-end check (#404), passed on the head in the same run. A change
+    that touches no path in `e2e.paths` runs no journey, so `e2e` proves nothing there;
   - `person`: neither run nor proven; listed as waiting for a person.
 
   An unknown criterion id or a malformed entry invalidates the whole map
@@ -1092,6 +1118,12 @@ workspace's API and the deployment's public key, and no access to its database:
    It exits `0` and prints `VERIFIED` and each subject.
 4. Check that a subject's `gitCommit` is the full id of the commit, and that its
    name is the repository and branch expected.
+
+**A run's evidence as a bundle.** `scf-verify --export-evidence <run> --workspace <id>
+--out <dir>` writes what SCF recorded for a completed workflow run in the
+[Software Factory Specification](./software-factory-spec/v0.1/spec.md)'s format, which
+its conformance suite checks offline. What it holds and the level SCF claims are in
+[SCF's conformance](./software-factory-spec/scf-conformance.md).
 
 The envelope is a standard DSSE envelope with an in-toto v1 Statement and an
 Ed25519 signature over the PAE. Other DSSE and in-toto tooling can verify it with

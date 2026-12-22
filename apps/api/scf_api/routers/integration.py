@@ -70,6 +70,7 @@ from scf_api.services.context_service import (
     resolve_run_for_pull_request,
 )
 from scf_api.services.pull_request_status import workspace_github_client
+from scf_api.services.pushed_sync import sync_pushed_sources
 from scf_api.services.repositories import (
     NO_APP,
     RepositoryExists,
@@ -103,6 +104,7 @@ from scf_contracts import (
 from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import APIKeyKind, RepoProvider
 from scf_db.models import AgentRun, PagingSetting, SlackDigestSetting
+from scf_db.models.enums import RepoProvider as DbRepoProvider
 from scf_integrations import (
     AuditSink,
     GitHubAuditEvent,
@@ -766,9 +768,19 @@ async def github_webhook(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="invalid webhook payload",
         ) from exc
-    # Signature-verified by here: a closed PR writes outcome feedback for
-    # the facts its run consumed (spec J §2.5). Every other event keeps
-    # the long-standing pure CI-parsing behaviour and response.
+    # Signature-verified by here, which covers every workspace's use of the App.
+    if (event.event_type or "").lower() == "push":
+        repository = event.payload.get("repository")
+        sync_pushed_sources(
+            feedback_factory,
+            DbRepoProvider.GITHUB,
+            repository_url=repository.get("html_url") if isinstance(repository, dict) else None,
+            ref=event.payload.get("ref"),
+            after=event.payload.get("after"),
+        )
+    # A closed PR writes outcome feedback for the facts its run consumed
+    # (spec J §2.5). Every other event keeps the long-standing pure
+    # CI-parsing behaviour and response.
     feedback = _record_pr_feedback(feedback_factory, event, client_for)
     if isinstance(feedback, Integration):
         await _complete_run(engine_for, feedback)

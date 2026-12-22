@@ -60,12 +60,14 @@ from scf_contracts.run_context import (
     CHECKS_KEY,
     CRITERIA_KEY,
     CRITERION_PROOF_CHECK,
+    DELIVERY_KEY,
     HELD_OUT_CHECK,
     HELD_OUT_KEY,
     INDEPENDENT_REVIEW_CHECK,
     INSTRUCTION_FILES_KEY,
     KNOWLEDGE_FAILED_KEY,
     MERGE_GUARD_KEY,
+    MUTATION_KEY,
     POLICY_HELD_KEY,
     PRECONDITIONS_UNMET_KEY,
     PULL_REQUEST_KEY,
@@ -122,9 +124,10 @@ from scf_worker.dispatch import (
     workspace_mirrors,
 )
 from scf_worker.dispatch import run_mirror as _mirror
-from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr
+from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.mutation_check import mutation_facts
 from scf_worker.readiness import Gap, readiness_gaps
 from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
@@ -1355,6 +1358,15 @@ def run_checks_service(
                 bound=bound,
             )
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=proof_pause)
+        if policy is not None:  # advice for the reviewer (#401): never one of the checks
+            facts[MUTATION_KEY] = mutation_facts(
+                mirror,
+                base=target.base_branch,
+                head=str(head),
+                policy=policy,
+                run_id=agent_run.id,
+                workspace_id=inp.workspace_id,
+            )
         read_first = [
             (_INSTRUCTIONS_WHY, facts.get(INSTRUCTION_FILES_KEY) or []),
             (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
@@ -1370,6 +1382,7 @@ def run_checks_service(
                 project_id=task.project_id,
                 reviewer=reviewer_,
                 read_first=read_first,
+                survivors=(facts.get(MUTATION_KEY) or {}).get("survivors") or [],
             )
         except ReviewerRefused as refused:
             _record_checks(
@@ -1657,6 +1670,7 @@ def _independent_review(
     project_id: uuid.UUID,
     reviewer: Callable[[str], ModelClient],
     read_first: list[tuple[str, list[str]]],
+    survivors: list[dict[str, Any]],
 ) -> CheckRun:
     """Judge the change with a reviewer of another model family, as one check (#173).
 
@@ -1687,6 +1701,7 @@ def _independent_review(
             reviewer=model,
             builder_model=str(builder.model),
             read_first=read_first,
+            survivors=survivors,
         )
         refuse_silent_cli(model, result.status, result.error)
         with factory() as session:
@@ -1920,6 +1935,10 @@ def open_pr_service(
     repository's code host does the work (#375); without the workspace's credentials
     for it (#186), or with no code host for the connection's provider, the activity
     refuses: nothing can be delivered.
+
+    A target with ``delivery: branch`` opens no pull request (#931): the branch is
+    pushed when the workspace has a code host for it and stays in the mirror when it
+    has none, and the run records which under ``delivery``, as the direct path does.
     """
 
     def open_pr(inp: OpenPrInput) -> OpenPrResult:
@@ -1953,7 +1972,8 @@ def open_pr_service(
             "session_factory": factory,
             "transport": transport,
         }
-        host: CodeHost | None
+        host: CodeHost | None = None
+        branch_only = target.delivery == "branch"
         try:
             if credentials is None:
                 host = run_code_host(repo=target.repo, **scope)
@@ -1961,10 +1981,11 @@ def open_pr_service(
                 creds = credentials(inp.workspace_id, target.repo)
                 host = None if creds is None else github_code_host(creds, **scope)
         except CodeHostUnsupported as exc:
-            raise ApplicationError(
-                str(exc), type="CodeHostUnsupported", non_retryable=True
-            ) from exc
-        if host is None:
+            if not branch_only:
+                raise ApplicationError(
+                    str(exc), type="CodeHostUnsupported", non_retryable=True
+                ) from exc
+        if host is None and not branch_only:
             raise ApplicationError(
                 "this workspace has no GitHub App credentials: the pull request cannot be opened",
                 type="GitHubAppNotConfigured",
@@ -1979,6 +2000,30 @@ def open_pr_service(
                 type="NoChangesToDeliver",
                 non_retryable=True,
             )
+        if branch_only:
+            with factory() as session:  # signed as for a pull request, once per head
+                AttestationService(session).attest_pull_request(
+                    inp.workflow_run_id, repository=target.repo, head_commit=str(head)
+                )
+                session.commit()
+            if host is not None:
+                push_branch(
+                    repo_path=mirror,
+                    branch=str(branch),
+                    repo_full_name=target.repo,
+                    workspace_id=inp.workspace_id,
+                    host=host,
+                    push=push,
+                )
+            delivery = {
+                "mode": "branch",
+                "branch": str(branch),
+                "commit": str(head),
+                "status": "not_configured" if host is None else "pushed",
+            }
+            _record_on_run(factory, inp.workflow_run_id, inp.workspace_id, {DELIVERY_KEY: delivery})
+            return OpenPrResult(delivery="branch")
+        assert host is not None  # refused above
         # A run from a tracker issue leads with the issue's key, so the tracker links it (#379).
         tracker = (workflow_run.context.get("trigger") or {}).get("tracker") or {}
         key = tracker.get("external_key") or task.key

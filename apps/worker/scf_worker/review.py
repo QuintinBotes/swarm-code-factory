@@ -13,6 +13,7 @@ import re
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -301,11 +302,13 @@ def review_change(
     reviewer: str,
     builder_model: str,
     read_first: Sequence[tuple[str, list[str]]] = (),
+    survivors: Sequence[dict[str, Any]] = (),
 ) -> tuple[ReviewVerdict, AgentObjective, AgentRunResult]:
     """Run the reviewer on ``base...head``: its verdict, its objective and how it ended.
 
     ``read_first`` pairs a one-line reason with the paths whose diffs the reviewer is
     given before the rest of the diff, such as the tests the change modifies (#390).
+    ``survivors`` are the mutants on added lines that no test caught (#401).
     Only a reviewer run that succeeded can approve; one that failed or escalated
     requests changes (``reviewer_run_failed``).
     """
@@ -331,6 +334,7 @@ def review_change(
             "review": {
                 "criteria": criteria,
                 **({"read_first": first} if first else {}),
+                **({"survivors": list(survivors)} if survivors else {}),
                 "diff": diff[:room],
                 "truncated": truncated,
             },
