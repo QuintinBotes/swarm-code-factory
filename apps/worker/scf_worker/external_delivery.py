@@ -14,6 +14,7 @@ import logging
 import os
 import subprocess
 import tempfile
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,7 +44,9 @@ from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch, pol
 from scf_worker.run_workspace import run_branch
 
 __all__ = [
+    "MAX_ADDED_PATHS",
     "MAX_CLOSE_ATTEMPTS",
+    "MAX_NEW_COMMITS",
     "MAX_OBJECT_BYTES",
     "MAX_UNPACKED_BYTES",
     "BundleRefused",
@@ -60,6 +63,11 @@ MAX_CLOSE_ATTEMPTS = 3
 #: them into memory, and a small bundle can unpack to gigabytes.
 MAX_UNPACKED_BYTES = 128 * 1024 * 1024
 MAX_OBJECT_BYTES = 32 * 1024 * 1024
+#: What each new commit's files may add to the leased commit's: one object counts once
+#: above, however many paths name it. The bytes are held to ``MAX_UNPACKED_BYTES``.
+MAX_ADDED_PATHS = 20_000
+#: Every new commit is read on its own, by the size check and by the secret scan.
+MAX_NEW_COMMITS = 200
 _BASE_REF = "refs/heads/scf-base"
 _GIT_TIMEOUT = 300
 
@@ -68,7 +76,7 @@ class BundleRefused(ValueError):
     """The runner's bundle is not what its lease allows; nothing of it is delivered."""
 
 
-def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
+def _command(repo: Path, *args: str) -> tuple[list[str], dict[str, str]]:
     """Git with no hook, no configuration but the repository's, and no way to ask."""
     env = {
         "PATH": os.environ.get("PATH", os.defpath),
@@ -87,8 +95,13 @@ def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
         "gc.auto=0",
     ]
     flags = [part for option in options for part in ("-c", option)]
-    return subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
-        ["git", *flags, "-C", str(repo), *args],
+    return ["git", *flags, "-C", str(repo), *args], env
+
+
+def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
+    argv, env = _command(repo, *args)
+    return subprocess.run(  # nosec B603  # git with an argv list; no shell
+        argv,
         env=env,
         input=stdin,
         check=True,
@@ -99,8 +112,45 @@ def _git(repo: Path, *args: str, stdin: str | None = None) -> str:
     ).stdout
 
 
+def _expanded(
+    repo: Path, tree: str, deadline: float, limit: tuple[int, int] | None = None
+) -> tuple[int, int]:
+    """The paths of ``tree``, directories too, and their bytes with their names'.
+
+    Read as git writes them, so passing ``limit`` stops git too: the tree of a small
+    bundle can name more paths than could ever be listed.
+    """
+    argv, env = _command(repo, "ls-tree", "-r", "-t", "-l", tree)
+    paths = size = 0
+    with subprocess.Popen(  # nosec B603  # git with an argv list; no shell
+        argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    ) as git:
+        assert git.stdout is not None
+        try:
+            for line in git.stdout:  # "<mode> <type> <sha> <size or ->\t<path>", path quoted
+                held = line.split(None, 4)[3]
+                paths, size = paths + 1, size + len(line) + (int(held) if held.isdigit() else 0)
+                if limit and (paths > limit[0] or size > limit[1]):
+                    raise BundleRefused(
+                        f"a commit adds more than {MAX_ADDED_PATHS} paths"
+                        f" or {MAX_UNPACKED_BYTES} bytes to the leased commit"
+                    )
+                if time.monotonic() > deadline:
+                    raise BundleRefused("its size could not be read in time")
+        except BundleRefused:
+            git.kill()
+            raise
+    if git.returncode:
+        raise subprocess.CalledProcessError(git.returncode, "git ls-tree")
+    return paths, size
+
+
 def _refuse_oversized(repo: Path, base: str, head: str) -> None:
-    """Refuse ``base..head`` when its new objects are too large; reads sizes, no content."""
+    """Refuse ``base..head`` when it is too large to judge; reads sizes, no content."""
+    commits = f"--max-count={MAX_NEW_COMMITS + 1}"
+    trees = _git(repo, "log", "--format=%T", commits, f"{base}..{head}").split()
+    if len(trees) > MAX_NEW_COMMITS:
+        raise BundleRefused(f"it holds more than {MAX_NEW_COMMITS} commits")
     new = _git(repo, "rev-list", "--objects", "--no-object-names", f"{base}..{head}")
     sizes = _git(repo, "cat-file", "--batch-check=%(objectsize)", stdin=new)
     total = 0
@@ -110,6 +160,10 @@ def _refuse_oversized(repo: Path, base: str, head: str) -> None:
             raise BundleRefused(f"it holds an object over {MAX_OBJECT_BYTES} bytes")
     if total > MAX_UNPACKED_BYTES:
         raise BundleRefused(f"it unpacks to more than {MAX_UNPACKED_BYTES} bytes")
+    deadline = time.monotonic() + _GIT_TIMEOUT
+    paths, size = _expanded(repo, base, deadline)
+    for tree in dict.fromkeys(trees):
+        _expanded(repo, tree, deadline, (paths + MAX_ADDED_PATHS, size + MAX_UNPACKED_BYTES))
 
 
 def import_bundle(mirror: Path, bundle: bytes, *, branch: str, base_commit: str) -> str:
