@@ -359,6 +359,30 @@ as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
 come back. A directory left out this way counts in `resources_skipped`: in a
 git checkout as the files git lists under it, elsewhere as one entry.
 
+## Searching and reading what was synced
+
+`POST /knowledge/search`, the `knowledge_search` tool and the knowledge page can
+narrow a search and show more than one page:
+
+| In `scope` | In the tool | Meaning |
+| --- | --- | --- |
+| `source_types` | `kinds` | Only these kinds: `repo`, `mcp`, `document`, `url` |
+| `source_ids` | `source` | Only these sources; the tool also takes a name or uri |
+| `path_globs` | `path` | Only this path and what is under it, or a pattern: `*` is any text, `?` one character |
+| `indexed_after`, `indexed_before` | the same | Only passages that entered the index, as new or changed text, from or until then |
+
+The date is when SCF indexed the text, not the date of the commit or the issue.
+
+Pass a response's `next_offset` as `offset` for the next page; it is `null` after the
+last one. The pages hold the best 200 matches of each search method, so narrow a
+search that has more. `GET /knowledge/document` and `knowledge_document` return a long
+document in parts: pass `next_cursor` as `cursor` to read on. If the document was
+indexed again with other text in between, the cursor is refused with `409`.
+
+SCF's own guides are searched separately, on the **Help** page (`/help`), with
+`GET /help/search` or with the `help_search` tool. They ship with the API image, so
+this needs no internet connection.
+
 ## Reading documents for facts
 
 SCF can read a source's documents with the configured model and add what they

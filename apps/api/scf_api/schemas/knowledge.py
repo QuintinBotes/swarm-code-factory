@@ -44,6 +44,8 @@ class KnowledgeSearchResponse(BaseModel):
     legs: list[str] = Field(default_factory=lambda: ["bm25"])
     vector_leg: str = "unconfigured"
     rerank: str = "off"
+    #: The ``offset`` of the next page; ``None`` after the last one.
+    next_offset: int | None = None
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -52,7 +54,8 @@ class KnowledgeDocumentResponse(BaseModel):
     ``passages`` are whole chunks in document order, each labelled with its
     source (ADR-0014), until the next would pass ``max_tokens``
     (``ceil(len / 4)`` of each serialized passage, metadata included);
-    ``truncated`` says the rest was left out.
+    ``truncated`` says the rest was left out, and ``next_cursor`` reads on from there.
+    A part without passages means the next one alone is larger than ``max_tokens``.
     """
 
     source_id: str
@@ -62,6 +65,7 @@ class KnowledgeDocumentResponse(BaseModel):
     tokens: int = 0
     total_chunks: int = 0
     truncated: bool = False
+    next_cursor: str | None = None
 
 
 class KnowledgeSyncEnqueued(BaseModel):

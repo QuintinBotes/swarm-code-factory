@@ -49,7 +49,11 @@ export type IncidentSeverity = (typeof INCIDENT_SEVERITIES)[number];
 export interface KnowledgeScope {
   source_ids?: string[];
   kinds?: string[];
+  /** A path and what is under it, or a pattern (`*` any text, `?` one character). */
   path_globs?: string[];
+  /** Only passages indexed as new or changed from / until then (ISO 8601). */
+  indexed_after?: string;
+  indexed_before?: string;
   /** Knowledge source kinds to search (`repo`, `mcp`, `document`, `url`). */
   source_types?: string[];
 }
@@ -175,6 +179,8 @@ export interface KnowledgeSearchRequest {
   query: string;
   scope?: KnowledgeScope;
   k?: number;
+  /** `next_offset` of the page before. */
+  offset?: number;
 }
 
 /** `POST /knowledge/search` (spec J §2.5): the hits plus which legs ran. */
@@ -185,6 +191,29 @@ export interface KnowledgeSearchResponse {
   vector_leg: string;
   /** "off", the provider name, or "fallback" when this call fell back to RRF. */
   rerank: string;
+  /** `offset` of the next page; null after the last one. */
+  next_offset: number | null;
+}
+
+/** `GET /help/search`: passages of the guides shipped with the running version. */
+export interface HelpSearchResponse {
+  version: string;
+  results: {
+    /** The guide's path, for `/help?page=`. */
+    page: string;
+    title: string;
+    heading: string;
+    line: number;
+    text: string;
+  }[];
+}
+
+/** `GET /help/guide`: one whole guide as Markdown text. */
+export interface HelpGuide {
+  version: string;
+  page: string;
+  title: string;
+  text: string;
 }
 
 /** `GET /knowledge/document`: whole chunks in order until `max_tokens`. */
@@ -196,6 +225,8 @@ export interface KnowledgeDocumentResponse {
   tokens: number;
   total_chunks: number;
   truncated: boolean;
+  /** Reads on where a truncated part ended. */
+  next_cursor: string | null;
 }
 
 /** One `GET /knowledge/sources` row (no config beyond `tracker`). */
