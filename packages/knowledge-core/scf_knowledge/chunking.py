@@ -95,7 +95,7 @@ _MAX_STATUS_CHARS = 120
 
 #: Bumped whenever chunk output changes, so syncs that skip unchanged
 #: resources (the MCP ledger) re-chunk each of them once.
-CHUNKER_VERSION = 6
+CHUNKER_VERSION = 7
 
 # File extensions treated as source code for path classification.
 _CODE_EXTENSIONS: frozenset[str] = frozenset(
