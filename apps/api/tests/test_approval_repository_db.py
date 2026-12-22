@@ -43,7 +43,7 @@ from scf_approval.repository import (
     InMemoryApprovalRepository,
 )
 from scf_db.base import Base
-from scf_db.models import User, Workspace
+from scf_db.models import AgentRun, User, Workspace
 
 pytestmark = [pytest.mark.postgres, pytest.mark.usefixtures("pg_engine")]
 
@@ -306,9 +306,12 @@ async def test_list_filters_and_orders_by_requested_at(
 
 
 async def test_list_filters_by_agent_run_within_the_workspace(
-    repo: SqlAlchemyApprovalRepository, seed: dict[str, uuid.UUID]
+    repo: SqlAlchemyApprovalRepository, factory: sessionmaker[Session], seed: dict[str, uuid.UUID]
 ) -> None:
     run = uuid.uuid4()
+    with factory() as session:
+        session.add(AgentRun(id=run, workspace_id=seed["ws"]))
+        session.commit()
     of_run = _request(seed["ws"], agent_run_id=run)
     await repo.add(of_run)
     await repo.add(_request(seed["ws"]))
