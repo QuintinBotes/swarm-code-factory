@@ -6,6 +6,7 @@ On Postgres: the trigger that keeps recordings unchanged is the database's.
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -34,12 +35,20 @@ from scf_db.models import (
 )
 from scf_db.models.enums import ApprovalGate, KnowledgeSourceKind, RunStatus, SyncMode
 from scf_knowledge import PgVectorStore
-from scf_worker.retention import sweep
+from scf_worker import retention
+from scf_worker.celery_app import RELIABILITY
 
 pytestmark = pytest.mark.usefixtures("pg_engine")
 
 NOW = datetime(2026, 6, 1, tzinfo=UTC)
 OLD, RECENT = NOW - timedelta(days=31), NOW - timedelta(days=29)
+
+
+def sweep(db: sessionmaker[Session], *, now: datetime) -> dict[str, dict[str, int]]:
+    def again() -> None:
+        raise AssertionError("it had time enough")
+
+    return retention.sweep(db, now=now, seconds=3600, again=again)
 
 
 @pytest.fixture
@@ -183,6 +192,7 @@ def _source(
     *,
     syncing: bool = False,
     uri: str = "u",
+    chunks: int = 1,
 ) -> uuid.UUID:
     with db() as session:
         source = KnowledgeSource(
@@ -191,8 +201,11 @@ def _source(
         session.add(source)
         session.commit()
     store = PgVectorStore(db, None)
-    chunk = Chunk(content="hello retention", path="a.md", start_line=1, end_line=1)
-    assert store.index(str(source.id), [chunk]).errors == []
+    content = [
+        Chunk(content=f"hello retention {n}", path=f"{n}.md", start_line=1, end_line=1)
+        for n in range(chunks)
+    ]
+    assert store.index(str(source.id), content).errors == []
     store.refresh_counts(str(source.id))
     with db() as session:
         session.execute(
@@ -266,8 +279,6 @@ def test_an_emptied_source_is_read_in_full_by_its_next_sync(
 def test_one_workspaces_failure_does_not_stop_the_others(
     db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from scf_worker import retention
-
     bad, good = _workspace(db, run_log_days=30), _workspace(db, run_log_days=30)
     run, real = _run(db, good, OLD), retention.delete_run_logs
 
@@ -280,3 +291,42 @@ def test_one_workspaces_failure_does_not_stop_the_others(
     with pytest.raises(RuntimeError, match=str(bad)):
         sweep(db, now=NOW)
     assert not _has_log(db, run)
+
+
+def test_a_sweep_that_runs_out_of_time_goes_on_in_the_next(
+    db: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Batch by batch, so it needs no longer limit than any other task (#949)."""
+    monkeypatch.setattr(retention, "_PAGE", 1)
+    monkeypatch.setattr("scf_knowledge.stores._IN_PAGE", 1)
+    first, second = _workspace(db, run_log_days=30, index_days=30), _workspace(db, run_log_days=30)
+    runs = [_run(db, first, OLD), _run(db, first, OLD), _run(db, second, OLD)]
+    source = _source(db, first, OLD, chunks=3)
+    clock = iter(range(1000))
+    monkeypatch.setattr(retention.time, "monotonic", lambda: next(clock))
+
+    done: Counter[str] = Counter()
+    sweeps, queued = 0, [True]
+    while queued:
+        queued.pop()
+        sweeps += 1
+        # The clock goes on one second at each look: time for three checks.
+        swept = retention.sweep(db, now=NOW, seconds=4, again=lambda: queued.append(True))
+        for counts in swept.values():
+            done.update(counts)
+        assert sweeps < 20, "it does not get any further"
+
+    assert sweeps > 2
+    assert not any(_has_log(db, run) for run in runs)
+    assert (done["runs"], done["events"], done["recordings"], done["chunks"]) == (3, 3, 3, 3)
+    with db() as session:
+        assert session.get_one(KnowledgeSource, source).chunk_count == 0
+        entries = session.scalars(select(AuditLog.details)).all()
+    recorded = sum((Counter(entry) for entry in entries), Counter())
+    assert recorded == done  # also what an unfinished sweep deleted
+
+
+def test_it_has_no_time_limit_of_its_own() -> None:
+    """A longer one would delay the redelivery of every lost task."""
+    assert retention.sweep_task.time_limit == RELIABILITY.task_time_limit
+    assert retention.sweep_task.soft_time_limit == RELIABILITY.task_soft_time_limit
