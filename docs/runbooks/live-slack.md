@@ -16,19 +16,18 @@ Slack half of release blocker #1 (the SPEC's **G-SLACK** gate).
 | AC | Assertion | Lane |
 |----|-----------|------|
 | AC1 | `notify` posts a real `chat.postMessage`; `ok:true` + non-empty `ts` | `test_live_notify_posts_to_test_channel` |
-| AC2 | `notify_approval` posts the Block Kit message with Approve/Reject buttons | `test_live_notify_approval_block_kit` |
+| AC2 | `notify_approval` posts the approval message, without decision buttons | `test_live_notify_approval_block_kit` |
 | AC11 | A signature computed with the REAL signing secret verifies end-to-end | `test_live_signed_request_verifies` |
 
 The offline ACs (3–10, 12) run anywhere and are green in the default suite:
-signature verify/reject, the 501/401/200 inbound routes, the Approve/Reject
-round-trip into the `ApprovalStore`, the no-op audit path, the retry/backoff
-path, secret redaction, `chat.update`, and frozen-contract conformance.
+signature verify/reject, the 501/401/200 inbound route, the retry/backoff
+path, secret redaction, and frozen-contract conformance.
 
 ## 1. Create + install the Slack app
 
 1. Create a Slack app (<https://api.slack.com/apps> → Create New App → From
    scratch) in a **disposable** test workspace.
-2. **OAuth & Permissions** → Bot Token Scopes: `chat:write` (post/update
+2. **OAuth & Permissions** → Bot Token Scopes: `chat:write` (post
    messages) and `commands` (slash command). Install to the workspace; copy the
    **Bot User OAuth Token** (`xoxb-…`).
 3. **Basic Information** → App Credentials → copy the **Signing Secret** (this is
@@ -37,9 +36,9 @@ path, secret redaction, `chat.update`, and frozen-contract conformance.
 4. Invite the bot to a test channel (`/invite @your-app`) and note the channel
    id (`C…`) or name (`#…`).
 5. (Inbound, optional) **Slash Commands** → create `/forge` with the Request URL
-   `https://<your-api-host>/integration/slack/commands`. **Interactivity &
-   Shortcuts** → turn on, Request URL
-   `https://<your-api-host>/integration/slack/interactions`. Slack "Verify"s each
+   `https://<your-api-host>/integration/slack/commands`. Leave **Interactivity &
+   Shortcuts** off: approvals are decided in the web app, because SCF has no
+   trusted link from a Slack user to a workspace member. Slack "Verify"s the
    URL by POSTing a signed request — the route must return 200 to a valid
    signature and 401 to a forged one.
 
@@ -55,7 +54,7 @@ cp .env.integration.example .env.integration    # then fill in the SLACK_* block
 | `SLACK_SIGNING_SECRET` | live SDK lane (AC11) | App signing secret for inbound v0 verification. |
 | `SLACK_TEST_CHANNEL` | live SDK lane | Disposable channel the live post lane targets. |
 | `SCF_SLACK_TOKEN` | apps/api Settings | Same bot token, SCF_-prefixed for the running service. |
-| `SCF_SLACK_SIGNING_SECRET` | apps/api Settings | Same signing secret; **unset ⇒ inbound routes 501**. |
+| `SCF_SLACK_SIGNING_SECRET` | apps/api Settings | Same signing secret; **unset ⇒ the inbound route answers 501**. |
 | `SCF_SLACK_DEFAULT_CHANNEL` | apps/api Settings | Default approval channel (e.g. `#approvals`). |
 
 The SDK live tests read the **native** Slack names; the API service reads the
@@ -73,23 +72,19 @@ uv run pytest -m live_slack -q
 Expected evidence to capture for G-SLACK:
 
 - a real message id (`ts`) printed for the `chat.postMessage` post (AC1);
-- a Block Kit approval message with Approve/Reject/Request-changes buttons (AC2);
+- an approval message without buttons (AC2);
 - the real-secret signature verifying, and a tampered body rejected (AC11).
 
 Each live post is cleaned up best-effort via `chat.delete`.
 
-## 4. Prove the inbound routes against the running API (optional)
+## 4. Prove the inbound route against the running API (optional)
 
 With `SCF_SLACK_SIGNING_SECRET` set and the API deployed, point the Slack app's
-slash-command + interactivity Request URLs (step 1.5) at the API and click
-**Verify** in the Slack UI, then run `/forge help` and an Approve button:
+slash-command Request URL (step 1.5) at the API and click
+**Verify** in the Slack UI, then run `/forge help`:
 
 - `POST /integration/slack/commands` → verifies the v0 signature and returns an
   ephemeral Block Kit help response within Slack's 3-second budget.
-- `POST /integration/slack/interactions` → verifies the signature, resolves the
-  embedded `approve:{id}` / `reject:{id}` value, and records the decision through
-  the same audited `ApprovalStore` the web Approval UI uses (a Slack decision is
-  visible in the web UI and vice-versa).
 
 Fail-closed behaviour: unset signing secret ⇒ **501**; forged/stale/missing
 signature ⇒ **401**, with no state change.
@@ -97,8 +92,8 @@ signature ⇒ **401**, with no state change.
 ## 5. Security notes
 
 - The signature (`X-Slack-Signature` v0, HMAC-SHA256 over `v0:{ts}:{body}`) is the
-  **only** inbound trust boundary; the routes read the raw body before parsing and
-  compare in constant time. A request older than 300 s (replay) is rejected.
+  **only** inbound trust boundary; the route reads the raw body before parsing and
+  compares in constant time. A request older than 300 s (replay) is rejected.
 - No bot token, signing secret, `Authorization` header, or signature value is ever
   logged, audited, or committed — everything passes the shared `redact_*` filter,
   and `SlackNotifier.__repr__` is secret-safe.
@@ -125,6 +120,6 @@ uv run pytest -m live_slack -q
 ```
 
 The one-time Slack-app provisioning (create app, scopes `chat:write`+`commands`,
-install to a test workspace, point the slash-command + interactivity Request URLs
+install to a test workspace, point the slash-command Request URL
 at the deployed API) is an **operator** step, not an agent step. The hermetic
 offline ACs run anywhere and are green in the default suite.
