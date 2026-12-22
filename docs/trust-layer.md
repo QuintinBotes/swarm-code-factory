@@ -436,7 +436,8 @@ cycle and `delivery: branch` are refused before anything is cloned.
 A person merges the pull requests, in the listed order: SCF neither merges a group nor
 integrates it automatically, and policy never approves its gates. All repositories must be on
 one code host. Held-out scenarios run on the primary only, the agent is given retrieved
-knowledge (#936) of the primary only, and the run record's evidence page shows the primary only.
+knowledge (#936) of the primary only, and the run record's evidence page and the exported
+evidence bundle (#218) show the primary only.
 
 ### Current limitations
 
@@ -655,8 +656,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   - `change` (the default): each test must fail on the code before the change and
     pass on the change;
   - `keep`: each test must pass on both;
-  - `check`: proven when the named declared policy command passed on the head in
-    the same run;
+  - `check`: proven when the named declared policy command, or `e2e` for the
+    policy's end-to-end check (#404), passed on the head in the same run. A change
+    that touches no path in `e2e.paths` runs no journey, so `e2e` proves nothing there;
   - `person`: neither run nor proven; listed as waiting for a person.
 
   An unknown criterion id or a malformed entry invalidates the whole map
@@ -1134,6 +1136,12 @@ workspace's API and the deployment's public key, and no access to its database:
    It exits `0` and prints `VERIFIED` and each subject.
 4. Check that a subject's `gitCommit` is the full id of the commit, and that its
    name is the repository and branch expected.
+
+**A run's evidence as a bundle.** `scf-verify --export-evidence <run> --workspace <id>
+--out <dir>` writes what SCF recorded for a completed workflow run in the
+[Software Factory Specification](./software-factory-spec/v0.1/spec.md)'s format, which
+its conformance suite checks offline. What it holds and the level SCF claims are in
+[SCF's conformance](./software-factory-spec/scf-conformance.md).
 
 The envelope is a standard DSSE envelope with an in-toto v1 Statement and an
 Ed25519 signature over the PAE. Other DSSE and in-toto tooling can verify it with

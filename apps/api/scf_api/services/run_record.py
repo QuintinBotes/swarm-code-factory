@@ -126,6 +126,7 @@ class RunEventSink:
                         seq=event.seq,
                         type=event.type.value,
                         enforcement=event.enforcement,
+                        observed_by=event.observed_by,
                         summary=event.summary,
                         payload=event.payload,
                         ts=event.ts,

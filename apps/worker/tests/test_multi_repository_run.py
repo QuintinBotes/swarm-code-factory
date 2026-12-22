@@ -7,6 +7,7 @@ the model of the reviewer is scripted. Database rules run on SQLite and on Postg
 
 from __future__ import annotations
 
+import json
 import subprocess
 import uuid
 from collections.abc import Callable, Mapping
@@ -83,7 +84,7 @@ def _git(cwd: Path, *args: str) -> str:
 class Repos:
     """A mirror and a remote per repository; the run branch adds ``<name>.txt`` to two."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, blocks: Callable[[str], dict[str, Any]]) -> None:
         self.root = root
         self.entries: list[dict[str, Any]] = []
         for repo in (APP, WEB, DOCS):
@@ -94,6 +95,7 @@ class Repos:
                 f'repo_id: {name}\ntests_command: "sh"\ncommands:\n'
                 f'  {name}_made: "test -f {name}.txt"\n'
                 'write_rules:\n  allow: ["*"]\n'
+                + "".join(f"{key}: {json.dumps(block)}\n" for key, block in blocks(name).items())
             )
             _git(work, "init", "-q", "-b", "main")
             _git(work, "add", "-A")
@@ -132,12 +134,13 @@ class Repos:
 
 
 @pytest.fixture
-def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Repos:
+def repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Repos:
+    """A test may give each repository's policy more blocks, by indirect parametrization."""
     monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path / "mirrors"))
     monkeypatch.setenv("SCF_SANDBOX_KIND", "worktree")
     for name in ("SCF_ALLOW_FAKE_ACTIVITIES", "SCF_GITHUB_APP_ID"):
         monkeypatch.delenv(name, raising=False)
-    return Repos(tmp_path)
+    return Repos(tmp_path, getattr(request, "param", lambda _name: {}))
 
 
 class FakeHost:
@@ -406,6 +409,63 @@ def test_each_repository_is_checked_on_its_own_commit_by_its_own_policy(
     app, web = (str(client.requests[0].system) for client in reviewer.clients)
     assert "app.txt" in app and "web.txt" not in app and "AC-2" not in app
     assert "web.txt" in web and "app.txt" not in web and "AC-1" not in web
+
+
+def _journeys_and_mutants(name: str) -> dict[str, Any]:
+    """Each repository's own end-to-end check, and a mutation report with one survivor."""
+    mutant = {"id": "1", "mutatorName": f"{name}Mutator", "status": "Survived"}
+    mutant |= {"location": {"start": {"line": 1}}}
+    report = {"schemaVersion": "2", "files": {f"{name}.txt": {"mutants": [mutant]}}}
+    write = f"mkdir -p out && echo '{json.dumps(report)}' > out/mutation.json"
+    return {
+        "e2e": {"command": f"test -f {name}.txt", "paths": [f"{name}.txt"]},
+        "mutation": {"command": write, "report_path": "out/mutation.json", "timeout_seconds": 60},
+    }
+
+
+def _web_journeys_skipped(name: str) -> dict[str, Any]:
+    blocks = _journeys_and_mutants(name)
+    if name == "web":
+        blocks["e2e"]["paths"] = ["pages/**"]  # the change touches none, so they do not run
+    return blocks
+
+
+@pytest.mark.parametrize(
+    ("repos", "web_ran"),
+    [(_journeys_and_mutants, True), (_web_journeys_skipped, False)],
+    ids=["both-ran", "web-skipped"],
+    indirect=["repos"],
+)
+def test_journeys_and_mutants_count_for_their_own_repository(
+    factory: Factory, repos: Repos, web_ran: bool
+) -> None:
+    """``e2e`` proves a criterion (#404) only where it ran; survivors (#401) reach the
+    reviewer of the repository they are in."""
+    run_id = _seed(factory, repos)
+    with factory() as s:
+        [builder] = s.scalars(select(AgentRun).where(AgentRun.workflow_run_id == run_id))
+        artifacts = (builder.output or {})["artifacts"]
+        proof = {"kind": "check", "check": "e2e"}
+        proofs = {"AC-1": proof, "AC-2": {**proof, "repo": WEB}}
+        builder.output = {**builder.output, "artifacts": {**artifacts, "criterion_proof": proofs}}
+        s.commit()
+    reviewer = Reviewer()
+
+    result = _checks(factory, run_id, reviewer=reviewer)
+
+    assert result.all_passed is web_ran
+    assert result.results[f"{APP}: e2e"] and result.results[f"{APP}: criterion_proof"]
+    assert result.results[f"{WEB}: criterion_proof"] is web_ran
+    assert (f"{WEB}: e2e" in result.results) is web_ran
+    app, web = _context(factory, run_id)["checks"]
+    assert [s["mutator"] for s in app["mutation"]["survivors"]] == ["appMutator"]
+    prompts = [str(client.requests[0].system) for client in reviewer.clients]
+    assert "appMutator" in prompts[0] and "webMutator" not in prompts[0]
+    if web_ran:
+        assert [s["mutator"] for s in web["mutation"]["survivors"]] == ["webMutator"]
+        assert "webMutator" in prompts[1] and "appMutator" not in prompts[1]
+    else:  # it failed before its review, which is what the survivors are for
+        assert "mutation" not in web and len(prompts) == 1
 
 
 def test_a_failure_in_one_repository_fails_the_run_and_names_it(
