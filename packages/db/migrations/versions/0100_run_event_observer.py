@@ -5,8 +5,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision = "0097_run_event_observer"
-down_revision = "0096_repair_items"
+revision = "0100_run_event_observer"
+down_revision = "0099_automation_trigger"
 branch_labels = None
 depends_on = None
 

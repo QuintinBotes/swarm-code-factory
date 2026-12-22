@@ -209,6 +209,8 @@ export interface KnowledgeSourceSummary {
   syncable: boolean;
   sync_mode: string;
   last_synced_at: string | null;
+  /** The commit the index matches, null when that is not known. */
+  last_synced_commit: string | null;
   freshness_sla_minutes: number | null;
   stale: boolean;
   chunk_count: number;
