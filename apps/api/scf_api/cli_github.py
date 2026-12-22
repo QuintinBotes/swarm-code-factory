@@ -87,6 +87,7 @@ def manifest(owner: str, redirect_url: str) -> dict[str, Any]:
             "contents": "write",
             "pull_requests": "write",
             "checks": "read",
+            "issues": "read",
             "metadata": "read",
         },
         "default_events": [

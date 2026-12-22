@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 from scf_agent import AgentRunner, ToolRegistry
-from scf_agent.sandbox import checkout_git, stage_all, worktree_git_dir
+from scf_agent.sandbox import SandboxSettings, checkout_git, stage_all, worktree_git_dir
 from scf_agent.tools import ToolResult, default_tool_registry
 from scf_contracts import AgentObjective, ModelClient
 from scf_contracts.sandbox import SandboxProvider
@@ -116,9 +116,11 @@ def _add_worktree(repo_path: str, base_commit: str) -> Path:
     """Check out ``base_commit`` into a fresh detached worktree; return its path.
 
     ``git worktree add`` must create the leaf itself, so the checkout goes in a
-    ``wt`` subdir of a throwaway parent (removed wholesale by ``_remove_worktree``).
+    ``wt`` subdir of a throwaway parent (removed wholesale by ``_remove_worktree``),
+    under the worktree root, which a container sandbox mounts its checkout from (#925).
     """
-    parent = Path(tempfile.mkdtemp(prefix="scf-selfeval-"))
+    root = SandboxSettings.from_env().worktree_root or None
+    parent = Path(tempfile.mkdtemp(prefix="scf-selfeval-", dir=root))
     worktree = parent / "wt"
     _git(repo_path, "worktree", "add", "--detach", str(worktree), base_commit)
     return worktree
