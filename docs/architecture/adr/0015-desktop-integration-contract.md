@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-11-07
+**Amended by:** ADR-0022: the ACP shim comes before the runner protocol, and tervin gains HTTP MCP support.
 
 ## Context
 

@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-11-07
+**See also:** ADR-0022, which fixes how tervin connects; this ADR stands.
 
 ## Context
 
