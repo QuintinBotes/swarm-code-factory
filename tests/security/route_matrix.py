@@ -132,6 +132,8 @@ UNGUARDED: dict[str, str] = {
             "GET /board/incidents",
             "GET /board/incidents/{incident_id}",
             "POST /knowledge/search",
+            "GET /help/search",
+            "GET /help/guide",
             "GET /observability/audit",
             "GET /observability/metrics",
             "GET /observability/runs/{run_id}/trace",
