@@ -4316,6 +4316,9 @@ dev = [
     { name = "pyyaml" },
     { name = "ruff" },
 ]
+providers = [
+    { name = "scf-agent", extra = ["providers"] },
+]
 sast = [
     { name = "bandit", extra = ["sarif"] },
 ]
@@ -4365,6 +4368,7 @@ dev = [
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "ruff", specifier = ">=0.15.21" },
 ]
+providers = [{ name = "scf-agent", extras = ["providers"], editable = "packages/agent-runtime" }]
 sast = [{ name = "bandit", extras = ["sarif"], specifier = ">=1.9.4" }]
 
 [[package]]
