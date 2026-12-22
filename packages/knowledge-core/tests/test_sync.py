@@ -510,7 +510,7 @@ def test_a_byte_order_mark_is_not_part_of_a_files_text(tmp_path: Path) -> None:
 
 def _swap_on_read(monkeypatch: pytest.MonkeyPatch, trigger: bytes, swap: Any) -> None:
     """Run ``swap`` once, while the walk reads the file whose bytes are ``trigger``."""
-    decode = sync_module._decode
+    decode = sync_module.decode_text
 
     def hooked(data: bytes) -> tuple[str | None, str | None]:
         if data == trigger and not getattr(hooked, "done", False):
