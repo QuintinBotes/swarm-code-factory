@@ -34,7 +34,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from scf_api.auth import device_code, sign_in_link
-from scf_api.auth.apikeys import APPROVALS_DECIDE, RUNS_EXECUTE, APIKeyInfo
+from scf_api.auth.apikeys import APPROVALS_DECIDE, RUNNERS_REGISTER, RUNS_EXECUTE, APIKeyInfo
 from scf_api.auth.models import (
     APIKeyCreated,
     APIKeyCreateRequest,
@@ -319,6 +319,8 @@ def create_personal_token(
         scopes.append(APPROVALS_DECIDE)
     if body.start_runs:
         scopes.append(RUNS_EXECUTE)
+    if body.register_runners:
+        scopes.append(RUNNERS_REGISTER)
     info, token = service.api_keys.mint(
         workspace_id=principal.workspace_id,
         name=body.name,

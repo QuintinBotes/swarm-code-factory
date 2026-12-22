@@ -326,7 +326,8 @@ def create_and_enqueue_run(
     """Persist an ``AgentRun`` for ``objective`` and enqueue it.
 
     With ``park_for``, the person who starts it, the run is parked for an external runner
-    instead (#208): SCF's worker never sees it. A setting only the worker would apply is
+    instead (#208): SCF's worker never executes it, and ``enqueue`` only has it resolve the
+    commit a repository run starts from (#261). A setting only the worker would apply is
     then refused (``ExternalRunRefused``) rather than accepted and dropped.
 
     Trust boundary: paths, identities, roles and tracker provenance in the run
@@ -389,11 +390,16 @@ def create_and_enqueue_run(
     if park_for is not None:
         session.flush()
         session.add(
-            ExternalRun(workspace_id=workspace_id, agent_run_id=run_id, started_by=park_for)
+            ExternalRun(
+                workspace_id=workspace_id,
+                agent_run_id=run_id,
+                started_by=park_for,
+                repo=context.get("repo_full_name"),
+            )
         )
     # A fast worker must see the row before it consumes the message.
     session.commit()
-    if park_for is not None:
+    if park_for is not None and objective.primary_repo_target is None:
         return AgentRunResult(run_id=run_id, task_id=objective.task_id)
     try:
         enqueue(objective)

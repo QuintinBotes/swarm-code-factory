@@ -76,6 +76,8 @@ class Principal(BaseModel):
     #: with ``runs:execute``), and F30 sees only a workspace viewer grant, never its
     #: owner's grants.
     narrowed: bool = False
+    #: A personal token with ``runners:register`` (#263); no other credential registers one.
+    registers_runners: bool = False
     #: An agent's token (``mint_agent_token``; PT-01, #188): F30 caps its owner's
     #: grants at what an agent-runner holds, and it never records a world decision.
     agent: bool = False
