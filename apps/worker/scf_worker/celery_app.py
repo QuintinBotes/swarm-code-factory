@@ -52,6 +52,7 @@ celery_app = Celery(
         "scf_worker.tasks.auth",
         "scf_worker.tasks.authz",
         "scf_worker.tasks.approvals",
+        "scf_worker.tasks.external_runs",
         "scf_worker.tasks.marketplace",
         "scf_worker.tasks.observability",
         "scf_worker.tasks.sso",
