@@ -34,7 +34,7 @@ processors:
   resource:
     attributes:
       - key: deployment.environment
-        from_attribute: forge.environment
+        from_attribute: scf.environment
         action: upsert
   attributes/scrub:
     actions:

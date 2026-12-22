@@ -1,0 +1,393 @@
+"use client";
+
+/**
+ * Putting a thing right: its name and kind, the thing it is the same as, and
+ * each of its facts. Only for people with write access.
+ */
+
+import { useState } from "react";
+
+import type { ScfApiClient } from "@/lib/api/client";
+import type { EntityOut, FactOut, WorldWithdrawReason } from "@/lib/api/types";
+import {
+  useWorldEntities,
+  useWorldEntityProfile,
+  useWorldVocabulary,
+} from "@/lib/api/world";
+
+import {
+  EditDialog,
+  EntryForm,
+  SelectField,
+  TextField,
+  type FormProps,
+} from "./world-form";
+import {
+  errorDetail,
+  factPhrase,
+  formatValidBound,
+  shortId,
+} from "./world-format";
+
+/** The heading of a thing's page, which takes the focus when a button goes. */
+export const THING_HEADING = "world-thing";
+
+const WITHDRAW_REASONS: [WorldWithdrawReason, string][] = [
+  ["not_true", "It isn't true"],
+  ["not_in_source", "The document doesn't say it"],
+  ["repeated", "It says the same as another fact"],
+  ["other", "Something else"],
+];
+
+export function EntityEdits({
+  entity,
+  client,
+}: {
+  entity: EntityOut;
+  client: ScfApiClient;
+}) {
+  return (
+    <div className="flex gap-2">
+      <EditDialog button="Rename or change kind" client={client}>
+        {(form) => <ThingForm {...form} entity={entity} client={client} />}
+      </EditDialog>
+      <EditDialog button="Merge" client={client} focusAfter={THING_HEADING}>
+        {(form) => <MergeForm {...form} entity={entity} client={client} />}
+      </EditDialog>
+    </div>
+  );
+}
+
+function ThingForm({
+  entity,
+  client,
+  onSubmit,
+  ...form
+}: FormProps & { entity: EntityOut; client: ScfApiClient }) {
+  const [label, setLabel] = useState(entity.label);
+  const [kind, setKind] = useState(entity.type_key ?? "");
+  const kinds = useWorldVocabulary(client).data?.classes ?? [];
+  return (
+    <EntryForm
+      {...form}
+      title={`Change ${entity.label}`}
+      description="Its old name will still find it."
+      submitLabel="Save"
+      onSubmit={() =>
+        onSubmit((api) =>
+          api.changeWorldEntity(entity.id, {
+            label,
+            ...(kind ? { type_key: kind } : {}),
+          }),
+        )
+      }
+    >
+      <TextField
+        label="Name"
+        value={label}
+        onChange={setLabel}
+        required
+        maxLength={512}
+      />
+      <SelectField
+        label="Kind"
+        value={kind}
+        options={[
+          ...(entity.type_key ? [] : [["", "not known"] as [string, string]]),
+          ...kinds.map(({ key, label: name }): [string, string] => [key, name]),
+        ]}
+        onChange={setKind}
+      />
+    </EntryForm>
+  );
+}
+
+function MergeForm({
+  entity,
+  client,
+  onSubmit,
+  ...form
+}: FormProps & { entity: EntityOut; client: ScfApiClient }) {
+  const [search, setSearch] = useState("");
+  const [otherId, setOtherId] = useState("");
+  const [stayId, setStayId] = useState(entity.id);
+  const [reason, setReason] = useState("");
+  const found = useWorldEntities(
+    { q: search.trim() || undefined, limit: 20 },
+    client,
+  ).data?.items.filter(({ id }) => id !== entity.id);
+  const other = found?.find(({ id }) => id === otherId);
+  const [stays, goes] =
+    other && stayId === other.id ? [other, entity] : [entity, other];
+  const name = ({ label, type_key }: EntityOut) =>
+    type_key ? `${label} (${type_key})` : label;
+
+  return (
+    <EntryForm
+      {...form}
+      title={`Merge ${entity.label}`}
+      description="Choose another thing that is the same one. You can undo it on the Merges tab."
+      submitLabel="Merge"
+      onSubmit={() => {
+        if (goes) {
+          onSubmit((api) =>
+            api.mergeWorldEntities({
+              survivor_id: stays.id,
+              merged_id: goes.id,
+              reason,
+            }),
+          );
+        }
+      }}
+    >
+      <TextField
+        label="Find the other thing"
+        value={search}
+        onChange={(next) => {
+          setSearch(next);
+          setOtherId("");
+        }}
+      />
+      <SelectField
+        label="The other thing"
+        required
+        value={otherId}
+        options={[
+          ["", found?.length === 0 ? "nothing found" : "choose one"],
+          ...(found ?? []).map((one): [string, string] => [one.id, name(one)]),
+        ]}
+        onChange={setOtherId}
+      />
+      {other && goes ? (
+        <>
+          <SelectField
+            label="Which one stays"
+            value={stays.id}
+            options={[
+              [entity.id, name(entity)],
+              [other.id, name(other)],
+            ]}
+            onChange={setStayId}
+          />
+          <MergePreview stays={stays} goes={goes} client={client} />
+          <TextField
+            label="Why they are the same"
+            value={reason}
+            onChange={setReason}
+            required
+          />
+        </>
+      ) : null}
+    </EntryForm>
+  );
+}
+
+/** What merging would change. */
+function MergePreview({
+  stays,
+  goes,
+  client,
+}: {
+  stays: EntityOut;
+  goes: EntityOut;
+  client: ScfApiClient;
+}) {
+  const profile = useWorldEntityProfile(goes.id, undefined, client);
+  if (profile.isError) {
+    return (
+      <p role="alert" className="text-sm text-destructive">
+        {errorDetail(profile.error)}
+      </p>
+    );
+  }
+  if (!profile.data) {
+    return <p className="text-sm text-muted-foreground">Loading…</p>;
+  }
+  const { names, facts, object_of: objectOf, neighbours } = profile.data;
+  const called = (id: string) => neighbours[id]?.label ?? shortId(id);
+  const moving = [
+    ...facts
+      .filter((fact) => fact.predicate_key !== "known_as")
+      .map((fact) => ({
+        id: fact.id,
+        text: `${stays.label} ${factPhrase(fact)} ${fact.object_id ? called(fact.object_id) : fact.value}`,
+      })),
+    ...objectOf.map((fact) => ({
+      id: fact.id,
+      text: `${called(fact.subject_id)} ${factPhrase(fact)} ${stays.label}`,
+    })),
+  ];
+  const alsoCalled = [...new Set([goes.label, ...names])].filter(
+    (one) => one !== stays.label,
+  );
+  return (
+    <div
+      role="status"
+      className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 text-sm text-foreground"
+    >
+      <p>
+        {goes.label} becomes part of {stays.label}, which keeps its name and
+        kind.
+        {alsoCalled.length > 0
+          ? ` It's also found as ${alsoCalled.join(", ")}.`
+          : null}
+      </p>
+      {moving.length > 0 ? (
+        <>
+          <p>These facts move:</p>
+          <ul className="list-disc pl-5">
+            {moving.map(({ id, text }) => (
+              <li key={id}>{text}</li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p>No facts move.</p>
+      )}
+    </div>
+  );
+}
+
+export function FactEdits({
+  fact,
+  object,
+  client,
+}: {
+  fact: FactOut;
+  /** The thing or value the fact gives. */
+  object: string;
+  client: ScfApiClient;
+}) {
+  const text = `${factPhrase(fact)} ${object}`;
+  return (
+    <div className="flex gap-2">
+      <EditDialog
+        button="Correct"
+        ariaLabel={`Correct ${text}`}
+        client={client}
+        focusAfter={THING_HEADING}
+      >
+        {(form) => <CorrectForm {...form} fact={fact} object={object} />}
+      </EditDialog>
+      <EditDialog
+        button="Withdraw"
+        ariaLabel={`Withdraw ${text}`}
+        client={client}
+        focusAfter={THING_HEADING}
+      >
+        {(form) => <WithdrawForm {...form} fact={fact} text={text} />}
+      </EditDialog>
+    </div>
+  );
+}
+
+/** The dates of a fact as a person would type them. */
+function typedBounds(fact: FactOut): { from: string; to: string } {
+  // An end that names a period ("2024") is stored as the moment after it. One that
+  // SCF worked out from the next fact is left for it to work out again.
+  const end =
+    fact.valid_to && fact.end_after_period
+      ? new Date(Date.parse(fact.valid_to) - 1).toISOString()
+      : fact.valid_to;
+  return {
+    from: formatValidBound(fact.valid_from, fact.valid_from_precision) ?? "",
+    to:
+      (!fact.end_derived && formatValidBound(end, fact.valid_to_precision)) ||
+      "",
+  };
+}
+
+function CorrectForm({
+  fact,
+  object,
+  onSubmit,
+  ...form
+}: FormProps & { fact: FactOut; object: string }) {
+  const dates = typedBounds(fact);
+  const [phrase, setPhrase] = useState(fact.phrase);
+  const [value, setValue] = useState(object);
+  const [from, setFrom] = useState(dates.from);
+  const [to, setTo] = useState(dates.to);
+  const says =
+    fact.object_id === null
+      ? { value }
+      : value === object
+        ? { object_id: fact.object_id }
+        : { object: value };
+  return (
+    <EntryForm
+      {...form}
+      title="Correct a fact"
+      description="What it says now stays in the thing's changes."
+      submitLabel="Save"
+      onSubmit={() =>
+        onSubmit((api) =>
+          api.correctWorldFact(fact.id, {
+            subject_id: fact.subject_id,
+            phrase,
+            predicate_key: fact.predicate_key,
+            layer: fact.layer,
+            mood: fact.mood,
+            qualifiers: fact.qualifiers,
+            valid_from: from || null,
+            valid_to: to || null,
+            ...says,
+          }),
+        )
+      }
+    >
+      {fact.predicate_key === null ? (
+        <TextField
+          label="Relation"
+          value={phrase}
+          onChange={setPhrase}
+          required
+          maxLength={512}
+        />
+      ) : null}
+      <TextField label="Value" value={value} onChange={setValue} required />
+      <TextField
+        label="From (year, year-month or year-month-day)"
+        value={from}
+        onChange={setFrom}
+      />
+      <TextField
+        label="Until (the last year, month or day)"
+        value={to}
+        onChange={setTo}
+      />
+    </EntryForm>
+  );
+}
+
+function WithdrawForm({
+  fact,
+  text,
+  onSubmit,
+  ...form
+}: FormProps & { fact: FactOut; text: string }) {
+  const [reason, setReason] = useState<string>("");
+  return (
+    <EntryForm
+      {...form}
+      title="Withdraw a fact"
+      description={`SCF won't use "${text}" any more. It stays in the thing's changes.`}
+      submitLabel="Withdraw"
+      onSubmit={() =>
+        onSubmit((api) =>
+          api.withdrawWorldFact(fact.id, {
+            reason: reason as WorldWithdrawReason,
+          }),
+        )
+      }
+    >
+      <SelectField
+        label="Why"
+        required
+        value={reason}
+        options={[["", "choose one"], ...WITHDRAW_REASONS]}
+        onChange={setReason}
+      />
+    </EntryForm>
+  );
+}

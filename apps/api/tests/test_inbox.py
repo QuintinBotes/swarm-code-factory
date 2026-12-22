@@ -37,6 +37,8 @@ from scf_workflow.temporal.ids import agent_run_id
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 TEST_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 OTHER_USER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b3")
+#: Raises the approval requests: a person never decides their own.
+PRODUCER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b4")
 OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
@@ -92,7 +94,6 @@ def _approval(client: TestClient, title: str = "Promote to production") -> str:
             "gate_type": "deploy",
             "subject_type": "changeset",
             "subject_id": str(uuid.uuid4()),
-            "requested_actor": f"agent:{uuid.uuid4()}",
             "title": title,
         },
     )
@@ -174,7 +175,7 @@ def test_the_inbox_gathers_the_kinds_by_urgency_then_age_in_the_callers_workspac
     """Criterion 1: kinds, fields, order, paging, approvals as /approvals has them,
     never another workspace's items."""
     client = make_client()
-    approval_id = _approval(client)
+    approval_id = _approval(make_client(user_id=PRODUCER_ID))
     parked = _run(
         workflow_db,
         context={"parked": {"state": "review", "visit": 1, "reason": "budget_exhausted"}},
@@ -220,6 +221,7 @@ def test_the_inbox_gathers_the_kinds_by_urgency_then_age_in_the_callers_workspac
         assert set(item) == {
             "id",
             "kind",
+            "exception",
             "title",
             "reason",
             "urgency",
@@ -245,7 +247,7 @@ def test_an_item_leaves_when_its_source_resolves(
     """Criterion 2: approval decided, run resumed, cancelled or succeeded, a failed
     run's task started again, a new commit after changes requested."""
     client = make_client()
-    approval_id = _approval(client)
+    approval_id = _approval(make_client(user_id=PRODUCER_ID))
     parked = _run(workflow_db, context={"parked": {"state": "review", "visit": 1}})
     waiting = _run(workflow_db, state="needs_human_input")
     cancelled = _run(workflow_db, state="needs_human_input")
@@ -349,6 +351,49 @@ def test_a_mark_hides_an_item_for_the_caller_only(
     assert mine.put("/inbox/items/run:nope/state", json={"state": "hidden"}).status_code == 422
 
 
+def test_each_item_names_why_it_needs_a_person(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    """#625: the typed reason the inbox groups by, and a run that escalated on its own."""
+    client = make_client()
+    _approval(make_client(user_id=PRODUCER_ID))
+    _run(workflow_db, context={"parked": {"state": "x", "visit": 1, "reason": "budget_exhausted"}})
+    stop = {"to_state": "needs_human_input", "event": "low_confidence"}
+    for reason in ("out_of_scope: a.py", "reviewer_unavailable", "something else"):
+        _run(
+            workflow_db,
+            state="needs_human_input",
+            context={"transitions": [{**stop, "payload": {"reason": reason}}]},
+        )
+    _run(workflow_db, status=RunStatus.FAILED, state="failed", context={"start_error": "no"})
+    _review(workflow_db, at=T0)
+    task_id = workflow_db.seed_task(TEST_WORKSPACE_ID)
+    with workflow_db.factory() as s:
+        s.add(
+            AgentRun(
+                workspace_id=TEST_WORKSPACE_ID,
+                task_id=task_id,
+                status=RunStatus.ESCALATED,
+                output={"error": "no acceptance criterion proven", "stop_reason": "unproven"},
+            )
+        )
+        s.commit()
+
+    items = client.get("/inbox").json()["items"]
+    assert sorted((i["kind"], i["exception"]) for i in items) == [
+        ("approval", "deploy_approval"),
+        ("changes_requested", "changes_requested"),
+        ("run_failed", "run_failed"),
+        ("run_needs_input", "needs_human_input"),
+        ("run_needs_input", "out_of_scope"),
+        ("run_needs_input", "reviewer_unavailable"),
+        ("run_needs_input", "unproven"),
+        ("run_parked", "spend_cap"),
+    ]
+    [alone] = [i for i in items if i["exception"] == "unproven"]
+    assert (alone["urgency"], alone["reason"]) == ("blocking", "no acceptance criterion proven")
+
+
 def test_a_run_no_agent_can_run_on_is_in_the_inbox_until_it_is_released(
     make_client: Callable[..., TestClient], workflow_db: Any
 ) -> None:
@@ -364,6 +409,7 @@ def test_a_run_no_agent_can_run_on_is_in_the_inbox_until_it_is_released(
 
     assert item["kind"] == "run_needs_input"
     assert "declares no checks" in item["reason"]
+    assert item["exception"] == "no_tests_command"  # (#625)
     assert item["link"] == f"/runs/{agent_run_id(run_id)}"
 
     released = {"policy_not_loaded": None, "preconditions_unmet": []}

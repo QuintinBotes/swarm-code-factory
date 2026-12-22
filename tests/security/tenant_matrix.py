@@ -179,6 +179,11 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("WorldEntity", "WorldEntity", {"label": "a-entity"}),
     ("WorldEntity2", "WorldEntity", {"label": "a-entity-2"}),
     (
+        "WorldExtractionDrop",
+        "WorldExtractionDrop",
+        {"source_ref": "a.md", "chunk_index": 0, "reason": "malformed_item"},
+    ),
+    (
         "WorldFact",
         "POST /world/facts",
         {"subject_id": "{WorldEntity}", "phrase": "is", "value": "x"},
@@ -354,6 +359,16 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("FeatureFlag", "POST /flags", {"key": "a_only_flag", "enabled": True}),
     ("KnowledgeSource", "KnowledgeSource", {"kind": "document", "name": "a", "uri": "a.md"}),
     (
+        "WorldDocument",
+        "WorldDocument",
+        {
+            "knowledge_source_id": "{KnowledgeSource}",
+            "source_ref": "a",
+            "version": 1,
+            "content_hash": "a",
+        },
+    ),
+    (
         "RetrievalChunk",
         "RetrievalChunk",
         {
@@ -378,6 +393,28 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         },
     ),
     ("AgentRoleConfig", "PUT /ao/role-config/coder", {}),
+    (
+        "RepositoryAutonomy",
+        "RepositoryAutonomy",
+        {
+            "repository_connection_id": "{RepositoryConnection}",
+            "path_area": "",
+            "level": "supervised",
+            "level_since": NOW,
+            "history": [],
+        },
+    ),
+    (
+        "FactoryPause",
+        "FactoryPause",
+        {
+            "repository_connection_id": "{RepositoryConnection}",
+            "reason": "a",
+            "paused_by": "a",
+            "paused_at": NOW,
+            "cancel_in_flight": False,
+        },
+    ),
 ]
 
 #: Every route that takes a resource's identifier in its path, and the resource types
@@ -431,10 +468,18 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /spec/constitution/{project_id}": ("Project",),
     "GET /projects/{project_id}/specs": ("Project",),
     "GET /world/entities/{entity_id}": ("WorldEntity",),
+    "PATCH /world/entities/{entity_id}": ("WorldEntity",),
     "GET /world/entities/{entity_id}/changes": ("WorldEntity",),
     "GET /world/facts/{fact_id}/feedback": ("WorldFact",),
+    "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "GET /world/facts/{fact_id}/removal": ("WorldFact",),
+    "POST /world/facts/{fact_id}/removal": ("WorldFact",),
+    "GET /world/documents/{document_id}": ("WorldDocument",),
+    "GET /world/documents/{document_id}/versions": ("WorldDocument",),
+    "DELETE /world/documents/{document_id}": ("WorldDocument",),
+    "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
@@ -544,6 +589,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "PATCH /integration/repositories/{connection_id}",
             "DELETE /integration/repositories/{connection_id}",
             "GET /repositories/{connection_id}/readiness",
+            "GET /repositories/{connection_id}/autonomy",
+            "PUT /repositories/{connection_id}/autonomy",
+            "PUT /repositories/{connection_id}/autonomy/security-work",
         ],
         ("RepositoryConnection",),
     ),
@@ -599,6 +647,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
         ("DeclaredIncident",),
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
+    "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
             "GET /integrations/pm/connections/{connection_id}",
@@ -687,6 +737,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /teams/{team_id}/members/{user_id}": ("Team", "User"),
     "DELETE /access/grants/{grant_id}": ("RoleGrant",),
     "GET /knowledge/sources/{source_id}/sync": ("KnowledgeSource",),
+    "GET /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
+    "PUT /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
@@ -748,8 +800,11 @@ NAMED: dict[str, str] = {
     "POST /world/merges survivor_id": "WorldEntity",
     "POST /world/merges merged_id": "WorldEntity2",
     "POST /world/decisions fact_ids": "WorldFact",
+    "GET /world/documents source": "KnowledgeSource",
     "GET /world/facts subject": "WorldEntity",
     "GET /world/facts object": "WorldEntity",
+    "GET /world/facts/{fact_id}/removal also_fact_ids": "WorldFact",
+    "POST /world/facts/{fact_id}/removal also_fact_ids": "WorldFact",
     "GET /board/tasks assignee_id": "User",
     "GET /audit actor_id": "User",
     "GET /audit target_id": "Task",
@@ -772,6 +827,8 @@ NAMED: dict[str, str] = {
     "POST /approvals subject_id": "Task",
     "POST /incidents commander_id": "User",
     "POST /incidents repo_id": "RepositoryConnection",
+    "POST /factory/pause repository_id": "RepositoryConnection",
+    "POST /factory/resume repository_id": "RepositoryConnection",
     "POST /incidents deployment_id": "Deployment",
     "PUT /incidents/{incident_id}/deployment deployment_id": "Deployment",
     "POST /integrations/alerts/manual deployment_id": "Deployment",
@@ -794,6 +851,8 @@ NAMED: dict[str, str] = {
     "GET /approvals project_id": "Project",
     "GET /attestations agent_run_id": "AgentRun",
     "GET /attestations workflow_run_id": "WorkflowRun",
+    "POST /observability/analytics/budgets project_id": "Project",
+    "PUT /observability/analytics/budgets/{budget_id} project_id": "Project",
     "GET /cost/summary scope_id": "Project",
     "GET /cost/timeseries scope_id": "Project",
     "GET /cost/changes project_id": "Project",
@@ -855,6 +914,9 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources": ("KnowledgeSource",),
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
+    "GET /world/documents": ("WorldDocument",),
+    "GET /world/drops": ("WorldExtractionDrop",),
+    "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
@@ -897,7 +959,20 @@ LISTS: dict[str, tuple[str, ...]] = {
 #: ``"{Type}"`` stands for the caller's own instance of that type.
 #: A key ``"METHOD /path param"`` gives the body for naming ``param`` there.
 BODIES: dict[str, Any] = {
+    "PUT /repositories/{connection_id}/autonomy": {"level": "supervised", "reason": "x"},
+    "PUT /repositories/{connection_id}/autonomy/security-work": {"open": False},
     "POST /board/tasks/bulk": [{"task_id": "{Task}"}],
+    "PUT /observability/analytics/budgets/{budget_id}": {"name": "x", "amount": 1},
+    "POST /observability/analytics/budgets project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
+    "PUT /observability/analytics/budgets/{budget_id} project_id": {
+        "name": "x",
+        "amount": 1,
+        "scope": "project",
+    },
     **dict.fromkeys(
         ["POST /integration/routes pm_connection_id", "POST /integration/routes project_id"],
         _ROUTE,
@@ -910,6 +985,7 @@ BODIES: dict[str, Any] = {
     "PATCH /integration/routes/{route_id} targets[].repository_connection_id": {"targets": [{}]},
     "POST /world/facts subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
+    "POST /world/facts/{fact_id}/retract": {"reason": "other"},
     "POST /world/facts/{fact_id}/supersede subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts/{fact_id}/supersede object_id": {
         "phrase": "x",
@@ -1033,6 +1109,7 @@ B_SEEDS = {
     "RepositoryConnection",
     "PMConnection",
     "BoardRoute",
+    "Budget",
 }
 
 #: Models the API serves only under a parent's identifier (swept in :data:`ROUTES`) or for
@@ -1040,6 +1117,7 @@ B_SEEDS = {
 SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
     "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
+    "PagingSetting": ("GET /integration/slack/paging", "PUT /integration/slack/paging"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -1071,6 +1149,12 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "PMDispatchQueueEntry": ("GET /integrations/pm/connections/{connection_id}/queue",),
     # The caller's own workspace's pause, no identifier taken.
     "PMDispatchPause": ("GET /integrations/pm/dispatch", "POST /integrations/pm/dispatch/resume"),
+    "FactoryPause": ("GET /factory/status", "POST /factory/pause", "POST /factory/resume"),
+    "RepositoryAutonomy": (
+        "GET /repositories/{connection_id}/autonomy",
+        "PUT /repositories/{connection_id}/autonomy",
+        "PUT /repositories/{connection_id}/autonomy/security-work",
+    ),
     "ProjectTeamAccess": ("GET /projects/{project_id}/team-access",),
     "RedTeamRecord": ("GET /workflow/runs/{run_id}/red-team",),
     "SkillProfile": ("GET /marketplace/installations",),
@@ -1092,9 +1176,13 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorkflowDefinitionRevision": ("GET /workflow/editor/definitions/{name}/revisions",),
     "WorkflowStationVisit": ("GET /workflow/runs/{run_id}/stations",),
     "WorldDerivation": ("POST /world/derive",),
+    "WorldAllowance": ("GET /knowledge/sources/{source_id}/reading",),
+    "WorldDocument": ("POST /world/ingest",),
+    "WorldEntityPast": ("PATCH /world/entities/{entity_id}", "GET /world/entities"),
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
     "WorldFactFeedback": ("GET /world/facts",),
+    "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
     "ChangeOutcome": (
@@ -1131,6 +1219,8 @@ NO_API_SURFACE: dict[str, str] = {
     "SubAgentRun": "Written and read only by the multi-agent coordinator inside a run",
     "SlackDigestDelivery": "The once-a-day key of the Slack digest, written and read only by "
     "the worker's slack.post_daily_digests task; no route reads it or takes its identifier",
+    "Page": "A page to send: GET /inbox lists the caller's workspace's as items; no route takes "
+    "its identifier",
     **dict.fromkeys(
         ["TraceabilityCriterionLink", "TraceabilitySpecRollup"],
         "The traceability projection: written and read by the projection and attestation "
@@ -1145,6 +1235,9 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
     "workspace's waiting items; any other id is 404 and nothing is stored",
     "WS /ws/spec/{spec_id}": "A WebSocket: the spec room resolves the spec in the caller's own "
     "spec root, as the spec routes swept here do",
+    "POST /benchmarks/{slug}/{version}/baseline": "The slug and version name a shared suite, "
+    "no stored resource: the route accepts the newest check of the caller's own workspace "
+    "(test_benchmark_schedule.py)",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
     "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
     **dict.fromkeys(
@@ -1511,6 +1604,7 @@ def tenants() -> Iterator[Tenants]:
     from scf_api.deps import get_current_principal
     from scf_api.main import create_app
     from scf_api.routers.agent import get_agent_enqueue
+    from scf_api.routers.factory import get_wake_worker
     from scf_api.routers.integration import (
         ApprovalStore,
         get_approval_store,
@@ -1518,7 +1612,7 @@ def tenants() -> Iterator[Tenants]:
         get_slack_notifier,
     )
     from scf_api.routers.mcp import get_mcp_manager
-    from scf_api.routers.repositories import get_readiness_check
+    from scf_api.routers.repositories import get_readiness_check, get_risk_rules_fetch
     from scf_api.routers.scim import require_scim_token
     from scf_api.settings import Settings
     from scf_contracts import SlackDeliveryResult
@@ -1543,7 +1637,15 @@ def tenants() -> Iterator[Tenants]:
         factory = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
         with factory() as session:
             for ws, user, slug in ((WORKSPACE_A, ADMIN_A, "a"), (WORKSPACE_B, ADMIN_B, "b")):
-                session.add(Workspace(id=ws, name=slug.upper(), slug=f"tenant-{slug}"))
+                # Each tenant has one admin who both saves and approves specs.
+                session.add(
+                    Workspace(
+                        id=ws,
+                        name=slug.upper(),
+                        slug=f"tenant-{slug}",
+                        settings={"approvals": {"requester_may_decide": True}},
+                    )
+                )
                 session.flush()
                 session.add(User(id=user, workspace_id=ws, email=f"{slug}@example.com"))
                 session.add(
@@ -1581,7 +1683,9 @@ def tenants() -> Iterator[Tenants]:
                     app.dependency_overrides[get_mcp_manager] = lambda: manager
                     app.dependency_overrides[get_github_client] = lambda: mock.Mock()
                     app.dependency_overrides[get_agent_enqueue] = lambda: lambda _objective: None
+                    app.dependency_overrides[get_wake_worker] = lambda: lambda _resumed: None
                     app.dependency_overrides[get_readiness_check] = lambda: lambda *_: []
+                    app.dependency_overrides[get_risk_rules_fetch] = lambda: lambda *_: None
                     # The Slack approval routes resolve ids in this store.
                     world.stores = {"approvals": ApprovalStore()}
                     app.dependency_overrides[get_approval_store] = lambda: world.stores["approvals"]
@@ -1963,6 +2067,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_entity entity_id": "WorldEntity",
     "world_facts subject_id": "WorldEntity",
     "world_facts object_id": "WorldEntity",
+    "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
     "world_paths from_id": "WorldEntity",

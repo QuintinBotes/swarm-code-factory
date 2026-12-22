@@ -87,7 +87,7 @@ const TOKENS: ScimTokenInfo[] = [
   {
     id: "tok-1",
     name: "Okta production",
-    token_prefix: "forge_sc",
+    token_prefix: "scf_scim",
     created_at: "2026-07-01T00:00:00Z",
     last_used_at: "2026-07-05T09:00:00Z",
     expires_at: null,
@@ -110,12 +110,12 @@ function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
         Promise.resolve({
           id: "tok-new",
           name: body.name,
-          token_prefix: "forge_sc",
+          token_prefix: "scf_scim",
           created_at: "2026-07-05T12:00:00Z",
           last_used_at: null,
           expires_at: null,
           revoked_at: null,
-          token: "forge_scim_SECRET123",
+          token: "scf_scim_SECRET123",
         }),
     ),
     revokeScimToken: vi.fn(() => Promise.resolve(undefined)),
@@ -130,7 +130,7 @@ function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
   } as unknown as ScfApiClient;
 }
 
-function renderView(client: ScfApiClient) {
+function renderView(client: ScfApiClient, workspaceId: string | null = WORKSPACE) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -142,7 +142,7 @@ function renderView(client: ScfApiClient) {
     );
   }
   return render(
-    <SsoSettingsView workspaceId={WORKSPACE} client={client} />,
+    <SsoSettingsView workspaceId={workspaceId ?? undefined} client={client} />,
     { wrapper: Wrapper },
   );
 }
@@ -155,6 +155,15 @@ beforeEach(() => {
 });
 
 describe("SsoSettingsView", () => {
+  it("loads the signed-in user's workspace when given none (#904)", async () => {
+    const client = makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u1", workspace_id: WORKSPACE })),
+    });
+    renderView(client, null);
+    await waitFor(() => expect(client.getSsoConfig).toHaveBeenCalledWith(WORKSPACE));
+    expect(client.getSsoConfig).not.toHaveBeenCalledWith("default");
+  });
+
   it("renders the loading skeleton while the config loads", () => {
     renderView(
       makeClient({ getSsoConfig: vi.fn(() => new Promise<SsoConfig>(() => {})) }),
@@ -398,7 +407,7 @@ describe("SsoSettingsView", () => {
     );
     // The plaintext token is shown exactly once.
     expect(await screen.findByTestId("scim-created")).toHaveTextContent(
-      "forge_scim_SECRET123",
+      "scf_scim_SECRET123",
     );
   });
 

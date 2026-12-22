@@ -17,6 +17,7 @@ from scf_world import (
     RelationKind,
     StatementInput,
 )
+from scf_world.removal import MAX_OPTIONAL
 from scf_world.service import MAX_INGEST_CHARS
 
 
@@ -74,6 +75,23 @@ class EvidenceOut(BaseModel):
     start_offset: int
     end_offset: int
     doc_time: datetime | None = None
+    #: The version of a document it was read from (``GET /world/documents/{id}``), if any.
+    document_id: uuid.UUID | None = None
+
+
+class FactTextOut(BaseModel):
+    """What a fact says, in words."""
+
+    fact_id: uuid.UUID
+    subject_id: uuid.UUID
+    text: str
+
+
+class WhyOut(BaseModel):
+    #: ``symmetric``, ``inverse``, ``sub_property`` or ``transitive``; null when the fact was
+    #: stated, not worked out.
+    rule: str | None
+    premises: list[FactTextOut]
 
 
 class FactOut(BaseModel):
@@ -103,7 +121,12 @@ class FactOut(BaseModel):
     recorded_at: datetime
     invalidated_at: datetime | None
     invalidated_reason: str | None
+    #: When its words were removed for good, and the kind of reason given (#759).
+    removed_at: datetime | None = None
+    removed_reason: str | None = None
     evidence: list[EvidenceOut] = Field(default_factory=list)
+    #: How it was worked out from other facts (reads only).
+    why: WhyOut | None = None
 
 
 class FactWriteOut(FactOut):
@@ -112,6 +135,44 @@ class FactWriteOut(FactOut):
 
 class FactListOut(BaseModel):
     items: list[FactOut]
+    #: The ``offset`` (over MCP, the ``cursor``) of the next page; null on the last one.
+    next_cursor: int | None
+
+
+class RemovalFactOut(BaseModel):
+    """A fact as the person removing it reads it."""
+
+    id: uuid.UUID
+    subject: str
+    phrase: str
+    target: str
+
+
+class RemovalPreviewOut(BaseModel):
+    """What removing a fact for good takes with it (#759)."""
+
+    facts: list[RemovalFactOut]
+    #: Other facts with the same value, or that lose a quote: removed only when asked.
+    optional: list[RemovalFactOut]
+    #: The rows that change, by table.
+    counts: dict[str, int]
+    #: Stands for all of it: sent back, so that nothing else is removed.
+    digest: str
+
+
+class RemovalIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reason_kind: Literal["personal_data", "agreement_ended", "added_by_mistake", "other"]
+    #: The optional facts to remove too.
+    also_fact_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_OPTIONAL)
+    digest: str
+
+
+class RemovalOut(BaseModel):
+    id: uuid.UUID
+    fact_ids: list[uuid.UUID]
+    counts: dict[str, int]
 
 
 class FeedbackOut(BaseModel):
@@ -196,10 +257,33 @@ class ChangeOut(BaseModel):
     fact_id: uuid.UUID
     occurred_at: datetime
     reason: str | None = None
+    #: The value before and after; a thing is given by its name.
+    old_value: str | None
+    new_value: str | None
+    fact: FactOut
 
 
 class ChangesOut(BaseModel):
     items: list[ChangeOut]
+    #: The things in the facts, by the id the fact gives. A merged thing is given as the
+    #: one it became.
+    things: dict[uuid.UUID, NeighbourOut]
+    #: The ``cursor`` of the next page; null on the last one.
+    next_cursor: int | None
+
+
+class TimelineFactOut(FactOut):
+    #: ``replaced`` or ``withdrawn`` when it no longer stands; ``plan``, ``requirement`` or
+    #: ``condition`` when that is what it is; or else ``current``, ``upcoming`` or ``ended``.
+    state: str
+    #: False when SCF doesn't know when it was so.
+    dated: bool
+
+
+class TimelineOut(BaseModel):
+    items: list[TimelineFactOut]
+    things: dict[uuid.UUID, NeighbourOut]
+    next_cursor: int | None
 
 
 class IngestIn(BaseModel):
@@ -219,6 +303,78 @@ class IngestOut(BaseModel):
     drops: int
     drops_by_reason: dict[str, int]
     fact_ids: list[uuid.UUID]
+    #: Facts that only the version of the document before this one stated.
+    facts_withdrawn: int
+
+
+class DocumentOut(BaseModel):
+    """One version of a document read for facts (#760); never its text."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    knowledge_source_id: uuid.UUID | None
+    source_ref: str
+    path: str | None
+    version: int
+    status: str
+    error: str | None
+    attempts: int
+    next_attempt_at: datetime | None
+    pages: int
+    facts: int
+    drops: int
+    model: str | None
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+    created_at: datetime
+    #: When the document was deleted, or was gone from its source.
+    deleted_at: datetime | None
+    #: Whether a person can bring it back: one deleted it, at most 30 days ago.
+    can_restore: bool = False
+
+
+class DocumentListOut(BaseModel):
+    items: list[DocumentOut]
+
+
+class DocumentFactOut(RemovalFactOut):
+    """A fact read from a document, as a person reads it."""
+
+    subject_id: uuid.UUID
+
+
+class DocumentPageOut(DocumentOut):
+    """One version of a document, with its text and what SCF read in any version of it."""
+
+    #: Null when it is no longer kept.
+    text: str | None
+    read_facts: list[DocumentFactOut]
+
+
+class DocumentChangeOut(BaseModel):
+    """A document that was deleted or brought back, with the facts that went or came back."""
+
+    document: DocumentOut
+    fact_ids: list[uuid.UUID]
+
+
+class DropOut(BaseModel):
+    id: uuid.UUID
+    source_ref: str
+    reason: str
+    #: The words it was read from, or else what went wrong.
+    text: str
+    #: What was made of them, when that much could be read.
+    statement: str | None
+    created_at: datetime
+
+
+class DropListOut(BaseModel):
+    items: list[DropOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None
 
 
 class ProposalIn(StatementIn):
@@ -264,6 +420,20 @@ class ProposalDecisionOut(BaseModel):
     fact: FactOut | None = None
 
 
+class EntityEditIn(BaseModel):
+    """A thing's new name, its new kind, or both. What is left out stays."""
+
+    label: str | None = Field(default=None, min_length=1, max_length=512)
+    type_key: str | None = None
+
+
+class RetractIn(BaseModel):
+    """Why a person withdraws a fact, kept in the audit record. No free text: people would
+    type the words of the fact into it, and a removal has to find those (spec 11.6)."""
+
+    reason: Literal["not_true", "not_in_source", "repeated", "other"]
+
+
 class MergeIn(BaseModel):
     survivor_id: uuid.UUID
     merged_id: uuid.UUID
@@ -277,13 +447,24 @@ class RevertIn(BaseModel):
 class MergeOut(BaseModel):
     id: uuid.UUID
     survivor_id: uuid.UUID
+    survivor_label: str
     merged_id: uuid.UUID
+    merged_label: str
     actor: str
+    #: The name or email of ``actor``.
+    actor_name: str | None
     reason: str
     created_at: datetime
     reverted_at: datetime | None
     reverted_by: str | None
+    reverted_by_name: str | None
     revert_reason: str | None
+
+
+class MergeListOut(BaseModel):
+    items: list[MergeOut]
+    #: The ``offset`` of the next page; null on the last one.
+    next_cursor: int | None
 
 
 class ViolationOut(BaseModel):
@@ -310,6 +491,7 @@ class ConflictOut(BaseModel):
     subject_id: uuid.UUID | None
     object_id: uuid.UUID | None
     fact_ids: list[uuid.UUID]
+    facts: list[FactTextOut]
     detail: str
 
 

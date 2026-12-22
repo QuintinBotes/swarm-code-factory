@@ -48,6 +48,8 @@ RUN_RECONCILE_TASK = "agent.reconcile_launched_runs"
 # #395: post each workspace's daily Slack digest once its local time has passed
 # (default every 5m; the once-a-day key lives in the database, not the beat).
 SLACK_DIGEST_TASK = "slack.post_daily_digests"
+# #625: send the pages that are due (every minute).
+PAGING_TASK = "paging.deliver"
 # #380: re-enqueue stuck tracker deliveries; poll boards whose webhooks go quiet.
 PM_REPROCESS_TASK = "scf.pm.reprocess_stuck_deliveries"
 PM_POLL_TASK = "scf.pm.poll_connections"
@@ -57,10 +59,18 @@ STALE_INLINE_SWEEP_TASK = "agent.sweep_stale_inline_runs"
 INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #760: queue synced documents and start reading them for facts (every minute).
+WORLD_SWEEP_TASK = "scf.world.sweep"
 # #612: poll every deployment that waits for its deploy, health or rollback (every 30s).
 DEPLOYMENT_RESUME_TASK = "scf.deployments.resume_waiting"
 # #615: judge each decided pr gate again, now that its checks have run (every 5m).
 AUTONOMY_JUDGE_TASK = "scf.autonomy.judge_decided_gates"
+# #624: drop a repository whose policy-approved changes went bad (every 5m), and
+# propose the promotions the evidence supports (hourly).
+AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
+AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
+# #627: queue the benchmark checks now due in workspaces that have them on (hourly).
+BENCHMARK_CHECK_TASK = "scf.benchmark.check"
 
 
 def reap_interval_seconds() -> float:
@@ -192,7 +202,7 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": APPROVAL_EXPIRE_TASK,
             "schedule": approval_expire_seconds(),
         },
-        # F38: sample forge_mcp_freshness_lag_seconds per MCP connection.
+        # F38: sample scf_mcp_freshness_lag_seconds per MCP connection.
         "obs-refresh-freshness-gauges": {
             "task": OBS_FRESHNESS_TASK,
             "schedule": obs_freshness_seconds(),
@@ -213,6 +223,10 @@ def configure_beat(app: object) -> dict[str, object]:
         "slack-post-daily-digests": {
             "task": SLACK_DIGEST_TASK,
             "schedule": slack_digest_seconds(),
+        },
+        "paging-deliver": {
+            "task": PAGING_TASK,
+            "schedule": 60.0,
         },
         "pm-reprocess-stuck-deliveries": {
             "task": PM_REPROCESS_TASK,
@@ -238,9 +252,29 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": AUTONOMY_JUDGE_TASK,
             "schedule": 300.0,
         },
+        "pm-sweep-intake": {
+            "task": "scf.pm.sweep_intake",
+            "schedule": 300.0,
+        },
+        "autonomy-check-fuses": {
+            "task": AUTONOMY_FUSE_TASK,
+            "schedule": 300.0,
+        },
+        "autonomy-propose-promotions": {
+            "task": AUTONOMY_PROPOSE_TASK,
+            "schedule": 3600.0,
+        },
+        "benchmark-check": {
+            "task": BENCHMARK_CHECK_TASK,
+            "schedule": 3600.0,
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
+        },
+        "world-sweep": {
+            "task": WORLD_SWEEP_TASK,
+            "schedule": 60.0,
         },
     }
     existing = dict(getattr(app.conf, "beat_schedule", {}) or {})  # type: ignore[attr-defined]
@@ -257,8 +291,11 @@ __all__ = [
     "AUTHZ_PURGE_TASK",
     "AUTH_PURGE_KEYS_TASK",
     "AUTOMATION_SCHEDULED_TASK",
+    "AUTONOMY_FUSE_TASK",
     "AUTONOMY_JUDGE_TASK",
+    "AUTONOMY_PROPOSE_TASK",
     "BEAT_SCHEDULE",
+    "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
@@ -266,6 +303,7 @@ __all__ = [
     "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
     "OUTCOME_SWEEP_TASK",
+    "PAGING_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
     "RUN_RECONCILE_TASK",
@@ -276,6 +314,7 @@ __all__ = [
     "SSO_REPLAY_CLEANUP_TASK",
     "STALE_INLINE_SWEEP_TASK",
     "SYNC_RUN_SWEEP_TASK",
+    "WORLD_SWEEP_TASK",
     "approval_expire_seconds",
     "audit_verify_seconds",
     "auth_purge_keys_seconds",

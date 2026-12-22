@@ -45,6 +45,7 @@ from scf_db.models.runs import WorkflowRun as DbWorkflowRun
 from scf_db.risk_repository import DbRiskReader
 from scf_worker.approval_activity import expire_open_gates
 from scf_worker.auto_approver import with_shadow_opinion
+from scf_worker.clarifier import clarify_service
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
 from scf_worker.line_services import line_services
@@ -54,6 +55,7 @@ from scf_worker.tasks.pm_dispatch import post_workflow_writeback
 from scf_worker.temporal_services import (
     agent_run_service,
     approval_service,
+    factory_gate_service,
     guard_inputs_service,
     notify_service,
     open_pr_service,
@@ -218,6 +220,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
     return WorkflowActivities(
         store=SessionPerCallStore(factory),
         guard_inputs_fn=guard_inputs_service(factory),
+        factory_paused_fn=factory_gate_service(factory),
         run_agent_fn=agent_run_service(factory),
         notify_fn=notify_service(factory),
         run_checks_fn=run_checks_service(factory, risk=DbRiskReader(factory)),
@@ -227,6 +230,7 @@ def build_activities(factory: sessionmaker[Session] | None = None) -> WorkflowAc
         withdraw_gate_fn=withdraw_gate_service(factory),
         red_team_fn=red_team_service(factory),
         draft_scenarios_fn=draft_scenarios_service(factory),
+        clarify_fn=clarify_service(factory),
         cleanup_fn=make_cleanup_fn(factory),
         open_station_gate_fn=open_station_gate_service(factory),
         read_station_gate_fn=read_station_gate_service(factory),

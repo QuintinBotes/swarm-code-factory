@@ -947,6 +947,33 @@ def test_a_backlog_failure_never_undoes_new_chunks_and_skips_only_bad_rows(
     assert by_path["b.py"] is None
 
 
+@pytest.mark.parametrize("stop", ["time_limit", "worker_stopping"])
+def test_a_sync_told_to_stop_while_it_embeds_stops(
+    session_factory: sessionmaker[Session], workspace_id: uuid.UUID, stop: str
+) -> None:
+    # #902: the time limit and the worker's stop signal are Exceptions; recorded as
+    # a chunk's error, they let the sync run on until it is killed.
+    from scf_knowledge.interrupts import SoftTimeLimitExceeded, SyncStopped
+    from scf_knowledge.sync import full_sync
+
+    error = SoftTimeLimitExceeded() if stop == "time_limit" else SyncStopped()
+
+    class Stopping(SpyEmbedder):
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            raise error
+
+    source_id = str(_make_source(session_factory, workspace_id))
+    full_sync(PgVectorStore(session_factory, None), source_id, {"a.py": "def alpha(): pass"})
+    with pytest.raises(type(error)):  # the backlog
+        full_sync(
+            PgVectorStore(session_factory, Stopping()), source_id, {"a.py": "def alpha(): pass"}
+        )
+    with pytest.raises(type(error)):  # new chunks
+        full_sync(
+            PgVectorStore(session_factory, Stopping()), source_id, {"b.py": "def beta(): pass"}
+        )
+
+
 def test_full_sync_never_sends_a_vanished_files_text_to_the_embedder(
     session_factory: sessionmaker[Session], workspace_id: uuid.UUID
 ) -> None:

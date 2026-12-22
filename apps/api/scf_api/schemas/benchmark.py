@@ -11,8 +11,10 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
+from scf_contracts.legacy_names import adopt_renamed_keys
+from scf_db.benchmark_checks import SCHEDULED, BenchmarkSchedule
 from scf_eval.benchmark import (
     BenchmarkScore,
     CategoryScore,
@@ -36,13 +38,25 @@ class SubmitBenchmarkRequest(BaseModel):
     submitter_contact: str | None = None
     model_label: str = Field(min_length=1, max_length=255)
     agent_mode: str = "single_agent"
-    forge_version: str | None = None
+    scf_version: str | None = None
     #: Redacted by the service before persist; BYOK keys never survive ingest.
     config: dict[str, Any] = Field(default_factory=dict)
     #: Optional drift guard: when provided it must equal the suite's hash (409).
     suite_content_hash: str | None = None
     claimed: BenchmarkScore
     bundles: list[ReplayBundle]
+
+    @field_validator("agent_mode")
+    @classmethod
+    def _not_scheduled(cls, value: str) -> str:
+        if value == SCHEDULED:
+            raise ValueError(f"{SCHEDULED!r} is reserved for the factory's own checks")
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def _field_names_before_the_rename(cls, data: Any) -> Any:
+        return adopt_renamed_keys(data, {"forge_version": "scf_version"})
 
 
 class BenchmarkSuiteOut(BaseModel):
@@ -66,7 +80,7 @@ class SubmissionOut(BaseModel):
     benchmark_version: str
     model_label: str
     agent_mode: str
-    forge_version: str | None
+    scf_version: str | None
     composite_score: float | None
     scores: BenchmarkScore | None
     status: SubmissionStatus
@@ -113,7 +127,7 @@ class PublicLeaderboardEntry(BaseModel):
     agent_mode: str
     composite_score: float
     verified: bool
-    forge_version: str | None
+    scf_version: str | None
     submitter_name: str
     submitter_org: str | None
     per_category: list[CategoryScore]
@@ -137,7 +151,7 @@ class PublicSubmissionDetail(BaseModel):
     version: str
     model_label: str
     agent_mode: str
-    forge_version: str | None
+    scf_version: str | None
     composite_score: float
     verified: bool
     #: Breakdown only — no raw payloads.
@@ -152,6 +166,8 @@ class PublicSubmissionDetail(BaseModel):
 
 
 __all__ = [
+    "BenchmarkCheckOut",
+    "BenchmarkScheduleOut",
     "BenchmarkSuiteOut",
     "FlagRequest",
     "PublicBenchmarkOut",
@@ -163,3 +179,37 @@ __all__ = [
     "SubmitBenchmarkRequest",
     "VerifyResponse",
 ]
+
+
+# --------------------------------------------------------------------------- #
+# Scheduled checks (#627)                                                       #
+# --------------------------------------------------------------------------- #
+
+
+class BenchmarkCheckOut(BaseModel):
+    """One scheduled check, with what it ran under so a drift can be attributed."""
+
+    id: UUID
+    benchmark_slug: str
+    benchmark_version: str
+    #: pending, scoring, scored (within the margin), flagged (a regression), rejected.
+    status: str
+    resolve_rate: float | None
+    baseline_rate: float | None
+    margin: float | None
+    trigger: str | None
+    #: Which of models, policy and prompts changed since the check before it.
+    changed: list[str]
+    models: dict[str, Any]
+    policy_digest: str | None
+    prompts_digest: str | None
+    reason: str | None
+    cases_run: int
+    submitted_at: datetime
+
+
+class BenchmarkScheduleOut(BaseModel):
+    schedule: BenchmarkSchedule
+    #: Why autonomy promotion is held, or null.
+    promotion_hold: str | None
+    checks: list[BenchmarkCheckOut]

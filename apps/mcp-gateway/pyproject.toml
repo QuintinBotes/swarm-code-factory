@@ -9,7 +9,7 @@ authors = [{ name = "The Swarm Code Factory Authors" }]
 dependencies = [
     "scf-contracts",
     "scf-mcp",
-    # F38 — metrics facade (forge_mcp_* emission) + telemetry init.
+    # F38 — metrics facade (scf_mcp_* emission) + telemetry init.
     "scf-obs",
     "fastapi>=0.139.0",
     "uvicorn[standard]>=0.53.0",

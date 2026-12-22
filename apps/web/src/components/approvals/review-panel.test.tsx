@@ -191,6 +191,11 @@ describe("ReviewPanel — nine must-show items", () => {
 
     const trace = screen.getByTestId("run-trace");
     expect(within(trace).getByText("wf-1")).toBeInTheDocument();
+    // #903: the agent run is a link to its trace, not a bare id.
+    expect(within(trace).getByRole("link", { name: "Open the trace" })).toHaveAttribute(
+      "href",
+      "/runs/ag-1",
+    );
   });
 
   it("surfaces a survived red-team verdict on the run trace section", async () => {
@@ -304,7 +309,7 @@ describe("ReviewPanel — nine must-show items", () => {
           decision_id: "d2",
           action_type: "webhook_post",
           decision: "reject",
-          decider_id: "user-two",
+          decider_id: "2b2b2b2b-0000-0000-0000-000000000002",
           decided_at: "2026-11-20T10:00:00Z",
           reason: null,
         },
@@ -313,7 +318,7 @@ describe("ReviewPanel — nine must-show items", () => {
           decision_id: "d1",
           action_type: "webhook_post",
           decision: "approve",
-          decider_id: "user-one",
+          decider_id: "1a1a1a1a-0000-0000-0000-000000000001",
           decided_at: "2026-11-18T10:00:00Z",
           reason: "staging relay, agreed with ops",
         },
@@ -323,13 +328,13 @@ describe("ReviewPanel — nine must-show items", () => {
     const rows = within(section).getAllByRole("listitem");
     expect(rows).toHaveLength(2);
     expect(rows[0]).toHaveTextContent(/reject/i);
-    expect(rows[0]).toHaveTextContent("user-two");
+    expect(rows[0]).toHaveTextContent("by User 2b2b2b2b");
     expect(rows[0]).toHaveTextContent("No reason given.");
     expect(within(rows[0]).getByText(
       new Date("2026-11-20T10:00:00Z").toLocaleDateString(),
     )).toHaveAttribute("datetime", "2026-11-20T10:00:00Z");
     expect(rows[1]).toHaveTextContent(/approve/i);
-    expect(rows[1]).toHaveTextContent("user-one");
+    expect(rows[1]).toHaveTextContent("by User 1a1a1a1a");
     expect(rows[1]).toHaveTextContent("staging relay, agreed with ops");
   });
 

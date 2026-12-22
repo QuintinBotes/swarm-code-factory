@@ -13,7 +13,7 @@ first, see [quickstart.md](quickstart.md).
 |---|---|
 | [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml) | Production single-node stack |
 | [../../deploy/docker-compose.dev.yml](../../deploy/docker-compose.dev.yml) | Local development stack (`make dev`) |
-| [../../deploy/docker-compose.single-user.yml](../../deploy/docker-compose.single-user.yml) | Single-user profile: API, worker, Postgres and Redis only. See [single-user.md](single-user.md) |
+| [../../deploy/docker-compose.single-user.yml](../../deploy/docker-compose.single-user.yml) | Single-user profile: API, worker, Postgres and Redis, and the web app with `--profile web`. See [single-user.md](single-user.md) |
 | [../../deploy/caddy/Caddyfile](../../deploy/caddy/Caddyfile) | Edge reverse proxy + automatic HTTPS |
 
 ## Services
@@ -30,7 +30,7 @@ first, see [quickstart.md](quickstart.md).
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |
 | `autoheal` | `willfarrell/autoheal` | Restarts containers that fail their healthcheck |
 | `docker-proxy` | `tecnativa/docker-socket-proxy:0.3.0` | Read-only-socket, verb-restricted Docker API proxy — the only component near the raw Docker socket, used by `worker` to create/exec/inspect per-task sandbox containers |
-| `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode |
+| `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode and for a policy's dependency `setup` |
 
 ## Hardening applied
 
@@ -135,6 +135,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
+| Send due pages to Slack ([details](../integrations/slack-digest.md#pages)) | 60s | fixed |
 | Purge expired role grants | 300s | `SCF_AUTHZ_PURGE_INTERVAL_SECONDS` |
 | Re-enqueue tracker deliveries left unprocessed (older than `SCF_PM_REPROCESS_AFTER_SECONDS`, default 300; at most `SCF_PM_REPROCESS_BATCH`, default 100) | 300s | `SCF_PM_REPROCESS_INTERVAL_SECONDS` |
 | Poll tracker boards for items changed since the last poll | 900s | `SCF_PM_POLL_INTERVAL_SECONDS` |

@@ -24,7 +24,9 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from scf_contracts import RiskReader
+from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.models.deployment import Deployment, Environment
+from scf_db.paging import raise_page
 from scf_deploy.engine import DeploymentStateMachine
 from scf_deploy.errors import (
     DeployError,
@@ -37,6 +39,7 @@ from scf_deploy.gate import (
     CIReader,
     DeploymentGateEvaluator,
     PolicyReader,
+    ReleaseReader,
     SecurityReader,
     ValidationReader,
 )
@@ -97,6 +100,7 @@ class DeploymentOrchestrator:
         max_steps: int = 64,
         risk: RiskReader | None = None,
         audit: AuditHook | None = None,
+        release: ReleaseReader | None = None,
     ) -> None:
         self.session = session
         self.audit = audit
@@ -114,6 +118,7 @@ class DeploymentOrchestrator:
             security=security,
             clock=self.clock,
             risk=risk,
+            release=release,
         )
         self.max_steps = max_steps
 
@@ -169,6 +174,8 @@ class DeploymentOrchestrator:
                 ev.blocking_reasons.append(str(exc))
         if ev.rollout_strategy == "canary":
             dep.rollout = {"strategy": "canary", "evaluations": []}
+            if ev.release:
+                dep.rollout = {**dep.rollout, "release": ev.release}
             health = HealthCheckSpec.model_validate((env.health_check if env else {}) or {})
             if health.kind == "none":  # a canary nothing can judge is never started
                 ev.can_proceed = False
@@ -208,8 +215,17 @@ class DeploymentOrchestrator:
                 dep.id, DeploymentEvent(type=DeploymentEventType.GATE_REQUIRES_APPROVAL)
             )
             return False
-        self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.GATE_PASSED))
+        self.engine.transition(
+            dep.id,
+            DeploymentEvent(type=DeploymentEventType.GATE_PASSED, payload=dict(ev.release or {})),
+        )
         return True
+
+    def _audit_release(self, action: str, dep: Deployment, **verdict: Any) -> None:
+        """Audit a deployment that a standing authorisation released (#623)."""
+        release = (dep.rollout or {}).get("release")
+        if release and self.audit is not None:
+            self.audit(action, dep, {**release, **verdict})
 
     def _env_for(self, dep: Deployment) -> Environment | None:
         return self.session.get(Environment, dep.environment_id)
@@ -229,6 +245,7 @@ class DeploymentOrchestrator:
             handle = self.provider_resolver(config).trigger(req)
         except DeployError as exc:
             self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_STARTED))
+            self._audit_release("deployment.released", dep)
             self._fail_deploy(dep, str(exc))
             return
         dep.provider_name = handle.provider
@@ -236,6 +253,7 @@ class DeploymentOrchestrator:
         dep.provider_url = handle.url
         self.session.flush()
         self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.DEPLOY_STARTED))
+        self._audit_release("deployment.released", dep)
         # The provider is deploying: keep that whatever a later step does.
         self.session.commit()
 
@@ -342,6 +360,7 @@ class DeploymentOrchestrator:
                         payload={"evaluations": evaluations},
                     ),
                 )
+                self._audit_release("deployment.canary_promoted", dep, verdict="promoted")
             return True
         if result.status == HealthStatus.FAILING:
             self._abort_canary(dep, f"health check failing: {result.detail}")
@@ -380,11 +399,14 @@ class DeploymentOrchestrator:
         )
         if can_restore:
             self._do_rollback(dep)
+        else:
+            self._page_unrestored(dep)
         if self.audit is not None:
             self.audit(
                 "deployment.canary_aborted",
                 dep,
                 {
+                    **((dep.rollout or {}).get("release") or {}),
                     "signal": signal,
                     "rollback": dep.state.value if can_restore else "needs_person",
                     "state": dep.state.value,
@@ -393,12 +415,9 @@ class DeploymentOrchestrator:
 
     def _do_rollback(self, dep: Deployment) -> bool:
         """Restore the last good version; ``False`` while its deployment is still going."""
-        rollback = self.repo.rollback_for(dep.id) or self._start_rollback(dep)
+        rollback = self.repo.rollback_for(dep.id) or self.start_rollback(dep)
         if rollback is None:
-            dep.failure_reason = "no last-good artifact to roll back to"
-            self.engine.transition(
-                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
-            )
+            self._fail_rollback(dep, "no last-good artifact to roll back to")
             return True
         final = self.advance(rollback.id)
         if final not in TERMINAL_STATES:
@@ -408,16 +427,40 @@ class DeploymentOrchestrator:
                 dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_SUCCEEDED)
             )
         else:
-            dep.failure_reason = "rollback deployment did not succeed"
-            self.engine.transition(
-                dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED)
-            )
+            self._fail_rollback(dep, "rollback deployment did not succeed")
         return True
 
-    def _start_rollback(self, dep: Deployment) -> Deployment | None:
+    def _fail_rollback(self, dep: Deployment, reason: str) -> None:
+        dep.failure_reason = reason
+        self.engine.transition(dep.id, DeploymentEvent(type=DeploymentEventType.ROLLBACK_FAILED))
+        if (dep.rollout or {}).get("decision") == "aborted":
+            self._page_unrestored(dep)
+
+    def _page_unrestored(self, dep: Deployment) -> None:
+        """A breached canary is still live: page a person (#625)."""
+        raise_page(
+            self.session,
+            dep.workspace_id,
+            ExceptionReason.CANARY_RESTORE_FAILED,
+            key=f"deployment:{dep.id}",
+            link="/deployments",
+        )
+
+    def start_rollback(
+        self, dep: Deployment, *, initiated_by: str = "system:rollback"
+    ) -> Deployment | None:
+        """A deployment of the last good version, which :meth:`advance` then drives.
+
+        It deploys at once, unless the environment's ``rollback_requires_approval`` has it
+        wait for a person. ``None`` when there is no good version.
+        """
         target = self.repo.last_good(dep.environment_id, exclude_id=dep.id)
         if target is None:
             return None
+        env = self._env_for(dep)
+        gate = GateConfig.model_validate((env.gate_config if env else {}) or {})
+        waits = gate.rollback_requires_approval
+        state = DeploymentState.AWAITING_APPROVAL if waits else DeploymentState.APPROVED
         rollback = self.repo.create_deployment(
             project_id=dep.project_id,
             pipeline_id=dep.pipeline_id,
@@ -429,18 +472,18 @@ class DeploymentOrchestrator:
             from_environment_name=dep.from_environment_name,
             kind=DeploymentKind.ROLLBACK,
             rollback_of=dep.id,
-            state=DeploymentState.APPROVED,
+            state=state,
             trigger=DeploymentTrigger.ROLLBACK,
-            initiated_by="system:rollback",
+            initiated_by=initiated_by,
         )
         # Record the rollback start as its first transition (audit).
         self.repo.append_transition(
             rollback,
             from_state=DeploymentState.REQUESTED.value,
-            to_state=DeploymentState.APPROVED.value,
+            to_state=state.value,
             event="rollback_initiated",
-            actor="system",
-            effects=["trigger_deploy"],
+            actor=initiated_by,
+            effects=[] if waits else ["trigger_deploy"],
         )
         return rollback
 

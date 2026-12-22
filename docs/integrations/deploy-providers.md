@@ -28,6 +28,9 @@ with `health_check_not_configured`.
 }
 ```
 
+Only an admin sees how an environment deploys: everyone else is shown the provider's name.
+Outside development, the repository must be one that is connected to the workspace.
+
 ## Providers
 
 | `provider` | Starts a deploy by | Options |
@@ -52,9 +55,10 @@ environment's `deploy_timeout_s` (30 minutes) fails.
 
 To send a secret, store it in the workspace vault (`POST /auth/secrets`) under a name that
 starts with `deploy_`, and give that name as `secret_name`. Both requests carry it in the
-`X-Forge-Signature` header, or in `secret_header`. `headers` are for everything else: a name
-that suggests a credential (`Authorization`, `Cookie`, or one with `token`, `secret`, `key`
-or `password` in it) is refused, and its value is masked when a pipeline is read.
+`X-Scf-Signature` header (and, until 0.2.0, under its earlier name `X-Forge-Signature`), or
+in `secret_header` alone. `headers` are for everything else: a name that suggests a
+credential (`Authorization`, `Cookie`, or one with `token`, `secret`, `key` or `password`
+in it) is refused, and its value is masked when a pipeline is read.
 
 Set `can_restore` when the webhook deploys whichever commit it is sent. SCF can then put
 the previous version back when a canary is aborted; otherwise a person has to.
@@ -71,7 +75,7 @@ pipeline too.
 
 | Check | Refuses unless |
 |---|---|
-| `policy_allows` (always) | the repository's `.forge/policy.yaml` can be read, and its `deploy_rules` declare the environment or declare none |
+| `policy_allows` (always) | the pipeline is enabled, the repository's `.scf/policy.yaml` (or, until 0.2.0, `.forge/policy.yaml`) can be read, and its `deploy_rules` declare the environment or declare none |
 | `ci_green` (the default) | the commit, given by its full hash, has check runs, and every one completed and passed |
 | `spec_validated` | the merge gate recorded that the change met its spec, on this commit or on the pull request merged as it; a change with no spec has no such record |
 | `security_clean` | never yet: SCF does not count a commit's security findings, so leave it out of `required_checks` |
@@ -80,12 +84,21 @@ The policy is the one on the repository's default branch, and it adds to what th
 asks for:
 
 - An environment in `restricted_environments` needs a person's approval.
-- A deployment an agent starts needs one too, unless `allow_agent_deploy` is true.
+- A deployment an agent starts needs one too, unless `allow_agent_deploy` is true. Who
+  starts a deployment is read from the credential: an agent's token is an agent, an API
+  key bound to no person is an automation, and everyone else is a person. A request may
+  still ask for the agent's rules with `"trigger": "agent"`.
 - `risk_rules` in `enforcing` mode refuse a commit whose full hash cannot be found.
 
 A repository without a policy file has no rules: any environment may be deployed to with the
 approvals its pipeline asks for, and what an agent starts needs one. A session, or an API
-key bound to a person who may decide approvals, gives an approval.
+key bound to a person who may decide approvals, gives an approval. When the environment's
+`gate_config` lists `approver_user_ids` or `approver_team_ids`, only those people and the
+members of those teams do.
+
+A rollback starts at once, also of a disabled pipeline. With `rollback_requires_approval` in
+the environment's `gate_config` it waits for an approval first, and so does one that SCF
+starts itself.
 
 SCF reads both as the workspace's own GitHub App, which needs **Contents: read** for the
 policy and **Checks: read** for CI. Older commit statuses are not check runs and do not
@@ -94,6 +107,39 @@ also holds that commit back until it is run again and passes.
 
 In development, a workspace with no GitHub App deploys without a policy; `ci_green` still
 refuses.
+
+## Deploy merged changes
+
+With `"auto_promote_on_merge": true` in an environment's `gate_config` (off by default), SCF
+deploys each change of its own that merges to the repository's default branch. It starts with
+the first environment, once the commit's CI is done, and goes on to the next as long as each
+opts in and the last deployment succeeded. Only the newest merge is promoted, and not one
+from before the pipeline was last saved. Once a person deploys or rolls back on the
+pipeline, or the change is reverted, the rest is left to people.
+
+Each deployment passes the gate, so by default it waits for an approval. To deploy `minimal`
+or `low` risk changes without one, a person gives a standing authorisation per environment
+and risk class:
+
+```bash
+curl -X POST "$SCF_URL/approvals" -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" -d '{
+    "gate_type": "deploy", "subject_type": "auto_deploy",
+    "title": "Deploy low-risk changes of your-org/your-app to staging",
+    "gate_payload": {"repository": "your-org/your-app", "environment": "staging", "risk_class": "low"}
+  }'
+```
+
+It stands once a person approves it in the inbox, until a newer one for the same is
+rejected. Such a deployment is a canary, and the audit log keeps its authorisation, its risk
+classification and the canary's verdict. A merged change still waits for a person when:
+
+- its class is `high` or `critical`, its diff could not be read, or someone else added
+  commits to its pull request;
+- the environment is restricted, has no health check, or sets `min_approvals` above 1;
+- the environment names its approvers, and whoever gave the authorisation is not in
+  `approver_user_ids`;
+- the factory is [paused](../self-hosting/factory-pause.md) or stopped.
 
 ## Health checks
 

@@ -29,7 +29,7 @@ class ObsSettings:
     """Process-wide observability configuration (spec §4, frozen contract)."""
 
     enabled: bool = False
-    service_name: str = "forge"
+    service_name: str = "scf"
     version: str = "0.0.0"
     environment: str = "dev"
     otlp_endpoint: str | None = None  # None -> no OTLP export is attempted
@@ -39,7 +39,7 @@ class ObsSettings:
     metrics_port: int | None = None  # None -> no scrape port is opened (#661)
 
     @classmethod
-    def from_env(cls, service_name: str = "forge") -> ObsSettings:
+    def from_env(cls, service_name: str = "scf") -> ObsSettings:
         """Build settings from the ``OBS_*`` / ``OTEL_*`` environment contract."""
         ratio_raw = os.environ.get("OTEL_TRACES_SAMPLER_ARG", "0.1")
         try:

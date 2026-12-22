@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
@@ -27,6 +28,7 @@ from scf_contracts import (
 )
 from scf_db.base import Base
 from scf_db.models import AgentRun, AgentRunEvent, Workspace
+from scf_obs.cost.models import ModelUsage
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.reliability import InMemoryDedupBackend, set_dedup_backend
 from scf_worker.run_events import MAX_TEXT, RunEventSink, terminal_drafts
@@ -181,6 +183,27 @@ def test_a_time_limit_during_a_final_event_keeps_the_outcome(
     with factory() as session:
         run = session.get(AgentRun, run_id)
         assert run is not None and run.status.value == "succeeded"
+
+
+def test_a_time_limit_during_a_usage_write_or_a_cap_read_stops_the_run() -> None:
+    """#869: neither takes the limit for a failed write or read."""
+
+    def out_of_time() -> Session:
+        raise SoftTimeLimitExceeded
+
+    record = InProcessRunRecord(uuid.uuid4(), uuid.uuid4(), session_factory=out_of_time, redact=str)
+    with pytest.raises(SoftTimeLimitExceeded):
+        record.spend_cap()
+    with pytest.raises(SoftTimeLimitExceeded):
+        record.record_usage(
+            ModelUsage(
+                workspace_id=uuid.uuid4(),
+                request_id="call-1",
+                provider="anthropic",
+                model="test-model",
+                occurred_at=datetime.now(UTC),
+            )
+        )
 
 
 def test_terminal_drafts_report_the_pr_cost_and_outcome() -> None:

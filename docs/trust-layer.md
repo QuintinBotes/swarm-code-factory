@@ -35,6 +35,14 @@ binds every activity except `scf.resume_agent`:
   configured one.
 - **The agent** runs the task's objective in a per-run worktree, on one
   `agent_run` row per attempt, and records the run branch and its head commit.
+- **The clarifier** (#625) reads an attempt that stopped to ask a person something
+  (`model_choice` or `confidence_gate`), before that person is asked. It is a
+  read-only agent on the builder's model, over the spec and the commit the attempt
+  left. It answers only with what the spec or a file it names says; then the agent
+  runs once more and sees the question and the answer, as data. With no such
+  answer, a failure, or a second question, the run pauses for a person as before.
+  Each question and answer is on the run's context under `clarifications`. A stop
+  for any other reason (a denied tool call, a spent cap) never reaches it.
 - **The checks** run the repository's declared `policy.commands`, from the
   default branch, on a fresh worktree of that head commit, in a sandbox asked for
   no network (see the limitations below). A repository that declares none fails
@@ -47,8 +55,10 @@ binds every activity except `scf.resume_agent`:
   rerun is `flaky`, with every attempt's exit status and duration recorded; it
   counts as failed and reaches the builder marked flaky, unless the policy sets
   `allow_flaky_pass: true`, when it counts as passed and the pull request body
-  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (30 minutes
-  by default).
+  names it. The check stage's time limit is `CHECKS_ACTIVITY_TIMEOUT` (two hours
+  by default). A policy's `setup` installs the repository's dependencies first
+  (#693): it is recorded as the check `dependency_setup`, and when it fails no
+  command runs ([dependencies](self-hosting/security.md#dependencies)).
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -275,15 +285,17 @@ binds every activity except `scf.resume_agent`:
   repository: it starts a governed run for the objective's `task_id`, and the
   agent works from the objective's text after the gates. An objective that names
   no repository is still run directly. The 202 names the run (`workflow_run_id`)
-  and the agent run its first agent step will create (`run_id`); that agent run
-  reads as not found until a person approves the spec and the agent starts. The
-  request is refused with 409 when it:
+  and the agent run its first agent step will create (`run_id`). Until a person
+  approves the spec and the agent starts, `GET /agent/runs/{run_id}` answers
+  `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
+  request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
   - names a task already on another repository (`task_repository_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
-    (`governed_run_unsupported: <fields>`). The task sets those.
+    (`governed_run_unsupported: <fields>`, each with where it goes instead).
+    Instructions go in the task's description, and the task sets the others.
 - **An ungoverned run** is an agent run with no workflow run: one on the direct
   path, or a supervised multi-agent run (ADR-0007). Owner decision, 2026-11-15
   (spec FR-005): when the durable engine is unavailable, a production deployment
@@ -303,10 +315,10 @@ binds every activity except `scf.resume_agent`:
     Its pull request body says the run was ungoverned, and every run with no
     workflow run records `governance: none` in its artifacts.
   - Deployment: the production compose file passes `WORKFLOW_ENGINE_BACKEND`
-    (default `postgres_fsm`) and the `TEMPORAL_*` settings to the API and the
-    Celery worker. Set `WORKFLOW_ENGINE_BACKEND=temporal` and start the
-    `temporal` profile to run repository changes; without that, a production
-    stack refuses them. The Helm chart does the same with `temporal.enabled`
+    (default `temporal`) and the `TEMPORAL_*` settings to the API and the
+    Celery worker, and starts the Temporal server and worker without a profile;
+    only `temporal-ui` sits behind the `temporal` profile. A stack that sets
+    another engine refuses repository changes. The Helm chart does the same with `temporal.enabled`
     and `temporal.host` (an external Temporal frontend; the chart bundles no
     server) and `TEMPORAL_CODEC_KEY` in its Secret: it renders a Temporal worker
     and gives the API, the Celery worker and that worker the same settings
@@ -561,8 +573,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   of the head commit. Only the exit status is read. Any other outcome leaves the
   criterion unproven with its reason: `passed_before`, `failed_before` (a `keep`
   test), `failed_after` or `could_not_run` (a timeout, an exit of `126` or `127`,
-  a sandbox or overlay failure, more than 10 tests, or the time budget
-  `SCF_CRITERION_PROOF_BUDGET_SECONDS`, 900 s by default, ran out).
+  a sandbox or overlay failure, more than 10 tests, or the time budget,
+  the policy's `proof_timeout_seconds` or else
+  `SCF_CRITERION_PROOF_BUDGET_SECONDS` (900 s by default), ran out).
 - **Pauses:** a task with criteria on a repository whose default branch declares
   no `tests_command` pauses for a person with `no_tests_command`; the builder is
   not retried. When the map would run a `change` or `keep` test, a change to a
@@ -624,12 +637,12 @@ criterion `not_met` or would not accept) and the false rejects (the gate failed
 earlier on the run, and the person accepted). It never names the auditor.
 `failed_outcomes` stays `unmeasured` until #228 records outcome verdicts.
 
-### The auto-approver, in shadow (#615)
+### Gate approval by policy (#615)
 
 When a governed run's `spec`, `plan` or `pr` gate opens, the worker records what
-policy would decide there, and why, as an `autonomy.gate_opinion` audit entry. It
-decides nothing: a person decides every gate as before, and no gate shows the
-opinion, so that it cannot sway them. It would approve only when all of these hold:
+policy would decide there, and why, as an `autonomy.gate_opinion` audit entry.
+People deciding a pending gate never see this opinion. Policy considers approval
+under these conditions:
 
 - **`spec`:** the run has acceptance criteria and none is of kind `person`
   (`- **AC-1** (kind=person): ...` in `spec.md`), a held-out scenario is present
@@ -644,12 +657,58 @@ in the plan's predicted paths, or in the task's `allowed_paths` when it predicts
 With neither, the rules' `fallback` applies. A change whose final class is above its
 run's estimate is an estimate miss, and is not integrated automatically.
 
-A `pr` gate opens before its checks have run, so it is judged again within five
+For each gate separately, the repository needs at least 50 human decisions and a
+95% Wilson lower bound of at least 0.95 for agreement. Even perfect agreement needs
+73 decisions to clear that bound. The worker checks the effective level at decision
+time. Only `exception_only` and `dark` repositories with enforcing risk rules can
+use policy approval. Requirements for a person and the risk threshold still apply.
+
+An earned approval goes straight into the gate history and audit log as
+`policy:<id>@<digest>`. It opens no inbox request and never counts toward agreement.
+A fuse trip, pause or kill switch returns undecided gates to human review. A retry
+of an already approved gate keeps its original decision.
+
+A `pr` gate can open before its checks finish, so it is judged again within five
 minutes of a person's decision, and only that opinion counts.
 `GET /autonomy/agreement` reports, per repository, how many built changes were
 compared with their estimate and how many were above it, and per gate how many people
 decided, the share that agreed with the opinion, the lower end of that share's 95%
 Wilson interval, and each disagreement. It does not name who decided.
+
+### Autonomy levels per repository (#624)
+
+Each repository is `supervised`, `exception_only` or `dark` (ADR-0021). It starts at
+`supervised`. Every hour the worker computes the bar for the next level over the last
+30 days. When every condition passes, it opens a promotion proposal in the admins'
+inbox. Only an admin raises a level, one step at a time, and only on a pending
+proposal whose bar still holds when they confirm it. A repository that fails readiness
+(#609) is never raised. An input that is not measured yet reads "not met". At present
+that is the canary restore rehearsal, and on the `dark` bar the exception, paging,
+repair, benchmark and autonomy-budget figures of #625, #629, #627 and #626. Nothing
+reaches `dark` until those exist.
+
+The revert rate is read over the 30 days before the window, so every change in it has
+had its full revert period and is not provisional.
+
+The fuse drops a repository to `supervised` on its own, withdraws any proposal, writes
+a critical audit entry, pages a person (`fuse_tripped`), and shows
+it in the inbox for a day. It trips when two policy-approved changes are reverted or
+get a `failed` verdict within 7 days (checked every five minutes), when an admin
+records open critical or high security work, and when the factory is paused or stopped
+over the repository. An admin may lower a level at any time.
+
+The level decides what policy may do (`scf_api.services.autonomy.controls`). At
+`supervised` a person decides everything. From `exception_only`, the auto-approver may
+decide gates for changes at or below the policy's `automatic_threshold`, which is never
+above `low`. Only `dark` deploys under a standing authorisation, and never a class the
+policy gates. Without enforcing `risk_rules`, every level acts as `supervised`.
+
+- `GET /repositories/{id}/autonomy`: the level, the policy's always-ask rules, each
+  next-level condition with its value and whether it passes, and the history (from,
+  to, cause, actor, time).
+- `PUT /repositories/{id}/autonomy` (admin): `{"level", "reason"}` confirms the
+  pending proposal or lowers the level. A raise with no proposal answers 409.
+- `PUT /repositories/{id}/autonomy/security-work` (admin): `{"open": true|false}`.
 
 ---
 

@@ -325,6 +325,33 @@ def test_a_pull_request_with_an_outcome_is_not_listed_as_open(
     assert build_digest(snapshot) == EMPTY_DAY
 
 
+def test_what_waits_on_a_person_is_counted_by_reason(factory: sessionmaker[Session]) -> None:
+    """#625: the inbox's items, without the failures of another day."""
+    with factory() as session:
+        for at, ws in ((TODAY, WS), (LAST_WEEK, WS), (TODAY, WS2)):
+            for state, reason in (("needs_human_input", "tests_weakened: a"), ("failed", "x")):
+                step = {"to_state": state, "payload": {"reason": reason}}
+                session.add(
+                    WorkflowRun(
+                        workspace_id=ws,
+                        task_id=_task(session, ws, "Secret plan").id,
+                        status=RunStatus.FAILED if state == "failed" else RunStatus.ESCALATED,
+                        current_state=state,
+                        context={"transitions": [step]},
+                        created_at=at,
+                        updated_at=at,
+                        completed_at=at,
+                    )
+                )
+        session.commit()
+
+    snapshot = collect_snapshot(factory, workspace_id=WS, until=NOW)
+    assert snapshot.waiting == {"tests_weakened": 2, "run_failed": 1}
+    text = build_digest(snapshot)
+    assert text.endswith("*Waiting on a person (3)*\n• tests weakened: 2\n• run failed: 1")
+    assert "Secret plan" not in text
+
+
 @pytest.mark.parametrize("state", ["merged", "closed"])
 def test_a_completed_run_s_pull_request_is_not_listed_as_open(
     factory: sessionmaker[Session], state: str

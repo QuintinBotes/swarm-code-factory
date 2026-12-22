@@ -20,6 +20,8 @@ SCF_SECRET_BACKEND: "db"
 SCF_REALTIME_BACKEND: "redis"
 # The spec engine's store: the shared spec-store volume (templates/pvc-specs.yaml).
 SCF_SPEC_ROOT: "/srv/scf/specs"
+# Set it to force supervised mode everywhere, whatever the database says (#610).
+SCF_AUTONOMY_DISABLED: {{ .Values.config.autonomyDisabled | quote }}
 # Knowledge sync from checkouts: a sync's root must lie in <root>/<workspace_id>/.
 # Uncomment with the knowledge-sync mount in the api and worker deployments
 # (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
@@ -28,6 +30,7 @@ LOG_LEVEL: {{ (include "swarm-code-factory.setting" (list . "logLevel")) | quote
 SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 # --- Private hosts SCF may call (docs/self-hosting/security.md) ---
 SCF_OUTBOUND_ALLOWLIST: {{ .Values.config.outboundAllowlist | default list | toJson | quote }}
+SCF_SSRF_ALLOW_PRIVATE: {{ .Values.config.ssrfAllowPrivate | default false | quote }}
 # --- BYOK model provider. SCF_MODEL_PROVIDER is the master switch; the key
 #     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank the
 #     worker runs the offline scripted model. SCF_MODEL_NAME is optional for

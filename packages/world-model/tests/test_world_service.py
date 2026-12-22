@@ -326,7 +326,7 @@ def test_reasserting_a_closed_fact_is_a_duplicate_not_an_orphan(
         return len(
             [
                 fact
-                for fact in service.repository.facts_touching(WS, [subject_id])
+                for fact in service.repository.facts_about(WS, [subject_id])
                 if fact.predicate_key == "based_in"
             ]
         )
@@ -810,7 +810,7 @@ def test_conflicts_are_merge_aware_on_object_side(
 
 
 @pytest.mark.usefixtures("based_in")
-def test_entity_changes_record_axis(
+def test_changes_record_axis(
     service: WorldModelService, clock: FakeClock, session: Session
 ) -> None:
     first = service.assert_input(WS, _based("Acme", "Berlin"), source_kind=PERSON, actor="u1")
@@ -818,11 +818,13 @@ def test_entity_changes_record_axis(
     clock.tick(days=2)
     service.retract(WS, first.fact.id, actor="u1")
     session.commit()
-    events = service.entity_changes(WS, first.fact.subject_id)
-    kinds = [(event.kind, event.reason) for event in events if event.fact_id == first.fact.id]
-    assert kinds == [("asserted", None), ("invalidated", "retracted")]
-    recent = service.entity_changes(WS, first.fact.subject_id, since=clock.now, until=None)
-    assert all(event.kind == "invalidated" for event in recent)
+    events = service.changes(WS, first.fact.subject_id)
+    kinds = [(event.kind, event.reason) for event in events if event.fact.id == first.fact.id]
+    assert kinds == [("invalidated", "retracted"), ("asserted", None)]
+    recent = service.changes(WS, since=clock.now)
+    assert [event.kind for event in recent] == ["invalidated"]
+    before = service.changes(WS, until=clock.now)
+    assert {event.kind for event in before} == {"asserted"}
 
 
 # --- proposals (criterion 5) --------------------------------------------------- #
@@ -1322,7 +1324,9 @@ def test_ingest_writes_only_verbatim_with_server_offsets(
     assert result.entities_created == 1
     assert result.drops == 2
     assert result.drops_by_reason == {"quote_not_in_chunk": 1, "time_not_in_quote": 1}
-    assert sorted(svc.repository.list_drops(WS, source_ref="report.md")) == [
+    assert sorted(
+        (drop.source_ref, drop.chunk_index, drop.reason) for drop in svc.repository.list_drops(WS)
+    ) == [
         ("report.md", 0, "quote_not_in_chunk"),
         ("report.md", 0, "time_not_in_quote"),
     ]
@@ -1479,7 +1483,7 @@ def test_ingest_described_subject_reused_within_its_document(
         "mood": None,
         "qualifiers": {},
     }
-    svc, _ = _ingest_service(session, clock, [_reply([ships, based]), _reply([ships, based])])
+    svc, _ = _ingest_service(session, clock, [_reply([ships, based])] * 3)
     first = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
     session.commit()
     described = [e for e in svc.repository.list_entities(WS) if e.described]
@@ -1490,6 +1494,16 @@ def test_ingest_described_subject_reused_within_its_document(
     session.commit()
     assert second.entities_created == 0
     assert len([e for e in svc.repository.list_entities(WS) if e.described]) == 1
+
+    # Nor once a person has renamed it and said what it is: reading changes neither.
+    svc.create_class(WS, key="firm", label="Firm")
+    svc.change_entity(WS, described[0].id, label="Initech", type_key="firm", actor="u1")
+    session.commit()
+    third = svc.ingest(WS, source_ref="doc.md", title="Doc", text=text, actor="u1")
+    session.commit()
+    assert third.entities_created == 0
+    [entity] = svc.repository.list_entities(WS)
+    assert (entity.label, entity.type_key, entity.type_source) == ("Initech", "firm", "person")
 
 
 def test_ingest_described_objects_are_per_document(session: Session, clock: FakeClock) -> None:

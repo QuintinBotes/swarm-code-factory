@@ -13,6 +13,7 @@ const items: InboxItem[] = [
   {
     id: "run:r1:review.1",
     kind: "run_parked",
+    exception: "spend_cap",
     title: "Health answers ok",
     reason: "budget_exhausted",
     urgency: "blocking",
@@ -23,6 +24,7 @@ const items: InboxItem[] = [
   {
     id: "approval:g1",
     kind: "approval",
+    exception: "deploy_approval",
     title: "Promote to production",
     reason: "deploy approval",
     urgency: "blocking",
@@ -33,6 +35,7 @@ const items: InboxItem[] = [
   {
     id: "review:i1",
     kind: "changes_requested",
+    exception: "changes_requested",
     title: "Login form",
     reason: "changes requested (review:77)",
     urgency: "blocking",
@@ -72,15 +75,15 @@ function renderInbox(client: ReturnType<typeof makeClient>) {
 }
 
 describe("InboxView", () => {
-  it("groups the items by kind, each with its waiting time and a link to act", async () => {
+  it("groups the items by reason, each with its waiting time and a link to act", async () => {
     renderInbox(makeClient());
 
-    const approvals = await screen.findByRole("region", { name: "Approvals" });
+    const approvals = await screen.findByRole("region", { name: "Deployments" });
     expect(within(approvals).getByRole("link", { name: "Promote to production" })).toHaveAttribute(
       "href",
       "/approvals?id=g1",
     );
-    const parked = screen.getByRole("region", { name: "Parked runs" });
+    const parked = screen.getByRole("region", { name: "Spend caps reached" });
     expect(within(parked).getByRole("link", { name: "Health answers ok" })).toHaveAttribute(
       "href",
       "/runs/a1",
@@ -143,7 +146,7 @@ describe("InboxView", () => {
       expect.objectContaining({ include: "dismissed" }),
     );
     expect(within(hidden).getByText("1 hidden, still waiting")).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Approvals" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Deployments" })).not.toBeInTheDocument();
     expect(hidden).not.toHaveAttribute("open");
 
     fireEvent.click(within(hidden).getByText("1 hidden, still waiting"));

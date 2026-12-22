@@ -67,8 +67,10 @@ from scf_board.sql_service import SqlAlchemyBoardService
 from scf_contracts.automation import AutomationActionType
 from scf_contracts.enums import IncidentSeverity, SprintState
 from scf_contracts.pm import PMAdapter, ScfPriority, ScfTask, StatusCategory
+from scf_db.factory_pause import autonomy_disabled
 from scf_db.models import ApprovalRequest as ApprovalRequestRow
 from scf_db.models import AutomationRule, HeldAutomationAction
+from scf_db.models.enums import ApprovalGate as DbApprovalGate
 from scf_db.models.enums import ApprovalStatus as DbApprovalStatus
 
 logger = logging.getLogger(__name__)
@@ -274,7 +276,7 @@ class PmAdapterIssueCreator:
 # #191: hold an irreversible external action for a person, run it on approval  #
 # --------------------------------------------------------------------------- #
 
-#: The subject every ``automation_action`` request carries.
+#: The subject of a held automation action.
 HELD_ACTION_SUBJECT = "automation_action"
 #: #195: the subject of a request opting a repository in to automatic integration;
 #: its ``gate_payload["repository"]`` names the repository.
@@ -439,27 +441,39 @@ def release_executor(workspace_id: uuid.UUID, actor: str) -> ExternalActionExecu
 
 
 def standing_authorisation(
-    session: Session, workspace_id: uuid.UUID, repository: str
+    session: Session,
+    workspace_id: uuid.UUID,
+    repository: str,
+    *,
+    subject: str = AUTO_INTEGRATION_SUBJECT,
+    gate: DbApprovalGate = DbApprovalGate.AUTOMATION_ACTION,
+    **scope: str,
 ) -> uuid.UUID | None:
     """The approved request opting ``repository`` in to automatic integration, if it stands.
 
     The newest request a person decided for the repository decides (#195): approved,
     it stands; a later one they reject revokes it. Undecided or expired ones count
-    for nothing.
+    for nothing. ``SCF_AUTONOMY_DISABLED`` overrides them all: a person decides (#610).
+    Another ``subject`` has requests of its own, of its own ``gate`` type, for what
+    ``scope`` adds to the repository (#623).
     """
+    if autonomy_disabled():
+        return None
     rows = session.scalars(
         select(ApprovalRequestRow)
         .where(
             ApprovalRequestRow.workspace_id == workspace_id,
-            ApprovalRequestRow.subject_type == AUTO_INTEGRATION_SUBJECT,
+            ApprovalRequestRow.gate == gate,
+            ApprovalRequestRow.subject_type == subject,
             ApprovalRequestRow.decided_by_id.is_not(None),
             ApprovalRequestRow.status.in_([DbApprovalStatus.APPROVED, DbApprovalStatus.REJECTED]),
         )
         .order_by(ApprovalRequestRow.decided_at.desc(), ApprovalRequestRow.id.desc())
     )
-    wanted = repository.lower()
+    wanted = {"repository": repository, **scope}
     for row in rows:
-        if str((row.payload or {}).get("repository", "")).lower() == wanted:
+        asked = row.payload or {}
+        if all(str(asked.get(k, "")).lower() == v.lower() for k, v in wanted.items()):
             return row.id if row.status is DbApprovalStatus.APPROVED else None
     return None
 

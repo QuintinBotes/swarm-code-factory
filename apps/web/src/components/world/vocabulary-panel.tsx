@@ -8,20 +8,13 @@
  * `detail`.
  */
 
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
-import { useCurrentUser } from "@/lib/api/hooks";
 import type {
   WorldClassIn,
   WorldClassOut,
@@ -29,21 +22,20 @@ import type {
   WorldRelationOut,
 } from "@/lib/api/types";
 import {
-  useChangeWorldVocabulary,
+  useCanEditWorld,
+  useWorldEdit,
   useWorldVocabulary,
-  type WorldVocabularyChange,
+  type WorldEdit,
 } from "@/lib/api/world";
 
 import { VocabularyMap } from "./vocabulary-map";
+import { EntryForm, SelectField, TextField, type FormProps } from "./world-form";
 import { errorDetail } from "./world-format";
 
 /** The relation every workspace has. It can't be changed or removed. */
 const KNOWN_AS = "known_as";
 /** A relation's other end when that is a plain value, not a thing. */
 const VALUE = "value";
-
-const FIELD =
-  "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const RELATION_KINDS: [WorldRelationIn["kind"], string][] = [
   ["state", "a state, with a start and an end"],
@@ -72,9 +64,8 @@ export interface VocabularyPanelProps {
 
 export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
   const vocabulary = useWorldVocabulary(client);
-  const role = useCurrentUser(client).data?.role;
-  const canEdit = role === "admin" || role === "member";
-  const change = useChangeWorldVocabulary(client);
+  const canEdit = useCanEditWorld(client);
+  const change = useWorldEdit(client);
 
   const [editing, setEditing] = useState<Editing | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -113,7 +104,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
     change.reset();
     setEditing(next);
   };
-  const submit = (action: WorldVocabularyChange) =>
+  const submit = (action: WorldEdit) =>
     change.mutate(action, {
       onSuccess: () => {
         if (editing?.action === "remove") {
@@ -357,82 +348,6 @@ function EntryRow({
 
 // --- The forms ----------------------------------------------------------- //
 
-interface FormProps {
-  error: string | null;
-  isPending: boolean;
-  onSubmit: (change: WorldVocabularyChange) => void;
-}
-
-function EntryForm({
-  title,
-  description,
-  submitLabel,
-  error,
-  isPending,
-  onSubmit,
-  children,
-}: {
-  title: string;
-  description: string;
-  submitLabel: string;
-  error: string | null;
-  isPending: boolean;
-  onSubmit: () => void;
-  children: ReactNode;
-}) {
-  return (
-    <form
-      className="flex flex-col gap-4"
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault();
-        onSubmit();
-      }}
-    >
-      <DialogHeader>
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-      </DialogHeader>
-      {children}
-      {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      ) : null}
-      <Button type="submit" disabled={isPending} className="self-start">
-        {submitLabel}
-      </Button>
-    </form>
-  );
-}
-
-function TextField({
-  label,
-  value,
-  onChange,
-  ...input
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-  required?: boolean;
-  maxLength?: number;
-  pattern?: string;
-  title?: string;
-}) {
-  return (
-    <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
-      {label}
-      <input
-        {...input}
-        type="text"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        className={FIELD}
-      />
-    </label>
-  );
-}
-
 function KeyField(props: { value: string; onChange: (value: string) => void }) {
   return (
     <TextField
@@ -442,40 +357,6 @@ function KeyField(props: { value: string; onChange: (value: string) => void }) {
       pattern="[a-z0-9_]{1,40}"
       title="Up to 40 small letters, digits and underscores"
     />
-  );
-}
-
-function SelectField({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: string | null;
-  options: [value: string, label: string][];
-  onChange: (value: string) => void;
-}) {
-  const chosen = value ?? "";
-  return (
-    <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
-      {label}
-      <select
-        value={chosen}
-        onChange={(event) => onChange(event.target.value)}
-        className={FIELD}
-      >
-        {options.map(([key, name]) => (
-          <option key={key} value={key}>
-            {name}
-          </option>
-        ))}
-        {/* An entry can name one that is gone: show it, so it can be changed. */}
-        {options.every(([key]) => key !== chosen) ? (
-          <option value={chosen}>{chosen}</option>
-        ) : null}
-      </select>
-    </label>
   );
 }
 

@@ -492,6 +492,22 @@ def test_a_gate_shows_nothing_of_another_workspaces_spec(gates: Gates) -> None:
     assert "rival" not in str(context)
 
 
+def test_a_gate_warns_of_a_knowledge_source_that_cannot_sync(gates: Gates) -> None:
+    run_id = gates.start(gates.task(**ASKED), *TO_SPEC)
+    spec_gate = _pending(gates, run_id)
+    assert gates.context(spec_gate)["risk_flags"] == []
+
+    with gates.factory() as s:
+        run = s.get_one(WorkflowRun, run_id)
+        run.context = {**run.context, "knowledge_failed": ["handbook"]}
+        s.commit()
+
+    context = gates.context(spec_gate)
+    [warning] = context["risk_flags"]
+    assert warning["severity"] == "warning" and "handbook" in warning["message"]
+    assert context["run_held"] is None
+
+
 def test_the_spec_and_plan_gates_say_when_no_agent_could_run(gates: Gates) -> None:
     """#793: before the first approval, not after the second."""
 

@@ -152,7 +152,7 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     runs.add_argument("run_id")
     common(runs)
     metrics = sub.add_parser(
-        "metrics", help="the five factory metrics for a window from an SCF server"
+        "metrics", help="the seven factory metrics for a window from an SCF server"
     )
     metrics.add_argument("--since", default=None, help="ISO 8601 start (default: 30 days ago)")
     metrics.add_argument("--until", default=None, help="ISO 8601 end (default: now)")

@@ -192,12 +192,14 @@ def test_server_owned_context_keys_from_the_caller_are_dropped(
         "workspace_id": str(uuid.uuid4()),
         "agent_run_id": str(uuid.uuid4()),
         "parent_agent_run_id": str(uuid.uuid4()),
+        "approved_plan": {"missing": "forged"},
         "note": "kept",
     }
     resp = client.post("/agent/runs", json={"objective": "x", "context": hostile})
     assert resp.status_code == 202, resp.text
     (sent,) = enqueued
-    for key in ("repo_path", "worktree_path", "repo_full_name", "role", "parent_agent_run_id"):
+    owned = ("repo_path", "worktree_path", "repo_full_name", "role", "parent_agent_run_id")
+    for key in (*owned, "approved_plan"):
         assert key not in sent.context
     assert sent.context["agent_run_id"] == resp.json()["run_id"]
     assert sent.context["workspace_id"] != hostile["workspace_id"]

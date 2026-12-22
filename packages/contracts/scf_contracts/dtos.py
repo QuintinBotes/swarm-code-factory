@@ -358,6 +358,9 @@ class AgentObjective(_Model):
     #: ``report`` reads and measures a repository and writes a report; it changes
     #: nothing, so it has no branch, commit or pull request (#649).
     run_kind: Literal["change", "report"] = "change"
+    #: A report run's checkout on the server, relative to the workspace's sync directory
+    #: (``SCF_KNOWLEDGE_SYNC_ROOT/<workspace_id>``), in place of a repository target.
+    local_root: str | None = Field(default=None, min_length=1, max_length=1024)
     skill_profile: SkillProfile | None = None
     repo_targets: list[RepoTarget] = Field(default_factory=list)
     knowledge_scope: KnowledgeScope | None = None
@@ -375,9 +378,13 @@ class AgentObjective(_Model):
     @model_validator(mode="after")
     def _valid_report_run(self) -> AgentObjective:
         if self.run_kind == "change":
+            if self.local_root is not None:
+                raise ValueError("only a report run reads a local_root")
             return self
-        if len(self.repo_targets) != 1:
-            raise ValueError("a report run reads exactly one repository: name it in repo_targets")
+        if len(self.repo_targets) + (self.local_root is not None) != 1:
+            raise ValueError(
+                "a report run reads exactly one repository: name it in repo_targets or local_root"
+            )
         if self.execution_mode != ExecutionMode.SINGLE_AGENT:
             raise ValueError("a report run is a single_agent run")
         if self.task_id is not None or self.acceptance_criteria:
@@ -752,6 +759,22 @@ class E2ECheck(_Model):
     timeout_seconds: int = Field(default=1800, gt=0)
 
 
+class PolicySetup(_Model):
+    """The ``setup`` block: installs the repository's dependencies before its checks (#693).
+
+    ``command`` runs in a sandbox of its own, before the sandbox a run's agent, checks or
+    criterion tests get, over the same checkout. It reaches the package ``registries``
+    named here and nothing else; what runs after it has the network it always had.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1)
+    #: Their hosts are fixed in ``deploy/sandbox/squid.conf``: a policy cannot add one.
+    registries: list[Literal["npm", "crates", "pypi", "nuget", "go"]] = Field(default_factory=list)
+    timeout_seconds: int = Field(default=1800, gt=0)
+
+
 class CommitIdentity(_Model):
     """The ``commit_identity`` block: the git author and committer of agent commits (#640)."""
 
@@ -784,6 +807,11 @@ class Policy(_Model):
     commands: dict[str, str] = Field(default_factory=dict)
     #: Runs one test: the criterion-proof gate appends one test path or node id (#384).
     tests_command: str | None = None
+    #: The criterion proof's time limit, setup included; ``None`` keeps the worker's
+    #: ``SCF_CRITERION_PROOF_BUDGET_SECONDS`` (#693).
+    proof_timeout_seconds: int | None = Field(default=None, gt=0)
+    #: #693: absent means nothing is installed before the checks.
+    setup: PolicySetup | None = None
     #: How many times a failing command reruns on the same commit, to tell a flaky
     #: check from a failing one (#402). A check that passes only on a rerun is flaky.
     flaky_reruns: int = Field(default=1, ge=0, le=3)

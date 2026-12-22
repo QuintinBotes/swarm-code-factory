@@ -5,7 +5,14 @@
  */
 
 import { ApiError } from "@/lib/api/client";
-import type { FactOut, ProposalOut, WorldPrecision } from "@/lib/api/types";
+import type {
+  ConflictOut,
+  FactOut,
+  ProposalOut,
+  WorldFactText,
+  WorldPrecision,
+  WorldRemovalReason,
+} from "@/lib/api/types";
 
 /**
  * The human-readable failure for an error: the API's `detail` string when
@@ -19,6 +26,9 @@ export function errorDetail(error: unknown): string {
       const detail = (body as { detail?: unknown }).detail;
       if (typeof detail === "string" && detail !== "") {
         return detail;
+      }
+      if (detail && typeof detail === "object" && "message" in detail) {
+        return String(detail.message);
       }
       if (Array.isArray(detail)) {
         const messages = detail
@@ -102,10 +112,37 @@ export function formatValidBound(
   }
 }
 
-/** What a fact says, marked when it is a plan, a requirement or a condition. */
-export function factPhrase(fact: FactOut): string {
+/**
+ * What a fact says, marked when it is a plan, a requirement or a condition, when
+ * SCF worked it out, and when another fact disagrees with it.
+ */
+export function factPhrase(fact: FactOut, disputed = false): string {
   const phrase = fact.phrase || fact.predicate_key || "—";
-  return fact.mood ? `${fact.mood}: ${phrase}` : phrase;
+  const marks = [
+    fact.mood,
+    fact.layer === "derived" && "worked out",
+    disputed && "disputed",
+  ].filter(Boolean);
+  return marks.length > 0 ? `${marks.join(", ")}: ${phrase}` : phrase;
+}
+
+/** The facts each disputed fact disagrees with, by its id. */
+export function disputedFacts(
+  conflicts: ConflictOut[],
+): Map<string, WorldFactText[]> {
+  const disputes = new Map<string, WorldFactText[]>();
+  for (const { facts } of conflicts) {
+    for (const { fact_id } of facts) {
+      const known = disputes.get(fact_id) ?? [];
+      const others = facts.filter(
+        (other) =>
+          other.fact_id !== fact_id &&
+          known.every((one) => one.fact_id !== other.fact_id),
+      );
+      disputes.set(fact_id, [...known, ...others]);
+    }
+  }
+  return disputes;
 }
 
 /** A fact's valid time as `from – to` ("unknown" start, "open" end). */
@@ -120,6 +157,21 @@ export function formatValidRange(fact: FactOut): string {
 export function formatTimestamp(iso: string): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+}
+
+/** The kinds of reason a fact is removed for. */
+export const REMOVAL_REASONS: Record<WorldRemovalReason, string> = {
+  personal_data: "Personal data",
+  agreement_ended: "An agreement ended",
+  added_by_mistake: "Added by mistake",
+  other: "Another reason",
+};
+
+/** What is left to say of a fact that was removed for good. */
+export function formatRemoved(fact: FactOut): string {
+  const reason = REMOVAL_REASONS[fact.removed_reason as WorldRemovalReason];
+  const on = fact.removed_at ? ` on ${formatTimestamp(fact.removed_at)}` : "";
+  return `Removed${on}${reason ? `: ${reason.toLowerCase()}` : ""}`;
 }
 
 /** Confidence as a whole-number percentage (`0.92` → `92%`). */
@@ -209,4 +261,32 @@ export function gateSummary(gate: Record<string, unknown>): string | null {
     return `${decision} (${formatConfidence(confidence)})`;
   }
   return decision;
+}
+
+/** Where a document is, without the source's id. */
+export function documentName(document: { path: string | null; source_ref: string }): string {
+  return document.path ?? sourceName(document.source_ref);
+}
+
+export function sourceName(sourceRef: string): string {
+  return sourceRef.replace(/^knowledge:[^/]*\//, "");
+}
+
+/** The start and end of `quote` in `text`, however either is spaced. */
+export function findQuote(text: string, quote: string): [number, number] | null {
+  const letters = [...quote.replace(/\s+/g, "")];
+  if (letters.length === 0) return null;
+  const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")).join("\\s*");
+  const match = new RegExp(pattern).exec(text);
+  return match ? [match.index, match.index + match[0].length] : null;
+}
+
+const WITHDRAWN: Record<string, string> = {
+  source_deleted: "source deleted",
+  unstated: "no document states it any more",
+};
+
+/** Why a fact was withdrawn, in words. */
+export function formatWithdrawn(reason: string): string {
+  return WITHDRAWN[reason] ?? reason;
 }

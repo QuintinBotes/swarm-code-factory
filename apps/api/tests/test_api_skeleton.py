@@ -85,7 +85,7 @@ async def test_health_returns_200(client: httpx.AsyncClient) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["service"]
+    assert body["service"] == "scf-api"
 
 
 async def test_root_returns_200(client: httpx.AsyncClient) -> None:

@@ -1,4 +1,4 @@
-"""F38: the gateway emits forge_mcp_* metrics on every tool call."""
+"""F38: the gateway emits scf_mcp_* metrics on every tool call."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def metrics(registered: TestClient) -> RecordingMetrics:
     # Installed AFTER app creation: create_gateway_app's setup_telemetry installs
     # the env-driven (no-op) providers; the facade is resolved per call, so a
     # recording registry swapped in afterwards observes the emission.
-    real = RecordingMetrics(service="forge-mcp-gateway")
+    real = RecordingMetrics(service="scf-mcp-gateway")
     set_metrics(real)
     yield real
     reset_metrics()
@@ -38,8 +38,8 @@ def test_tool_call_records_mcp_metrics(registered: TestClient, metrics: Recordin
     )
     assert resp.status_code == 200
     name = sample_connection().name
-    assert metrics.counter_value("forge_mcp_calls_total", connection=name, status="ok") == 1
-    assert len(metrics.histogram_values("forge_mcp_call_latency_seconds", connection=name)) == 1
+    assert metrics.counter_value("scf_mcp_calls_total", connection=name, status="ok") == 1
+    assert len(metrics.histogram_values("scf_mcp_call_latency_seconds", connection=name)) == 1
 
 
 def test_failed_tool_call_records_error_status(
@@ -51,4 +51,4 @@ def test_failed_tool_call_records_error_status(
     )
     assert resp.status_code == 403  # write tool on a read-only connection
     name = sample_connection().name
-    assert metrics.counter_value("forge_mcp_calls_total", connection=name, status="error") == 1
+    assert metrics.counter_value("scf_mcp_calls_total", connection=name, status="error") == 1

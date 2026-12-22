@@ -20,7 +20,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
-from scf_api.auth.rbac import Permission
+from scf_api.auth.rbac import Permission, can
 from scf_api.db import get_session_factory
 from scf_api.deps import Principal, get_current_principal
 from scf_api.observability.audit import AuditLog
@@ -36,8 +36,10 @@ from scf_api.schemas.deployments import (
 )
 from scf_api.services.deployment_service import DeploymentService, NotInitiatorError
 from scf_contracts.deployment import (
+    DeploymentKind,
     DeploymentRequest,
     DeploymentState,
+    DeploymentTrigger,
 )
 from scf_deploy.errors import (
     DeploymentConflictError,
@@ -105,6 +107,10 @@ def get_pipeline(project_id: uuid.UUID, principal: ReaderDep, service: ServiceDe
         data = service.get_pipeline(ws=principal.workspace_id, project_id=project_id)
     except Exception as exc:
         raise _handle(exc) from exc
+    if not can(principal.role, Permission.ADMIN):  # only an admin edits it
+        for env in data["environments"]:
+            env["provider_config"] = {"provider": env["provider_config"].get("provider", "null")}
+            env["health_check"] = {"kind": env["health_check"].get("kind", "none")}
     return PipelineRead.model_validate(data)
 
 
@@ -131,6 +137,15 @@ def upsert_pipeline(
 
 
 # ------------------------------------------------------------ deployments
+def _trigger(principal: Principal, asked: DeploymentTrigger) -> DeploymentTrigger:
+    """What a deployment is by its caller; one may only ask for an agent's stricter rules."""
+    if principal.agent or asked is DeploymentTrigger.AGENT:
+        return DeploymentTrigger.AGENT
+    if principal.auth_method == "api_key" and not principal.decides:
+        return DeploymentTrigger.AUTOMATION
+    return DeploymentTrigger.MANUAL
+
+
 @router.post(
     "/projects/{project_id}/deployments",
     response_model=DeploymentRead,
@@ -142,11 +157,15 @@ def request_deployment(
     principal: WriterDep,
     service: ServiceDep,
 ) -> DeploymentRead:
+    if body.kind is DeploymentKind.ROLLBACK:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="use the rollback endpoint"
+        )
     try:
         dto = service.request_deployment(
             ws=principal.workspace_id,
             project_id=project_id,
-            request=body,
+            request=body.model_copy(update={"trigger": _trigger(principal, body.trigger)}),
             initiated_by=f"user:{principal.user_id}",
         )
     except Exception as exc:

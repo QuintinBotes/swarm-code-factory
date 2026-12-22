@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -38,14 +39,37 @@ from scf_api.services.held_out import drafted_for_run
 from scf_api.services.run_plan import record_plan
 from scf_api.services.workflow_gate_hook import WORKFLOW_RUN_SUBJECT, agent_actor_for_run
 from scf_approval import ApprovalAuthorizer, ApprovalService, GateRegistry
-from scf_approval.models import GateType
+from scf_approval.models import GateStatus, GateType
+from scf_contracts.autonomy import PolicyApproval
 from scf_db.models import ApprovalRequest, ApprovalStatus, Task
 from scf_db.risk_repository import DbRiskReader
 from scf_worker.review_rules import review_rules_stamp
 from scf_workflow.temporal.payloads import ApprovalInput
 
 
-def build_approval_service(factory: sessionmaker[Session]) -> ApprovalService:
+class _GateCreation:
+    """Keep the SDK's creation audit consistent with the decision made at insertion."""
+
+    def __init__(self, decide: Callable[[Session, ApprovalRequest], None], audit: AuditLog) -> None:
+        self.decide = decide
+        self.audit = audit
+        self.decider: str | None = None
+
+    def on_create(self, session: Session, row: ApprovalRequest) -> None:
+        self.decide(session, row)
+        self.decider = row.payload.get("policy_decider")
+
+    def record_approval(self, gate: str, **fields: Any) -> None:
+        if self.decider and fields.get("status") == "requested":
+            fields.update(status="approved", actor=self.decider)
+        self.audit.record_approval(gate, **fields)
+
+
+def build_approval_service(
+    factory: sessionmaker[Session],
+    *,
+    on_create: Callable[[Session, ApprovalRequest], None] | None = None,
+) -> ApprovalService:
     """The approval service over the durable DB repository.
 
     Creation needs no gate providers/hooks (those serve context + resolve in
@@ -53,19 +77,33 @@ def build_approval_service(factory: sessionmaker[Session]) -> ApprovalService:
     floor at create time, exactly as in the API composition root, and a ``pr``
     gate's change's risk class may raise it (#194).
     """
+    audit = AuditLog(DbAuditStore(factory))
+    creation = _GateCreation(on_create, audit) if on_create else None
     return ApprovalService(
-        SqlAlchemyApprovalRepository(factory),
+        SqlAlchemyApprovalRepository(factory, on_create=creation.on_create if creation else None),
         GateRegistry(),
         ApprovalAuthorizer(),
         # The request row is always in Postgres, so its audit entry is too,
         # whatever SCF_AUDIT_BACKEND selects for the API.
-        audit=AuditLog(DbAuditStore(factory)),
+        audit=creation or audit,
         redactor=redact_mapping,
         risk=DbRiskReader(factory),
     )
 
 
-def _existing_request(session: Session, inp: ApprovalInput) -> uuid.UUID | None:
+def _result(approval_id: uuid.UUID, payload: dict[str, object]) -> uuid.UUID | PolicyApproval:
+    if "policy_decider" in payload:
+        return PolicyApproval.model_validate(
+            {
+                "approval_id": approval_id,
+                "decider": payload["policy_decider"],
+                "risk_class": payload["risk_class"],
+            }
+        )
+    return approval_id
+
+
+def _existing_request(session: Session, inp: ApprovalInput) -> uuid.UUID | PolicyApproval | None:
     """The request an earlier attempt of this activity opened, decided or not.
 
     ``ApprovalService.create`` only dedupes while the gate is pending; a retry
@@ -79,7 +117,11 @@ def _existing_request(session: Session, inp: ApprovalInput) -> uuid.UUID | None:
         )
     ):
         if row.payload.get("idempotency_key") == inp.idempotency_key:
-            return row.id
+            return (
+                _result(row.id, row.payload)
+                if row.status is ApprovalStatus.APPROVED and row.decided_by_id is None
+                else row.id
+            )
     return None
 
 
@@ -126,11 +168,13 @@ def expire_open_gates(
 
 def make_create_approval_fn(
     factory: sessionmaker[Session],
-) -> Callable[[ApprovalInput], Awaitable[uuid.UUID]]:
+) -> Callable[[ApprovalInput], Awaitable[uuid.UUID | PolicyApproval]]:
     """Build the async ``scf.create_approval`` body bound to ``factory``."""
     redis_url = relay_url()
 
-    async def _create_approval(inp: ApprovalInput) -> uuid.UUID:
+    from scf_worker.auto_approver import prepare_gate
+
+    async def _create_approval(inp: ApprovalInput) -> uuid.UUID | PolicyApproval:
         with factory() as session:
             existing = _existing_request(session, inp)
             if existing is not None:
@@ -165,7 +209,7 @@ def make_create_approval_fn(
                 factory, workspace_id=inp.workspace_id, task_id=inp.task_id
             )
         request = await create_published(
-            build_approval_service(factory),
+            build_approval_service(factory, on_create=await prepare_gate(factory, inp)),
             redis_url=redis_url,
             workspace_id=inp.workspace_id,
             gate_type=GateType(inp.gate),
@@ -178,6 +222,8 @@ def make_create_approval_fn(
             requested_actor=agent_actor_for_run(inp.workflow_run_id),
             gate_payload=payload,
         )
+        if request.status is GateStatus.APPROVED and request.resolver_user_id is None:
+            return _result(request.id, request.gate_payload)
         return request.id
 
     return _create_approval

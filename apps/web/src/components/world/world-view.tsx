@@ -4,8 +4,8 @@
  * The Knowledge graph view (`/world`): search the bitemporal world model,
  * travel on both of its clocks, explore an entity's neighbourhood as a
  * graph, read its facts with their evidence, and — in the other tabs —
- * inspect conflicts, decide proposed facts and edit the vocabulary. Machines
- * propose; people decide.
+ * inspect conflicts, decide proposed facts, undo merges, edit the vocabulary
+ * and see what was read and thrown out. Machines propose; people decide.
  */
 
 import { Network } from "lucide-react";
@@ -23,35 +23,46 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
-import type { WorldTimeQuery } from "@/lib/api/types";
+import { useCurrentUser } from "@/lib/api/hooks";
+import type { FactOut, WorldTimeQuery } from "@/lib/api/types";
 import {
+  useCanEditWorld,
   useDecideWorldProposal,
   useWorldConflicts,
   useWorldEntities,
   useWorldEntityChanges,
   useWorldEntityProfile,
-  useWorldNeighbourEntities,
+  useWorldProfiles,
   useWorldProposals,
 } from "@/lib/api/world";
 import { cn } from "@/lib/utils";
 
 import { ConflictsPanel } from "./conflicts-panel";
+import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
+import { MergesPanel } from "./merges-panel";
+import { countMore, neighbourhood } from "./neighbourhood";
 import { ProposalsPanel } from "./proposals-panel";
+import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
-import { WorldGraph, type GraphEdge } from "./world-graph";
-import { errorDetail, factPhrase, shortId } from "./world-format";
+import { WorldGraph } from "./world-graph";
+import {
+  disputedFacts,
+  errorDetail,
+  factPhrase,
+  shortId,
+} from "./world-format";
 
-/** How many neighbours the graph resolves and draws (the rest are "+N more"). */
-export const NEIGHBOUR_CAP = 24;
-
-type WorldTab = "explore" | "conflicts" | "proposals" | "vocabulary";
+type WorldTab =
+  "explore" | "conflicts" | "proposals" | "merges" | "vocabulary" | "drops";
 
 const TABS: { id: WorldTab; label: string }[] = [
   { id: "explore", label: "Explore" },
   { id: "conflicts", label: "Conflicts" },
   { id: "proposals", label: "Proposals" },
+  { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
+  { id: "drops", label: "Thrown out" },
 ];
 
 /** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
@@ -81,10 +92,15 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   // `?entity=` param. `focusEntity` keeps the two in step via `replace`.
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const focusedId = selectedId ?? entityParam;
+  // The things in the graph that were stepped out from, in that order.
+  const [steppedOut, setSteppedOut] = useState<string[]>([]);
   const [decisionError, setDecisionError] = useState<{
     proposalId: string;
     error: unknown;
   } | null>(null);
+
+  const isAdmin = useCurrentUser(client).data?.role === "admin";
+  const [removing, setRemoving] = useState<FactOut | null>(null);
 
   // Debounce the search box so typing does not fire a query per keystroke.
   useEffect(() => {
@@ -99,6 +115,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const focusEntity = useCallback(
     (entityId: string) => {
       setSelectedId(entityId);
+      setSteppedOut([]);
       setTab("explore");
       router.replace(`/world?entity=${encodeURIComponent(entityId)}`, {
         scroll: false,
@@ -121,75 +138,30 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const conflictsQuery = useWorldConflicts(at, client);
   const proposalsQuery = useWorldProposals({ status: "proposed" }, client);
   const decideProposal = useDecideWorldProposal(client);
+  const canEdit = useCanEditWorld(client);
 
   const profile = profileQuery.data;
 
-  // Neighbour ids in first-appearance order (outgoing facts, then incoming),
-  // capped so a hub entity cannot fan out into hundreds of profile queries.
-  const allNeighbourIds = useMemo(() => {
-    if (!profile) {
-      return [];
-    }
-    const seen = new Set<string>([profile.entity.id, profile.resolved_id]);
-    const ids: string[] = [];
-    const add = (id: string | null) => {
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        ids.push(id);
-      }
-    };
-    for (const fact of profile.facts) {
-      add(fact.object_id);
-    }
-    for (const fact of profile.object_of) {
-      add(fact.subject_id);
-    }
-    return ids;
-  }, [profile]);
-  const neighbourIds = useMemo(
-    () => allNeighbourIds.slice(0, NEIGHBOUR_CAP),
-    [allNeighbourIds],
+  const steppedProfiles = useWorldProfiles(steppedOut, time, client);
+  const drawn = profile
+    ? neighbourhood(
+        profile,
+        steppedOut.flatMap((id) => steppedProfiles.get(id) ?? []),
+      )
+    : { nodes: [], leads: [] };
+  const drawnIds = drawn.nodes.map((node) => node.id);
+  const drawnProfiles = useWorldProfiles(drawnIds, time, client);
+  const disputes = useMemo(
+    () => disputedFacts(conflictsQuery.data?.items ?? []),
+    [conflictsQuery.data],
   );
-  const hiddenNeighbours = allNeighbourIds.length - neighbourIds.length;
-  const neighbours = useWorldNeighbourEntities(neighbourIds, time, client);
-
-  const edges = useMemo<GraphEdge[]>(() => {
-    if (!profile) {
-      return [];
-    }
-    const shown = new Set(neighbourIds);
-    const drawn: GraphEdge[] = [];
-    for (const fact of profile.facts) {
-      if (fact.object_id && shown.has(fact.object_id)) {
-        drawn.push({
-          id: `${fact.id}-outgoing`,
-          neighbourId: fact.object_id,
-          direction: "outgoing",
-          label: factPhrase(fact),
-          predicateKey: fact.predicate_key,
-        });
-      }
-    }
-    for (const fact of profile.object_of) {
-      if (shown.has(fact.subject_id)) {
-        drawn.push({
-          id: `${fact.id}-incoming`,
-          neighbourId: fact.subject_id,
-          direction: "incoming",
-          label: factPhrase(fact),
-          predicateKey: fact.predicate_key,
-        });
-      }
-    }
-    return drawn;
-  }, [profile, neighbourIds]);
 
   const resolveLabel = useCallback(
     (entityId: string): string => {
       if (profile && entityId === profile.entity.id) {
         return profile.entity.label;
       }
-      const neighbour = neighbours.entities.get(entityId);
+      const neighbour = profile?.neighbours[entityId];
       if (neighbour) {
         return neighbour.label;
       }
@@ -198,7 +170,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
       );
       return searched?.label ?? shortId(entityId);
     },
-    [profile, neighbours.entities, entitiesQuery.data],
+    [profile, entitiesQuery.data],
   );
 
   const onDecide = useCallback(
@@ -270,24 +242,37 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             Neighbourhood
           </h2>
           <WorldGraph
-            focal={{ id: profile.entity.id, label: profile.entity.label }}
-            neighbours={neighbourIds.map((id) => ({
-              id,
-              label: resolveLabel(id),
+            nodes={drawn.nodes.map((node) => {
+              const its = drawnProfiles.get(node.id);
+              return {
+                ...node,
+                more: its ? countMore(its, new Set(drawnIds)) : 0,
+              };
+            })}
+            edges={drawn.leads.map(({ fact, id, hubId, direction }) => ({
+              id: fact.id,
+              hubId,
+              neighbourId: id,
+              direction,
+              label: factPhrase(fact, disputes.has(fact.id)),
+              predicateKey: fact.predicate_key,
             }))}
-            edges={edges}
-            hiddenNeighbours={hiddenNeighbours}
             onFocusEntity={focusEntity}
+            onStepOut={(id) => setSteppedOut((ids) => [...ids, id])}
           />
         </section>
         <EntityProfile
           profile={profile}
+          disputes={disputes}
           resolveLabel={resolveLabel}
           onFocusEntity={focusEntity}
+          // What SCF knew earlier is only for reading.
+          editor={canEdit && !asOf ? client : undefined}
           changes={changesQuery.data?.items}
           changesIsLoading={changesQuery.isLoading}
           changesError={changesQuery.isError ? changesQuery.error : undefined}
           onRetryChanges={() => void changesQuery.refetch()}
+          onRemove={isAdmin ? setRemoving : undefined}
         />
       </div>
     );
@@ -487,8 +472,18 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
                 : null
             }
             decisionError={decisionError}
-            onDecide={onDecide}
+            onDecide={canEdit ? onDecide : undefined}
           />
+        </div>
+      ) : null}
+
+      {tab === "merges" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-merges"
+          aria-labelledby="world-tab-merges"
+        >
+          <MergesPanel client={client} />
         </div>
       ) : null}
 
@@ -499,6 +494,24 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           aria-labelledby="world-tab-vocabulary"
         >
           <VocabularyPanel client={client} />
+        </div>
+      ) : null}
+
+      {removing ? (
+        <RemoveFactDialog
+          factId={removing.id}
+          client={client}
+          onClose={() => setRemoving(null)}
+        />
+      ) : null}
+
+      {tab === "drops" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-drops"
+          aria-labelledby="world-tab-drops"
+        >
+          <DropsPanel client={client} />
         </div>
       ) : null}
     </div>

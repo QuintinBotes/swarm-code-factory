@@ -45,7 +45,8 @@ python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"
   (`SecretVault.rotate`); old versions keep decrypting until removed
   (crypto-shred by deleting a retired version).
 - `API_KEY_PEPPER` — HMAC pepper for platform API-key hashing. Platform keys
-  (`forge_pat_*` / `forge_svc_*` / `forge_agt_*`) are one-way hashed and shown
+  (`scf_pat_*` / `scf_svc_*` / `scf_agt_*`; keys minted before the rename as `forge_pat_*`
+  and so on keep working) are one-way hashed and shown
   once at mint; a database dump cannot recover a usable token.
 - Startup is **fail-closed**: missing/malformed key material raises
   immediately rather than falling back to an insecure default.
@@ -236,6 +237,9 @@ used only when the API runs as development (`SCF_ENVIRONMENT=development`, or
 unset) and the named workspace stored no secret of its own. In any other
 environment they are ignored.
 
+Alertmanager cannot sign a body, so its deliveries carry the workspace's secret as a
+bearer token ([setup](observability.md#sending-alerts-to-scf)).
+
 **Upgrade in this order:**
 
 1. Upgrade the API. From now on, outside development, a workspace without a
@@ -312,7 +316,7 @@ These operator knobs default to the safe value; tune only with intent.
 | `SCF_RATELIMIT_RPM` | `120` | requests/minute per principal (or client IP) |
 | `SCF_RATELIMIT_BURST` | `60` | token-bucket burst allowance |
 | `SCF_MAX_BODY_BYTES` | `1048576` | max request body (1 MiB) before 413 |
-| `SCF_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (self-hosted embedder/reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
+| `SCF_SSRF_ALLOW_PRIVATE` | `false` | allow private/RFC1918 outbound targets (a self-hosted code host, embedder or reranker on an internal network) — loopback, unspecified (`0.0.0.0`, `::`) and cloud metadata addresses (`169.254.169.254`, `fd00:ec2::254`) stay blocked even when `true` |
 | `SCF_OUTBOUND_ALLOWLIST` | `[]` | JSON list of exact hostnames always permitted outbound |
 | `SCF_DOCS_ENABLED` | `true` | OpenAPI docs; forced **off** when `SCF_ENVIRONMENT=production` unless explicitly set |
 
@@ -323,9 +327,10 @@ Notes:
   coarse per-instance guard and put a shared limiter / WAF at the edge for hard
   global limits. `/health` is always exempt so liveness probes are unaffected.
 - The **SSRF guard** is defense-in-depth, **not** a replacement for the `data`/
-  `mcp` network segmentation below. If your embedder/reranker/MCP endpoints live
+  `mcp` network segmentation below. If your code host or embedder/reranker/MCP endpoints live
   on a private network, add their hostnames to `SCF_OUTBOUND_ALLOWLIST` (narrow)
-  or set `SCF_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard.
+  or set `SCF_SSRF_ALLOW_PRIVATE=true` (broad) — do not disable the guard. In the
+  Helm chart these are `config.outboundAllowlist` and `config.ssrfAllowPrivate`.
 - The guard **pins the address it approved**: the embedder and the release of a
   held automation webhook connect to the address the guard checked, not to a
   second DNS answer (DNS rebinding). The `Host` header and TLS (SNI and
@@ -357,7 +362,7 @@ the triage of every automated finding is in
 The web app keeps no credential in the browser and has no API-key field. A
 visitor enters a work email; the app asks the API which identity provider owns
 that address (`POST /auth/saml/discover`) and sends the browser to its login
-address. When sign-in completes, the API sets the HTTP-only `forge_session`
+address. When sign-in completes, the API sets the HTTP-only `scf_session`
 cookie, which page scripts cannot read, and every request and WebSocket carries
 it by itself. A sign-in through OIDC that fails sends the browser
 back to the sign-in screen with one of a fixed set of codes (`expired`,
@@ -498,7 +503,8 @@ ran in as `agent_run.sandbox_kind`.
   alone, never Docker's default `bridge`, and gets `HTTP_PROXY` and `HTTPS_PROXY`
   (and their lowercase forms) set to `SCF_SANDBOX_EGRESS_PROXY`
   (`http://sandbox-proxy:3128`), with `NO_PROXY=localhost,127.0.0.1`. A sandbox
-  spec's own environment cannot override them.
+  spec's own environment cannot override them. A policy's `setup` reaches only the
+  package registries it names ([dependencies](#dependencies)).
 - **Curated image allowlist.** The sandbox image must be on
   `SCF_SANDBOX_ALLOWED_IMAGES`; a repo policy cannot point the sandbox at an
   arbitrary image.
@@ -541,31 +547,95 @@ any model call, the worker checks that every program a declared command starts
 fails the run as `toolchain_missing: <program>`, so a run never looks verified
 when its tests could not run.
 
-**Dependencies.** The declared checks and the criterion proof run with no
-network, whatever the policy asks for. A repository's tests must therefore build
-from what is in the checkout. The image carries the toolchain, and pnpm is
-fetched when the image is built. Its caches are on the `/tmp` tmpfs, so they
-start empty in each sandbox.
+#### Dependencies
 
-- Rust: run `cargo vendor` and commit `vendor/` with the `.cargo/config.toml` it
-  prints. `cargo test --offline` then needs nothing from the network.
-- pnpm: a workspace whose tests need packages cannot install them offline
-  today. Only a workspace with no external packages runs offline.
-- A repository whose `package.json` pins another pnpm version in
-  `packageManager` needs the image built with `--build-arg PNPM_VERSION=<that>`.
+The declared checks and the criterion proof run with no network, whatever the
+policy asks for. A repository whose tests need packages declares a `setup` in its
+policy (#693):
 
-During the agent's session, `sandbox.setup_commands` (for example `cargo fetch`
-or `pnpm install --frozen-lockfile`) run in the session's sandbox. With
-`sandbox.network: egress` they can fetch dependencies, as described under
-**No network by default** above. The default egress allowlist holds PyPI, npm and
-crates.io (`index.crates.io`, `static.crates.io`). The development stack has no
-`sandbox-proxy`, so it has no `egress` mode.
+```yaml
+languages: [rust, typescript]
+sandbox:
+  isolation: container
+  exec_timeout_seconds: 2700   # each command after the setup; default 1800
+setup:
+  command: pnpm install --frozen-lockfile && cargo fetch --locked
+  registries: [npm, crates]
+  timeout_seconds: 1800        # the default
+commands:
+  test: pnpm exec vitest run && cargo test --workspace --locked
+tests_command: pnpm exec vitest run
+proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
+```
+
+- **Where it runs.** In a sandbox of its own, over the same checkout, before the
+  sandbox the agent, the checks or the criterion tests get. That sandbox is
+  removed before the next one starts. What the setup leaves is the checkout itself
+  (`node_modules`, for example) and `/deps`, where the toolchains keep their package
+  caches, and cargo its `target/` (`CARGO_TARGET_DIR=/deps/target`). Both are removed with the checkout, so a run repeats the install for its
+  agent, its checks, each side of the criterion proof and each held-out scenario, from
+  the cached packages below.
+- **What it can reach.** The registries it names, and nothing else, through
+  `sandbox-proxy`. With none it has no network. A policy cannot add a host:
+  `deploy/sandbox/squid.conf` holds them.
+
+  | Registry | Hosts |
+  |---|---|
+  | `npm` | `registry.npmjs.org` |
+  | `crates` | `index.crates.io`, `static.crates.io` |
+  | `pypi` | `pypi.org`, `files.pythonhosted.org` |
+  | `nuget` | `api.nuget.org` |
+  | `go` | `proxy.golang.org`, `sum.golang.org` |
+
+  So a dependency from a git repository, or a package whose install script downloads
+  from anywhere else (a prebuilt binary, a browser), fails the setup.
+- **What it need not download again.** When a new run's setup succeeds, on its base
+  commit and before the agent acts, the worker keeps a copy of `/deps` under
+  `deps-cache/` on the worktree volume. An entry is for one workspace, repository,
+  `setup`, sandbox image and set of lockfiles. Every later setup that matches it starts
+  from a copy, and only if the entry's commit is in its own commit's history: packages a
+  branch brought in stay with that branch until it merges. No sandbox can change an
+  entry, the checks keep none, and the setup's recorded output names the commit its
+  packages came from. The last three entries used stay for each repository and `setup`;
+  delete `deps-cache/` at any time. To keep a build too, let the setup make it, for
+  example `cargo fetch --locked && cargo test --no-run --locked`: what the checks build
+  is not kept.
+- **Where it comes from.** The policy at the commit the run pinned on its base
+  branch, like the checks, never the agent's branch. It installs what the checkout it
+  runs on locks: the agent's own lockfile, once the agent has changed it.
+- **Whose code it runs.** A package manager runs install scripts: those of the
+  packages, and those of the branch being checked, so also the agent's. They have the
+  checkout and the public registries the policy names, so a script could send a file of
+  the checkout there. For a private repository, consider a command that runs none, such
+  as `pnpm install --frozen-lockfile --ignore-scripts` or `npm ci --ignore-scripts`.
+  Held-out scenarios and the proof's tests join the checkout after the setup.
+- **What is recorded.** On the agent's run, `artifacts.setup`: exit status, duration
+  and the redacted end of its output. Among a run's checks, `dependency_setup`. A setup
+  that exits non-zero fails the run with `setup_failed`, and one that runs out of time
+  with `setup_timed_out`; no command runs after it.
+- **Where it works.** In the container tiers on Docker (`container`, `gvisor`,
+  `microvm`). The `worktree` tier and the Kubernetes backend refuse a policy with a
+  `setup`, because they cannot hold it to its registries. The single-user stack has
+  no `sandbox-proxy`, so there only a setup with no `registries` runs.
+- **What to ignore.** The agent's commits take everything git does not ignore, so
+  `.gitignore` must cover what the setup installs.
+- **pnpm's version.** The setup fetches the pnpm that `package.json` pins in
+  `packageManager` from the npm registry, so `registries` must hold `npm`.
+
+[Time limits](reliability.md#setup-and-check-time-limits) says what bounds each step.
+
+Without a `setup`, a repository's tests must build from what is in the checkout: for
+Rust, run `cargo vendor` and commit `vendor/` with the `.cargo/config.toml` it prints.
+
+`sandbox.setup_commands` still run at the start of every sandbox, with that sandbox's
+network: none for the checks.
 
 **Development stack.** Its worker runs commands as its own processes (the
 `worktree` tier), and the worker image has only Python. The stack also starts
 `docker-proxy`, so a repository can use the container tier and these images
 instead: run `make dev-sandbox-images`, then set `SCF_SANDBOX_KIND=container`,
-or set `sandbox: {isolation: container}` in the repository's policy.
+or set `sandbox: {isolation: container}` in the repository's policy. Its
+`sandbox-proxy` serves a policy's `setup` as the production stack's does.
 
 ## Kernel-boundary sandboxing (F34)
 

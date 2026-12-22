@@ -163,7 +163,7 @@ def _seed_tracker(
             PMTaskLink(
                 workspace_id=workspace_id,
                 connection_id=conn.id,
-                forge_task_id=task.id,
+                scf_task_id=task.id,
                 provider=DbPMProvider.GITHUB_ISSUES,
                 external_id="42",
                 external_key="acme/widgets#42",
@@ -342,7 +342,7 @@ def test_an_unlinked_tracker_ref_under_temporal_needs_a_task(
     resp = client.post("/agent/runs", json={"tracker_ref": "github_issues:acme/widgets#42"})
 
     assert resp.status_code == 409, resp.text
-    assert resp.json()["detail"] == "governed_run_requires_task"
+    assert resp.json()["detail"].startswith("governed_run_requires_task: ")
     assert enqueued == [] and fake_temporal.started == []
 
 

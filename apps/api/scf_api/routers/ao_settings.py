@@ -386,7 +386,12 @@ def self_eval_status(principal: ReaderDep, session: DbSession) -> SelfEvalStatus
     suite = _private_suite(session, principal.workspace_id)
     baseline = session.scalars(
         select(SelfEvalBaseline)
-        .where(SelfEvalBaseline.workspace_id == principal.workspace_id)
+        # A private suite's: scheduled benchmarks (#627) keep theirs here too.
+        .join(BenchmarkSuite, BenchmarkSuite.id == SelfEvalBaseline.benchmark_suite_id)
+        .where(
+            SelfEvalBaseline.workspace_id == principal.workspace_id,
+            BenchmarkSuite.private.is_(True),
+        )
         .order_by(SelfEvalBaseline.updated_at.desc())
     ).first()
     return SelfEvalStatusOut(
