@@ -122,7 +122,7 @@ def sign_github_payload(secret: str, body: bytes) -> str:
 
 def verify_github_signature(secret: str, body: bytes, signature_header: str | None) -> bool:
     """Constant-time verify a GitHub ``X-Hub-Signature-256`` header."""
-    if not signature_header or not signature_header.startswith("sha256="):
+    if not secret or not signature_header or not signature_header.startswith("sha256="):
         return False
     expected = sign_github_payload(secret, body)
     return hmac.compare_digest(expected, signature_header)
