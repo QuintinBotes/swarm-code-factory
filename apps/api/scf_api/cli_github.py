@@ -74,7 +74,11 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
 
 
 def manifest(owner: str, redirect_url: str) -> dict[str, Any]:
-    """The App SCF needs: least privilege, private, and no webhook until one is set."""
+    """The App SCF needs: private, no webhook until one is set, and only what SCF asks for.
+
+    ``default_permissions`` is the sum of the permissions SCF's code narrows its tokens to.
+    SCF writes to issues with the issue connection's own token, never as the App.
+    """
     return {
         # App names are unique across GitHub, at most 34 characters.
         "name": f"scf-{owner}"[:27] + f"-{secrets.token_hex(3)}",
@@ -88,6 +92,8 @@ def manifest(owner: str, redirect_url: str) -> dict[str, Any]:
             "pull_requests": "write",
             "checks": "read",
             "issues": "read",
+            "actions": "write",
+            "deployments": "write",
             "metadata": "read",
         },
         "default_events": [

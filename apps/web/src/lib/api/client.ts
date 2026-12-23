@@ -108,8 +108,10 @@ import type {
   PmConnectionConfigInput,
   PmConnectionDetail,
   PmConnectionPatch,
+  PmConnectionWithSecret,
   PmHealthResult,
   PmLink,
+  PmProvider,
   PmSyncState,
   PortfolioVelocity,
   Principal,
@@ -1860,12 +1862,30 @@ export class ScfApiClient {
     );
   }
 
-  /** Create (connect) an external PM adapter (admin-only). */
-  createPmConnection(body: PmConnectionConfigInput): Promise<PmConnection> {
-    return this.request<PmConnection>("/integrations/pm/connections", {
+  /** Create (connect) an external PM adapter (admin-only); shows its webhook secret once. */
+  createPmConnection(
+    body: PmConnectionConfigInput,
+  ): Promise<PmConnectionWithSecret> {
+    return this.request<PmConnectionWithSecret>("/integrations/pm/connections", {
       method: "POST",
       body,
     });
+  }
+
+  /** Make a new webhook secret, shown once (admin-only); the old one stops working. */
+  replacePmWebhookSecret(connectionId: string): Promise<PmConnectionWithSecret> {
+    return this.request<PmConnectionWithSecret>(
+      `/integrations/pm/connections/${encodeURIComponent(connectionId)}/webhook-secret`,
+      { method: "POST" },
+    );
+  }
+
+  /** The address a provider sends a connection's webhook to. */
+  pmWebhookUrl(provider: PmProvider, connectionId: string): string {
+    return buildUrl(
+      this.baseUrl,
+      `/integrations/pm/webhooks/${provider}/${encodeURIComponent(connectionId)}`,
+    );
   }
 
   /** Patch a connection's mapping / policy / enabled flag (admin-only). */

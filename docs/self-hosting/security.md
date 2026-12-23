@@ -125,8 +125,10 @@ export SCF_URL=http://localhost:8080/api
 uv run scf-cli github create-app --repo <owner>/<name>   # --org if the owner is an organization
 ```
 
-The command opens GitHub in your browser with the App's permissions filled in (contents
-and pull requests read and write, checks and issues read; its webhook is off). Confirm it there, then
+The command opens GitHub in your browser with the App's permissions filled in (contents,
+pull requests, actions and deployments read and write, checks and issues read; its webhook is
+off). That is all SCF asks for; actions and deployments are only for
+[deploys through GitHub](../integrations/deploy-providers.md#providers). Confirm it there, then
 install it on the repository. The command stores the App in the workspace, as below, and
 prints its ids. It also writes the private key and the webhook secret to
 `deploy/secrets/github-app.pem` and `deploy/secrets/github-webhook-secret`, mode 600,
@@ -278,6 +280,7 @@ departure.
 | Provider / BYOK keys | Replace in the per-workspace vault through the UI/API; old key stops being used immediately. |
 | GitHub App key (agent runs) | Generate a new key at GitHub, `PUT /integration/github/app-credentials` for each workspace that uses the App, then revoke the old key at GitHub. |
 | Alert webhook secret (PagerDuty, Datadog, Sentry, Grafana) | Set a new signing secret at the provider and `PUT /integrations/alerts/{provider}/webhook-secret` with the same value for that workspace. |
+| Webhook secret of an issue connection | **New webhook secret** on the connection in Settings → Integrations, then enter it at the provider ([steps](../integrations/byok-and-boards.md#receiving-events-the-webhook-secret)). The old one stops working at once. |
 | GitHub App (API webhooks and sync) / Slack secrets | Rotate at the provider, update `.env`, recreate dependent services. |
 
 After any rotation, recreate the affected services so they pick up the new

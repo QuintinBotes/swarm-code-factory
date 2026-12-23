@@ -40,7 +40,9 @@ Outside development, the repository must be one that is connected to the workspa
 | `webhook` | calling your URL | `url`, `status_url`, `method`, `headers`, `secret_name`, `secret_header`, `can_restore` |
 
 The GitHub providers use the workspace's own GitHub App. It needs **Actions: write** for
-`github_actions` and **Deployments: write** for `github_deployments`. A workflow must
+`github_actions` and **Deployments: write** for `github_deployments`. An App that
+`scf-cli github create-app` made before it asked for these lacks them: add them in the App's
+settings on GitHub and accept them for the installation. A workflow must
 declare the inputs `environment` and `commit_sha`, which every run is given, and deploy
 that commit.
 

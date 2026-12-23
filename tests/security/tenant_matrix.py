@@ -765,6 +765,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "PATCH /integrations/pm/connections/{connection_id}",
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
+            "POST /integrations/pm/connections/{connection_id}/webhook-secret",
             "GET /integrations/pm/connections/{connection_id}/links",
             "GET /integrations/pm/connections/{connection_id}/queue",
         ],

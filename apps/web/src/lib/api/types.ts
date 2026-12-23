@@ -2873,6 +2873,11 @@ export interface PmConnection {
   updated_at: string;
 }
 
+/** The answer to making a webhook secret: the only one that carries it. */
+export interface PmConnectionWithSecret extends PmConnection {
+  webhook_secret: string;
+}
+
 /** A connection plus its per-state link tallies (keyed by {@link PmSyncState}). */
 export interface PmConnectionDetail extends PmConnection {
   link_counts: Partial<Record<PmSyncState, number>>;
