@@ -198,7 +198,7 @@ development, where runs do not use it.
 
 **One GitHub server per deployment.** `SCF_GITHUB_API_URL` on the API and every
 worker names it: `https://api.github.com` (the default) or, for a GitHub Enterprise
-Server, `https://<host>/api/v3`. Runs mint tokens and open pull requests there, and
+Server, `https://<host>/api/v3`; in the Helm chart it is `config.githubApiUrl`. Runs mint tokens and open pull requests there, and
 clone and push at `https://<host>`, with a workspace's own App too. Only the operator
 sets it; nothing a workspace stores changes it. The outbound guard checks the address,
 so a server on a private network also needs `SCF_OUTBOUND_ALLOWLIST` (below) on the

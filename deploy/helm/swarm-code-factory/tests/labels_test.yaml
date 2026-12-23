@@ -1,4 +1,5 @@
 suite: recommended labels + selector labels (AC17)
+values: [./run-storage.yaml]
 release:
   name: scf
   namespace: scf

@@ -78,7 +78,7 @@ SCF_SANDBOX_MICROVM_RUNTIME: {{ .Values.sandbox.microvmRuntime | quote }}
 SCF_SANDBOX_REQUIRE_KVM: {{ .Values.sandbox.requireKvm | quote }}
 SCF_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
 {{- with .Values.sandbox.kubernetes }}
-{{- if .enabled }}
+{{- if include "swarm-code-factory.podSandboxes" $ }}
 # --- Sandbox pods (#234): templates/sandbox-kubernetes.yaml ---
 SCF_SANDBOX_BACKEND: "kubernetes"
 SCF_SANDBOX_K8S_NAMESPACE: {{ .namespace | quote }}
@@ -89,6 +89,18 @@ SCF_SANDBOX_WORKTREE_VOLUME: {{ .worktreeClaim | quote }}
 SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS: {{ . | quote }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if include "swarm-code-factory.runJobs" . }}
+# --- One Job per agent run (#242): templates/run-jobs.yaml ---
+SCF_RUN_EXECUTOR: "kubernetes"
+SCF_RUN_API_URL: {{ printf "http://%s-api:%d" (include "swarm-code-factory.fullname" .) (int .Values.api.service.port) | quote }}
+SCF_RUN_IMAGE: {{ include "swarm-code-factory.image" (dict "ctx" . "wl" .Values.worker) | quote }}
+SCF_RUN_K8S_NAMESPACE: {{ .Release.Namespace | quote }}
+SCF_RUN_K8S_SERVICE_ACCOUNT: {{ include "swarm-code-factory.runServiceAccountName" . | quote }}
+SCF_RUN_K8S_SECRET: {{ include "swarm-code-factory.secretName" . | quote }}
+SCF_RUN_TIME_LIMIT: {{ .Values.runs.timeLimitSeconds | quote }}
+SCF_RUN_CPUS: {{ .Values.runs.cpus | quote }}
+SCF_RUN_MEMORY_MB: {{ .Values.runs.memoryMb | quote }}
 {{- end }}
 # Repository mirrors (bare clones holding each run's branch until its pull
 # request). The root filesystem is read-only, so they live on the workers'
@@ -136,5 +148,8 @@ JINA_RERANKER_URL: {{ . | quote }}
 GITHUB_APP_ID: {{ .Values.config.githubAppId | quote }}
 GITHUB_APP_SLUG: {{ .Values.config.githubAppSlug | quote }}
 GITHUB_APP_CLIENT_ID: {{ .Values.config.githubAppClientId | quote }}
+{{- with .Values.config.githubApiUrl }}
+SCF_GITHUB_API_URL: {{ . | quote }}
+{{- end }}
 GITHUB_APP_PRIVATE_KEY_PATH: {{ .Values.config.githubAppPrivateKeyPath | quote }}
 {{- end -}}

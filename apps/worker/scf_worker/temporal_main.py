@@ -49,6 +49,7 @@ from scf_worker.clarifier import clarify_service
 from scf_worker.dispatch import workspace_mirrors
 from scf_worker.held_out_drafting import draft_scenarios_service
 from scf_worker.line_services import line_services
+from scf_worker.run_executor import check_run_executor
 from scf_worker.run_lessons import queue_run_lessons
 from scf_worker.run_workspace import remove_run_worktrees
 from scf_worker.tasks.pm_dispatch import post_workflow_writeback
@@ -304,6 +305,7 @@ async def run(settings: TemporalSettings | None = None) -> None:
 
 
 def main() -> None:
+    check_run_executor()  # refuses to start on one the settings cannot serve (#239)
     # Refuses to start on an unknown tier, or worktree outside development (#184).
     SandboxSettings.from_env()
     start_sweeping()

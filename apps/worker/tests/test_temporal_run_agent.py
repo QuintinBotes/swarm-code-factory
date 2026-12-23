@@ -27,8 +27,11 @@ import scf_worker.model_fallback as model_fallback_module
 import scf_worker.temporal_services as temporal_services_module
 from scf_agent.providers import ModelProviderBusy
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+from scf_api.services.agent_dispatch import EXECUTION_TARGET_KEY, EXTERNAL_RUNNER
 from scf_api.services.spec_version_service import record_version
 from scf_contracts import (
+    AgentObjective,
+    AgentRunResult,
     ModelRequest,
     ModelResponse,
     ModelStreamEvent,
@@ -181,6 +184,33 @@ async def test_the_agent_runs_the_tasks_objective_in_a_worktree_of_the_run_branc
         assert row.inputs["objective"] == "Add a health endpoint"
         assert row.output is not None and row.output["artifacts"]["branch"] == result.branch_name
     assert len(_git(mirror, "worktree", "list").splitlines()) == 1, "the run's worktree is gone"
+
+
+async def test_with_the_docker_executor_the_agent_step_runs_in_the_runs_own_unit(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#240: the Compose default reaches the runs that change a repository."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+    launched: list[tuple[AgentObjective, str]] = []
+
+    def in_unit(objective: AgentObjective, executor: str) -> AgentRunResult:
+        launched.append((objective, executor))
+        artifacts = {"branch": "scf/run-x", "head_commit": "a" * 40}
+        return AgentRunResult(status="succeeded", artifacts=artifacts)
+
+    def inline(*_a: object, **_k: object) -> None:
+        raise AssertionError("the loop ran inside the worker")
+
+    monkeypatch.setattr(temporal_services_module, "run_in_unit", in_unit)
+    monkeypatch.setattr(temporal_services_module, "run_agent_objective", inline)
+    run_id, task_id = _seed(factory)
+
+    result = await _run(factory, _input(run_id, task_id))
+
+    assert (result.status, result.branch_name) == ("succeeded", "scf/run-x")
+    [(objective, executor)] = launched
+    assert executor == "docker"
+    assert objective.context["agent_run_id"] == str(result.agent_run_id)
 
 
 async def test_the_agent_runs_the_objective_kept_on_the_run(
@@ -427,6 +457,73 @@ async def test_a_station_agent_gets_its_objective_role_and_only_the_stations_too
         row = s.get(AgentRun, result.agent_run_id)
         assert row is not None
         assert (row.role, row.inputs["allowed_actions"]) == ("reviewer", ["read_repo", "read_spec"])
+
+
+async def test_a_station_agent_is_refused_where_runs_have_their_own_unit(
+    factory: sessionmaker[Session],
+    mirror: Path,
+    model: Callable[..., ScriptedModelClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#240: the station's loop never runs in the worker instead of a unit."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+    run_id, task_id = _seed(factory)
+    client = model(finish_response("Done.\nDECISION: succeeded"))
+
+    with pytest.raises(ApplicationError, match="SCF_RUN_EXECUTOR=inline") as refused:
+        await _run(factory, _station(run_id, task_id, role="reviewer"))
+
+    assert refused.value.type == "ActivityNotConfigured" and refused.value.non_retryable
+    assert client.requests == []
+    with factory() as s:
+        assert s.scalars(select(AgentRun)).all() == []
+
+
+async def test_a_run_over_several_repositories_is_refused_where_runs_have_their_own_unit(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#381: a unit is given one repository, so it would leave the others unchanged."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        task = s.get_one(Task, task_id)
+        task.repo_targets = [
+            {"repo": REPO, "role": "primary"},
+            {"repo": "acme/web", "role": "secondary"},
+        ]
+        s.commit()
+
+    with pytest.raises(ApplicationError, match="SCF_RUN_EXECUTOR=inline") as refused:
+        await _run(factory, _input(run_id, task_id))
+
+    assert refused.value.type == "ActivityNotConfigured" and refused.value.non_retryable
+    with factory() as s:
+        assert s.scalars(select(AgentRun)).all() == []
+
+
+def test_a_run_for_an_external_runner_gets_no_unit(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#208: it waits for its runner, whatever the executor is."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+
+    def in_unit(*_a: object, **_k: object) -> None:
+        raise AssertionError("a unit was launched for an external runner's task")
+
+    prepared: list[uuid.UUID] = []
+    monkeypatch.setattr(temporal_services_module, "run_in_unit", in_unit)
+    monkeypatch.setattr(temporal_services_module, "prepare_external_run", prepared.append)
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        trigger = {EXECUTION_TARGET_KEY: EXTERNAL_RUNNER, "started_by": f"user:{uuid.uuid4()}"}
+        s.get_one(WorkflowRun, run_id).context = {"trigger": trigger}
+        s.commit()
+
+    # The service itself: the activity around it waits for the runner.
+    result = temporal_services_module.agent_run_service(factory)(_input(run_id, task_id))
+
+    assert result.status == "parked"
+    assert prepared == [result.agent_run_id]
 
 
 async def test_a_station_agent_cannot_use_a_tool_its_role_lacks(

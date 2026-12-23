@@ -6,14 +6,14 @@ import subprocess
 
 import pytest
 import yaml
-from helm_chart_lib import CHART_DIR, require_helm
+from helm_chart_lib import CHART_DIR, RUN_STORAGE, require_helm
 
 DEPLOY = CHART_DIR.parents[1]
 ON = {"enabled": True, "existingClaim": "backups", "withoutKeys": True}
 
 
 def _render(**backup: object) -> subprocess.CompletedProcess[str]:
-    command = [require_helm(), "template", "scf", str(CHART_DIR), "-f", "-"]
+    command = [require_helm(), "template", "scf", str(CHART_DIR), *RUN_STORAGE, "-f", "-"]
     values = yaml.safe_dump({"backup": backup, "networkPolicy": {"enabled": True}})
     return subprocess.run(command, input=values, capture_output=True, text=True, check=False)
 

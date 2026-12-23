@@ -895,8 +895,8 @@ def execute_run(
     application credentials. The agent works in a per-run worktree of the resolved
     repository; the run branch outlives it for close-out to deliver.
     """
-    # A run process is handed its stored inputs, so it pins here when the worker's pin is absent.
-    parsed, events = pin_policy_commit(run.objective), run.events
+    # A run process is handed its stored inputs, which lack what prepare_run resolved.
+    parsed, events = with_tests_command(pin_policy_commit(run.objective)), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
     if events is not None and isinstance(client, ResilientModelClient):
@@ -1625,7 +1625,7 @@ def _maybe_tracker_writeback(
 
 def _commits_ahead(repo_path: Path, base: str, branch: str) -> int:
     out = subprocess.run(
-        ["git", "rev-list", "--count", f"{base}..{branch}"],
+        ["git", "-c", "core.hooksPath=/dev/null", "rev-list", "--count", f"{base}..{branch}"],
         cwd=repo_path,
         check=True,
         capture_output=True,

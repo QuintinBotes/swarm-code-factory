@@ -256,6 +256,32 @@ def test_prepare_returns_a_refusal_that_close_out_records(factory, mirror) -> No
     assert _types(factory, run_id) == ["thread.failed"]
 
 
+def test_a_run_process_tells_the_agent_how_a_mapped_test_runs(
+    factory, mirror, scripted, tmp_path, monkeypatch
+) -> None:
+    """The stored inputs lack the command: the worker resolved it for an inline run (#384)."""
+    work = tmp_path / "work"
+    (work / ".scf").mkdir()
+    (work / ".scf" / "policy.yaml").write_text('repo_id: app\ntests_command: "pytest -q"\n')
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "policy")
+    _git(work, "push", "-q", str(mirror), "main")
+    seen: list[AgentObjective] = []
+    run_objective = agent_runner_module.run_objective
+
+    def watched(runner: Any, objective: AgentObjective) -> AgentRunResult:
+        seen.append(objective)
+        return run_objective(runner, objective)
+
+    monkeypatch.setattr(agent_runner_module, "run_objective", watched)
+    run_id, _ = _seed(factory, acceptance_criteria=[{"id": "AC-1", "text": "It answers."}])
+
+    assert _run_process(factory, run_id) == 0
+
+    [objective] = seen
+    assert objective.context["tests_command"] == "pytest -q"
+
+
 def test_execute_runs_the_loop_and_leaves_the_run_open(factory, mirror, scripted) -> None:
     run_id, inputs = _seed(factory)
     run, _ = prepare_run(AgentObjective.model_validate(inputs))

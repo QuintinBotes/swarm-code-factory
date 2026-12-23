@@ -86,8 +86,8 @@ on the Temporal engine, and a verified `workflow_template` package of that name,
 installed, takes its place. The worker binds the line's eight service bodies; a worker
 from before #181 ends every such run at its first service station (`not_configured`),
 so upgrade the workers first here too. Its agent stations run since #327, each with its
-role's tools and its own token cap; on an older worker they read `not_configured`. Its
-service bodies need the
+role's tools and its own token cap; on an older worker, or with a `SCF_RUN_EXECUTOR`
+other than `inline`, they read `not_configured`. Its service bodies need the
 workspace's GitHub App credentials (#186) and a mirror on the worker.
 
 Since #183 (migration `0077_line_claims`) version 2 of `implementation_loop` adds two
@@ -172,6 +172,39 @@ After upgrading, clear them once (skip this if other software uses the same Redi
 docker compose -f deploy/docker-compose.yml exec redis \
   redis-cli DEL knowledge auth marketplace
 ```
+
+## Compose runs each agent run in its own container (#240)
+
+The default changed from running agents inside the workers to
+[one container per run](docker-compose.md#per-run-execution). `up -d` adds the
+`run-docker-proxy` service and the `scf_run_units` network. An automation line's agent
+stations, runs over several repositories and run recordings (`SCF_RECORD_RUNS`) need the
+old behaviour: set `SCF_RUN_EXECUTOR=inline` in `.env` to keep it. Upgrade while no run is
+active.
+
+## The chart runs each agent run as a Job (#242)
+
+The chart's default changed from running agents inside the worker pods to one Job per run.
+Choose before you upgrade:
+
+- create the [shared storage](kubernetes.md#before-you-install-storage-for-runs) and set
+  `sandbox.kubernetes.worktreeClaim`. An automation line's agent stations and runs over
+  several repositories then stop working: they need `inline`; or
+- set `runs.executor=inline` to keep what you have.
+
+With neither set, `helm upgrade` stops with a message and changes nothing. **If your values
+already name a claim** (you run sandbox pods with `sandbox.kubernetes.enabled`), nothing
+stops: this upgrade switches your runs to Jobs. The chart cannot check that the claim
+exists. If it is missing in either namespace, the migration still runs, and the new worker
+pods, or the runs' sandboxes, then stay `Pending`.
+
+`helm upgrade --reuse-values` keeps the old chart's values without the new defaults, and is
+refused with a message. Use `--reset-then-reuse-values`, or pass your values file.
+
+Upgrade while no run is active and no run's branch is waiting for its pull request: the
+mirrors on the worker pods are not copied to the new volume, they are fetched again. The
+installer needs the right to create
+Roles in the release and sandbox namespaces.
 
 ## Object storage is gone (#382)
 

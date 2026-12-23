@@ -11,7 +11,7 @@ import hashlib
 import logging
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
@@ -141,6 +141,7 @@ from scf_worker.external_delivery import prepare_external_run
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.launched_runs import run_in_unit
 from scf_worker.model_fallback import ADVERSARY, REVIEWER
 from scf_worker.multi_repo_run import (
     REVISION_BRANCHES_KEY,
@@ -175,6 +176,7 @@ from scf_worker.review import (
 )
 from scf_worker.review_rules import POLICY_COMMIT_KEY, policy_at, review_rules_stamp
 from scf_worker.run_events import RunEventSink
+from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_knowledge import supply_knowledge
 from scf_worker.run_workspace import (
     E2E_CHECK,
@@ -987,6 +989,16 @@ def _record_on_run(
             session.commit()
 
 
+def _needs_inline(repo_targets: Sequence[Any]) -> str | None:
+    """Why a run over ``repo_targets`` cannot run on the configured executor, if it cannot."""
+    executor = configured_executor()
+    if executor == INLINE or len(repo_targets) < 2:
+        return None
+    # shortcut: a unit is given one repository's mirror and hands back one branch; give it
+    # each repository's when runs over several (#381) have to leave the worker.
+    return f"a run over several repositories needs SCF_RUN_EXECUTOR=inline, not {executor}"
+
+
 def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> list[Gap]:
     """What the run's repository lacks; none when no connected target can be read."""
     with factory() as session:
@@ -1000,6 +1012,8 @@ def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> 
             targets, _ = merge_plan(task.repo_targets)
         except WorkflowError as exc:  # before anything is cloned (#381)
             return [{"code": "repository_plan_invalid", "detail": str(exc)}]
+        if refused := _needs_inline(targets):
+            return [{"code": "needs_inline_executor", "detail": refused}]
         repos = [t.repo for t in targets]
         if not repos or not all(repo_connected(session, req.workspace_id, r) for r in repos):
             return []  # the execute guard waits for one
@@ -1100,7 +1114,16 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
     """
 
     def run(inp: RunAgentInput) -> AgentRunResultDTO:
+        executor = configured_executor()
         if inp.station_visit_id is not None:
+            if executor != INLINE:
+                # shortcut: a unit works on its own clone, and a line's stations share the
+                # worker's worktree; launch one per station when a unit can take that branch.
+                raise ApplicationError(
+                    f"a line's agent station needs SCF_RUN_EXECUTOR=inline, not {executor}",
+                    type="ActivityNotConfigured",
+                    non_retryable=True,
+                )
             return run_station_agent(factory, inp, _owned_run)
         agent_run_id = uuid.uuid5(inp.workflow_run_id, inp.idempotency_key)
         with factory() as session:
@@ -1145,6 +1168,8 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     type="RunnerSettingsNotSupported",
                     non_retryable=True,
                 )
+            if refused := _needs_inline(task.repo_targets or []):
+                raise ApplicationError(refused, type="ActivityNotConfigured", non_retryable=True)
             for repo in target_repos(task.repo_targets):
                 if not repo_connected(session, inp.workspace_id, repo):
                     raise ApplicationError(
@@ -1243,6 +1268,8 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
         if external:
             prepare_external_run(agent_run_id)
             return AgentRunResultDTO(agent_run_id=agent_run_id, status="parked")
+        if executor != INLINE:  # the run's own unit runs the loop (#240)
+            return _workflow_result(agent_run_id, run_in_unit(objective, executor))
         result, _ = run_agent_objective(objective, deliver=False)
         with factory() as session:
             record_workspaces(session, inp.workspace_id, agent_run_id, result)

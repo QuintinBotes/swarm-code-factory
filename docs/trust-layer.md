@@ -428,7 +428,8 @@ A governed run changes every repository its task names: one agent, one set of ga
 approval. A task gets several when a board route with several targets matches a labelled
 issue, or when `POST /agent/runs` names them in `repo_targets`; one is `primary`, and
 `depends_on` orders the merge. Names given twice, no or two primaries, a dependency
-cycle and `delivery: branch` are refused before anything is cloned.
+cycle and `delivery: branch` are refused before anything is cloned. Such a run needs
+`SCF_RUN_EXECUTOR=inline` ([run executor](self-hosting/reliability.md#run-executor)).
 
 - **The agent** gets a worktree and a sandbox per repository, each under that repository's
   own policy, and names the repository in every tool call. The run first claims its paths

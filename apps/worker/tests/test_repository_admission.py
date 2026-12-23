@@ -250,7 +250,9 @@ def test_admission_does_not_install_the_dependencies(
     assert _codes(factory) == []
 
 
-def _admission(factory: sessionmaker[Session], *, connected: bool) -> list[dict[str, str]]:
+def _admission(
+    factory: sessionmaker[Session], *, connected: bool, others: tuple[str, ...] = ()
+) -> list[dict[str, str]]:
     with factory() as session:
         if connected:
             session.add(RepositoryConnection(workspace_id=WS, repo_id=REPO, name=REPO))
@@ -262,7 +264,10 @@ def _admission(factory: sessionmaker[Session], *, connected: bool) -> list[dict[
             project_id=project.id,
             key="CORE-1",
             title="guarded",
-            repo_targets=[{"repo": REPO, "base_branch": "main"}],
+            repo_targets=[
+                {"repo": REPO, "base_branch": "main", "role": "primary"},
+                *({"repo": other, "role": "secondary"} for other in others),
+            ],
         )
         session.add(task)
         session.flush()
@@ -280,6 +285,16 @@ def test_admission_reads_the_runs_repository(
     _mirror(mirrors, tmp_path, None)
     _roles(factory)
     assert [gap["code"] for gap in _admission(factory, connected=True)] == ["policy_missing"]
+
+
+def test_admission_holds_several_repositories_where_runs_have_their_own_unit(
+    factory: sessionmaker[Session], mirrors: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before anything is cloned or spent: a unit is given one repository (#240, #381)."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+    [gap] = _admission(factory, connected=True, others=("acme/web",))
+    assert gap["code"] == "needs_inline_executor"
+    assert "SCF_RUN_EXECUTOR=inline" in gap["detail"]
 
 
 def test_admission_leaves_an_unconnected_repository_to_the_execute_guard(

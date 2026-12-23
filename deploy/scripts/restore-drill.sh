@@ -14,9 +14,10 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 export COMPOSE_PROJECT_NAME="${DRILL_PROJECT:-scf-restore-drill}" SCF_VERSION=restore-drill
-# Two names in the compose file do not follow the project: never another stack's.
+# Three names in the compose file do not follow the project: never another stack's.
 export SCF_WORKTREE_VOLUME="$COMPOSE_PROJECT_NAME-repos"
 export SCF_SANDBOX_EGRESS_NETWORK="$COMPOSE_PROJECT_NAME-egress"
+export SCF_RUN_NETWORK="$COMPOSE_PROJECT_NAME-run-units"
 export SCF_IMAGE_REGISTRY="$COMPOSE_PROJECT_NAME" SCF_PUBLIC_URL=https://drill.invalid/api
 SCRATCH="$(mktemp -d)"
 export SCF_BACKUP_DIR="$SCRATCH/backups"

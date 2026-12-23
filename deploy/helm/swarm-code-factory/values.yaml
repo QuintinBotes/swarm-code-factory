@@ -306,6 +306,9 @@ config:
   githubAppClientId: ""
   # Where the GitHub App PEM is mounted from the Secret (file, not env value).
   githubAppPrivateKeyPath: /etc/scf/secrets/github-app-private-key.pem
+  # The API address of your GitHub Enterprise Server, https://<host>/api/v3; empty for
+  # github.com. On a private network, name its host in outboundAllowlist too.
+  githubApiUrl: ""
   rerankEnabled: "false"
   # "true" forces supervised mode in every workspace (docs/self-hosting/factory-pause.md).
   autonomyDisabled: ""
@@ -692,6 +695,35 @@ temporal:
 # pools (runsc installed / kata-fc + /dev/kvm). The worker's SCF_SANDBOX_*   #
 # env is derived from this block.                                              #
 # --------------------------------------------------------------------------- #
+# Where an agent run's loop runs (docs/self-hosting/kubernetes.md#one-job-per-agent-run).
+runs:
+  # kubernetes: one Job per run, with its sandboxes as pods. Needs the shared storage of
+  # sandbox.kubernetes.worktreeClaim. inline: inside the worker pods.
+  executor: kubernetes
+  # A run is stopped after this long.
+  timeLimitSeconds: 3600
+  # Each run pod's CPU and memory, as request and limit.
+  cpus: 2
+  memoryMb: 2048
+  # The run pods' service account; empty for one the chart creates. Required with
+  # serviceAccount.create=false. The chart binds it to the sandbox namespace only.
+  serviceAccountName: ""
+  # What a run pod may reach besides SCF's API and cluster DNS (networkPolicy.enabled).
+  egress:
+    # Egress rules for your model provider. A NetworkPolicy knows addresses, not host
+    # names, so the default is HTTPS to every public address. Name the provider's ranges,
+    # or the pods of an in-cluster gateway, to narrow it.
+    model:
+      - to:
+          - ipBlock:
+              cidr: 0.0.0.0/0
+              except: [10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+        ports:
+          - { protocol: TCP, port: 443 }
+    # The cluster API's addresses, [{cidr, port}]. Empty: read from the cluster at install.
+    # Set it where Helm renders without one (helm template, Argo CD).
+    clusterApi: []
+
 sandbox:
   # container | gvisor | microvm. The chart runs as production, where the worker
   # refuses the development-only worktree tier (#184).
@@ -701,15 +733,17 @@ sandbox:
   microvmRuntime: kata-fc
   requireKvm: true
   jailerRoot: /var/lib/scf/jailer
-  # Run each sandbox as a pod (docs/self-hosting/kubernetes.md#sandbox-pods). Off, a
-  # container-backed run needs a Docker daemon the workers can reach.
+  # Run each sandbox as a pod (docs/self-hosting/kubernetes.md#sandbox-pods).
   kubernetes:
+    # Always on with runs.executor=kubernetes. With inline runs and this off, a
+    # container-backed run needs a Docker daemon the workers can reach.
     enabled: false
     # Its own namespace, so the workers' rights over pods stop at sandbox pods.
     namespace: scf-sandbox
     createNamespace: true
     # A ReadWriteMany claim, created by you under this name in the release namespace
-    # and in the namespace above, both over the same storage. Required when enabled.
+    # and in the namespace above, both over the same storage. Required when
+    # sandboxes are pods.
     worktreeClaim: ""
     # NetworkPolicy peers (podSelector / namespaceSelector) that a sandbox whose
     # network is `egress` may reach, besides cluster DNS. No ipBlock.

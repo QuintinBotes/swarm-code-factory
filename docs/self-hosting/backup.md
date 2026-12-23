@@ -81,7 +81,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources: {requests: {storage: 20Gi}}
 YAML
-helm upgrade scf <chart> --reuse-values --set backup.enabled=true \
+helm upgrade scf <chart> --reset-then-reuse-values --set backup.enabled=true \
   --set backup.existingClaim=scf-backups \
   --set-file backup.certificate=backup-certificate.pem
 ```

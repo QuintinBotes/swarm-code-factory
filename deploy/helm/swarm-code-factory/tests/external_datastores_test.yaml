@@ -1,4 +1,5 @@
 suite: managed Postgres and Redis over TLS, passwords from operator secrets (#405)
+values: [./run-storage.yaml]
 release:
   name: scf
   namespace: scf
@@ -152,6 +153,7 @@ release:
   name: scf
   namespace: scf
 values:
+  - ./run-storage.yaml
   - ../values-production.yaml
 tests:
   - it: production builds both URLs, with TLS, from values

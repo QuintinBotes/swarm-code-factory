@@ -64,7 +64,7 @@ kubectl -n scf create job restore --from=cronjob/scf-backup --dry-run=client -o 
       | del(.spec.template.spec.affinity)' |
   kubectl -n scf apply -f -
 kubectl -n scf wait --for=condition=complete job/restore --timeout=30m
-helm upgrade scf <chart> --reuse-values     # brings the schema up to this version
+helm upgrade scf <chart> --reset-then-reuse-values     # brings the schema up to this version
 kubectl -n scf scale deploy -l "$WRITERS" --replicas=1     # autoscaling takes over
 ```
 
