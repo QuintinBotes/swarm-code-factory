@@ -581,6 +581,16 @@ tests_command: pnpm exec vitest run
 proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
 ```
 
+The names under `commands` are yours: each one is a check. Three of them also give the
+agent a tool, so that it can run the command while it works. A command under any other
+name runs only as a check.
+
+| The agent's tool | The name in `commands` |
+|---|---|
+| `run_tests` | `test`, or `tests`. With neither, it runs `tests_command` as it is written, without a test's name |
+| `run_lint` | `lint` |
+| `run_typecheck` | `typecheck`, or `type_check` |
+
 - **Where it runs.** On the Docker backend only
   ([on Kubernetes](kubernetes.md#a-policys-setup-does-not-run-in-a-pod)). In a sandbox of its own, over the same checkout, before the
   sandbox the agent, the checks or the criterion tests get. That sandbox is

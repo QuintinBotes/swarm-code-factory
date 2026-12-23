@@ -379,6 +379,7 @@ def _owned(line: str) -> bool:
 
 
 #: Keys looked up in ``policy.commands`` for each command tool, first match wins.
+#: ``run_tests`` falls back to the policy's ``tests_command`` (#1070).
 _COMMAND_TOOLS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     ("run_tests", ("test", "tests"), "Run the repository's declared test command"),
     ("run_lint", ("lint",), "Run the repository's declared lint command"),
@@ -404,6 +405,7 @@ def agent_tool_belt(
     run_id: str,
     model: str | Callable[[], str | None] | None = None,
     commands: Mapping[str, str] | None = None,
+    tests_command: str | None = None,
     run_command: CommandRunner | None = None,
     ci_client: GitHubCIClient | None = None,
     ci_repo: str | None = None,
@@ -483,7 +485,9 @@ def agent_tool_belt(
     if run_command is not None:
         for tool_name, keys, description in _COMMAND_TOOLS:
             command = next((declared[k] for k in keys if declared.get(k)), None)
-            if command is None:
+            if tool_name == "run_tests":
+                command = command or tests_command
+            if not command:
                 continue
 
             def run_declared(_: dict[str, Any], command: str = command) -> ToolResult:
