@@ -442,3 +442,46 @@ def test_compare_metadata_is_drift_sensitive(scratch_pg_config: Config) -> None:
         "expected 'remove_table' ops when comparing a populated database against "
         f"empty metadata; got op kinds: {sorted(ops)}"
     )
+
+
+#: Each check, unique index, trigger and trigger function of the world tables (#744).
+_WORLD_RULES = """
+    SELECT conrelid::regclass || ' ' || conname, pg_get_constraintdef(oid)
+      FROM pg_constraint WHERE contype IN ('c', 'u') AND conrelid::regclass::text LIKE 'world%'
+    UNION ALL
+    SELECT indexname, indexdef FROM pg_indexes
+      WHERE tablename LIKE 'world%' AND indexdef LIKE 'CREATE UNIQUE%'
+    UNION ALL
+    SELECT tgrelid::regclass || ' ' || tgname, pg_get_triggerdef(t.oid) || prosrc
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = tgfoid
+      WHERE NOT tgisinternal AND tgrelid::regclass::text LIKE 'world%'
+"""
+
+
+@pytest.mark.postgres
+def test_an_upgraded_database_guards_the_world_tables_as_the_models_do(
+    scratch_pg_config: Config,
+) -> None:
+    """``compare_metadata`` sees no check, trigger or function. The world model's tests run
+    on the models' tables, so an upgraded database must hold the same rules."""
+    url = scratch_pg_config.get_main_option("sqlalchemy.url")
+    assert url is not None
+    command.upgrade(scratch_pg_config, "head")
+    # Down and up again: the baseline is the models, an older database is the migrations.
+    command.downgrade(scratch_pg_config, "0041_world_model")
+    command.upgrade(scratch_pg_config, "head")
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            upgraded = {
+                name: " ".join(rule.split()) for name, rule in conn.execute(text(_WORLD_RULES))
+            }
+        with engine.begin() as conn:
+            conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
+            conn.execute(text("CREATE EXTENSION vector"))
+            Base.metadata.create_all(conn)
+            made = {name: " ".join(rule.split()) for name, rule in conn.execute(text(_WORLD_RULES))}
+    finally:
+        engine.dispose()
+    assert upgraded == made
+    assert "world_fact world_fact_tombstone" in made
