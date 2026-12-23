@@ -81,7 +81,7 @@ def test_the_file_reader_is_given_nothing_and_reaches_nothing(name: str) -> None
     assert reader["networks"] == ["file_reader"]
     assert compose["networks"]["file_reader"]["internal"] is True
     joined = {n for n, svc in services.items() if "file_reader" in (svc.get("networks") or [])}
-    assert joined == {"file-reader", "worker"}
+    assert joined == {"api", "file-reader", "worker"}
     for service in ("api", "worker"):
         url = services[service]["environment"]["SCF_FILE_READER_URL"]
         assert url == "${SCF_FILE_READER_URL-http://file-reader:8090}", service

@@ -5,6 +5,7 @@ Preview, import, list and take out. Only a person signed in on the web changes a
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Callable
 from typing import Annotated, Any
@@ -38,7 +39,13 @@ from scf_api.schemas.world import (
     VocabularyPreviewOut,
 )
 from scf_db.models import WorldVocabularyImport
-from scf_world import ClassDef, NotFoundError, RelationDef
+from scf_reader.client import (
+    READER_URL_ENV,
+    FileRefusedError,
+    ReaderUnavailableError,
+    ask_reader,
+)
+from scf_world import ClassDef, NotFoundError, RelationDef, WorldValidationError
 from scf_world.vocabulary_file import FileFormat, VocabularyFile
 from scf_world.vocabulary_import import (
     Entry,
@@ -62,12 +69,17 @@ VOCABULARY_IMPORT_PATH = r"/world/ontology/imports(/preview)?"
 VocabularyReader = Callable[[bytes, FileFormat], VocabularyFile]
 
 
-def get_vocabulary_reader() -> VocabularyReader | None:
-    """What opens a person's file: the file reader, and never this process (§12.4).
+#: The ending by which the file reader knows each format.
+_ENDINGS: dict[FileFormat, str] = {"turtle": ".ttl", "xml": ".rdf", "json-ld": ".jsonld"}
 
-    shortcut: none is set up until #784 adds the file reader, so only packs can be imported.
-    """
-    return None
+
+def _ask(data: bytes, format: FileFormat) -> VocabularyFile:
+    return VocabularyFile.model_validate(ask_reader(f"file{_ENDINGS[format]}", data))
+
+
+def get_vocabulary_reader() -> VocabularyReader | None:
+    """What opens a person's file: the file reader, and never this process (§12.4)."""
+    return _ask if os.environ.get(READER_URL_ENV) else None
 
 
 FileReaderDep = Annotated[VocabularyReader | None, Depends(get_vocabulary_reader)]
@@ -79,7 +91,12 @@ def _read_file(file: VocabularyFileIn, reader: VocabularyReader | None) -> Vocab
             status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="the file reader is not set up, so only a pack can be imported",
         )
-    return reader(file.content.encode(), file.format)
+    try:
+        return reader(file.content.encode(), file.format)
+    except FileRefusedError as exc:
+        raise WorldValidationError(str(exc)) from exc
+    except ReaderUnavailableError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
 
 
 def _opened(

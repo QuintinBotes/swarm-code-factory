@@ -46,6 +46,9 @@ FileFormat = Literal["turtle", "xml", "json-ld"]
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TRIPLES = 100_000
+#: Each is looked for in the whole file. An editor writes one for each address it uses.
+MAX_ENTITIES = 1_000
+_XML_ENCODINGS = (b"utf-8", b"us-ascii", b"iso-8859-1")
 MAX_ENTRIES = 5_000
 #: The most kinds in one "all of these exclude each other": they are kept as pairs.
 _MAX_EXCLUSIVE = 100
@@ -198,8 +201,14 @@ def _where(exc: Exception) -> str:
 def _refuse_expansion(data: bytes) -> None:
     """XML can name a text and repeat it. An editor's short prefixes are fine; a name inside
     a name, or a file that is many times its size once written out, is refused."""
+    # What is looked for below is only found in an encoding that writes ASCII as it is.
+    named = re.search(rb"""<\?xml[^>]*?encoding\s*=\s*["']([^"']*)""", data)
+    if b"\0" in data or (named and named[1].lower() not in _XML_ENCODINGS):
+        raise WorldValidationError("the file is not in UTF-8: save it as that first")
     if re.search(rb"<!ENTITY\s+%", data):
         raise WorldValidationError("the file declares parameter entities, which SCF doesn't read")
+    if data.count(b"<!ENTITY") > MAX_ENTITIES:
+        raise WorldValidationError(f"the file declares more than {MAX_ENTITIES:,} entities")
     size = len(data)
     for name, text in re.findall(rb"""<!ENTITY\s+([^\s"'>]+)\s+("[^"]*"|'[^']*')""", data):
         if b"&" in text:

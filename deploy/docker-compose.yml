@@ -270,6 +270,7 @@ services:
       - backend
       - data
       - mcp
+      - file_reader
     healthcheck:
       # stdlib probe: the uv slim runtime image ships no curl/wget (HARD-07).
       test:
@@ -469,7 +470,7 @@ services:
         max-file: "5"
 
   # Opens PDF and Office files, which come from anyone (#784). It is given no secret, no
-  # volume and no way out: one internal network, which only the worker joins too.
+  # volume: one internal network, which only the API and the worker join too.
   file-reader:
     build:
       context: ..
@@ -1264,7 +1265,7 @@ networks:
   sandbox_ctl:
     driver: bridge
     internal: true
-  # Worker <-> file-reader only; no route to the internet, the database or the API.
+  # API and worker <-> file-reader only; no route to the internet.
   file_reader:
     driver: bridge
     internal: true
