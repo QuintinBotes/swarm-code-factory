@@ -9,7 +9,7 @@ secret — this module only verifies against it). The
 
 A single delivery can carry multiple ``events``; F40 treats the payload as a
 *hint* only (state is always re-fetched), so :func:`parse_asana` normalizes the
-**first** event to the shared :class:`WebhookEvent` shape.
+**first** event of a task to the shared :class:`WebhookEvent` shape.
 """
 
 from __future__ import annotations
@@ -56,7 +56,9 @@ def synthesize_delivery_id(body: bytes, *, received_at: datetime | None = None) 
 def parse_asana(body: dict[str, Any], *, delivery_id: str, signature_valid: bool) -> WebhookEvent:
     """Map the first Asana webhook event onto the normalized :class:`WebhookEvent`."""
     events = body.get("events") or []
-    first = events[0] if events else {}
+    # One change also reports the project and the comments it touched; the task is the issue.
+    tasks = [e for e in events if (e.get("resource") or {}).get("resource_type") == "task"]
+    first: dict[str, Any] = next(iter(tasks or events), {})
     action = str(first.get("action") or "").lower()
     event_type = _ACTION_MAP.get(action, "issue.updated")
     resource = first.get("resource") or {}

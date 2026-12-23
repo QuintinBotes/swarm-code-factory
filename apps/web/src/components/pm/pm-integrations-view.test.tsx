@@ -46,6 +46,7 @@ function makeConn(over: Partial<PmConnection> = {}): PmConnection {
     last_full_sync_at: "2026-07-05T10:00:00Z",
     has_credential: true,
     has_webhook_secret: true,
+    webhook_url: "https://scf.test/hook",
     created_at: "2026-07-01T00:00:00Z",
     updated_at: "2026-07-05T11:00:00Z",
     ...over,
@@ -98,7 +99,8 @@ function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
     replacePmWebhookSecret: vi.fn((id: string) =>
       Promise.resolve({ ...makeConn({ id }), webhook_secret: "made-again" }),
     ),
-    pmWebhookUrl: (provider: string, id: string) => `https://scf.test/${provider}/${id}`,
+    enterPmWebhookSecret: vi.fn((id: string) => Promise.resolve(makeConn({ id }))),
+    startPmWebhookSetup: vi.fn((id: string) => Promise.resolve(makeConn({ id }))),
     patchPmConnection: vi.fn((id: string, body) =>
       Promise.resolve(makeConn({ id, ...body })),
     ),
@@ -325,6 +327,61 @@ describe("PmIntegrationsView — detail", () => {
     expect(screen.queryByText("made-again")).not.toBeInTheDocument();
   });
 
+  it("takes the secret a provider made, and never SCF's own", async () => {
+    const client = makeClient();
+    renderView(client);
+    fireEvent.click(await screen.findByTestId("pm-conn-conn-2"));
+    fireEvent.click(await screen.findByRole("button", { name: "Set up webhook" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("https://scf.test/hook");
+    expect(screen.queryByRole("button", { name: "Start" })).not.toBeInTheDocument();
+    const save = screen.getByRole("button", { name: "Save secret" });
+    const field = screen.getByLabelText("Webhook secret from Linear");
+    fireEvent.change(field, { target: { value: "  " } });
+    expect(save).toBeDisabled();
+    fireEvent.change(field, { target: { value: " theirs " } });
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(client.enterPmWebhookSecret).toHaveBeenCalledWith("conn-2", "theirs");
+    expect(client.replacePmWebhookSecret).not.toHaveBeenCalled();
+  });
+
+  it("waits for Asana's request only after the person asks", async () => {
+    const client = makeClient({
+      getPmConnection: vi.fn(() => Promise.resolve(makeDetail({ provider: "asana" }))),
+    });
+    renderView(client);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up webhook" }));
+    expect(client.startPmWebhookSetup).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText(/Webhook secret from/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(await screen.findByText(/Create the webhook at Asana now/)).toBeInTheDocument();
+    expect(client.startPmWebhookSetup).toHaveBeenCalledWith("conn-1");
+  });
+
+  it("asks for Trello's key and doesn't offer the board only the API can map", async () => {
+    const client = makeClient({ listPmConnections: vi.fn(() => Promise.resolve([])) });
+    renderView(client);
+    fireEvent.click(await screen.findByTestId("pm-empty-connect"));
+    expect(screen.queryByTestId("pm-provider-generic")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("pm-provider-trello"));
+    for (const [label, value] of [
+      ["Connection name", "Board"],
+      ["External project key", "b1"],
+      ["SCF project", "p1"],
+      ["API token", "tok"],
+    ] as const)
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    expect(screen.getByTestId("pm-connect")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "k3y" } });
+    fireEvent.click(screen.getByTestId("pm-connect"));
+    await waitFor(() =>
+      expect(client.createPmConnection).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "trello", api_key: "k3y" }),
+      ),
+    );
+    expect(await screen.findByTestId("pm-provider-webhook")).toBeInTheDocument();
+  });
+
   it("says so when a member may not make a new webhook secret", async () => {
     renderView(
       makeClient({
@@ -460,7 +517,7 @@ describe("PmIntegrationsView — connect form", () => {
     // The webhook secret is shown once, with where to enter it.
     const shown = await screen.findByTestId("pm-webhook-secret");
     expect(shown).toHaveTextContent("made-on-connect");
-    expect(shown).toHaveTextContent("https://scf.test/jira/conn-new");
+    expect(shown).toHaveTextContent("https://scf.test/hook");
     fireEvent.click(screen.getByRole("button", { name: "I've saved it" }));
     await waitFor(() =>
       expect(screen.queryByText("made-on-connect")).not.toBeInTheDocument(),

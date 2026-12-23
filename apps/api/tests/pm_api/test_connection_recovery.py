@@ -40,7 +40,7 @@ def test_a_delivery_whose_enqueue_failed_keeps_its_hint_and_stable_id(
         content=body,
         headers={**headers, "Linear-Delivery": "delivery-42"},
     )
-    assert resp.status_code == 202
+    assert resp.status_code == 200
 
     with session_factory() as session:
         row = session.query(PMWebhookDelivery).one()

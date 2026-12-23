@@ -111,7 +111,6 @@ import type {
   PmConnectionWithSecret,
   PmHealthResult,
   PmLink,
-  PmProvider,
   PmSyncState,
   PortfolioVelocity,
   Principal,
@@ -1881,11 +1880,19 @@ export class ScfApiClient {
     );
   }
 
-  /** The address a provider sends a connection's webhook to. */
-  pmWebhookUrl(provider: PmProvider, connectionId: string): string {
-    return buildUrl(
-      this.baseUrl,
-      `/integrations/pm/webhooks/${provider}/${encodeURIComponent(connectionId)}`,
+  /** Keep the webhook secret that the provider made (admin-only); no answer has it. */
+  enterPmWebhookSecret(connectionId: string, secret: string): Promise<PmConnection> {
+    return this.request<PmConnection>(
+      `/integrations/pm/connections/${encodeURIComponent(connectionId)}/webhook-secret`,
+      { method: "PUT", body: { secret } },
+    );
+  }
+
+  /** Answer the provider's next request to set a webhook up, once (admin-only). */
+  startPmWebhookSetup(connectionId: string): Promise<PmConnection> {
+    return this.request<PmConnection>(
+      `/integrations/pm/connections/${encodeURIComponent(connectionId)}/webhook-setup`,
+      { method: "POST" },
     );
   }
 

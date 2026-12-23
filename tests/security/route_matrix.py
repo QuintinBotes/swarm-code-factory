@@ -98,6 +98,8 @@ UNGUARDED: dict[str, str] = {
         ],
         _WEBHOOK,
     ),
+    "GET /integrations/pm/webhooks/{provider}/{connection_id}": "Trello's check of a webhook's "
+    "address: always the same empty answer, nothing is looked up",
     **dict.fromkeys(
         [
             "GET /scim/v2/ServiceProviderConfig",
@@ -240,6 +242,8 @@ DECLARED: dict[str, Permission] = {
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
             "POST /integrations/pm/connections/{connection_id}/webhook-secret",
+            "PUT /integrations/pm/connections/{connection_id}/webhook-secret",
+            "POST /integrations/pm/connections/{connection_id}/webhook-setup",
         ],
         Permission.MANAGE_SECRETS,
     ),

@@ -766,6 +766,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
             "POST /integrations/pm/connections/{connection_id}/webhook-secret",
+            "PUT /integrations/pm/connections/{connection_id}/webhook-secret",
+            "POST /integrations/pm/connections/{connection_id}/webhook-setup",
             "GET /integrations/pm/connections/{connection_id}/links",
             "GET /integrations/pm/connections/{connection_id}/queue",
         ],
@@ -1460,6 +1462,9 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         ],
         "Lease token only (require_lease): every credential but the live lease token of the "
         "run in the path gets the same 401 (test_runner_protocol.py)",
+    ),
+    "GET /integrations/pm/webhooks/{provider}/{connection_id}": (
+        "The same empty answer for every id: nothing is looked up"
     ),
     "POST /integrations/pm/webhooks/{provider}/{connection_id}": (
         "Webhook (a non-goal of #189): authenticated by the connection's own shared secret"

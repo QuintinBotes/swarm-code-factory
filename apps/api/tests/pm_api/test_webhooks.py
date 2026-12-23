@@ -37,7 +37,7 @@ def _webhook_secret(pm_service, connection_id: uuid.UUID, vault) -> str:
 # --- Linear HMAC (AC15) ----------------------------------------------------- #
 
 
-def test_webhook_linear_signed_202(client, project_id, pm_service, vault) -> None:
+def test_webhook_linear_signed_200(client, project_id, pm_service, vault) -> None:
     conn = _create(client, project_id, "linear")
     secret = _webhook_secret(pm_service, uuid.UUID(conn["id"]), vault)
     ts = int(datetime.now(UTC).timestamp() * 1000)
@@ -56,7 +56,7 @@ def test_webhook_linear_signed_202(client, project_id, pm_service, vault) -> Non
         content=body,
         headers={"Linear-Signature": sig, "Content-Type": "application/json"},
     )
-    assert resp.status_code == 202, resp.text
+    assert resp.status_code == 200, resp.text
 
 
 def test_webhook_linear_unsigned_401(client, project_id) -> None:
@@ -133,8 +133,8 @@ def test_webhook_dedup_one_row(client, project_id, pm_service, vault, session_fa
     headers = {"Linear-Signature": sig, "Content-Type": "application/json"}
     url = f"/integrations/pm/webhooks/linear/{conn['id']}"
 
-    assert client.post(url, content=body, headers=headers).status_code == 202
-    assert client.post(url, content=body, headers=headers).status_code == 202
+    assert client.post(url, content=body, headers=headers).status_code == 200
+    assert client.post(url, content=body, headers=headers).status_code == 200
 
     from scf_db.models.pm import PMWebhookDelivery
 
@@ -167,7 +167,7 @@ def test_outbound_only_records_skipped(
         content=body,
         headers={"Linear-Signature": sig, "Content-Type": "application/json"},
     )
-    assert resp.status_code == 202
+    assert resp.status_code == 200
 
     from scf_db.models.enums import PMDeliveryStatus
     from scf_db.models.pm import PMWebhookDelivery
@@ -205,8 +205,8 @@ def test_webhook_enqueues_board_write_once(
     body, headers = _signed_linear(pm_service, vault, conn, webhook_id="wh-enq-1")
     url = f"/integrations/pm/webhooks/linear/{conn['id']}"
 
-    assert client.post(url, content=body, headers=headers).status_code == 202
-    assert client.post(url, content=body, headers=headers).status_code == 202
+    assert client.post(url, content=body, headers=headers).status_code == 200
+    assert client.post(url, content=body, headers=headers).status_code == 200
 
     from scf_db.models.pm import PMWebhookDelivery
 
@@ -215,7 +215,7 @@ def test_webhook_enqueues_board_write_once(
     assert enqueued == [row.id]
 
 
-def test_webhook_enqueue_failure_still_202(
+def test_webhook_enqueue_failure_is_still_accepted(
     client, project_id, pm_service, vault, monkeypatch, caplog
 ) -> None:
     """A broken broker must never fail the webhook response (fail-open + warn)."""
@@ -232,7 +232,7 @@ def test_webhook_enqueue_failure_still_202(
         resp = client.post(
             f"/integrations/pm/webhooks/linear/{conn['id']}", content=body, headers=headers
         )
-    assert resp.status_code == 202
+    assert resp.status_code == 200
     assert "enqueue failed" in caplog.text
 
 
@@ -245,7 +245,7 @@ def test_webhook_skipped_delivery_not_enqueued(
     resp = client.post(
         f"/integrations/pm/webhooks/linear/{conn['id']}", content=body, headers=headers
     )
-    assert resp.status_code == 202
+    assert resp.status_code == 200
     assert enqueued == []
 
 

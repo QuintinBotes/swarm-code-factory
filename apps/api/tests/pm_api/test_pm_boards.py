@@ -23,6 +23,23 @@ from scf_integrations.pm.trello import mapping as trello_mapping
 from .conftest import WORKSPACE_ID
 
 CONNECTIONS = "/integrations/pm/connections"
+GENERIC = {
+    "base_url": "https://board.example.com/api",
+    "endpoints": {
+        "get": "/items/{external_id}",
+        "create": "/items",
+        "update": "/items/{external_id}",
+        "list": "/items",
+    },
+    "fields": {"title": "name", "status": "state"},
+    "status_map": {
+        "backlog": "new",
+        "unstarted": "todo",
+        "started": "doing",
+        "completed": "done",
+        "canceled": "dropped",
+    },
+}
 
 
 def _payload(project_id: uuid.UUID, provider: str, key: str = "ENG") -> dict:
@@ -33,6 +50,8 @@ def _payload(project_id: uuid.UUID, provider: str, key: str = "ENG") -> dict:
         "external_project_key": key,
         "auth_type": "api_token",
         "api_token": "tok",
+        **({"api_key": "k3y"} if provider == "trello" else {}),
+        **({"generic_config": GENERIC} if provider == "generic" else {}),
     }
 
 
@@ -89,7 +108,9 @@ def test_one_webhook_route_serves_every_signing_provider(
         content=b"{}",
         headers={_SIGNATURE_HEADERS[provider][0]: "sig"},
     )
-    assert resp.status_code == 202, resp.text
+    # The documentation of these two asks for 200.
+    answer = 200 if provider in (PMProvider.asana, PMProvider.linear) else 202
+    assert resp.status_code == answer, resp.text
     assert received == [provider.value]
 
 

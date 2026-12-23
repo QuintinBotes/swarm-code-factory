@@ -8,8 +8,9 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
-from scf_api.routers.pm import _SIGNATURE_HEADERS
+from scf_api.routers.pm import _PM_SECRET, _SIGNATURE_HEADERS
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS
+from scf_api.services.pm_service import ENTERED_SECRET_PROVIDERS, HANDSHAKE_PROVIDERS
 from scf_api.services.repositories import SUPPORTED
 from scf_contracts.pm import AdapterContext, PMProvider
 from scf_db.models.enums import RepoProvider
@@ -45,6 +46,18 @@ def _adapter(provider: PMProvider) -> Any:
         return GenericAdapter
 
 
+def _webhook(name: str) -> str:
+    provider = PMProvider(name)
+    if provider not in _SIGNATURE_HEADERS:
+        return "no"
+    parts = ["handshake"] if name in HANDSHAKE_PROVIDERS else []
+    if name in ENTERED_SECRET_PROVIDERS:
+        parts.append("its own secret")
+    elif _SIGNATURE_HEADERS[provider] == _PM_SECRET:
+        parts.append("SCF's secret in a header")
+    return ", ".join(parts) or "SCF's secret"
+
+
 def test_the_tracker_table_is_what_the_adapters_do() -> None:
     rows = _table("What each tracker supports")
     assert set(rows) == {provider.value for provider in PMProvider}
@@ -57,8 +70,8 @@ def test_the_tracker_table_is_what_the_adapters_do() -> None:
             "link": "link_pull_request",
         }
         written = [part for part, method in parts.items() if hasattr(adapter, method)]
-        assert row["Connect"] == ("not yet" if adapter is GenericAdapter else "yes"), name
-        assert (row["Webhook events"] != "no") == (PMProvider(name) in _SIGNATURE_HEADERS), name
+        assert row["Connect"] == ("API only" if adapter is GenericAdapter else "yes"), name
+        assert row["Webhook events"] == _webhook(name), name
         assert row["Label starts a run"] == ("yes" if name in labelled else "no"), name
         assert row["Run write-back"] == (", ".join(written) or "no"), name
         assert row["Polling"] == ("yes" if adapter.supports_changed_since else "no"), name

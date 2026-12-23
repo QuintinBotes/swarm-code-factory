@@ -68,30 +68,24 @@ change-hashing, and conflict handling are identical across providers.
 
 | Tracker | Identifier | Connect | Webhook events | Label starts a run | Run write-back | Polling |
 | --- | --- | --- | --- | --- | --- | --- |
-| GitHub Issues | `github_issues` | yes | yes | yes | comment, status | yes |
-| GitLab | `gitlab` | yes | yes | yes | comment, status, link | yes |
-| Jira | `jira` | yes | custom header | yes | comment, status, link | yes |
-| Linear | `linear` | yes | SCF's secret | yes | comment, status, link | yes |
-| GitHub Projects | `github_projects` | yes | yes | no | no | no |
-| Asana | `asana` | yes | not yet | no | no | no |
-| Monday.com | `monday` | yes | not yet | no | no | no |
-| ClickUp | `clickup` | yes | not yet | no | no | no |
-| Trello | `trello` | yes | not yet | no | no | no |
-| Generic (any other board) | `generic` | not yet | no | no | no | no |
+| GitHub Issues | `github_issues` | yes | SCF's secret | yes | comment, status | yes |
+| GitLab | `gitlab` | yes | SCF's secret | yes | comment, status, link | yes |
+| Jira | `jira` | yes | SCF's secret in a header | yes | comment, status, link | yes |
+| Linear | `linear` | yes | its own secret | yes | comment, status, link | yes |
+| GitHub Projects | `github_projects` | yes | SCF's secret | no | no | no |
+| Asana | `asana` | yes | handshake | no | no | no |
+| Monday.com | `monday` | yes | handshake, its own secret | no | no | no |
+| ClickUp | `clickup` | yes | its own secret | no | no | no |
+| Trello | `trello` | yes | its own secret | no | no | no |
+| Generic (any other board) | `generic` | API only | no | no | no | no |
 
-- **Connect**: SCF stores the connection and its credentials. For `generic` the connection is
-  stored too, but the API has no field for the mapping the connector needs, so nothing works
-  after that. For Asana and GitHub Projects, create the connection through the API with
-  `auth_type` `oauth`: a token entered as `api_token`, which is what the screen sends, goes out
-  without the `Bearer` prefix.
-- **Webhook events**: an issue changed in the tracker reaches SCF at once. SCF makes the secret
-  and you enter it at the tracker.
-  - *Custom header*: the sender must put the secret in the header `X-SCF-PM-Secret`.
-  - *SCF's secret*: the webhook must be created with the secret SCF shows, because SCF checks
-    `Linear-Signature` with it and can't store a secret Linear made.
-  - *Not yet*: SCF has a signature check, but the tracker's webhook can't be set up. SCF doesn't
-    answer the handshake of Asana and Monday.com, can't store the secret ClickUp makes, and
-    doesn't keep the callback address that Trello signs.
+- **Connect**: SCF stores the connection and its credentials, and sends the token the way each
+  provider asks for. A Trello token also needs the `api_key` of the app it was made for.
+  *API only*: a `generic` connection needs a `generic_config`, the mapping of the board's
+  addresses and fields, which the screen can't enter. Without webhooks and polling, SCF doesn't
+  bring in issues from such a board. An automation can create issues there.
+- **Webhook events**: an issue changed in the tracker reaches SCF at once. Every event must carry
+  proof that it comes from the tracker; [how to set each one up](#receiving-events-the-webhook-secret).
 - **Label starts a run**: see
   [who may start a run with a label](#who-may-start-a-run-with-a-label).
 - **Run write-back**: SCF comments on the issue when a run it started opens a pull request or
@@ -102,8 +96,10 @@ change-hashing, and conflict handling are identical across providers.
   changed, to find events that never arrived. Polling never starts a run: it lists the missed
   label so a person can start it.
 
-Editing a task on SCF's board does **not** change the issue in the tracker. An automation can
-create a tracker issue; apart from the write-back above, nothing else goes out.
+Editing a task on SCF's board does **not** change the issue in the tracker: the tracker owns it.
+There is one exception. If both sides changed and the connection's conflict policy is not the
+default *Provider wins*, SCF can write its version to the issue. An automation can also create a
+tracker issue.
 
 **Tested only against stand-ins.** The tests of every tracker in this table replay recorded or
 hand-written answers. No test talks to a real tracker.
@@ -158,9 +154,10 @@ SCF's own projects. Administrators manage routes with `/integration/routes` (`PO
 
 ### Receiving events: the webhook secret
 
-Each connection has its own webhook secret, and SCF refuses an event that is not signed
-with it. SCF shows the secret **once**, right after you connect the board, with the address
-to send events to. For GitHub Issues:
+Each connection has its own webhook secret, and SCF refuses an event that doesn't prove it knows
+it. For GitHub, GitLab and Jira, SCF makes the secret. For Jira, the sender must put it in the
+header `X-SCF-PM-Secret`. SCF shows the secret **once**, right after you connect the board, with
+the address to send events to. For GitHub Issues:
 
 1. In **Settings → Integrations**, connect the repository (`owner/name` as the external
    project key). Its API token is what SCF comments, labels and closes issues with, so it
@@ -183,6 +180,33 @@ curl -X POST "$SCF_API/integrations/pm/connections/<connection id>/webhook-secre
 
 The answer's `webhook_secret` is the new secret. No other answer has it, and it is in no
 log, audit record or export. The audit log records who made it (`pm_webhook.secret_set`).
+
+#### Trackers that make the secret themselves
+
+Choose **Set up webhook** on the connection. It shows the address to send events to, which begins
+with `SCF_PUBLIC_URL`. An administrator can do the same with the API: `PUT
+.../webhook-secret` with `{"secret": "..."}` keeps a secret, and `POST .../webhook-setup` waits
+for a handshake.
+
+| Tracker | What to do |
+| --- | --- |
+| Asana | Press **Start**, then create the webhook at Asana within 15 minutes. Asana sends its secret with its first request, and SCF keeps it. |
+| Monday.com | Press **Start**, then create the webhook with an integration app's token. Enter that app's signing secret in SCF. Start again for each webhook. Webhooks made without an app token are not signed, so SCF refuses them. |
+| ClickUp | Create the webhook with the API and enter the `secret` it returns. ClickUp suspends a webhook whose event is refused, so enter the secret before anything changes in ClickUp, or make the webhook active again afterwards. |
+| Linear | Create the webhook and enter the signing secret from its page. |
+| Trello | Create the webhook with the API and enter the app's secret (OAuth 2.0: the client secret). If `SCF_PUBLIC_URL` changes, create the webhook again and enter the secret again. |
+
+SCF never shows a secret that you entered or that Asana sent. SCF answers a handshake only after
+an administrator pressed **Start**, once, and for Asana only while there is no secret. Pressing
+**Start** for Asana removes the secret of the webhook before.
+
+The providers' own pages that this follows:
+[Asana](https://developers.asana.com/docs/webhooks-guide),
+[monday.com](https://developer.monday.com/api-reference/reference/webhooks) and
+[its signature](https://developer.monday.com/apps/docs/integration-authorization),
+[ClickUp](https://developer.clickup.com/docs/webhooksignature),
+[Linear](https://linear.app/developers/webhooks),
+[Trello](https://developer.atlassian.com/cloud/trello/guides/rest-api/webhooks/).
 
 ### Who may start a run with a label
 
