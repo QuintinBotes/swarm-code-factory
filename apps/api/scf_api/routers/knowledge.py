@@ -593,6 +593,7 @@ def _enqueue_tree_sync(
             head_ref=request.head_ref,
             prune=request.prune,
             sync_run_id=run_id,
+            retry_slow=mode is SyncMode.FULL,
         ),
     )
 

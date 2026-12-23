@@ -652,7 +652,11 @@ On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin th
 enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
 value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Office file,
 or importing a vocabulary from a file of your own, then answers `503`, and a sync
-counts such files as `no_file_reader`.
+counts such files as `no_file_reader`. Once the reader is on, the next sync after
+a push reads the whole repository, those files too.
+
+A file that the reader refused is not asked for again until it changes. One that
+took too long is also tried again by a full sync that a person starts.
 
 ## Versions of a document
 
