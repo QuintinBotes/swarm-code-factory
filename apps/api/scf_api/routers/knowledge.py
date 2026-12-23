@@ -798,6 +798,10 @@ def set_source_reading(
                     detail=f"only recordings at the source {ADDED_NAME!r} are read",
                 )
             set_read_recordings(source, request.read_recordings)
+        after = _reading_settings(source)
+        if after != before and (after["read_scans"] or before["read_scans"]):
+            # The next push looks at every scan again, not only at those it changed.
+            source.last_synced_commit = None
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=principal.workspace_id,
@@ -806,7 +810,7 @@ def set_source_reading(
                 target_type="knowledge_source",
                 target_id=source.id,
                 before=before,
-                after=_reading_settings(source),
+                after=after,
             )
         )
         session.commit()

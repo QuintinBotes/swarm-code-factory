@@ -60,7 +60,6 @@ def test_a_recording_says_when_and_who(heard: list[recordings.Part]) -> None:
         "text": "<!-- time 0:00:00 0:00:06 Speaker 1 -->\n\nShall we renew it?\n\n"
         "<!-- time 0:00:06 0:00:12 Speaker 2 -->\n\nFor one year. At the old price.\n\n"
         "<!-- time 0:01:05 0:01:06 Speaker 1 -->\n\nAgreed.",
-        "notes": [],
         "scanned": 2,  # 10 minutes and a second
     }
 

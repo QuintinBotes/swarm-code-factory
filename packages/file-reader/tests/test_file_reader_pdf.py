@@ -56,7 +56,6 @@ def test_each_page_starts_with_its_number() -> None:
     found = read(pdf([(50, 100, "On one.")], [(50, 100, "On two.")]))
     assert found == {
         "text": "<!-- page 1 -->\n\nOn one.\n\n<!-- page 2 -->\n\nOn two.",
-        "notes": [],
         "scanned": 0,
     }
 
@@ -145,7 +144,7 @@ def test_text_cannot_write_a_mark_of_its_own() -> None:
 
 
 def test_a_page_without_text_is_named_and_a_scan_is_refused() -> None:
-    assert read(pdf([(50, 100, "Hi.")], []))["notes"] == ["no text on page 2"]
+    assert read(pdf([(50, 100, "Hi.")], []))["text"].endswith("_No text on page 2._")
     with pytest.raises(Refused, match="looks like a scan"):
         read(pdf([], []))
 

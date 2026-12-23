@@ -1340,6 +1340,23 @@ def test_an_admin_says_how_many_versions_of_a_document_are_kept(
     assert saved.json()["versions_kept"] == 1
     # A limit saved without it leaves it as it is.
     assert client.put(url, json={"pages_per_day": 3}).json()["versions_kept"] == 1
+    with session_factory() as session:
+        rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
+        assert [row.text for row in rows] == [None, None, "words"]
+
+
+def test_switching_scans_on_has_the_next_push_look_at_them_all(
+    client: TestClient, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    kept = []
+    for saved in ({"pages_per_day": 3}, {"pages_per_day": 3, "read_scans": True}):
+        with session_factory() as session:
+            session.get_one(KnowledgeSource, source_id).last_synced_commit = "a" * 40
+            session.commit()
+        client.put(f"/knowledge/sources/{source_id}/reading", json=saved)
+        with session_factory() as session:
+            kept.append(session.get_one(KnowledgeSource, source_id).last_synced_commit)
+    assert kept == ["a" * 40, None]
 
 
 def test_scans_are_read_only_when_an_admin_says_so_too(
@@ -1355,9 +1372,6 @@ def test_scans_are_read_only_when_an_admin_says_so_too(
     assert client.put(url, json={"pages_per_day": 4}).json()["read_scans"] is True
     # Without a limit nothing is read, scans neither.
     assert client.put(url, json={"pages_per_day": 0}).json()["read_scans"] is False
-    with session_factory() as session:
-        rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
-        assert [row.text for row in rows] == [None, None, "words"]
 
 
 def test_the_reading_of_another_workspaces_source_is_not_found(

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import exists, select, update
+from sqlalchemy import case, exists, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.redaction import redact_secrets
@@ -200,7 +200,8 @@ def replace_older(world: WorldModelService, row: WorldDocument) -> None:
 
 def pending_added(session: Session, *, recordings: bool = False) -> list[uuid.UUID]:
     """The added documents whose text is not in search yet, oldest first; files that are
-    still to be read (:mod:`scf_world.uploads`) come last, as they take longest.
+    still to be read (:mod:`scf_world.uploads`) come last, as they take longest, and of those
+    the ones that the reader was lost on.
 
     Those of ``recordings`` apart: each can take hours.
     """
@@ -212,7 +213,11 @@ def pending_added(session: Session, *, recordings: bool = False) -> list[uuid.UU
             select(WorldDocument.id)
             .where(WorldDocument.index_state == "pending", WorldDocument.deleted_at.is_(None))
             .where(sound if recordings else ~sound)
-            .order_by(WorldDocument.text.is_(None), WorldDocument.created_at)
+            .order_by(
+                WorldDocument.text.is_(None),
+                case((WorldDocument.text.is_(None), WorldDocument.attempts), else_=0),
+                WorldDocument.created_at,
+            )
         )
     )
 

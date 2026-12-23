@@ -10,12 +10,13 @@ import hashlib
 import uuid
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, exists, func, or_, select, update
+from sqlalchemy import case, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, KnowledgeUpload
 from scf_db.models.world import WorldDocument
+from scf_knowledge.sync import MAX_LOST, READER_STOPPED
 from scf_reader.kinds import is_recording
 from scf_world.added import SOUND, _source, _store, _title, replace_older, storable
 from scf_world.documents import MAX_DOCUMENT_CHARS, _changed, pages_per_day
@@ -54,12 +55,23 @@ def add_upload(
     session = world.session
     world.repository.lock_names(workspace_id)
     source = _source(session, workspace_id)
-    waiting = select(func.count(func.distinct(KnowledgeUpload.document_id))).where(
-        KnowledgeUpload.workspace_id == workspace_id
+    waiting = (
+        select(func.count())
+        .select_from(WorldDocument)
+        .where(
+            WorldDocument.workspace_id == workspace_id,
+            WorldDocument.index_state == "pending",
+            WorldDocument.text.is_(None),
+            WorldDocument.deleted_at.is_(None),
+        )
     )
     if (session.scalar(waiting) or 0) >= MAX_WAITING:
         raise ConflictError(f"{MAX_WAITING} files are waiting to be read: try again later")
-    sounds = waiting.where(KnowledgeUpload.suffix.in_(SOUND))
+    sounds = waiting.where(
+        exists().where(
+            KnowledgeUpload.document_id == WorldDocument.id, KnowledgeUpload.suffix.in_(SOUND)
+        )
+    )
     if is_recording(name) and (session.scalar(sounds) or 0) >= MAX_RECORDINGS_WAITING:
         raise ConflictError(
             f"{MAX_RECORDINGS_WAITING} recordings are waiting to be read: try again later"
@@ -77,6 +89,7 @@ def add_upload(
     )
     if created or row.index_state == "failed":
         row.index_state, row.index_error, row.lease_until = "pending", None, None
+        row.attempts = 0
         session.execute(delete(KnowledgeUpload).where(KnowledgeUpload.document_id == row.id))
         session.add_all(
             KnowledgeUpload(
@@ -156,7 +169,7 @@ def keep_text(world: WorldModelService, document_id: uuid.UUID, text: str) -> No
         refuse_upload(session, document_id, "there is no text in it")
         return
     session.execute(delete(KnowledgeUpload).where(KnowledgeUpload.document_id == document_id))
-    row.text = text
+    row.text, row.attempts = text, 0
     source = session.get(KnowledgeSource, row.knowledge_source_id)
     if versions_of(session, row)[0].id != row.id:
         row.status, row.error = "cancelled", "a newer version was added"
@@ -179,6 +192,25 @@ def wait_with_upload(
     _set(session, document_id, index_error=reason, lease_until=until)
 
 
+def lost_with_upload(session: Session, document_id: uuid.UUID, reason: str) -> None:
+    """Note that the reader was lost on a file, which now waits behind the others (#784).
+
+    Until it has a text, the document's ``attempts`` count these.
+    """
+    lost = WorldDocument.attempts + 1
+    session.execute(
+        update(WorldDocument)
+        .where(WorldDocument.id == document_id, WorldDocument.text.is_(None))
+        .values(
+            attempts=lost,
+            index_state=case((lost >= MAX_LOST, "failed"), else_=WorldDocument.index_state),
+            index_error=case((lost >= MAX_LOST, READER_STOPPED), else_=reason),
+            lease_until=None,
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
 def refuse_upload(session: Session, document_id: uuid.UUID, reason: str) -> None:
     """Say why a file can't be read. A person may ask to try again."""
     _set(session, document_id, index_state="failed", index_error=reason, lease_until=None)
@@ -195,7 +227,7 @@ def retry_upload(world: WorldModelService, document: WorldDocument) -> None:
     again = (
         update(WorldDocument)
         .where(WorldDocument.id == document.id, WorldDocument.index_state == "failed", kept)
-        .values(index_state="pending", index_error=None, lease_until=None)
+        .values(index_state="pending", index_error=None, lease_until=None, attempts=0)
     )
     if not _changed(world.session, again):
         raise ConflictError("there is no file here to read again: add it again")
@@ -222,6 +254,7 @@ __all__ = [
     "add_upload",
     "forget_uploads",
     "keep_text",
+    "lost_with_upload",
     "recording_is_read",
     "refuse_upload",
     "renew_lease",

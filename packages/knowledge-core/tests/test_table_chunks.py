@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
+import time
+
 import pytest
 
-from scf_knowledge.chunking import chunk_markdown, chunk_paragraphs
+from scf_knowledge.chunking import chunk_markdown, chunk_paragraphs, csv_to_markdown
 
 HEAD = "| Plan | Price |\n| --- | --- |"
 
@@ -60,11 +63,34 @@ def test_a_row_that_is_too_long_is_cut_inside_its_longest_cell() -> None:
 
 
 @pytest.mark.parametrize("wide", [200, 2000])
-def test_a_heading_row_that_takes_the_room_is_not_repeated(wide: int) -> None:
-    src = "\n".join([f"| {'h' * wide} |", "| --- |", *rows(20)])
+def test_a_heading_row_that_takes_the_room_is_shortened(wide: int) -> None:
+    src = "\n".join([f"| {'h' * wide} | Price |", "| --- | --- |", *rows(20)])
     chunks = chunk_paragraphs("a.md", src, max_chars=300)
     assert all(len(chunk.content) <= 300 for chunk in chunks)
+    led = [chunk.content for chunk in chunks if "| plan" in chunk.content][wide < 300 :]
+    assert len(led) > 2
+    assert all(re.match(r"\| h+\u2026 \| Price \|\n\|---\|---\|\n\| plan", part) for part in led)
+    whole = "".join(chunk.content for chunk in chunks)
+    assert whole.count("h") >= wide  # all of the name is in search once
     assert "plan 19" in chunks[-1].content
+
+
+def test_every_part_of_a_wide_table_names_its_columns() -> None:
+    names = [f"Column number {n:02}" for n in range(25)]
+    lines = [names, ["---"] * 25, *([f"{row}/{n}" for n in range(25)] for row in range(40))]
+    chunks = chunk_markdown("wide.xlsx", "\n".join(f"| {' | '.join(line)} |" for line in lines))
+    assert len(chunks) > 5
+    for chunk in chunks:
+        assert len(chunk.content) <= 1200
+        head = chunk.content.splitlines()[1].strip("| ").split(" | ")
+        assert len(head) == 25
+        for name, short in zip(names, head, strict=True):
+            assert name.startswith(short.rstrip("\u2026"))
+
+
+def test_a_name_of_a_sheet_is_kept_short() -> None:
+    [chunk] = chunk_markdown("a.xlsx", f"<!-- sheet {'x' * 5000} A1:B2 -->\n\nHi.")
+    assert chunk.metadata["sheet"] == "x" * 100
 
 
 def test_a_chunk_knows_its_page_and_never_holds_two() -> None:
@@ -101,3 +127,27 @@ def test_a_chunk_knows_its_page_and_never_holds_two() -> None:
         "cells": "B4:F19",
     }
     assert not any("<!--" in chunk.content for chunk in chunk_paragraphs("a.pdf", src))
+
+
+@pytest.mark.parametrize(
+    ("text", "first"),
+    [
+        ("a,b\n1,2\n", "| a | b |"),
+        ("Part;Price\nHull;1,5\nSail, new;2,5\n", "| Part | Price |"),
+        ("a\tb\n1\t2\n", "| a | b |"),
+        ("a|b\n1|2\n", "| a | b |"),
+        ('"x;y;z","b"\n"p;q;r","c ""d"" e"\n', "| x;y;z | b |"),
+        ("Report of 2026\na;b;c\n1;2;3\n", "| Report of 2026 |  |  |"),
+        ("one column\nno table\n", "one column"),
+        ("", None),
+    ],
+)
+def test_a_csv_file_is_cut_at_its_own_mark(text: str, first: str | None) -> None:
+    assert next(iter(csv_to_markdown(text).splitlines()), None) == first
+
+
+def test_a_csv_file_of_odd_quotes_takes_no_time() -> None:
+    began = time.perf_counter()
+    for text in (',"a",' + '"' * 400 + "x", '"' * 1_000_000, ',"' * 500_000):
+        csv_to_markdown(text)
+    assert time.perf_counter() - began < 2  # the first alone took 14 seconds

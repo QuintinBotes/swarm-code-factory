@@ -13,8 +13,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace
 from scf_knowledge import allowance, sync
+from scf_knowledge.service import KnowledgeService
 from scf_knowledge.stores import PgVectorStore
-from scf_knowledge.sync import IndexResult, sync_source
+from scf_knowledge.sync import IndexResult, left_for_later, sync_source
 from scf_reader.client import FileRefusedError, FileWaitsError
 
 SOURCE = uuid.UUID(int=2)
@@ -65,7 +66,7 @@ class Reader:
             waits = FileWaitsError("the daily limit is reached")
             waits.pages = pages
             raise waits
-        return {"text": f"The words of {name}.", "notes": [], "scanned": pages}
+        return {"text": f"The words of {name}.", "scanned": pages}
 
 
 def run(factory: sessionmaker[Session], root: Path) -> IndexResult:
@@ -75,6 +76,17 @@ def run(factory: sessionmaker[Session], root: Path) -> IndexResult:
 def stored(factory: sessionmaker[Session]) -> set[str | None]:
     with factory() as session:
         return set(session.scalars(select(RetrievalChunk.path)))
+
+
+def test_the_service_can_do_all_that_a_sync_asks_of_a_store() -> None:
+    service = KnowledgeService.from_session_factory(sessionmaker(), None, None)
+    asked = [
+        protocol
+        for protocol in vars(sync).values()
+        if getattr(protocol, "_is_runtime_protocol", False) and protocol.__module__ == sync.__name__
+    ]
+    assert sync.ScanStore in asked
+    assert [protocol.__name__ for protocol in asked if not isinstance(service, protocol)] == []
 
 
 def test_pictures_are_left_alone_until_they_are_switched_on(
@@ -115,10 +127,12 @@ def test_a_scan_waits_for_tomorrow_and_one_over_the_limit_says_so(
         (tmp_path / f"{name}.tiff").write_bytes(b"II*\0" + name.encode())
     result = run(factory, tmp_path)
     assert sorted(result.files_skipped_sample) == [
-        "b.tiff (the daily limit is reached)",
+        "b.tiff (later: the daily limit is reached)",
         "c.tiff (it has 9 scanned pages, more than the daily limit of 3)",
     ]
     assert (stored(factory), used(factory)) == ({"a.tiff"}, 2)
+    assert left_for_later(result)
     allow(factory, 5)
-    run(factory, tmp_path)
+    # c.tiff is over the limit on any day.
+    assert not left_for_later(run(factory, tmp_path))
     assert (stored(factory), used(factory)) == ({"a.tiff", "b.tiff"}, 4)

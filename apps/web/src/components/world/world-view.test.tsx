@@ -2009,6 +2009,14 @@ describe("Versions of a document", () => {
     expect(nameSpeaker).toHaveBeenCalledWith("d1", "Speaker 1", "Ada");
   });
 
+  it.each(["Plan.docx", "Talk.pptx", "Prices.XLSX"])(
+    "says that the file %s itself is not kept",
+    async (title) => {
+      renderDocument({ title, text: "Hello." });
+      expect(await screen.findByText(/SCF doesn't keep the file itself/)).toBeInTheDocument();
+    },
+  );
+
   it("shows the pages of a file, and finds a table's row by its quote", async () => {
     window.location.hash = `#${new URLSearchParams({ quote: "| Plan | Price |\n| Large | 20 |" })}`;
     const { container } = renderDocument({

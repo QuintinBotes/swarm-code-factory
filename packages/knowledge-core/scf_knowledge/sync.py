@@ -64,6 +64,7 @@ from scf_policy.loader import PolicyFileRefused, load_policy_mapping
 from scf_reader.client import (
     FileRefusedError,
     FileWaitsError,
+    ReaderLostError,
     ReaderUnavailableError,
     ask_reader,
     readable,
@@ -78,6 +79,9 @@ __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
     "DEFAULT_MCP_FRESHNESS_SLA_MINUTES",
     "MAX_COMMITS",
+    "MAX_LOST",
+    "NO_FILE_READER",
+    "READER_STOPPED",
     "SKIPPED_SAMPLE",
     "SYNC_BATCH_CHARS",
     "SYNC_BATCH_FILES",
@@ -96,6 +100,7 @@ __all__ = [
     "is_tracker_source",
     "iter_source_files",
     "knowledge_rules",
+    "left_for_later",
     "read_repo_files",
     "resolve_sync_root",
     "sync_source",
@@ -274,11 +279,28 @@ def redactor(store: object, source_id: str) -> Redact:
     return store.redactor(source_id) if isinstance(store, RedactingStore) else redact_secrets
 
 
+#: How often the reader may be lost on one file before that file counts as the cause (#784).
+MAX_LOST = 3
+READER_STOPPED = "the file reader stopped each time it read this file"
+#: Why a file was left for a later sync, which has to look at it again.
+NO_FILE_READER = "no_file_reader"
+#: What the reason starts with when a scan can be read on another day (#785).
+LATER = "later: "
+
+#: A file that was not read: what its bytes are known by, why it is refused (``None`` when it is
+#: to be tried again), and how often the reader was lost on it.
+Refusal = tuple[str, str | None, int]
+
+
 @runtime_checkable
 class ReadFilesStore(Protocol):
     """A store that knows what the file reader has read, so that it need not again (#784)."""
 
     def files_read(self, source_id: str) -> dict[str, str]: ...
+
+    def files_refused(self, source_id: str) -> dict[str, Refusal]: ...
+
+    def keep_refused(self, source_id: str, refused: Mapping[str, Refusal]) -> None: ...
 
 
 @runtime_checkable
@@ -288,6 +310,11 @@ class ScanStore(Protocol):
     def scan_pages(self, source_id: str) -> tuple[int, int] | None: ...
 
     def scans_used(self, source_id: str, pages: int) -> None: ...
+
+
+def left_for_later(result: IndexResult) -> bool:
+    """Whether a later sync has to look at a file again, though it has not changed."""
+    return any(why == NO_FILE_READER or why.startswith(LATER) for why in result.files_skipped)
 
 
 def scans_too_many(pages: int, limit: int, *, recording: bool = False) -> str:
@@ -300,7 +327,8 @@ def scans_too_many(pages: int, limit: int, *, recording: bool = False) -> str:
 class FileReading:
     """The files of one sync that only the file reader can read, such as a PDF (#784).
 
-    A file whose bytes are those of the last sync isn't read again. While there is no reader,
+    A file whose bytes are those of the last sync isn't read again, nor asked for again when
+    it was refused. While there is no reader,
     what is in search of such a file stays, and the next sync tries again.
     """
 
@@ -311,17 +339,21 @@ class FileReading:
         *,
         ask: Callable[..., Mapping[str, Any]] = ask_reader,
     ) -> None:
+        self._store = store if isinstance(store, ReadFilesStore) else None
         self._source = source_id
+        self._known = self._store.files_read(source_id) if self._store else {}
+        self._refused = self._store.files_refused(source_id) if self._store else {}
         self._scans = store if isinstance(store, ScanStore) else None
         #: Whether scans and pictures are read too.
         self.scans = self._scans is not None and self._scans.scan_pages(source_id) is not None
-        self._known = store.files_read(source_id) if isinstance(store, ReadFilesStore) else {}
         self._ask = ask
         self._gone = False  # nobody waits for a missing reader once for each file
         #: Files whose passages stay as they are.
         self.kept: set[str] = set()
         #: What each file that was read is known by.
         self.marks: dict[str, str] = {}
+        #: The files of this sync that were not read.
+        self.refused: dict[str, Refusal] = {}
 
     def read(self, path: str, data: bytes) -> tuple[str | None, str | None]:
         """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``."""
@@ -330,6 +362,13 @@ class FileReading:
         if self._known.get(path) == mark:
             self.kept.add(path)
             return None, None
+        before = self._refused.get(path)
+        if before is not None and before[0] != mark:
+            before = None
+        if before is not None:
+            self.refused[path] = before
+            if before[1] is not None:
+                return None, before[1]
         try:
             if self._gone:
                 raise ReaderUnavailableError
@@ -338,11 +377,19 @@ class FileReading:
             self.kept.add(path)
             return None, str(exc)
         except FileRefusedError as exc:
+            self.refused[path] = (mark, str(exc), 0)
             return None, str(exc)
-        except ReaderUnavailableError:
+        except ReaderUnavailableError as exc:
             self._gone = True
+            if isinstance(exc, ReaderLostError):
+                lost = (before[2] if before else 0) + 1
+                reason = READER_STOPPED if lost >= MAX_LOST else None
+                self.refused[path] = (mark, reason, lost)
+                if reason is not None:
+                    return None, reason
             self.kept.add(path)
-            return None, "no_file_reader"
+            return None, NO_FILE_READER
+        self.refused.pop(path, None)
         self.marks[path] = mark
         return text, None
 
@@ -357,9 +404,22 @@ class FileReading:
             self._scans.scans_used(self._source, exc.scanned)
             if isinstance(exc, FileWaitsError) and exc.pages > limit:
                 raise FileWaitsError(scans_too_many(exc.pages, limit)) from None
+            if isinstance(exc, FileWaitsError):
+                raise FileWaitsError(f"{LATER}{exc}") from None
             raise
         self._scans.scans_used(self._source, found.get("scanned", 0))
         return str(found["text"])
+
+    def done(self, looked_at: Collection[str] | None = None) -> None:
+        """Have the store know what was refused: of the whole source, or of the files at
+        ``looked_at``, which may be gone."""
+        rest = {
+            path: refusal
+            for path, refusal in self._refused.items()
+            if looked_at is not None and path not in looked_at
+        }
+        if self._store and rest | self.refused != self._refused:
+            self._store.keep_refused(self._source, rest | self.refused)
 
     def marked(self, path: str, chunks: list[Chunk]) -> list[Chunk]:
         """``chunks`` of the file at ``path``, the first one saying which bytes they are from."""
@@ -1265,6 +1325,7 @@ def sync_source(
             skipped_files=skipped,
             kept=reading.kept,
         )
+        reading.done()
         _forget_ruled_out(store, source_id, rules, result)
         return _with_skipped(result, skipped)
 
@@ -1289,6 +1350,7 @@ def sync_source(
             skipped,
             reading,
         )
+        reading.done(changed | changes.removed_paths)
         _forget_ruled_out(store, source_id, rules, result)
         return _with_skipped(result, skipped, changed)
 

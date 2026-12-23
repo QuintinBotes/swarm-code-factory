@@ -79,7 +79,7 @@ def read(data: bytes, left: int | None) -> dict[str, Any]:
         f"{time_mark(start, end, names.setdefault(speaker, len(names) + 1))}\n\n{words}"
         for start, end, speaker, words in found
     )
-    return {"text": text, "notes": [], "scanned": pages}
+    return {"text": text, "scanned": pages}
 
 
 def _models() -> dict[str, str]:

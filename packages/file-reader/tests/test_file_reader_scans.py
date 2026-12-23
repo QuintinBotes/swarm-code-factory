@@ -58,7 +58,7 @@ def test_words_become_paragraphs_and_an_unsure_one_is_marked() -> None:
 
 def test_a_picture_is_read_and_a_tiff_has_pages(tesseract: list[str]) -> None:
     tesseract += [table((1, 1, 90, "Hello"))]
-    assert scans.read(picture(), 1) == {"text": "Hello", "notes": [], "scanned": 1}
+    assert scans.read(picture(), 1) == {"text": "Hello", "scanned": 1}
     tesseract += [table((1, 1, 90, "One")), table((1, 1, 90, "Two"))]
     found = scans.read(picture("TIFF", pages=2), 5)
     assert found["text"] == "<!-- page 1 -->\n\nOne\n\n<!-- page 2 -->\n\nTwo"
@@ -105,8 +105,8 @@ def test_only_the_scanned_pages_of_a_pdf_are_drawn_and_only_when_asked(
         pdf.read(scanned_pdf(), None)
     tesseract += [table((1, 1, 90, "First")), table()]
     found = pdf.read(scanned_pdf(), 2)
-    assert found["text"] == "<!-- page 1 -->\n\nFirst\n\n<!-- page 2 -->"
-    assert (found["scanned"], found["notes"]) == (2, ["no text on page 2"])
+    assert found["text"] == "<!-- page 1 -->\n\nFirst\n\n<!-- page 2 -->\n\n_No text on page 2._"
+    assert found["scanned"] == 2
     with pytest.raises(Refused, match="daily limit"):
         pdf.read(scanned_pdf(), 1)
 

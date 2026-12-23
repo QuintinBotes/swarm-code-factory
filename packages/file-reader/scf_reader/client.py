@@ -2,7 +2,8 @@
 
 The errors mean different things: :class:`FileRefusedError` says that this file can't be read,
 so asking again won't help; :class:`FileWaitsError` that this one can be, but not now;
-:class:`ReaderUnavailableError` says nothing about the file.
+:class:`ReaderUnavailableError` says nothing about the file, unless it is a
+:class:`ReaderLostError`.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ __all__ = [
     "READER_URL_ENV",
     "FileRefusedError",
     "FileWaitsError",
+    "ReaderLostError",
     "ReaderUnavailableError",
     "ask_reader",
     "readable",
@@ -29,6 +31,10 @@ READER_URL_ENV = "SCF_FILE_READER_URL"
 
 class ReaderUnavailableError(RuntimeError):
     """There is no reader, or it is down or busy. Try the same file later."""
+
+
+class ReaderLostError(ReaderUnavailableError):
+    """The reader had this file and never answered: it may be what stopped the reader."""
 
 
 class FileRefusedError(ValueError):
@@ -59,7 +65,7 @@ def ask_reader(
     url: str | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> dict[str, Any]:
-    """What is in the file ``data`` called ``name``: for a document, its ``text`` and ``notes``.
+    """What is in the file ``data`` called ``name``: for a document, its ``text``.
 
     ``text`` is Markdown. A line ``<!-- page 12 -->`` says where what follows it is from.
     ``url`` is ``SCF_FILE_READER_URL`` when it is left out. With ``scans``, up to that many of
@@ -79,6 +85,15 @@ def ask_reader(
         ) as client:
             answer = client.post(f"{base}/read?{asked}", content=data)
         found = answer.json()
+    except (
+        httpx.NetworkError,
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+        httpx.RemoteProtocolError,
+    ) as exc:
+        if isinstance(exc, httpx.ConnectError):
+            raise ReaderUnavailableError("the file reader did not answer") from exc
+        raise ReaderLostError("the file reader stopped while it read this file") from exc
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         raise ReaderUnavailableError("the file reader did not answer") from exc
     if answer.status_code == 422:

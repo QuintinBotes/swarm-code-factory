@@ -52,7 +52,7 @@ def read(data: bytes) -> dict[str, Any]:
             parts += _block(name, heading, block)
     if not parts:
         raise Refused("there is no text in it")
-    return {"text": "\n\n".join([*parts, *left_out(hidden, "sheet")]), "notes": []}
+    return {"text": "\n\n".join([*parts, *left_out(hidden, "sheet")])}
 
 
 def _rows(sheet: Any) -> Iterator[_Row]:
