@@ -106,8 +106,7 @@ def test_the_file_reader_is_given_nothing_and_reaches_nothing() -> None:
     assert policy["egress"] == []
     [entry] = policy["ingress"]
     asks = {
-        peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"]
-        for peer in entry["from"]
+        peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"] for peer in entry["from"]
     }
     assert asks == {"api", "worker"}
     config = _named(docs, "ConfigMap", "scf-env")["data"]

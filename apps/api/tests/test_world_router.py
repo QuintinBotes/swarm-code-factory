@@ -64,7 +64,6 @@ from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_an
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
 from scf_world.opinions import Opinion, Question, record_opinion
-from scf_world.vocabulary_file import read_vocabulary
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
