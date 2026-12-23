@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
 
 import pytest
 
-from scf_knowledge.html_text import HtmlRefused, html_to_markdown, read_html
+from scf_knowledge.html_text import HtmlRefused, _check_attributes, html_to_markdown, read_html
 
 PAGE = """
 <html><head><title> Run  book </title><style>p { color: red }</style></head>
@@ -76,6 +77,14 @@ def test_a_small_page_does_not_become_a_huge_text(page: str) -> None:
 def test_an_uneven_table_is_still_a_table() -> None:
     page = "<table><tr><th>Name<th>Port<tr><td>api<td>80<tr><td>db</table>"
     assert html_to_markdown(page) == "| Name | Port |\n| --- | --- |\n| api | 80 |\n| db |  |"
+
+
+@pytest.mark.parametrize("rest", ["\t" * 1_000_000, "/" * 1_000_000, 'b="' + " x" * 500_000])
+def test_the_attributes_of_tags_inside_tags_are_counted_once(rest: str) -> None:
+    started = time.perf_counter()
+    with contextlib.suppress(HtmlRefused):
+        _check_attributes("<a " * 1_400 + rest)
+    assert time.perf_counter() - started < 2  # it took ten seconds and more
 
 
 @pytest.mark.parametrize(
