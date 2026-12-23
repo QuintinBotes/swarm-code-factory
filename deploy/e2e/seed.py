@@ -12,8 +12,7 @@ sees the same data after the upgrade.
 token, so ``verify`` can authenticate with that old key. It is a throwaway test
 credential; keep the file in a temporary directory.
 
-Not seeded: a completed run. That needs the issue-to-pull-request scenario
-driver of #369, which has not merged.
+Not seeded: a completed run. That spends model tokens (``issue_to_pr.py``).
 
 Standard library only, so it runs from any checkout without ``uv sync``.
 """

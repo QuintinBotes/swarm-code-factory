@@ -109,9 +109,12 @@ kubectl -n scf rollout status deploy/scf-api
 
 The BYOK model key is **optional**: `scf.modelProvider` (default `anthropic`)
 sets the master switch `SCF_MODEL_PROVIDER`, and with
-`secrets.data.SCF_MODEL_API_KEY` blank the worker runs the offline
-deterministic scripted model (canned output) and logs a warning each run. Set the
-key — and `scf.modelName` (required for `openai`) — to drive a real provider.
+`secrets.data.SCF_MODEL_API_KEY` blank SCF starts, but every agent run fails and
+says that no model provider is configured. Set the key — and `scf.modelName`
+(required for `openai`) — to drive a real provider. For an evaluation without a
+key, `scf.allowScriptedAgent=true` runs the offline scripted model instead (canned
+output, no change to any repository); the chart refuses it with an external
+database, so also with `values-production.yaml`.
 `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` take precedence over `SCF_MODEL_API_KEY`
 if you set them instead.
 
@@ -590,7 +593,7 @@ No secret value is ever rendered into a `ConfigMap`. The boot-critical keys
 `INTERNAL_SERVICE_TOKEN`) are required — the chart fails fast at template time if
 any is missing, mirroring the application's fail-closed startup. The BYOK model
 key (`SCF_MODEL_API_KEY`) is **not** boot-critical: the worker/api boot without
-it and fall back to the offline scripted model, so it is optional. `SCF_VAULT_KEYS`
+it, and agent runs fail until it is set. `SCF_VAULT_KEYS`
 is the AES-256-GCM envelope-vault master key (KEK)
 and is distinct from `SCF_SECRET_KEY`; store it in a managed secret store and rotate
 it with `scf-cli secrets rotate-key`. A Postgres restore of encrypted rows is
@@ -765,8 +768,8 @@ the upgrade without it; see [the rename](rename-to-swarm-code-factory.md#helm).
 > **Values rename (pre-1.0):** the dead `MODEL_PROVIDER` / `secrets.data.MODEL_PROVIDER_KEY`
 > values were replaced by `scf.modelProvider` (→ `SCF_MODEL_PROVIDER`) and
 > `secrets.data.SCF_MODEL_API_KEY`. Rename any `--set secrets.data.MODEL_PROVIDER_KEY=…`
-> to `SCF_MODEL_API_KEY` before upgrading; a blank key falls back to the offline
-> scripted model (see the BYOK note above).
+> to `SCF_MODEL_API_KEY` before upgrading; with a blank key every
+> agent run fails (see the BYOK note above).
 
 ## Verification
 

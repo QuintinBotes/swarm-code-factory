@@ -175,6 +175,7 @@ class _FakeCoverageRepo:
 class _FakeCostSummary:
     def __init__(self, total: str) -> None:
         self.total_cost_usd = Decimal(total)
+        self.unpriced_calls = 0
 
 
 class _FakeCostReader:

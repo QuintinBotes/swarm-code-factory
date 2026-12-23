@@ -5,7 +5,7 @@ import { CircleCheck, CircleX, FilePlus2, ListChecks } from "lucide-react";
 import Link from "next/link";
 
 import { NAV_FOOTER, NAV_SECTIONS } from "@/components/app-shell";
-import { formatPct } from "@/components/observability/observability-metrics";
+import { formatPct, unpricedNote } from "@/components/observability/observability-metrics";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { errorDetail } from "@/components/world/world-format";
@@ -128,6 +128,7 @@ function BudgetLine({ budget }: { budget: BudgetStatus }) {
       {money(amount, currency)}
       {budget.pct_used === null ? null : ` (${formatPct(budget.pct_used)})`}
       {budget.over_budget ? <strong className="text-danger"> Over budget</strong> : null}
+      {unpricedNote(budget.unpriced_calls)}
     </>
   );
 }

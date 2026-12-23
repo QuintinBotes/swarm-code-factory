@@ -37,6 +37,12 @@ def test_cost_usd_cache_reads_lower_cost() -> None:
     assert cost_usd(_MODEL, usage) < with_cache < full
 
 
+def test_a_cache_read_costs_the_model_s_published_share() -> None:
+    nothing_new = TokenUsage(input_tokens=0, output_tokens=0)
+    for model, usd in (("claude-opus-4-8", 0.5), ("claude-opus-5-5", 0.2)):
+        assert abs(cost_usd(model, nothing_new, cache_read_tokens=1_000_000) - usd) < 1e-9
+
+
 def test_unknown_model_costs_zero() -> None:
     assert cost_usd("forge-fake-model", TokenUsage(input_tokens=9, output_tokens=9)) == 0.0
 

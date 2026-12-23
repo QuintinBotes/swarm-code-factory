@@ -83,10 +83,12 @@ class CostBucket(BaseModel):
     cost_usd: Decimal
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    #: Number of priced calls folded into this bucket (Adaptive Orchestration
+    #: Number of calls folded into this bucket (Adaptive Orchestration
     #: ao-observability: lets a routing-decisions view show call counts, not
     #: just spend, per tier/strategy/model).
     request_count: int = 0
+    #: How many of them have no price: ``cost_usd`` leaves them out.
+    unpriced_calls: int = 0
 
 
 class CostSummary(BaseModel):
@@ -99,6 +101,8 @@ class CostSummary(BaseModel):
     total_cost_usd: Decimal = Decimal(0)
     total_prompt_tokens: int = 0
     total_completion_tokens: int = 0
+    #: Calls without a price: ``total_cost_usd`` leaves them out (#1074).
+    unpriced_calls: int = 0
     group_by: str = "none"  # phase | provider | model | none
     buckets: list[CostBucket] = Field(default_factory=list)
     # ``from`` is a Python keyword, so the attribute is ``from_``. Using

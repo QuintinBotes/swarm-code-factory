@@ -92,6 +92,7 @@ def test_summary_bucket_sums_match_total(ledger, group_by) -> None:
     assert summary.total_prompt_tokens == 4000
     assert summary.total_completion_tokens == 400
     assert sum(b.request_count for b in summary.buckets) == 4
+    assert summary.unpriced_calls == sum(b.unpriced_calls for b in summary.buckets) == 4
 
 
 def test_summary_by_tier_buckets(ledger) -> None:

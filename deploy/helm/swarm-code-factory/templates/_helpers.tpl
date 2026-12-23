@@ -409,7 +409,7 @@ its name is required (and the same keys are the operator's responsibility).
 {{- if .Values.secrets.create -}}
 {{- $data := include "swarm-code-factory.secretData" . | fromYaml -}}
 {{- /* The BYOK model key (SCF_MODEL_API_KEY) is intentionally NOT here: the
-       worker/api boot fine without it (offline scripted fallback), so it is
+       worker/api boot fine without it (agent runs then fail), so it is
        optional, not fail-closed. */ -}}
 {{- range $key := (list "SCF_SECRET_KEY" "AUTH_SECRET" "SCF_VAULT_KEYS" "API_KEY_PEPPER" "INTERNAL_SERVICE_TOKEN") -}}
 {{- if not (get $data $key) -}}
@@ -608,6 +608,14 @@ mirror's global.imageRegistry. Call with (dict "ctx" . "image" .Values.redis.ima
 {{- include "swarm-code-factory.validateSandbox" . -}}
 {{- include "swarm-code-factory.validateRename" . -}}
 {{- include "swarm-code-factory.validateBitnamiUpgrade" . -}}
+{{- include "swarm-code-factory.validateScriptedAgent" . -}}
+{{- end -}}
+
+{{/* Canned agent output is for evaluation; an external database marks a real install. */}}
+{{- define "swarm-code-factory.validateScriptedAgent" -}}
+{{- if and (eq (include "swarm-code-factory.setting" (list . "allowScriptedAgent")) "true") (not .Values.postgresql.enabled) -}}
+{{- fail "scf.allowScriptedAgent=true is for evaluation only: agent runs would give canned output and change nothing. Set a model key (secrets.data.SCF_MODEL_API_KEY, or in secrets.existingSecret) instead." -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Non-secret Postgres connection host (bundled service or external host). */}}

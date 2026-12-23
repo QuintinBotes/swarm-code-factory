@@ -105,6 +105,7 @@
         "logLevel": {"enum": ["debug", "info", "warning", "error"]},
         "modelProvider": {"type": "string", "enum": ["anthropic", "openai"]},
         "modelName": {"type": "string"},
+        "allowScriptedAgent": {"type": "boolean"},
         "multiAgentEnabled": {"type": "boolean"}
       }
     },
@@ -117,6 +118,7 @@
         "logLevel": {"enum": ["debug", "info", "warning", "error"]},
         "modelProvider": {"type": "string", "enum": ["anthropic", "openai"]},
         "modelName": {"type": "string"},
+        "allowScriptedAgent": {"type": "boolean"},
         "multiAgentEnabled": {"type": "boolean"}
       }
     },

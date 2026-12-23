@@ -97,7 +97,7 @@ x-sandbox-env: &sandbox-env
 # `temporal-worker` the agent step of a workflow.
 x-run-env: &run-env
   # HARD-02 BYOK model provider. SCF_MODEL_PROVIDER (anthropic|openai) is the
-  # master switch; unset OR empty -> the offline deterministic scripted client
+  # master switch; unset OR empty -> every agent run fails
   # (ModelClientConfig.from_env strips/falsy-checks these, so the empty-default
   # form below is unset-equivalent). The key is BYOK: provider-native
   # ANTHROPIC_API_KEY / OPENAI_API_KEY win, SCF_MODEL_API_KEY is the
@@ -109,6 +109,8 @@ x-run-env: &run-env
   SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  # The tokens one agent run may use; empty takes the default (200000).
+  SCF_AGENT_RUN_TOKEN_BUDGET: ${SCF_AGENT_RUN_TOKEN_BUDGET:-}
   # #240: each agent run's loop runs in its own locked-down container from the worker
   # image (owner decision 2026-11-15). Set SCF_RUN_EXECUTOR=inline to run it inside the
   # worker that got it instead. A run container holds its run's token, mounts its run's

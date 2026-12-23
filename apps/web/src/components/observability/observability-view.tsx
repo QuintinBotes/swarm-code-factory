@@ -44,6 +44,7 @@ import {
 } from "./charts";
 import {
   compactNumber,
+  formatCost,
   formatDuration,
   formatLatency,
   formatPct,
@@ -52,6 +53,7 @@ import {
   toBreakdownRows,
   toNum,
   toTrendSeries,
+  unpricedNote,
 } from "./observability-metrics";
 
 const GROUP_OPTIONS: { id: CostGroupBy; label: string }[] = [
@@ -112,6 +114,7 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
   );
 
   const totalCost = toNum(summary?.total_cost_usd);
+  const unpricedCalls = toNum(summary?.unpriced_calls);
   const promptTokens = toNum(summary?.total_prompt_tokens);
   const completionTokens = toNum(summary?.total_completion_tokens);
   const totalTokens = promptTokens + completionTokens;
@@ -137,6 +140,7 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
       "prompt_tokens",
       "completion_tokens",
       "request_count",
+      "unpriced_calls",
     ];
     const lines = [header.join(",")];
     for (const b of buckets_) {
@@ -148,6 +152,7 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
           b.prompt_tokens,
           b.completion_tokens,
           toNum(b.request_count),
+          toNum(b.unpriced_calls),
         ].join(","),
       );
     }
@@ -256,11 +261,11 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
             <StatTile
               testId="kpi-spend"
               label={`Total spend · ${windowDays}d`}
-              value={formatUsd(totalCost)}
+              value={formatCost(totalCost, unpricedCalls)}
               accent
               icon={<Coins className="h-3.5 w-3.5" aria-hidden />}
               spark={spark}
-              sub={`${compactNumber(rows.length)} ${dimensionLabel.toLowerCase()}${rows.length === 1 ? "" : "s"} active`}
+              sub={`${compactNumber(rows.length)} ${dimensionLabel.toLowerCase()}${rows.length === 1 ? "" : "s"} active${unpricedNote(unpricedCalls)}`}
             />
             <StatTile
               testId="kpi-tokens"
@@ -324,7 +329,8 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
                     key: r.key,
                     label: r.label,
                     value: r.costUsd,
-                    secondary: `${compactNumber(r.requestCount)} call${r.requestCount === 1 ? "" : "s"} · ${formatTokens(r.tokens)} tok`,
+                    valueText: formatCost(r.costUsd, r.unpricedCalls),
+                    secondary: `${compactNumber(r.requestCount)} call${r.requestCount === 1 ? "" : "s"} · ${formatTokens(r.tokens)} tok${unpricedNote(r.unpricedCalls)}`,
                   }))}
                   formatValue={(n) => formatUsd(n)}
                 />
