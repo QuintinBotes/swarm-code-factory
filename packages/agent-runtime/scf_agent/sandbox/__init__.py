@@ -76,6 +76,7 @@ from scf_agent.sandbox.worktree import (
     checkout_git,
     discover_agents_md,
     load_agents_md,
+    own_repository,
     stage_all,
     worktree_git_dir,
 )
@@ -118,6 +119,7 @@ __all__ = [
     "discover_agents_md",
     "isolation_class_for",
     "load_agents_md",
+    "own_repository",
     "parse_memory_mb",
     "reap_orphans",
     "resolve_image",

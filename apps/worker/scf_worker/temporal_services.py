@@ -1486,6 +1486,7 @@ def run_checks_service(
             mirror,
             str(head),
             policy,
+            base=target.base_branch,
             run_id=agent_run.id,
             workspace_id=inp.workspace_id,
             deadline=activity_deadline(),
@@ -1529,6 +1530,7 @@ def run_checks_service(
                         mirror,
                         str(head),
                         policy,
+                        base=target.base_branch,
                         run_id=agent_run.id,
                         workspace_id=inp.workspace_id,
                     )
@@ -1780,6 +1782,7 @@ def _held_out(
             files=scenario.files,
             command=scenario.command,
             policy=policy,
+            base=base,
             run_id=builder.id,
             workspace_id=inp.workspace_id,
         )

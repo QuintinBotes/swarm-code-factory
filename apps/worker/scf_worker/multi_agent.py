@@ -53,7 +53,9 @@ from scf_agent.sandbox import (
     SandboxError,
     WorktreeSandbox,
     build_sandbox_provider,
+    own_repository,
     resolve_sandbox_settings,
+    worktree_git_dir,
 )
 from scf_agent.sandbox.settings import SandboxSettings, sandbox_toolchain
 from scf_agent.tools import ToolRegistry, agent_tool_belt
@@ -292,6 +294,9 @@ class _SubAgentRuntime:
             if self.repo_root is not None
             else _repo_policy(root)
         )
+        target = objective.primary_repo_target
+        if git_dir is None and self.repo_root is not None:  # the coordinator's own worktree
+            git_dir = worktree_git_dir(self.repo_root, root)
         settings = SandboxSettings.from_env()
         spec = resolve_sandbox_settings(
             settings,
@@ -302,6 +307,8 @@ class _SubAgentRuntime:
             host_worktree_path=str(root),
         )
         provider = build_sandbox_provider(settings.model_copy(update={"kind": spec.kind}))
+        if git_dir is not None:
+            own_repository(root, git_dir, target.base_branch if target else "main")
         with asyncio.Runner() as loop:
             loop.run(provider.preflight())
             session = cast(SandboxSession, loop.run(provider.create(spec)))

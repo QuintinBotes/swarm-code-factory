@@ -40,6 +40,7 @@ from scf_agent.sandbox import (
     WorktreeSandbox,
     _git,
     build_sandbox_provider,
+    own_repository,
     resolve_sandbox_settings,
     worktree_git_dir,
 )
@@ -295,7 +296,9 @@ def remove_run_worktrees(
             fields = dict(line.partition(" ")[::2] for line in entry.splitlines())
             if fields.get("branch", "").endswith(suffixes):
                 path = Path(fields["worktree"])
-                git(repo, "worktree", "remove", "--force", str(path))
+                # Not `git worktree remove`: it refuses a checkout with a repository of its own.
+                if path.exists():
+                    shutil.rmtree(path)
                 # WorktreeSandbox's temp holder; forge-wt- is its name before the rename.
                 if path.parent.name.startswith(("scf-wt-", "forge-wt-")):
                     shutil.rmtree(path.parent, ignore_errors=True)
@@ -397,6 +400,8 @@ def prepared_workspace(
         with _sandbox_commands(
             worktree,
             policy,
+            repo=Path(str(repo_path)),
+            base=target.base_branch if target else base_branch,
             run_id=sandbox_id or run_id,
             workspace_id=workspace_id,
             settings=settings,
@@ -482,9 +487,6 @@ def resolve_sandbox(
         subprocess.run(  # nosec B603 B607  # fixed argv, no shell
             ["chmod", "-R", "a+rwX", str(worktree)], check=True, capture_output=True
         )
-        # Except its .git file, which worker git calls never read: it stays as git made it.
-        if (gitfile := worktree / ".git").is_file():
-            gitfile.chmod(0o644)
     provider = build_sandbox_provider(resolved_settings.model_copy(update={"kind": spec.kind}))
     # The provider union widens ``create``'s result; every provider is a SandboxProvider.
     return spec, cast(SandboxProvider, provider)
@@ -495,6 +497,8 @@ def _sandbox_commands(
     worktree: Path,
     policy: Policy | None,
     *,
+    repo: Path | None,
+    base: str | None = None,
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None,
@@ -506,11 +510,14 @@ def _sandbox_commands(
     and the policy's ``setup``, which ran before it (#693).
 
     The sandbox is the workspace settings strengthened by ``policy`` (never weakened).
+    ``repo`` and ``base`` are those of :func:`prepared_sandbox`.
     ``timeout_s`` lowers the per-command limit further, never raises it.
     """
     spec, provider, setup = prepared_sandbox(
         worktree,
         policy,
+        repo=repo,
+        base=base,
         run_id=run_id,
         workspace_id=workspace_id,
         settings=settings,
@@ -543,6 +550,8 @@ def prepared_sandbox(
     worktree: Path,
     policy: Policy | None,
     *,
+    repo: Path | None,
+    base: str | None = None,
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
@@ -551,12 +560,19 @@ def prepared_sandbox(
 ) -> tuple[SandboxSpec, SandboxProvider, CheckRun | None]:
     """:func:`resolve_sandbox`, after running the policy's ``setup`` over ``worktree`` (#693).
 
+    ``worktree`` is a worktree of ``repo``, or no checkout when that is ``None``. It gets a
+    repository of its own with its commit and ``base`` (:func:`own_repository`), so git works
+    in the sandbox; the worker's git calls keep naming ``repo``'s.
+
     The setup's sandbox is removed before this returns; the returned one mounts what it
     left, the checkout and its package caches. The caches start from an earlier setup's, when
     ``worktree``'s commit may read one; ``keep_deps`` keeps them for later ones.
     Raises :class:`SetupFailed`.
     """
     settings = settings or SandboxSettings.from_env()
+    git_dir = worktree_git_dir(repo, worktree) if repo else None
+    if git_dir is not None:
+        own_repository(worktree, git_dir, base)
     spec, provider = resolve_sandbox(
         worktree,
         policy,
@@ -579,12 +595,16 @@ def prepared_sandbox(
             "the policy's setup needs a Docker container sandbox, which alone can limit it to "
             "its registries: set `sandbox: {isolation: container}` in the policy"
         )
-    cache = DepsCache.of(
-        worktree,
-        policy.setup,
-        root=settings.worktree_root,
-        workspace_id=workspace_id,
-        image=spec.image,
+    cache = (
+        DepsCache.of(
+            git_dir,
+            policy.setup,
+            root=settings.worktree_root,
+            workspace_id=workspace_id,
+            image=spec.image,
+        )
+        if git_dir
+        else None
     )
     deps = worktree.parent / "deps"  # in the checkout's own holder, removed with it
     cached = cache.restore(deps) if cache else None
@@ -742,8 +762,6 @@ def detached_worktree(repo_path: Path, commit: str, *, root: str | None = None) 
         _git_out(repo_path, "worktree", "add", "--detach", str(worktree), commit)
         yield worktree
     finally:
-        with suppress(subprocess.SubprocessError):
-            _git_out(repo_path, "worktree", "remove", "--force", str(worktree))
         shutil.rmtree(holder, ignore_errors=True)
         with suppress(subprocess.SubprocessError):
             _git_out(repo_path, "worktree", "prune")
@@ -760,6 +778,7 @@ def run_declared_checks(
     commit: str,
     policy: Policy | None,
     *,
+    base: str | None = None,
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
@@ -774,7 +793,8 @@ def run_declared_checks(
     is asked for no network, whatever the policy asks for; the container tiers
     enforce that, the worktree tier cannot (it is not a sandbox, #184). The worktree
     holds only the commit (nothing from the agent's session) and is removed
-    afterwards, so running again checks the same commit afresh. No declared command
+    afterwards, so running again checks the same commit afresh. Its own repository also
+    holds ``base``, the run's base branch. No declared command
     returns no runs. The policy's ``setup`` comes first, as :data:`SETUP_CHECK`: one that
     fails is the only run returned (#693).
     """
@@ -788,6 +808,8 @@ def run_declared_checks(
             _sandbox_commands(
                 worktree,
                 policy,
+                repo=repo_path,
+                base=base,
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=_check_settings(settings),
@@ -867,6 +889,7 @@ def run_e2e_check(
     commit: str,
     policy: Policy,
     *,
+    base: str | None = None,
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
@@ -886,6 +909,8 @@ def run_e2e_check(
             _sandbox_commands(
                 worktree,
                 policy,
+                repo=repo_path,
+                base=base,
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=_check_settings(settings),
