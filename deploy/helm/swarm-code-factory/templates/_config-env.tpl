@@ -94,6 +94,11 @@ SCF_RUN_K8S_SECRET: {{ include "swarm-code-factory.secretName" . | quote }}
 SCF_RUN_TIME_LIMIT: {{ .Values.runs.timeLimitSeconds | quote }}
 SCF_RUN_CPUS: {{ .Values.runs.cpus | quote }}
 SCF_RUN_MEMORY_MB: {{ .Values.runs.memoryMb | quote }}
+{{- if .Values.networkPolicy.enabled }}
+{{- with .Values.runs.policyCheckAddress | default (include "swarm-code-factory.runPolicyCheckWeb" .) }}
+SCF_RUN_K8S_POLICY_CHECK_ADDRESS: {{ . | quote }}
+{{- end }}
+{{- end }}
 {{- end }}
 # Repository mirrors (bare clones holding each run's branch until its pull
 # request). The root filesystem is read-only, so they live on the workers'

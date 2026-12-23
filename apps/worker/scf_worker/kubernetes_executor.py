@@ -17,6 +17,10 @@ ReadWriteMany claim ``SCF_SANDBOX_WORKTREE_VOLUME``: its run's area, and its rep
 mirror read-only. It starts its sandboxes as pods itself, so run pods, labelled
 ``scf.run_unit``, reach the cluster API, and sandbox pods, labelled ``scf.sandbox``, never
 do. Spec 011 FR-013, FR-020, FR-024.
+
+A run starts once its pod's network policy is in effect: an init container waits, with the
+sandbox pods' own check, until ``SCF_RUN_K8S_POLICY_CHECK_ADDRESS`` (the web app, which
+only that policy keeps a run pod from) no longer answers. Unset, nothing waits.
 """
 
 from __future__ import annotations
@@ -24,6 +28,8 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import socket
+import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -34,7 +40,13 @@ from typing import Any
 from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import RUN_ID_LABEL as RUN_LABEL
 from scf_agent.sandbox.container import SANDBOX_LABEL
-from scf_agent.sandbox.kubernetes import _load_kubernetes, _pending_reason, _status
+from scf_agent.sandbox.kubernetes import (
+    _POLICY_CHECK,
+    _POLICY_TIMEOUT_SECONDS,
+    _load_kubernetes,
+    _pending_reason,
+    _status,
+)
 from scf_contracts import env as scf_env
 from scf_worker.run_areas import (
     RUN_UNIT_LABEL,
@@ -62,6 +74,11 @@ SECRET_ENV = scf_env.aliases(
         "SCF_CLI_BRIDGE_TOKEN",
     }
 )
+POLICY_CHECK_ADDRESS_ENV = "SCF_RUN_K8S_POLICY_CHECK_ADDRESS"
+_START_CHECK = "wait-for-network-policy"
+#: Runs the check it is given ($0) and passes only when the address no longer answers.
+#: What it found is the container's termination message.
+_START_CHECK_COMMAND = 'found=$(bash -c "$0" _ "$@"); echo "$found"; [ "$found" = blocked ]'
 #: How long a finished Job stays if its close-out never removes it.
 _TTL_SECONDS = 3600
 #: A stopped run has written its handoff already or never will.
@@ -82,11 +99,17 @@ class KubernetesExecutorSettings:
     memory_mb: int
     tmpfs_mb: int
     sandbox: SandboxSettings
+    #: ``host:port`` that only a run pod's network policy keeps it from; empty for no check.
+    policy_check_address: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> KubernetesExecutorSettings:
-        """``ValueError`` naming a limit that is not a positive number."""
+        """``ValueError`` naming a limit that is no positive number or an address without a port."""
         e = scf_env.environ(env)
+        address = e.get(POLICY_CHECK_ADDRESS_ENV, "").strip()
+        host, _, port = address.rpartition(":")
+        if address and not (host and port.isdigit()):
+            raise ValueError(f"{POLICY_CHECK_ADDRESS_ENV} must be host:port, not {address!r}")
         return cls(
             image=e.get("SCF_RUN_IMAGE", "").strip(),
             namespace=e.get("SCF_RUN_K8S_NAMESPACE", "").strip(),
@@ -101,6 +124,7 @@ class KubernetesExecutorSettings:
             memory_mb=int(positive_number(e, "SCF_RUN_MEMORY_MB", 2048)),
             tmpfs_mb=int(positive_number(e, "SCF_RUN_TMPFS_MB", 512)),
             sandbox=SandboxSettings.from_env(e),
+            policy_check_address=address,
         )
 
     def missing(self) -> list[str]:
@@ -133,8 +157,12 @@ def job_manifest(
     workspace_id: uuid.UUID,
     env: Mapping[str, str],
     repository: str | None = None,
+    check_at: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
-    """One run's Job. ``ValueError`` naming any name not on the run process allow-list."""
+    """One run's Job. ``ValueError`` naming any name not on the run process allow-list.
+
+    With ``check_at`` its loop starts once the pod no longer reaches that address.
+    """
     root = settings.sandbox.worktree_root
     own = {
         "SCF_SANDBOX_DOCKER_HOST": "",  # no daemon here
@@ -165,8 +193,15 @@ def job_manifest(
     # The worker's own user: both write the shared volume.
     user = {"runAsNonRoot": True, "runAsUser": os.getuid(), "runAsGroup": os.getgid()}
     resources = {"cpu": str(settings.cpus), "memory": f"{settings.memory_mb}Mi"}
+    locked_down = {
+        **user,
+        "privileged": False,
+        "allowPrivilegeEscalation": False,
+        "readOnlyRootFilesystem": True,
+        "capabilities": {"drop": ["ALL"]},
+    }
     labels = _labels(run_id, workspace_id)
-    pod = {
+    pod: dict[str, Any] = {
         "serviceAccountName": settings.service_account,
         "automountServiceAccountToken": True,  # it creates its sandbox pods
         "enableServiceLinks": False,
@@ -179,13 +214,7 @@ def job_manifest(
                 "image": settings.image,
                 "command": ["python", "-m", "scf_worker.run_main", str(run_id), str(workspace_id)],
                 "env": environment,
-                "securityContext": {
-                    **user,
-                    "privileged": False,
-                    "allowPrivilegeEscalation": False,
-                    "readOnlyRootFilesystem": True,
-                    "capabilities": {"drop": ["ALL"]},
-                },
+                "securityContext": locked_down,
                 "resources": {"limits": resources, "requests": resources},
                 "volumeMounts": [
                     *mounts,
@@ -206,6 +235,18 @@ def job_manifest(
             {"name": "home", "emptyDir": {"medium": "Memory", "sizeLimit": "64Mi"}},
         ],
     }
+    if check_at is not None:
+        arguments = [_POLICY_CHECK, check_at[0], str(check_at[1]), str(_POLICY_TIMEOUT_SECONDS)]
+        pod["initContainers"] = [
+            {
+                "name": _START_CHECK,
+                "image": settings.image,
+                "command": ["bash", "-c", _START_CHECK_COMMAND, *arguments],
+                "terminationMessagePolicy": "FallbackToLogsOnError",
+                "securityContext": locked_down,
+                "resources": {"limits": resources, "requests": resources},
+            }
+        ]
     return {
         "apiVersion": "batch/v1",
         "kind": "Job",
@@ -303,7 +344,8 @@ class KubernetesRunExecutor(RunAreas):
         repository: str | None = None,
     ) -> str:
         self._connect()
-        body = job_manifest(self._settings, run_id, workspace_id, env, repository)
+        check_at = self._policy_check_target()
+        body = job_manifest(self._settings, run_id, workspace_id, env, repository, check_at)
         namespace, name = self._settings.namespace, _unit_name(run_id)
         try:
             self._stage(run_id, workspace_id, repository)
@@ -337,6 +379,33 @@ class KubernetesRunExecutor(RunAreas):
             raise
         return name
 
+    def _policy_check_target(self) -> tuple[str, int] | None:
+        """The check's address as an IP address and port, once this worker has reached it.
+
+        An address that is down would pass for a blocked one. It gets as long as a pod gets
+        to start, so a restart of the web app fails no run.
+        """
+        # shortcut: reached before the Job only, so an app that stops answering right after
+        # ends the wait early; reach it again after the check when that has to be ruled out.
+        address = self._settings.policy_check_address
+        if not address:
+            return None
+        host, _, port = address.rpartition(":")
+        limit = self._settings.sandbox.k8s_pod_start_timeout_seconds
+        deadline = time.monotonic() + limit
+        while True:
+            try:
+                with socket.create_connection((host.strip("[]"), int(port)), timeout=5) as found:
+                    return found.getpeername()[0], int(port)
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise ExecutorUnavailable(
+                        f"SCF's web app did not answer the worker at {address} within {limit} s "
+                        f"({exc}). A run pod checks its network policy against that address "
+                        f"before it starts; {POLICY_CHECK_ADDRESS_ENV} names it"
+                    ) from exc
+            time.sleep(1)
+
     def _job(self, unit: str) -> Any | None:
         """The Job ``unit`` names, only when it is a run unit."""
         self._connect()
@@ -356,12 +425,42 @@ class KubernetesRunExecutor(RunAreas):
             if condition.type == "Failed" and condition.status == "True":
                 if condition.reason == DEADLINE_EXCEEDED:
                     return UnitState("exited", 1, DEADLINE_EXCEEDED)
-                return UnitState("exited", 1, f"{condition.reason}: {condition.message}")
+                reason = self._start_refused(job) or f"{condition.reason}: {condition.message}"
+                return UnitState("exited", 1, reason)
         if job.status.succeeded:
             return UnitState("exited", 0)
         if job.status.failed:
-            return UnitState("exited", 1)
+            return UnitState("exited", 1, self._start_refused(job))
         return self._not_started(job) or UnitState("running")
+
+    def _pods(self, job: Any) -> list[Any]:
+        """The pods of the run ``job`` is for."""
+        listed = self._core.list_namespaced_pod(
+            self._settings.namespace, label_selector=f"job-name={job.metadata.name}"
+        ).items
+        run = job.metadata.labels.get(RUN_LABEL)
+        return [pod for pod in listed if (pod.metadata.labels or {}).get(RUN_LABEL) == run]
+
+    def _start_refused(self, job: Any) -> str | None:
+        """Why the run's pod did not get past its network policy check, if it did not."""
+        for pod in self._pods(job):
+            for status in pod.status.init_container_statuses or []:
+                ended = status.state.terminated
+                if ended is None or ended.exit_code == 0:
+                    continue
+                address = self._settings.policy_check_address
+                if (ended.message or "").strip() == "open":
+                    return (
+                        f"the run's network policy is not in effect after "
+                        f"{_POLICY_TIMEOUT_SECONDS} seconds: its pod still reaches {address}. "
+                        "runs.egress.model must not allow that address, and the cluster's "
+                        "network plugin must apply network policies"
+                    )
+                return (
+                    "the run's pod could not check its network policy: "
+                    f"{(ended.message or ended.reason or '').strip()[:200]}"
+                )
+        return None
 
     def _not_started(self, job: Any) -> UnitState | None:
         """``exited`` with the cluster's reason once the pod has had its time to start."""
@@ -370,12 +469,9 @@ class KubernetesRunExecutor(RunAreas):
         if waited <= limit:
             return None
         reason = "no pod was created for it"
-        for pod in self._core.list_namespaced_pod(
-            self._settings.namespace, label_selector=f"job-name={job.metadata.name}"
-        ).items:
-            if (pod.metadata.labels or {}).get(RUN_LABEL) != job.metadata.labels[RUN_LABEL]:
-                continue
-            if pod.status.phase != "Pending":
+        for pod in self._pods(job):
+            init = pod.status.init_container_statuses or []
+            if pod.status.phase != "Pending" or any(s.state.running for s in init):
                 return None
             reason = _pending_reason(pod)[0] or "its pod is still pending"
         return UnitState("exited", 1, f"the run's pod did not start in {limit} s: {reason}")

@@ -196,6 +196,10 @@ mirrors on the worker pods are not copied to the new volume, they are fetched ag
 installer needs the right to create
 Roles in the release and sandbox namespaces.
 
+A run now starts once its pod's network policy is in effect, which it checks against the web
+app. If `runs.egress.model` allows a private range that holds the web app, or `web.enabled`
+is `false`, read [when a run starts](kubernetes.md#one-job-per-agent-run) first.
+
 ## Object storage is gone (#382)
 
 SCF never stored anything in MinIO, so the Compose files and the chart no longer run it.

@@ -660,7 +660,18 @@ def test_an_agent_run_is_its_own_job_and_leaves_nothing_behind(pod_backend: str)
     started, ended = (json.loads(line) for line in ran.stdout.splitlines()[-2:])
     unit = f"scf-run-{started['run_id']}"
 
+    problem = str(ended["output"].get("error"))
+    if "still reaches" in problem:
+        pytest.fail(f"the network plugin does not filter between two pods on one node: {problem}")
+    if "web app did not answer" in problem:
+        pytest.fail(f"the web app was down or closed to the worker, no policy tested: {problem}")
     assert ended["ended"] and ended["status"] == "succeeded", ended
+    # The run waited for its policy: without the address nothing does.
+    address = _kubectl(
+        ctx, "exec", f"deploy/{RELEASE}-worker", "--", "printenv",
+        "SCF_RUN_K8S_POLICY_CHECK_ADDRESS",
+    )  # fmt: skip
+    assert address.stdout.strip() == f"{RELEASE}-web:3000", address.stderr
     executor = ended["output"]["executor"]
     assert (executor["name"], executor["unit"]) == ("kubernetes", unit)
     assert any(ln.startswith(unit) and ln.endswith("Running") for ln in pods_seen.splitlines())

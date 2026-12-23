@@ -7,6 +7,9 @@ reviews added, so each test asserts on exactly what the API would be asked for.
 from __future__ import annotations
 
 import importlib
+import shutil
+import socket
+import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
@@ -113,8 +116,11 @@ class FakeCluster(_FAKE.FakeKubernetes):
         return SimpleNamespace(status=SimpleNamespace(allowed=asked["resource"] not in self.denied))
 
     def pod(self, name: str, namespace: str, **kwargs: Any) -> SimpleNamespace:
-        subpath = kwargs.pop("subpath", None)
+        subpath, init = kwargs.pop("subpath", None), kwargs.pop("init", None)
         pod = _FAKE._pod(name, **kwargs)
+        states = {"running": None, "waiting": None, "terminated": None, **(init or {})}
+        status = SimpleNamespace(state=SimpleNamespace(**states))
+        pod.status.init_container_statuses = [status] if init else None
         mounts = [SimpleNamespace(sub_path=subpath)]
         pod.spec = SimpleNamespace(containers=[SimpleNamespace(volume_mounts=mounts)])
         self.pods[name] = pod
@@ -404,6 +410,127 @@ def test_a_job_no_pod_was_created_for_says_so(
     cluster.job(UNIT, {RUN_UNIT_LABEL: "true", "scf.agent_run_id": str(RUN)}, 10_000)
 
     assert "no pod was created" in (executor.state(UNIT).reason or "")
+
+
+# --------------------------------------------------------------------------- #
+# Start-up ordering: the run starts once its network policy is in effect      #
+# --------------------------------------------------------------------------- #
+
+UNIT_LABELS = {RUN_UNIT_LABEL: "true", "scf.agent_run_id": str(RUN)}
+
+
+def _at(env: dict[str, str], address: str) -> dict[str, str]:
+    return {**env, "SCF_RUN_K8S_POLICY_CHECK_ADDRESS": address}
+
+
+def test_the_run_starts_only_after_the_policy_check(
+    cluster: FakeCluster, env: dict[str, str]
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as web:
+        port = web.getsockname()[1]
+        _launch(_executor(cluster, _at(env, f"localhost:{port}")), env)
+
+    pod = cluster.job_bodies[0]["spec"]["template"]["spec"]
+    [check], [run] = pod["initContainers"], pod["containers"]
+    assert check["command"][-3:-1] == ["127.0.0.1", str(port)]  # an address: no DNS in the pod
+    assert check["image"] == run["image"] and check["securityContext"] == run["securityContext"]
+    assert "env" not in check and "volumeMounts" not in check  # it holds nothing of the run
+
+
+def test_without_an_address_nothing_waits(
+    cluster: FakeCluster, executor: KubernetesRunExecutor, env: dict[str, str]
+) -> None:
+    _launch(executor, env)
+    assert "initContainers" not in cluster.job_bodies[0]["spec"]["template"]["spec"]
+
+
+def test_the_check_passes_only_when_the_address_does_not_answer(
+    cluster: FakeCluster, env: dict[str, str]
+) -> None:
+    """The container's own command, in this machine's bash."""
+    if shutil.which("bash") is None or shutil.which("timeout") is None:
+        pytest.skip("needs bash and timeout, which the worker image has")
+
+    def check() -> tuple[int, str]:
+        pod = cluster.job_bodies[0]["spec"]["template"]["spec"]
+        command = [*pod["initContainers"][0]["command"][:-1], "2"]
+        done = subprocess.run(command, capture_output=True, text=True, check=False)
+        return done.returncode, done.stdout.strip()
+
+    with socket.create_server(("127.0.0.1", 0)) as web:
+        _launch(_executor(cluster, _at(env, f"127.0.0.1:{web.getsockname()[1]}")), env)
+        assert check() == (1, "open")
+    assert check() == (0, "blocked")
+
+
+def test_a_short_restart_of_the_web_app_fails_no_run(
+    cluster: FakeCluster, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as web:
+        address = web.getsockname()
+        tried: list[Any] = []
+        connect = socket.create_connection
+
+        def down_twice(at: Any, timeout: float) -> socket.socket:
+            tried.append(at)
+            if len(tried) < 3:
+                raise ConnectionRefusedError("restarting")
+            return connect(at, timeout=timeout)
+
+        monkeypatch.setattr(kubernetes_executor.socket, "create_connection", down_twice)
+        monkeypatch.setattr(kubernetes_executor.time, "sleep", lambda _: None)
+        _launch(_executor(cluster, _at(env, f"127.0.0.1:{address[1]}")), env)
+
+    assert len(tried) == 3 and cluster.job_bodies
+
+
+def test_a_web_app_that_stays_down_is_what_the_run_fails_with(
+    cluster: FakeCluster, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(*_: Any, **__: Any) -> None:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(kubernetes_executor.socket, "create_connection", refused)
+    down = {**_at(env, "scf-web:3000"), "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "0"}
+    with pytest.raises(ExecutorUnavailable, match=r"web app did not answer .* scf-web:3000"):
+        _launch(_executor(cluster, down), env)
+    assert cluster.job_bodies == []
+
+
+@pytest.mark.parametrize(
+    ("found", "reported"),
+    [("open", "still reaches scf-web:3000"), ("unknown", "could not check its network policy")],
+)
+def test_a_run_stopped_by_the_check_says_why(
+    found: str, reported: str, cluster: FakeCluster, env: dict[str, str]
+) -> None:
+    job = cluster.job(UNIT, UNIT_LABELS)
+    ended = SimpleNamespace(exit_code=1, message=f"{found}\n", reason="Error")
+    cluster.pod(f"{UNIT}-a", RUNS, labels=UNIT_LABELS, phase="Failed", init={"terminated": ended})
+    failed = SimpleNamespace(type="Failed", status="True", reason="BackoffLimit", message="m")
+    job.status.conditions = [failed]
+
+    state = _executor(cluster, _at(env, "scf-web:3000")).state(UNIT)
+
+    assert state.phase == "exited" and reported in (state.reason or "")
+
+
+def test_a_pod_whose_check_is_still_running_has_started(
+    cluster: FakeCluster, executor: KubernetesRunExecutor
+) -> None:
+    cluster.job(UNIT, UNIT_LABELS, 10_000)
+    init = {"running": SimpleNamespace(started_at=None)}
+    cluster.pod(f"{UNIT}-a", RUNS, labels=UNIT_LABELS, phase="Pending", init=init)
+    assert executor.state(UNIT).phase == "running"
+
+    waiting = SimpleNamespace(reason="ImagePullBackOff", message="back-off")
+    cluster.pod(f"{UNIT}-a", RUNS, labels=UNIT_LABELS, phase="Pending", init={"waiting": waiting})
+    assert "ImagePullBackOff" in (executor.state(UNIT).reason or "")
+
+
+def test_an_address_without_a_port_is_named(env: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="SCF_RUN_K8S_POLICY_CHECK_ADDRESS"):
+        KubernetesExecutorSettings.from_env(_at(env, "scf-web"))
 
 
 # --------------------------------------------------------------------------- #

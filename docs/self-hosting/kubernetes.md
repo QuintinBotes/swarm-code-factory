@@ -394,7 +394,7 @@ pod, its Secret and any sandbox it left.
 Two kinds of work are the exception and need `runs.executor: inline`: an automation line's
 agent stations, which read `not_configured` otherwise, and a run over
 [several repositories](../trust-layer.md#one-run-over-several-repositories-381), which
-admission holds otherwise.
+admission refuses otherwise.
 
 ```yaml
 runs:
@@ -430,6 +430,23 @@ your provider's ranges or your gateway's pods. The cluster API's addresses are r
 the cluster at install. Set `runs.egress.clusterApi` when Helm renders without a cluster
 (`helm template`, Argo CD), and upgrade the release when those addresses change. The policy
 needs `networkPolicy.enabled` and a network plugin that enforces NetworkPolicy.
+
+**When a run starts.** The run pod's first container waits until that policy is in effect,
+which adds a few seconds to each run; the run's own container starts after it. It waits
+until the chart's web app (`<release>-web`, port 3000) no longer answers: the web app lets
+run pods in, and only their own policy keeps them from it. So:
+
+- The web app has to be up. The worker tries it for as long as a pod gets to start
+  (120 seconds), so a short restart fails no run. After that the run fails and says that
+  the web app did not answer.
+- `runs.egress.model` must not allow the web app's pods. If you allow a wide private range
+  or a whole namespace, for example for an in-cluster gateway, and the web app is in it, the
+  wait never ends and each run fails after 30 seconds. Narrow the rule to the gateway's
+  pods, or name another address in `runs.policyCheckAddress`: a `host:port` that the worker
+  and a pod without the policy reach, and `runs.egress` does not allow.
+- With `web.enabled: false` run pods do not wait, unless you name such an address.
+- The network plugin has to enforce NetworkPolicy, as sandbox pods need already. With
+  `networkPolicy.enabled: false` nothing waits.
 
 **What this does and does not isolate:**
 

@@ -12,10 +12,29 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Only the edge (Ingress controller or Gateway data plane) reaches web.
+    # The edge (Ingress controller or Gateway data plane) reaches web.
     - from:
         {{- include "swarm-code-factory.edgePeers" . | nindent 8 }}
       ports:
         - protocol: TCP
           port: {{ .Values.web.service.port }}
+    {{- if include "swarm-code-factory.runPolicyCheckWeb" . }}
+    # A run pod starts once its own policy, which does not allow this, is in effect. The
+    # workers check first that the web app answers.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/instance
+                operator: In
+                values: [{{ .Release.Name }}]
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [worker{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
+        - podSelector:
+            matchLabels:
+              scf.run_unit: "true"
+      ports:
+        - protocol: TCP
+          port: {{ .Values.web.service.port }}
+    {{- end }}
 {{- end }}
