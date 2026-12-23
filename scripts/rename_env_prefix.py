@@ -43,6 +43,7 @@ SKIP = (
     "apps/api/tests/test_cli_migrate_env.py",
     "apps/api/tests/test_settings_env_prefix.py",
     "deploy/helm/tests/test_env_prefix_alias.py",
+    "docs/self-hosting/testing-installs.md",  # names the repository's CI secrets
     "scripts/rename_env_prefix.py",
     "tests/test_rename_env_prefix.py",
 )

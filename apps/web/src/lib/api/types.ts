@@ -955,6 +955,8 @@ export interface BudgetStatus {
   /** A fraction: 0.5 is half. */
   pct_used: number | null;
   over_budget: boolean;
+  /** Calls without a price: the spend leaves them out. */
+  unpriced_calls?: number;
 }
 
 // --- Repositories and board routes (/integration, #427 / #373) ------------ //
@@ -1938,8 +1940,10 @@ export interface CostBucket {
   cost_usd: string | number;
   prompt_tokens: number;
   completion_tokens: number;
-  /** Number of priced calls folded into this bucket. */
+  /** Number of calls folded into this bucket. */
   request_count?: number;
+  /** Calls without a price: the cost leaves them out. */
+  unpriced_calls?: number;
 }
 
 /** Aggregate spend for a scope, with a grouped breakdown (GET /cost/summary). */
@@ -1949,6 +1953,8 @@ export interface CostSummary {
   total_cost_usd: string | number;
   total_prompt_tokens: number;
   total_completion_tokens: number;
+  /** Calls without a price: the total leaves them out. */
+  unpriced_calls?: number;
   group_by: string;
   buckets: CostBucket[];
   from?: string | null;

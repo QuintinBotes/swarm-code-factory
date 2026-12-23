@@ -126,7 +126,6 @@ class FakeSCF:
         self.gates = list(gates)
         self.webhook_secret = "made by the server"
         self.budgets: list[dict[str, Any]] = []
-        self.priced: set[str] = set()
         self.ready = True
         self.dispatched = True
         self.sandbox_kind = "container"
@@ -161,8 +160,6 @@ class FakeSCF:
             return {"id": IDS["repository"], "default_branch": "main"}
         if path == "/integration/routes/map":
             return [{"kind": "project", "board_id": IDS["project"]}]
-        if path == "/cost/prices":
-            self.priced.add(body["model"])
         if path == "/observability/analytics/budgets":
             self.budgets.append(body)
         if path == "/integrations/pm/connections":
@@ -237,10 +234,8 @@ def test_an_issue_becomes_a_pull_request_and_is_cleaned_up(settings: Any, tmp_pa
     seen = _run(settings, github, scf, tmp_path)
     assert (seen["result"], seen["pull_request"], seen["issue"]) == ("passed", 8, 7)
     assert seen["gates_approved"] == ["spec"] and seen["sandbox_kind"] == "container"
-    # Every model is priced, or the hard cap would count nothing.
     [budget] = scf.budgets
     assert budget["hard_cap"] is True and budget["amount"] == driver.MAX_USD
-    assert scf.priced == {driver.BUILDER_MODEL, driver.REVIEWER_MODEL}
     assert github.token_body["repositories"] == ["sandbox"]
 
     # Nothing CI uploads holds a secret, however it was written.

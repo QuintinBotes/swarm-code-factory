@@ -6,7 +6,7 @@
 # Keys and the token budget come from a private values file the test writes.
 scf:
   modelProvider: anthropic
-  # The driver prices this model: BUILDER_MODEL in deploy/e2e/issue_to_pr.py.
+  # The same model as BUILDER_MODEL in deploy/e2e/issue_to_pr.py.
   modelName: claude-sonnet-5-5
 
 temporal:

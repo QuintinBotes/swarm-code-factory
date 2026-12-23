@@ -27,7 +27,6 @@ from typing import Any
 
 import httpx
 
-from scf_agent.providers.pricing import MODEL_PRICING
 from scf_contracts.env import getenv, names
 from scf_integrations.github_auth import build_app_jwt
 
@@ -226,11 +225,6 @@ def _connect(scf: Api, settings: Settings, pm_token: str) -> str:
     for role in ("reviewer", "adversary"):
         wanted = {"model_or_tier": REVIEWER_MODEL, "effort": "medium"}
         scf.call("PUT", f"/ao/role-config/{role}", wanted)
-    # A model without a price counts as nothing toward a budget.
-    for provider, model in (("anthropic", BUILDER_MODEL), ("openai", REVIEWER_MODEL)):
-        prompt, completion = MODEL_PRICING[model]
-        price = {"provider": provider, "model": model, "prompt_usd_per_1k": prompt / 1000}
-        scf.call("POST", "/cost/prices", {**price, "completion_usd_per_1k": completion / 1000})
     cap = {"name": "install test", "scope": "workspace", "period": "monthly"}
     cap |= {"amount": MAX_USD, "currency": "USD", "hard_cap": True}
     scf.call("POST", "/observability/analytics/budgets", cap)
