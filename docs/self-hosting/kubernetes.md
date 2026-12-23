@@ -493,10 +493,10 @@ What the chart adds when it is enabled:
   a run fails when that takes over 30 seconds. SCF checks it against the API server's
   address; `sandbox.kubernetes.policyCheckAddress` names another one, which run pods
   must reach too: add it to `runs.egress.model` when it is not a public HTTPS address
-  ([details](security.md#kubernetes-pod-backend-233)). Some plugins, kind's own among
-  them, do not filter traffic from a pod to its own node. There a sandbox can connect to
-  what listens on that node, the API server included on a single-node cluster, though it
-  holds no credential for it. Calico filters it.
+  ([details](security.md#kubernetes-pod-backend-233)). Some plugins, kind's own among them,
+  do not filter traffic from a pod to its own node. There a sandbox can connect to what
+  listens on that node, the API server included on a single-node cluster, though it holds
+  no credential for it, and the check needs another address. Calico filters it.
 
 What it isolates, and what it does not:
 

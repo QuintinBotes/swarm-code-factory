@@ -568,6 +568,7 @@ async def test_attempt_is_contained_in_a_sandbox_pod(
         namespace=SANDBOX_NAMESPACE,
         runtime_classes={},
         core_api=core(),
+        policy_check_address="1.1.1.1:443",  # as in `pod_backend`
         node_api=object(),  # the container tier reads no RuntimeClass
         pod_exec=lambda name, namespace, **kw: kubernetes.stream.stream(
             core().connect_get_namespaced_pod_exec, name, namespace, **kw
