@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import subprocess
 import sys
 import uuid
 from collections.abc import Callable
@@ -108,6 +109,7 @@ from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.runs import WorkflowStationVisit
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import AdvisorySource, RegistryClient
+from scf_policy.secret_gate import SECRET_SCAN_CHECK
 from scf_spec import CellStatus
 from scf_spec.gates import IMPLEMENTABLE_STATUSES
 from scf_worker.advisories import advisory_source
@@ -1209,6 +1211,13 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     }
                 if several := revision_branches(workflow_run.context):
                     objective.context[REVISION_BRANCHES_KEY] = several
+            if not external and (failing or objective.context.get("held_out_failed")):
+                # The next attempt builds on the commits whose checks failed (#1071). An
+                # external runner cannot: SCF pushed them nowhere the runner can fetch.
+                built = _attempt_agent_run(
+                    session, inp.workflow_run_id, inp.workspace_id, checked[0]["attempt"]
+                )
+                _continue_attempt(objective, built, checked)
             supplied = None
             if not external:  # a lease sends the context to a machine SCF does not run
                 supplied = supply_knowledge(
@@ -2082,6 +2091,57 @@ def _last_attempts(context: dict[str, Any], before_attempt: int) -> list[dict[st
     attempts = [a for a in context.get(CHECKS_KEY, []) if a.get("attempt", 0) < before_attempt]
     last = max((a.get("attempt", 0) for a in attempts), default=None)
     return [a for a in attempts if a.get("attempt", 0) == last]
+
+
+def _continue_attempt(
+    objective: AgentObjective, built: AgentRun | None, checked: list[dict[str, Any]]
+) -> None:
+    """Start ``objective`` on the commits ``built`` left, as a revision does (#1071, #387).
+
+    ``checked`` is what its checks recorded. A repository whose commit is gone from the
+    mirror, no longer merges with its base, or failed the secret scan keeps the start it
+    had: the base branch, or its pull request within a revision. That scan reads every
+    commit, so none on top of a credential could pass it.
+    """
+    artifacts = ((built.output or {}).get("artifacts") or {}) if built is not None else {}
+    if built is None or built.status is not RunStatus.SUCCEEDED:
+        return
+    several = artifacts.get(REPOSITORIES_KEY)
+    credential_in = {
+        a.get("repository")
+        for a in checked
+        for c in a.get("checks", [])
+        if c["id"] == SECRET_SCAN_CHECK and not c.get("passed")
+    }
+    branches = {}
+    for target in objective.repo_targets:
+        repo = target.repo if several else None
+        if repo in credential_in:
+            continue
+        left = repository_artifacts(artifacts, repo)
+        branch, head = left.get("branch"), left.get("head_commit")
+        if not (branch and head and left.get("changed", head != left.get("base_commit"))):
+            continue
+        owner, name = split_repo_name(target.repo)
+        mirror = workspace_mirrors(built.workspace_id) / owner / name
+        if _merges(mirror, target.base_branch, str(head)):
+            branches[target.repo] = {"branch": branch, "head": head}
+    if several:
+        kept = objective.context.get(REVISION_BRANCHES_KEY) or {}
+        if branches:
+            objective.context[REVISION_BRANCHES_KEY] = {**kept, **branches}
+    elif branches:
+        [objective.context[REVISION_BRANCH_KEY]] = branches.values()
+
+
+def _merges(mirror: Path, base: str, head: str) -> bool:
+    """Whether ``head`` is in ``mirror`` and merges with ``base`` without a conflict."""
+    merge = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+        ["git", "-C", str(mirror), "merge-tree", "--write-tree", base, head],
+        capture_output=True,
+        timeout=60,
+    )
+    return merge.returncode == 0
 
 
 def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[str, Any]]:

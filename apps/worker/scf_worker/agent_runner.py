@@ -120,6 +120,7 @@ from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import (
+    REVISION_BRANCH_KEY,
     STATION_KEY,
     CheckRun,
     RunWorkspace,
@@ -981,21 +982,25 @@ def _record_work(result: AgentRunResult, parsed: AgentObjective, workspace: RunW
     tree, git_dir = workspace.path, workspace.git_dir
     head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
     result.artifacts["head_commit"] = head
-    result.artifacts["base_commit"] = workspace.base_commit
+    base = workspace.base_commit
+    if parsed.context.get(REVISION_BRANCH_KEY):
+        # It continued on the run's earlier commits: the change is all of them (#1071).
+        base = _git(tree, "merge-base", policy_ref(parsed), head, git_dir=git_dir).stdout.strip()
+    result.artifacts["base_commit"] = base
     # The run's checks read the policy where its preflight did (#681).
     result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
-    if head != workspace.base_commit:  # the run committed: record what (#533)
-        diff = f"{workspace.base_commit}..{head}"
+    if head != base:  # the run committed: record what (#533)
+        diff = f"{base}..{head}"
         result.repo_change_sets = [
             RepoChangeSet(
                 repo=str(parsed.context.get("repo_full_name") or ""),
                 branch_name=workspace.branch,
-                base_commit_sha=workspace.base_commit,
+                base_commit_sha=base,
                 head_commit_sha=head,
                 changed_files=_git(
                     tree, "diff", "--name-only", diff, git_dir=git_dir
                 ).stdout.splitlines(),
-                diff_stat=_diff_stat(tree, workspace.base_commit, git_dir),
+                diff_stat=_diff_stat(tree, base, git_dir),
                 has_changes=True,
             )
         ]
@@ -1005,7 +1010,7 @@ def _record_work(result: AgentRunResult, parsed: AgentObjective, workspace: RunW
         "log",
         "--reverse",
         "--format=%aI",
-        f"{workspace.base_commit}..HEAD",
+        f"{base}..HEAD",
         git_dir=git_dir,
     ).stdout.split()
     if authored:

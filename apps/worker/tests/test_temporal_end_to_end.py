@@ -740,6 +740,8 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
 
     # Criterion 2: the first attempt's failure opened no pull request; the second did.
     assert len(two_attempts) == 2 and len(github.created) == 1
+    remote = remotes / "acme" / "app.git"
+    pushed = _git(remote, "log", "--format=%H", f"main..{github.created[0]['head']}").splitlines()
     with factory() as s:
         outcomes = [
             row.details["passed"]
@@ -753,6 +755,7 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
             select(AgentRun).where(AgentRun.role == "primary").order_by(AgentRun.created_at)
         ).all()
         retry_context = builders[1].inputs["context"]
+        heads = [b.output["artifacts"]["head_commit"] for b in builders]
         records = [
             json.dumps([r.inputs, r.output, r.steps, r.context_refs], default=str)
             for r in s.scalars(select(AgentRun))
@@ -767,6 +770,7 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
         assert workflow_run is not None
         context = json.dumps(workflow_run.context)
     assert outcomes == [False, True]
+    assert pushed == heads[::-1], "the second attempt builds on the first one's commit (#1071)"
     assert retry_context["held_out_failed"] == 1 and "failing_checks" not in retry_context
     assert "1 held-out acceptance scenario(s) failed" in (two_attempts[1].requests[0].system or "")
     assert len(cassettes) == 2 and all("write_file" in c for c in cassettes)
@@ -1385,6 +1389,11 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
             await _wait_awaiting(handle, "review_approved_by_human")
             assert len(github.created) == 1
             assert _git(remote, "rev-parse", f"{opened['head']}^") == head
+            with factory() as s:  # what the record names is the whole change, not the revision
+                kept = [
+                    r.output["artifacts"] for r in s.scalars(select(AgentRun).join(ExternalRun))
+                ]
+            assert {a["base_commit"] for a in kept} == {_git(remote, "rev-parse", "main")}
 
             decider = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
             [pr] = await _pending(factory, GateType.PR)

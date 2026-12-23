@@ -306,6 +306,19 @@ def _failed_checks_section(context: dict[str, Any]) -> list[str]:
     ]
 
 
+def _continued_section(context: dict[str, Any]) -> list[str]:
+    """That the checkout holds the run's earlier commits (#387, #1071)."""
+    if not (context.get("revision_branch") or context.get("revision_branches")):
+        return []
+    return [
+        "# Your checkout\n\n"
+        "This run has already committed work, and your checkout starts from it, not from the "
+        "base branch. Keep what is right and commit your changes on top. The checks judge all "
+        "of the run's commits together, so prove every acceptance criterion again when you "
+        "finish, not only the ones you worked on."
+    ]
+
+
 def _held_out_section(context: dict[str, Any]) -> list[str]:
     """How many held-out scenarios the previous attempt failed: a count, nothing else (#286)."""
     failed = context.get("held_out_failed")
@@ -421,6 +434,7 @@ def build_system_prompt(
         )
     parts.extend(_knowledge_section(context))
     parts.extend(_plan_section(context))
+    parts.extend(_continued_section(context))
     parts.extend(_failed_checks_section(context))
     parts.extend(_held_out_section(context))
     parts.extend(_requested_changes_section(context))

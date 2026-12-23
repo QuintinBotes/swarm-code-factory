@@ -70,6 +70,17 @@ binds every activity except `scf.resume_agent`:
   by default). A policy's `setup` installs the repository's dependencies first
   (#693): it is recorded as the check `dependency_setup`, and when it fails no
   command runs ([dependencies](self-hosting/security.md#dependencies)).
+- **An attempt after failed checks** continues on the last attempt's commit, as a revision
+  after a review does (#1071, #387), so what was already looked at stays. The prompt says
+  so. Everything that judges the change judges all of its commits against the base: the
+  gates, each criterion's proof, the risk class, the reviewer (independent of the model of
+  every attempt that wrote a part) and the evidence. It starts from the base branch, or
+  from the pull request's head within a revision, when the last checked attempt left no
+  commit, its commit is gone from the mirror or conflicts with the base, or it failed
+  `secret_scan`, which reads every commit: a later one cannot take a credential out. A run over
+  several repositories decides this for each. An
+  [external runner](architecture/runner-protocol.md) always starts from the leased commit:
+  the last attempt's commit is on no server the runner can fetch it from.
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -1030,7 +1041,7 @@ two subjects:
 
 The pull-request attestation and the approver's attestation both name the commit.
 The approver's attestation takes it from the run record: the latest builder run
-whose recorded head differs from the commit its branch started from. A run that
+whose recorded head differs from the commit the change starts from. A run that
 made no commit names none, and its `head_commit` is `null`. Statements signed
 before #214 keep their old subjects: the pull-request statement's commit subject
 is named `<owner>/<repository>`, and an earlier approver's statement has no commit
