@@ -52,6 +52,8 @@ from scf_agent.providers import (
     ModelClientError,
     ModelClientUnavailable,
     ModelCreditExhausted,
+    ProviderName,
+    ResilientModelClient,
     build_model_client,
 )
 from scf_agent.replay import RecordingModelClient, RecordingToolRegistry, RunCassette
@@ -89,6 +91,13 @@ from scf_worker.criterion_proof import NO_TESTS_COMMAND, PROVEN, proof_summary, 
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
 from scf_worker.finalizer import push_and_open_pr, push_branch, workspace_credentials
 from scf_worker.held_out_check import changed_test_hooks
+from scf_worker.model_fallback import (
+    BUILDER,
+    MODEL_FALLBACK_KEY,
+    fallback_record,
+    resilient_client,
+    with_fallback,
+)
 from scf_worker.multi_repo_run import (
     prepared_repositories,
     repository_objectives,
@@ -343,6 +352,12 @@ def assisted_model(client: ModelClient, pinned: str | None) -> str | None:
     """
     if isinstance(client, ScriptedModelClient):
         return None
+    if isinstance(client, ResilientModelClient):
+        if client.fell_back:
+            return client.model
+        if not isinstance(client.inner, LocalCliModelClient | LocalCliBridgeClient):
+            return pinned or client.model
+        client = client.inner
     if isinstance(client, LocalCliModelClient | LocalCliBridgeClient):
         return client._model_id
     return pinned or configured_model()
@@ -365,7 +380,14 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
     config = ModelClientConfig.from_env()
     if config is not None:
         try:
-            return build_model_client(config, redactor=_default_redactor())
+            client: ModelClient = (
+                build_model_client(config, redactor=_default_redactor())
+                if config.provider is ProviderName.local_cli
+                else resilient_client(config)
+            )
+            return with_fallback(
+                client, BUILDER, provider=config.provider.value, model=config.model
+            )
         except ModelClientError:
             # Provider SDK/extra absent (``ModelClientUnavailable``), or the
             # provider is configured but unusable — e.g. a local-CLI bridge
@@ -399,12 +421,20 @@ def _resolve_model_client(model_client: ModelClient | None) -> ModelClient:
 
 def _provider_label(resolved: ModelClient) -> str:
     """The provider ``resolved`` calls, as spans and the cost ledger name it."""
+    if isinstance(resolved, ResilientModelClient):
+        return resolved.provider
+    if isinstance(resolved, LocalCliModelClient | LocalCliBridgeClient):
+        return ProviderName.local_cli.value
     config = None if isinstance(resolved, ScriptedModelClient) else ModelClientConfig.from_env()
     return config.provider.value if config is not None else "scf.scripted"
 
 
 def traced_model_client(client: ModelClient, resolved: ModelClient) -> TracedModelClient:
-    """``client`` with an inference span per call, labelled from the ``resolved`` client (#213)."""
+    """``client`` with an inference span per call, labelled from the ``resolved`` client (#213).
+
+    shortcut: after a fallback (#944) the span's provider is still the first one; its
+    response model and cost are right. Read the label per call when spans are split by it.
+    """
     return TracedModelClient(
         client, provider=_provider_label(resolved), model=assisted_model(resolved, None)
     )
@@ -869,6 +899,14 @@ def execute_run(
     parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
+    if events is not None and isinstance(client, ResilientModelClient):
+
+        def on_model_event(event: dict[str, Any]) -> None:
+            events.emit(
+                RunEventDraft(type=RunEventType.AGENT_MESSAGE, summary=event["text"], payload=event)
+            )
+
+        client.on_event = on_model_event
     if parsed.run_kind == "report":
         from scf_worker.report_run import finish_report, report_workspace
 
@@ -879,7 +917,7 @@ def execute_run(
             parsed,
             run_id=run.run_id,
             workspace_id=run.workspace_id,
-            model=assisted_model(client, parsed.model),
+            model=lambda: assisted_model(client, parsed.model),
         )
     token_budget = _run_token_budget()
     station = parsed.context.get(STATION_KEY)
@@ -916,6 +954,9 @@ def execute_run(
                 for one in _each_workspace(workspace):
                     keep_unfinished_work(one, "interrupted")
                 raise
+        fell_back = fallback_record(client)
+        if fell_back is not None:  # the reviewer must be independent of this model too (#944)
+            result.artifacts[MODEL_FALLBACK_KEY] = fell_back
         if isinstance(station, dict) and runner.budget is not None:
             result.artifacts["budget_tokens"] = runner.budget.used_tokens
         if parsed.run_kind == "report":

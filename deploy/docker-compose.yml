@@ -212,6 +212,7 @@ services:
       # uses an `environment:` map with no env_file (a root .env only fills ${VAR}).
       SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
       SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+      SCF_MODEL_FALLBACKS: ${SCF_MODEL_FALLBACKS:-}
       SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
@@ -359,6 +360,7 @@ services:
       # `environment:` map with no env_file, so a root .env only reaches ${VAR} refs.
       SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
       SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+      SCF_MODEL_FALLBACKS: ${SCF_MODEL_FALLBACKS:-}
       SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

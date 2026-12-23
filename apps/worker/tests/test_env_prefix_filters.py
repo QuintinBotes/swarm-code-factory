@@ -13,7 +13,7 @@ import pytest
 
 from scf_agent.sandbox.local import _command_env
 from scf_contracts import env as scf_env
-from scf_worker import review
+from scf_worker import model_fallback
 from scf_worker.run_main import RUN_PROCESS_ALLOWED_ENV, RUN_PROCESS_DENIED_ENV, main
 
 PREFIXES = [scf_env.NEW_PREFIX, scf_env.OLD_PREFIX]
@@ -58,4 +58,4 @@ def test_a_worktree_command_never_gets_the_github_app_variables(prefix: str) -> 
 
 
 def test_the_reviewer_drops_the_worker_model_settings_under_both_names() -> None:
-    assert set(review._MODEL_PREFIXES) == {prefix + "MODEL_" for prefix in PREFIXES}
+    assert set(model_fallback.MODEL_PREFIXES) == {prefix + "MODEL_" for prefix in PREFIXES}

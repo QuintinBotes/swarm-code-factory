@@ -198,7 +198,7 @@ class AgentRunner:
         if response.usage is None and not failed:
             state.usage.add(estimate_usage(request, response), estimated=True)
         else:
-            state.usage.add(response.usage)
+            state.usage.add(response.usage, model=response.model)
         if response.model:
             state.model_name = response.model
         # HARD-02: a provider safety stop escalates to a human and stops — no

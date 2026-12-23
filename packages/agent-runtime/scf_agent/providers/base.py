@@ -12,6 +12,8 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from scf_agent.interrupts import soft_time_limit
@@ -22,7 +24,9 @@ __all__ = [
     "ModelClientError",
     "ModelClientUnavailable",
     "ModelCreditExhausted",
+    "ModelProviderBusy",
     "build_model_client",
+    "busy_error",
 ]
 
 
@@ -38,6 +42,57 @@ class ModelCreditExhausted(ModelClientError):
     """
 
     reason = "model_credit_exhausted"
+
+
+class ModelProviderBusy(ModelClientError):
+    """The provider is rate limiting, overloaded or unreachable: the call may work later (#944).
+
+    ``retry_after`` is how many seconds the provider asked to wait, when it said.
+    """
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+#: Error types a provider sends inside a stream that began with HTTP 200.
+_BUSY_TYPES = frozenset(
+    {"overloaded_error", "rate_limit_error", "api_error", "timeout_error", "server_error"}
+)
+#: What both SDKs, and httpx in the middle of a stream, call a lost or timed-out connection.
+_LOST_CONNECTION = frozenset({"APIConnectionError", "TransportError"})
+
+
+def busy_error(exc: Exception, message: str) -> ModelProviderBusy | None:
+    """``exc`` as :class:`ModelProviderBusy`, or ``None`` when waiting would not help."""
+    status = getattr(exc, "status_code", None)
+    body = getattr(exc, "body", None)
+    error = body.get("error", body) if isinstance(body, dict) else None  # OpenAI's is unwrapped
+    kind = error.get("type") if isinstance(error, dict) else None
+    if not (
+        (isinstance(status, int) and (status in (408, 429) or status >= 500))
+        or kind in _BUSY_TYPES
+        or any(c.__name__ in _LOST_CONNECTION for c in type(exc).__mro__)
+    ):
+        return None
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    return ModelProviderBusy(message, retry_after=_seconds(headers.get("retry-after")))
+
+
+def _seconds(retry_after: str | None) -> float | None:
+    """A ``Retry-After`` header, which holds seconds or an HTTP date."""
+    if not retry_after:
+        return None
+    try:
+        return max(0.0, float(retry_after))
+    except ValueError:
+        pass
+    try:
+        at = parsedate_to_datetime(retry_after)
+    except ValueError:
+        return None
+    at = at if at.tzinfo else at.replace(tzinfo=UTC)
+    return max(0.0, (at - datetime.now(UTC)).total_seconds())
 
 
 class ModelClientUnavailable(ModelClientError):

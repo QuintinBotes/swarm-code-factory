@@ -141,6 +141,7 @@ from scf_worker.external_delivery import prepare_external_run
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.model_fallback import ADVERSARY, REVIEWER
 from scf_worker.multi_repo_run import (
     REVISION_BRANCHES_KEY,
     check_each,
@@ -159,11 +160,13 @@ from scf_worker.multi_repo_run import (
 )
 from scf_worker.mutation_check import mutation_facts
 from scf_worker.readiness import REPOSITORY_GAPS, Gap, readiness_gaps
-from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
+from scf_worker.red_team import ADVERSARY_OFF, RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
+    HomogeneousReviewerError,
     ReviewerRefused,
-    ensure_heterogeneous,
+    builder_models,
+    independent_model,
     metered_check_client,
     refuse_silent_cli,
     review_change,
@@ -1386,6 +1389,7 @@ def run_checks_service(
             if resolve_task_bases(session, inp.workspace_id, task):
                 session.commit()
             targets, allowed_paths = task.repo_targets, list(task.allowed_paths or [])
+            builders = builder_models(session, agent_run) if agent_run is not None else []
         if inp.repository is None and (repos := repositories_to_check(agent_run)):
             return check_each(factory, inp, repos, run)
         if agent_run is not None and inp.repository is not None:
@@ -1412,8 +1416,14 @@ def run_checks_service(
                 workflow_run_id=inp.workflow_run_id,
                 task=task,
                 repository=target.repo,
+                role=role,
+                builders=builders,
             )
-            for make in (reviewer, adversary, verifier)
+            for make, role in (
+                (reviewer, REVIEWER),
+                (adversary, ADVERSARY),
+                (verifier, REVIEWER),
+            )
         )
         objective = AgentObjective(
             objective="checks",
@@ -1781,6 +1791,16 @@ def _red_team(
     started_at = datetime.now(UTC)
     with factory() as session:
         model = adversary_model(session, workspace_id=inp.workspace_id, project_id=task.project_id)
+        builders = builder_models(session, builder)
+        # The scan compares two models: the adversary and a builder of its family, if any.
+        compared = str(builders[0] or "")
+        if model and model.strip().lower() != ADVERSARY_OFF:
+            try:
+                model = independent_model(model, ADVERSARY, builders)
+            except HomogeneousReviewerError as clash:
+                compared = clash.builder_model
+            except ReviewerRefused:
+                compared = ""  # a family nobody knows: the scan says so
 
         def scan(_: RedTeamInput) -> RedTeamResult:
             session.commit()  # hold no transaction open while the adversary runs
@@ -1789,7 +1809,7 @@ def _red_team(
                 base=base,
                 head=head,
                 criteria=list((builder.inputs or {}).get("acceptance_criteria") or []),
-                builder_model=str(builder.model or ""),
+                builder_model=compared,
                 adversary=model,
                 client=adversary,
                 policy=policy,
@@ -1859,7 +1879,8 @@ def _independent_review(
         row = session.get(AgentRun, review_id)
         recorded = (row.output or {}).get("verdict") if row is not None else None
         model = reviewer_model(session, workspace_id=inp.workspace_id, project_id=project_id)
-    ensure_heterogeneous(builder.model, model)
+        builders = builder_models(session, builder)
+        model = independent_model(model, REVIEWER, builders)
     started_at = datetime.now(UTC)
     if recorded is not None:
         assert row is not None
@@ -1876,7 +1897,7 @@ def _independent_review(
             criteria=criteria,
             client=reviewer(model),
             reviewer=model,
-            builder_model=str(builder.model),
+            builder_model=str(builders[0]),
             read_first=read_first,
             survivors=survivors,
         )
@@ -1889,7 +1910,7 @@ def _independent_review(
                     workflow_run_id=inp.workflow_run_id,
                     task_id=builder.task_id,
                     role=REVIEWER_ROLE,
-                    model=model,
+                    model=verdict.reviewer_model or model,
                     inputs=objective.model_dump(mode="json"),
                     output={
                         **verdict.model_dump(mode="json"),

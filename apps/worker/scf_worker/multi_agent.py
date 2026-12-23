@@ -80,6 +80,7 @@ from scf_db.session import create_session_factory
 from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
+from scf_worker.model_fallback import MODEL_FALLBACK_KEY, fallback_record
 from scf_worker.observability.cost import RunCostScope
 from scf_worker.observability.genai import TracedToolRegistry
 from scf_worker.review_rules import pin_policy_commit, policy_at, policy_ref
@@ -318,7 +319,7 @@ class _SubAgentRuntime:
                 belt = agent_tool_belt(
                     root,
                     run_id=str(run_id),
-                    model=assisted_model(self.model_client, objective.model),
+                    model=lambda: assisted_model(self.model_client, objective.model),
                     commands=policy.commands if policy else None,
                     run_command=run_command,
                     git_dir=git_dir,
@@ -463,6 +464,9 @@ def run_supervised_objective(
             settings=settings or CoordinatorSettings.from_env(),
         )
         result = Supervisor(deps).run(objective)
+        fell_back = fallback_record(client)
+        if fell_back is not None:
+            result.artifacts[MODEL_FALLBACK_KEY] = fell_back
     # Supervised runs have no workflow run (ADR-0007): they passed no gate (#277).
     result.artifacts["governance"] = "none"
     if result.status == RunStatus.SUCCEEDED and objective.primary_repo_target is not None:

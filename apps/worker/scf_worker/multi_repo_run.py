@@ -240,7 +240,11 @@ def _repository_tool(name: str, tools: dict[str, Tool]) -> Tool:
 
 @contextmanager
 def prepared_repositories(
-    objective: AgentObjective, *, run_id: uuid.UUID, workspace_id: uuid.UUID, model: str | None
+    objective: AgentObjective,
+    *,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    model: str | Callable[[], str | None] | None,
 ) -> Iterator[RunWorkspace]:
     """The primary's workspace, with one tool belt over every repository's own worktree."""
     with ExitStack() as stack:

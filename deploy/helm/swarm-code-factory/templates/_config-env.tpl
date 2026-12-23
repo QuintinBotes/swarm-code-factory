@@ -39,6 +39,9 @@ SCF_MODEL_PROVIDER: {{ (include "swarm-code-factory.setting" (list . "modelProvi
 {{- with (include "swarm-code-factory.setting" (list . "modelName")) }}
 SCF_MODEL_NAME: {{ . | quote }}
 {{- end }}
+{{- with .Values.config.modelFallbacks }}
+SCF_MODEL_FALLBACKS: {{ . | quote }}
+{{- end }}
 # --- F27 multi-agent coordinator (supervised runs). Read by CoordinatorSettings;
 #     the worker consumes this ConfigMap via envFrom. Default "false". ---
 MULTI_AGENT_ENABLED: {{ (include "swarm-code-factory.setting" (list . "multiAgentEnabled")) | quote }}

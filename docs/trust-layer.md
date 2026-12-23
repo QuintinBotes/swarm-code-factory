@@ -262,7 +262,8 @@ binds every activity except `scf.resume_agent`:
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
     the reason: `reviewer_not_configured`, `reviewer_same_family`,
     `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
-    answer.
+    answer. Every model that wrote the change counts as the builder's, also one a
+    busy provider made it fall back to ([runbook](runbooks/live-model.md), #944).
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,

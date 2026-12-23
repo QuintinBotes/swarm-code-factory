@@ -85,6 +85,7 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         "SCF_MODEL_API_KEY",
         "SCF_MODEL_BASE_URL",
         "SCF_MODEL_EFFORT",
+        "SCF_MODEL_FALLBACKS",
         "SCF_MODEL_MAX_RETRIES",
         "SCF_MODEL_MAX_TOKENS",
         "SCF_MODEL_PROMPT_CACHE",
