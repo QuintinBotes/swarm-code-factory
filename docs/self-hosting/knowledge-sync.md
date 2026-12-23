@@ -415,6 +415,12 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 - Only Jira Cloud is read. A GitLab of your own on a private network needs its
   host in `SCF_OUTBOUND_ALLOWLIST`.
 
+## Shared drives and cloud storage
+
+A Nextcloud or other WebDAV folder, an S3 bucket, a Notion workspace and a
+Google Drive folder can be sources too: see
+[Shared drives and cloud storage](../integrations/shared-drives.md).
+
 ## Refresh times
 
 Every source that SCF can read by itself can be read again **hourly**,
