@@ -11,7 +11,7 @@ tokens and the higher rate of very long prompts (claude-haiku-5-5 above 100K tok
 gpt-6 above 272K) are not priced; add columns when the ledger records those tokens.
 
 Revision ID: 0125_default_model_prices
-Revises: 0124_world_scenario
+Revises: 0122_world_speaker
 Create Date: 2026-12-23
 """
 
@@ -30,7 +30,7 @@ from scf_db.base import Base
 
 # revision identifiers, used by Alembic.
 revision: str = "0125_default_model_prices"
-down_revision: str | None = "0124_world_scenario"
+down_revision: str | None = "0122_world_speaker"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
