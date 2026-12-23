@@ -2206,7 +2206,9 @@ def test_only_a_person_signed_in_with_write_access_deletes_a_document(library, a
 
 def _exports(factory) -> list[tuple[str, dict]]:
     with factory() as session:
-        rows = session.scalars(select(AuditLog).where(AuditLog.action == "world.exported"))
+        rows = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.exported").order_by(AuditLog.seq)
+        )
         return [(row.result, row.details) for row in rows]
 
 
