@@ -22,7 +22,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import errors, sql
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -63,9 +63,11 @@ from scf_db.models import (
     AuditLog,
     User,
     Workspace,
+    WorldConversation,
     WorldDatabase,
     WorldDatabaseQuestion,
     WorldFact,
+    WorldMessage,
 )
 from scf_policy.schema import SCHEMA_PATH, policy_json_schema
 from scf_world import RelationDef, RelationKind, SourceKind, StatementInput, ValueType
@@ -1238,6 +1240,100 @@ def test_a_removal_for_good_reaches_what_was_asked(site: Site) -> None:
     with site.factory() as session:
         row = session.get_one(WorldDatabaseQuestion, uuid.UUID(first["question_id"]))
         assert (row.question, row.parameters) == ("[removed]", [])
+
+
+def test_a_removal_reaches_the_chats_that_read_a_database(site: Site) -> None:
+    fact_id = _known(site, "Ada")
+    rows = [{"id": "r1", "kind": "rows", "parameters": ["Ada"], "rows": [["Ada"]]}]
+    chats: list[tuple[str, list[tuple[str, str, list[dict[str, Any]]]]]] = [
+        (
+            "When did Ada join?",
+            [
+                ("user", "When did Ada join?", []),
+                ("assistant", "Ada joined early [1].", rows),
+                ("user", "Thanks, and the depot?", []),
+            ],
+        ),
+        ("Lunch with Ada", [("user", "My own note: lunch with Ada", [])]),
+        # An answer that cites nothing, or a question that was refused.
+        ("Did Ada order?", [("user", "Did Ada order?", []), ("assistant", "I can't say.", [])]),
+    ]
+    with site.factory() as session:
+        session.add(
+            WorldDatabaseQuestion(
+                workspace_id=WS, database_id=uuid.uuid4(), question="Did Ada order?", parameters=[]
+            )
+        )
+        for title, messages in chats:
+            chat = WorldConversation(
+                workspace_id=WS, user_id=PERSON, title=title, last_asked_at=datetime.now(UTC)
+            )
+            session.add(chat)
+            session.flush()
+            session.add_all(
+                WorldMessage(
+                    workspace_id=WS, conversation_id=chat.id, role=role, text=text, sources=sources
+                )
+                for role, text, sources in messages
+            )
+        session.commit()
+
+    _forget(site, fact_id)
+
+    with site.factory() as session:
+        titles = set(session.scalars(select(WorldConversation.title)))
+        kept = sorted(session.scalars(select(WorldMessage.text)))
+        sources = json.dumps(list(session.scalars(select(WorldMessage.sources))))
+    assert titles == {"[removed]", "Lunch with Ada"}  # a person's own notes stay
+    assert kept == [
+        "I can't say.",
+        "My own note: lunch with Ada",
+        "Thanks, and the depot?",
+        *["[removed]"] * 3,
+    ]
+    assert "Ada" not in sources
+
+
+def test_a_database_answer_is_not_kept_to_replay(site: Site) -> None:
+    url = site.connected()
+    answer = site.client().post(f"{url}/ask", json=_about(site.shop, "Ada"))
+    odd = {"question": "Who?", "query": {"table": "ada", "columns": ["x"]}}
+    refused = site.client().post(f"{url}/ask", json=odd)
+    assert (answer.status_code, refused.status_code) == (200, 422)
+    assert {answer.headers["cache-control"], refused.headers["cache-control"]} == {"no-store"}
+
+
+@pytest.mark.parametrize("change", ["link", "tick"])
+def test_a_change_waits_for_a_question_without_holding_what_it_needs(
+    site: Site, change: str
+) -> None:
+    _vocabulary(site)
+    url, orders = site.connected(), site.shop.table("orders")
+    client = site.client()
+
+    def make() -> int:
+        if change == "tick":
+            tables = [{"table": orders, "columns": ["state"]}]
+            return client.patch(url, json={"tables": tables}).status_code
+        link = {"table": orders, "type_key": "depot", "key_column": "state", "columns": {}}
+        return client.put(f"{url}/links", json=link).status_code
+
+    waiting = text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")
+    with ThreadPoolExecutor(1) as pool, site.factory() as question:
+        make_world_service(question).repository.lock_names(WS)
+        try:
+            changed = pool.submit(make)
+            until = time.monotonic() + 10
+            while not question.scalar(waiting):
+                assert time.monotonic() < until, "the change did not wait"
+                time.sleep(0.05)
+            # What a question that ends does next: it would wait for the change, for ever.
+            question.execute(text("SET LOCAL lock_timeout = '2s'"))
+            of = WorldDatabase
+            question.execute(update(of).values(asking_until=None, updated_at=of.updated_at))
+        finally:
+            question.commit()
+        assert changed.result(timeout=20) == 200
 
 
 def test_a_removal_while_a_question_runs_reaches_it(site: Site, monkeypatch) -> None:

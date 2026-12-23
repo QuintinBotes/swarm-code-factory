@@ -244,5 +244,8 @@ def test_main_invokes_run(monkeypatch: pytest.MonkeyPatch) -> None:
         calls["n"] += 1
 
     monkeypatch.setattr(tm, "run", _fake_run)
+    swept: list[int] = []
+    monkeypatch.setattr(tm, "start_sweeping", lambda: swept.append(1))
     tm.main()
     assert calls["n"] == 1
+    assert swept == [1]  # its disk is not the Celery worker's (#949)

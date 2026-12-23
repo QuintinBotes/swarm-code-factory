@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from scf_contracts.autonomy import AutonomyPolicy
 from scf_contracts.conditions import ConditionGroup
@@ -52,6 +52,17 @@ _BAD_BRANCH = re.compile(r"^-|^/|//|\.\.|@\{|[\x00-\x20\x7f~^:?*\[\\]|(^|/)\.|\.
 
 #: Severity attached to a policy decision / conditional rule (F29).
 Severity = Literal["info", "warning", "critical"]
+
+
+def _utc(value: datetime) -> datetime:
+    try:
+        return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    except OverflowError as exc:  # the first or the last day there is, in another zone
+        raise ValueError("this moment is out of range") from exc
+
+
+#: A moment that someone names: in UTC, also when it names no zone.
+Moment = Annotated[datetime, AfterValidator(_utc)]
 
 
 class _Model(BaseModel):
@@ -122,8 +133,8 @@ class KnowledgeScope(_Model):
     )
     #: Only passages that entered the index from / until then, as new or changed text.
     #: A time without a zone is UTC.
-    indexed_after: datetime | None = None
-    indexed_before: datetime | None = None
+    indexed_after: Moment | None = None
+    indexed_before: Moment | None = None
     freshness_min_hours: int | None = None
     #: F40 MCP ACL: a namespace entitlement allow-list re-checked at *query* time.
     #: When non-empty, an indexed MCP chunk is returned only if its
@@ -132,6 +143,8 @@ class KnowledgeScope(_Model):
     #: between sync and query, and it blocks cross-tenant namespace leakage).
     #: Chunks with no ``mcp_namespace`` (e.g. repo content) are unaffected.
     namespaces: list[str] = Field(default_factory=list)
+    #: Search what the documents said at this moment (UTC when it names no zone), not now.
+    at: Moment | None = None
 
 
 class IndexResult(_Model):

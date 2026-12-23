@@ -273,6 +273,22 @@ export function proposalPayloadEntries(
   return entries;
 }
 
+/** A suggestion in one line, to tell it from the others. */
+export function proposalName(proposal: ProposalOut): string {
+  const { payload, things } = proposal;
+  if (proposal.about) {
+    return proposal.about.text;
+  }
+  if (things && things.length > 0) {
+    return things.map((thing) => thing.label).join(" and ");
+  }
+  const said = [payload.subject, payload.phrase, payload.object ?? payload.value]
+    .map(formatUnknown)
+    .filter(Boolean)
+    .join(" ");
+  return said || proposal.kind;
+}
+
 /** Who proposed this: a person, or an agent and the person it worked for. */
 export function proposedBy(proposal: ProposalOut): string {
   const name = proposal.proposer_name;
@@ -286,9 +302,13 @@ export function proposedBy(proposal: ProposalOut): string {
     : (name ?? proposal.proposer);
 }
 
-/** Where a document is, without the source's id. */
-export function documentName(document: { path: string | null; source_ref: string }): string {
-  return document.path ?? sourceName(document.source_ref);
+/** What a document is called, or where it is without the source's id. */
+export function documentName(document: {
+  title?: string | null;
+  path: string | null;
+  source_ref: string;
+}): string {
+  return document.title ?? document.path ?? sourceName(document.source_ref);
 }
 
 export function sourceName(sourceRef: string): string {

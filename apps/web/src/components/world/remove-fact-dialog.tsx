@@ -54,6 +54,7 @@ const COUNTED: Record<string, [one: string, many: string]> = {
   world_scenario: ["scenario name", "scenario names"],
   world_scenario_change: ["scenario change", "scenario changes"],
   world_database_question: ["question to a database", "questions to a database"],
+  retrieval_chunk_past: ["earlier search passage", "earlier search passages"],
 };
 
 function says(fact: WorldRemovalFactOut): string {

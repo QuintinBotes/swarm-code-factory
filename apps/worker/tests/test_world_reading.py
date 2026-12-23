@@ -22,18 +22,32 @@ from scf_contracts import (
     TokenUsage,
 )
 from scf_db.base import Base
-from scf_db.models import AuditLog, CostEvent, KnowledgeSource, Workspace
+from scf_db.models import AuditLog, CostEvent, KnowledgeSource, RetrievalChunk, Workspace
 from scf_db.models.cost import ModelPrice
-from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
+from scf_db.models.world import (
+    WorldDocument,
+    WorldEntity,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldFact,
+)
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
+from scf_worker import world_reading
 from scf_worker.syncer import sync_files
-from scf_worker.world_reading import MAX_READINGS, Reader, read_document, sweep
+from scf_worker.world_reading import MAX_READINGS, Reader, index_documents, read_document, sweep
 from scf_world import (
     RelationKind,
     SourceKind,
     StatementInput,
     WorldModelService,
     WorldRepository,
+)
+from scf_world.added import add_document
+from scf_world.documents import (
+    cancel_document,
+    claim_document,
+    retry_document,
+    set_pages_per_day,
 )
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
@@ -499,6 +513,60 @@ def guide(factory: sessionmaker[Session], knowledge: KnowledgeService) -> uuid.U
     return source_id
 
 
+def test_a_cancelled_reading_leaves_nothing_and_can_be_started_again(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    """#771: an admin cancels it while the model reads its page."""
+    _sync(factory, knowledge, _source(factory), {"README.md": README})
+    [document_id] = map(uuid.UUID, _sweep(factory))
+
+    class Cancelled(ScriptedClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as s:
+                assert cancel_document(s, document_id)
+                s.commit()
+            return super().complete(request)
+
+    reader = (Cancelled(), "cheap-model", "anthropic")
+    assert read_document(factory, document_id, reader, clock=lambda: NOW) == "dropped"
+
+    for model in (WorldFact, WorldEvidence, WorldEntity, WorldExtractionDrop):
+        assert _count(factory, model) == 0
+    [document] = _documents(factory)
+    assert (document.status, document.error) == ("cancelled", "an admin cancelled it")
+    assert _sweep(factory, NOW + timedelta(days=1)) == []
+
+    with factory() as s:
+        assert retry_document(s, document_id)
+        s.commit()
+    assert _read(factory, _reader(), NOW + timedelta(days=1)) == ["done"]
+    assert _count(factory, WorldFact) > 0
+
+
+def test_a_reading_started_again_is_not_the_one_that_was_cancelled(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    """Both are a first attempt, and the old one's model answers late."""
+    _sync(factory, knowledge, _source(factory), {"README.md": README})
+    [document_id] = map(uuid.UUID, _sweep(factory))
+    later = NOW + timedelta(minutes=1)
+
+    class Late(ScriptedClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as s:
+                assert cancel_document(s, document_id) and retry_document(s, document_id)
+                s.commit()
+                assert claim_document(s, document_id, now=later)
+                s.commit()
+            return super().complete(request)
+
+    reader = (Late(), "cheap-model", "anthropic")
+    assert read_document(factory, document_id, reader, clock=lambda: NOW) == "dropped"
+    [document] = _documents(factory)
+    assert (document.status, document.attempts) == ("running", 1), "the new one still reads it"
+    assert _count(factory, WorldFact) == 0
+
+
 def test_a_new_version_sends_what_changed_and_withdraws_what_it_dropped(
     factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
 ) -> None:
@@ -626,6 +694,72 @@ def test_a_document_still_in_search_when_a_sync_broke_off_is_not_deleted(
     _sweep(factory, at)
     assert _documents(factory)[0].deleted_at is None
     assert _stated(factory) == {"uses": None, "costs": None}
+
+
+# --- documents that were added by hand (#777) --------------------------------- #
+
+
+def _added(factory: sessionmaker[Session], text: str, ref: str | None = None) -> uuid.UUID:
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        row, _ = add_document(world, WS, text=text, title="Note", client_ref=ref, added_by="me")
+        s.commit()
+        return row.id
+
+
+def test_an_added_document_is_found_by_search_and_is_read_once_switched_on(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    document_id = _added(factory, README)
+    assert index_documents(knowledge) == 1
+    assert index_documents(knowledge) == 0  # it is done
+
+    scope = KnowledgeScope(workspace_id=str(WS))
+    [hit] = knowledge.search("billing service", scope)
+    assert "Acme runs the billing service" in hit.content
+    [document] = _documents(factory)
+    assert (document.index_state, document.status) == ("done", "unread")
+    with factory() as s:
+        source = s.get_one(KnowledgeSource, document.knowledge_source_id)
+        assert (source.chunk_count, source.last_synced_at is not None) == (1, True)
+        set_pages_per_day(s, source, 10)
+        s.commit()
+    assert _read(factory, _reader()) == ["done"]
+    with factory() as s:
+        assert set(s.scalars(select(WorldEvidence.document_id))) == {document_id}
+
+
+def test_a_new_version_replaces_the_text_in_search(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    _added(factory, "Acme sells bolts.", "note")
+    _added(factory, "Acme sells nuts.", "note")  # before the worker saw the first one
+    assert index_documents(knowledge) == 2
+    _added(factory, "Acme sells screws.", "note")
+    assert index_documents(knowledge) == 1
+    with factory() as s:
+        [passage] = s.scalars(select(RetrievalChunk.content))
+    assert "screws" in passage
+
+
+def test_one_document_that_cannot_be_indexed_leaves_the_others_alone(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = _added(factory, "One.")
+    _added(factory, "Two.")
+    real = world_reading.index_added
+
+    def index(world: WorldModelService, document_id: uuid.UUID) -> uuid.UUID | None:
+        if document_id == bad:
+            raise RuntimeError("no")
+        return real(world, document_id)
+
+    monkeypatch.setattr(world_reading, "index_added", index)
+    assert index_documents(knowledge) == 1
+    states = {d.text: (d.index_state, d.index_error) for d in _documents(factory)}
+    assert states == {"One.": ("pending", "RuntimeError"), "Two.": ("done", None)}
+    monkeypatch.setattr(world_reading, "index_added", real)
+    assert index_documents(knowledge) == 1
 
 
 # --- a large document handed to POST /world/ingest (#932) --------------------- #

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from scf_api.deps import Principal
 from scf_api.main import create_app
@@ -29,9 +30,20 @@ from scf_approval import (
 )
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import UserRole
-from scf_db.models import AgentRun, ChangeOutcome, RunIntervention, WorkflowRun
+from scf_db.models import (
+    AgentRun,
+    ChangeOutcome,
+    KnowledgeSource,
+    KnowledgeSyncRun,
+    RunIntervention,
+    WorkflowRun,
+    Workspace,
+)
 from scf_db.models.enums import RunStatus
+from scf_db.models.world import WorldDocument, WorldJob, WorldProposal
 from scf_workflow.temporal.ids import agent_run_id
+from scf_world.documents import LIMIT_REACHED
+from scf_world.jobs import set_upkeep_limit
 
 # The tests dir is not an importable package: these mirror conftest.
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -61,14 +73,17 @@ def make_client(
     stack: list[TestClient] = []
 
     def _make(
-        user_id: uuid.UUID = TEST_USER_ID, workspace_id: uuid.UUID = TEST_WORKSPACE_ID
+        user_id: uuid.UUID = TEST_USER_ID,
+        workspace_id: uuid.UUID = TEST_WORKSPACE_ID,
+        role: UserRole = UserRole.ADMIN,
+        auth_method: str = "test",
     ) -> TestClient:
         app = workflow_db.install(create_app())
         principal = Principal(
             user_id=user_id,
             workspace_id=workspace_id,
-            role=UserRole.ADMIN,
-            auth_method="test",
+            role=role,
+            auth_method=auth_method,
             scopes=["*"],
             decides=True,
         )
@@ -415,3 +430,188 @@ def test_a_run_no_agent_can_run_on_is_in_the_inbox_until_it_is_released(
     released = {"policy_not_loaded": None, "preconditions_unmet": []}
     _update(workflow_db, run_id, context=released)
     assert client.get("/inbox").json()["items"] == []
+
+
+# --- the world model (#771) ----------------------------------------------------- #
+
+
+def _suggested(workflow_db: Any, workspace_id: uuid.UUID, at: datetime, *kinds: str) -> None:
+    with workflow_db.factory() as s:
+        for kind in kinds:
+            s.add(
+                WorldProposal(
+                    workspace_id=workspace_id,
+                    kind=kind,
+                    payload={},
+                    proposer_kind="agent",
+                    proposer="a",
+                    created_at=at,
+                )
+            )
+        s.commit()
+
+
+def test_waiting_suggestions_are_one_item_for_people_who_may_decide(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    person = make_client(auth_method="session_jwt")
+    assert person.get("/inbox").json()["items"] == []
+    _suggested(workflow_db, OTHER_WORKSPACE, T0, "fact")
+    _suggested(workflow_db, TEST_WORKSPACE_ID, T0, "fact", "withdraw", "merge", "link")
+
+    [item] = person.get("/inbox").json()["items"]
+    assert (item["kind"], item["exception"], item["link"], item["waiting_since"]) == (
+        "world_review",
+        "world_review",
+        "/world?tab=proposals",
+        "2026-12-01T09:00:00Z",
+    )
+    assert item["reason"] == "2 suggestions, 1 duplicate and 1 word to link"
+
+    # A viewer and a key may not decide, so it isn't theirs.
+    viewer = make_client(auth_method="session_jwt", role=UserRole.VIEWER)
+    assert viewer.get("/inbox").json()["items"] == []
+    assert make_client(auth_method="api_key").get("/inbox").json()["items"] == []
+
+    # One that was hidden stays away until another day brings more.
+    path = f"/inbox/items/{item['id']}/state"
+    assert person.put(path, json={"state": "done"}).status_code in (200, 204)
+    _suggested(workflow_db, TEST_WORKSPACE_ID, T0 + timedelta(hours=1), "fact")
+    assert "open" not in {i["state"] for i in person.get("/inbox").json()["items"]}
+    _suggested(workflow_db, TEST_WORKSPACE_ID, T0 + timedelta(days=1), "fact")
+    [again] = person.get("/inbox").json()["items"]
+    assert (again["state"], again["reason"]) == (
+        "open",
+        "4 suggestions, 1 duplicate and 1 word to link",
+    )
+
+
+def test_nobody_is_asked_about_their_own_suggestions(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    _suggested(workflow_db, TEST_WORKSPACE_ID, T0, "fact", "merge")
+    with workflow_db.factory() as s:
+        for row, kind in zip(s.scalars(select(WorldProposal)), ("agent", "person"), strict=True):
+            row.proposer, row.proposer_kind = str(TEST_USER_ID), kind
+        s.commit()
+    [mine] = make_client(auth_method="session_jwt").get("/inbox").json()["items"]
+    assert mine["reason"] in ("1 suggestion", "1 duplicate"), "what an agent of theirs suggested"
+    other = make_client(user_id=uuid.uuid4(), auth_method="session_jwt")
+    assert other.get("/inbox").json()["items"][0]["reason"] == "1 suggestion and 1 duplicate"
+
+
+def test_the_workspaces_stopped_limit_alerts_an_admin_once_a_day(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    workflow_db.seed_task()  # and its workspace
+    with workflow_db.factory() as s:
+        for kind in ("link", "opinion"):
+            s.add(
+                WorldJob(
+                    workspace_id=TEST_WORKSPACE_ID,
+                    kind=kind,
+                    dirty_at=T0,
+                    error=LIMIT_REACHED,
+                    next_attempt_at=datetime(2026, 7, 2, tzinfo=UTC),
+                )
+            )
+        s.commit()
+    admin = make_client()
+    assert admin.get("/inbox").json()["items"] == [], "it is switched off"
+    with workflow_db.factory() as s:
+        set_upkeep_limit(s.get_one(Workspace, TEST_WORKSPACE_ID), 5)
+        s.commit()
+    [item] = admin.get("/inbox").json()["items"]
+    assert (item["id"], item["kind"], item["link"]) == (
+        "world_alert:upkeep:2026-07-01",
+        "world_alert",
+        "/knowledge/jobs",
+    )
+    assert item["reason"] == "Waiting: Link words to the vocabulary, Get opinions on suggestions"
+    assert make_client(role=UserRole.MEMBER).get("/inbox").json()["items"] == []
+
+
+def test_a_stopped_source_and_a_failing_one_each_alert_an_admin_once(
+    make_client: Callable[..., TestClient], workflow_db: Any
+) -> None:
+    with workflow_db.factory() as s:
+        sources = [
+            KnowledgeSource(
+                workspace_id=TEST_WORKSPACE_ID,
+                kind="repo",
+                name=name,
+                uri=name,
+                config={"world": {"pages_per_day": 5}},
+            )
+            for name in ("Handbook", "Wiki", "Fine")
+        ]
+        s.add_all(sources)
+        s.flush()
+        for n in range(2):
+            s.add(
+                WorldDocument(
+                    workspace_id=TEST_WORKSPACE_ID,
+                    knowledge_source_id=sources[0].id,
+                    source_ref=f"{n}.md",
+                    version=1,
+                    content_hash="a",
+                    text="t",
+                    status="waiting",
+                    error=LIMIT_REACHED,
+                    next_attempt_at=T0 + timedelta(days=1),
+                )
+            )
+        wiki, fine = sources[1].id, sources[2].id
+        s.commit()
+
+    def sync(source: uuid.UUID, hours: int, status: RunStatus) -> uuid.UUID:
+        with workflow_db.factory() as s:
+            run = KnowledgeSyncRun(
+                workspace_id=TEST_WORKSPACE_ID,
+                knowledge_source_id=source,
+                status=status,
+                error="no answer" if status is RunStatus.FAILED else None,
+                created_at=T0 + timedelta(hours=hours),
+            )
+            s.add(run)
+            s.commit()
+            return run.id
+
+    failed, good = RunStatus.FAILED, RunStatus.SUCCEEDED
+    for hours, status in enumerate((failed, failed, good, failed, failed)):
+        sync(fine, hours, status)
+    sync(wiki, 0, good)
+    first = sync(wiki, 1, failed)
+    sync(wiki, 2, failed)
+    client = make_client()
+
+    def alerts() -> list[dict[str, Any]]:
+        items = client.get("/inbox").json()["items"]
+        assert {i["kind"] for i in items} <= {"world_alert"}
+        return [i for i in items if i["state"] == "open"]
+
+    [limit] = alerts()  # a source fails for the third time in a row before it is reported
+    assert (limit["title"], limit["reason"], limit["link"]) == (
+        "Handbook reached its daily limit",
+        "2 documents wait to be read",
+        "/knowledge/jobs",
+    )
+    sync(wiki, 3, failed)
+    by_title = {i["title"]: i for i in alerts()}
+    assert set(by_title) == {"Handbook reached its daily limit", "Wiki keeps failing to sync"}
+    wiki_alert = by_title["Wiki keeps failing to sync"]
+    assert (wiki_alert["id"], wiki_alert["reason"]) == (f"world_alert:sync:{first}", "no answer")
+
+    # The next failure is the same alert, so one that was put away stays away.
+    path = f"/inbox/items/{wiki_alert['id']}/state"
+    assert client.put(path, json={"state": "done"}).status_code in (200, 204)
+    sync(wiki, 4, failed)
+    assert [i["id"] for i in alerts()] == [limit["id"]]
+    # It starts anew after a sync that went well.
+    sync(wiki, 5, good)
+    for hours in (6, 7, 8):
+        sync(wiki, hours, failed)
+    assert "Wiki keeps failing to sync" in {i["title"] for i in alerts()}
+
+    member = make_client(role=UserRole.MEMBER)
+    assert member.get("/inbox").json()["items"] == []

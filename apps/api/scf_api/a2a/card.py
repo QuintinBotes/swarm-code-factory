@@ -48,7 +48,9 @@ def build_agent_card(public_url: str) -> dict[str, Any]:
                 }
             }
         },
-        "securityRequirements": [{"schemes": {"scfApiKey": {"list": []}}}],
+        # An empty scope list is left out: the card then holds no default value, which a
+        # client must remove before it verifies the signature (§8.4.3).
+        "securityRequirements": [{"schemes": {"scfApiKey": {}}}],
         "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["application/json"],
         "skills": [

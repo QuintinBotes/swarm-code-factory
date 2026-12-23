@@ -67,12 +67,10 @@ first-class variables:
 | Tofu remote state (shared, gated) | `state_bucket_name` | `forge-tfstate` |
 | Audit-log archive (F39 compliance export) | `audit_archive_bucket_name` | `${name_prefix}-audit-archive` |
 | Marketplace package artifacts | `marketplace_bucket_name` | `${name_prefix}-marketplace` |
-| Control-plane backups (Postgres/MinIO dumps) | `backups_bucket_name` | `${name_prefix}-backups` |
+| Control-plane backups (Postgres dumps) | `backups_bucket_name` | `${name_prefix}-backups` |
 
 `extra_object_store_buckets` (a `map(string)`) grafts on more without
-changing this module — a natural landing spot if the self-hosted MinIO
-`forge-checks` / `forge-traces` / `forge-postmortems` buckets (F08/F10/F39)
-are ever migrated to R2.
+changing this module.
 
 ### State bucket bootstrap caveat
 

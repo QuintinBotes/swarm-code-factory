@@ -132,7 +132,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Dispatch due scheduled (cron) automation rules | every minute | none |
 | Dispatch, once, an automation trigger left unprocessed for `SCF_AUTOMATION_SWEEP_AFTER_SECONDS` (default 300); delete processed triggers after 30 days | 300s | none |
 | Reap orphaned sandbox containers | 300s | `SCF_SANDBOX_REAP_INTERVAL_SECONDS` |
-| Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Read knowledge sources again when their [refresh time](knowledge-sync.md#refresh-times) has come | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
 | Send due pages to Slack ([details](../integrations/slack-digest.md#pages)) | 60s | fixed |

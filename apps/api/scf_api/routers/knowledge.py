@@ -19,6 +19,8 @@ Serves the hybrid-retrieval spine over HTTP:
   the worker (#673).
 * ``GET`` and ``PUT /knowledge/sources/{source_id}/reading`` — reading a source's
   documents for facts, off until an admin sets a daily limit (#760).
+* ``POST /knowledge/documents`` and ``/documents/file`` — add a document from text or a
+  file, and ``/documents/{id}/statements`` what it states (#777).
 * ``GET /knowledge/sources`` — the workspace's sources with chunk counts,
   embedding coverage and freshness (the web knowledge page).
 
@@ -35,20 +37,24 @@ swap in deterministic clients behind the same dependency via
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import uuid
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import lru_cache, partial
 from typing import Annotated, Any, Literal, Self
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
-from scf_api.auth.rbac import Permission
+from scf_api.auth.rbac import Permission, PermissionDeniedError, ensure
 from scf_api.db import get_session_factory
 from scf_api.deps import (
     CurrentPrincipal,
@@ -57,9 +63,13 @@ from scf_api.deps import (
     SettingsDep,
     get_current_principal,
 )
+from scf_api.routers import world as world_router
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.knowledge import (
+    DocumentAdded,
+    DocumentIn,
     KnowledgeDocumentResponse,
+    KnowledgeHistoryStart,
     KnowledgePassage,
     KnowledgeReading,
     KnowledgeReadingIn,
@@ -67,11 +77,22 @@ from scf_api.schemas.knowledge import (
     KnowledgeSourceSummary,
     KnowledgeSyncEnqueued,
     KnowledgeSyncRunStatus,
+    StatementResult,
+    StatementsIn,
+    StatementsOut,
 )
-from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url
+from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url, is_public_host
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
-from scf_api.services.world_service import removal_key
+from scf_api.services.source_sync import (
+    SYNC_CONNECTOR_TASK,
+    SYNC_SOURCE_TASK,
+    refresh_job,
+    remember_root,
+    start_run,
+)
+from scf_api.services.source_sync import local_root as _local_root
+from scf_api.services.world_service import make_world_service, removal_key
 from scf_api.settings import Settings, get_settings
 from scf_contracts import (
     Chunk,
@@ -80,6 +101,7 @@ from scf_contracts import (
 )
 from scf_contracts import ChunkType as ContractChunkType
 from scf_contracts.audit import AuditEvent
+from scf_contracts.dtos import Moment
 from scf_contracts.enums import SyncMode
 from scf_contracts.env import getenv
 from scf_contracts.protocols import EmbeddingClient
@@ -89,8 +111,11 @@ from scf_db.models import (
     KnowledgeSyncRun,
     RepositoryConnection,
     RetrievalChunk,
+    RetrievalChunkPast,
+    Workspace,
 )
-from scf_db.models.enums import KnowledgeSourceKind, RepoProvider, RunStatus
+from scf_db.models.enums import KnowledgeSourceKind, PMConnectionStatus, RepoProvider
+from scf_db.models.pm import PMConnection
 from scf_knowledge import (
     KnowledgeService,
     SearchTimeoutError,
@@ -99,10 +124,16 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
+from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
+from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
+from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
+from scf_knowledge.stores import passage_tables, there_at
 from scf_knowledge.sync import (
+    DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
     check_ref,
     commit_limit,
+    decode_text,
     embed_backlog,
     freshness_sla_minutes,
     is_stale,
@@ -112,6 +143,8 @@ from scf_knowledge.sync import (
     tracker_repo,
 )
 from scf_knowledge.text import strip_uri_credentials
+from scf_knowledge.web_sources import BOARD_TRACKERS, read_by_fetcher, web_format
+from scf_world.added import add_document, add_statements
 from scf_world.documents import (
     document_counts,
     pages_per_day,
@@ -143,12 +176,21 @@ MAX_DOCUMENT_TOKENS = 64_000
 #: Most passages one search (``POST /knowledge/search``, MCP ``knowledge_search``) returns.
 MAX_SEARCH_K = 50
 
-#: The worker's ``scf_worker.syncer.sync_source_task`` — by name, because
-#: ``forge-api`` cannot import ``forge-worker`` (mirrors ``FULL_SYNC_TASK``).
-SYNC_SOURCE_TASK = "scf.knowledge.sync_source"
-
-#: The worker's ``scf_worker.syncer.delete_source_task``, by name too.
+#: The worker's ``scf_worker.syncer.delete_source_task``, by name: the API cannot import
+#: the worker.
 DELETE_SOURCE_TASK = "knowledge.delete_source"
+
+#: The worker's ``scf_worker.world_reading`` task that indexes added documents, by name too.
+INDEX_DOCUMENTS_TASK = "scf.knowledge.index_documents"
+
+#: The routes whose bodies are documents, and the most such a body may hold: JSON can take
+#: several times the bytes of the text in it.
+DOCUMENTS_PATH = r"/knowledge/documents(/file|/[^/]+/statements)?"
+MAX_DOCUMENT_BODY_BYTES = 8 * 1024 * 1024
+#: The files that can be added, by the end of their names.
+TEXT_FILES = (".md", ".markdown", ".txt", ".html", ".htm")
+
+logger = logging.getLogger(__name__)
 
 
 def enqueue_source_sync(source_id: str, **kwargs: Any) -> None:  # pragma: no cover - prod seam
@@ -158,6 +200,17 @@ def enqueue_source_sync(source_id: str, **kwargs: Any) -> None:  # pragma: no co
     _celery_app().send_task(SYNC_SOURCE_TASK, args=[source_id], kwargs=kwargs)
 
 
+def enqueue_connector_sync(
+    source_id: str, sync_run_id: str
+) -> None:  # pragma: no cover - prod seam
+    """Enqueue the worker sync of a web page or feed (monkeypatched in tests)."""
+    from scf_api.services.mcp_index_service import _celery_app
+
+    _celery_app().send_task(
+        SYNC_CONNECTOR_TASK, args=[source_id], kwargs={"sync_run_id": sync_run_id}
+    )
+
+
 def enqueue_source_delete(source_id: str, sync_run_id: str) -> None:  # pragma: no cover
     """Enqueue the worker's deletion of one source (monkeypatched in tests)."""
     from scf_api.services.mcp_index_service import _celery_app
@@ -165,6 +218,13 @@ def enqueue_source_delete(source_id: str, sync_run_id: str) -> None:  # pragma: 
     _celery_app().send_task(
         DELETE_SOURCE_TASK, args=[source_id], kwargs={"sync_run_id": sync_run_id}
     )
+
+
+def enqueue_document_index() -> None:  # pragma: no cover - prod seam
+    """Have the worker put added documents in search (monkeypatched in tests)."""
+    from scf_api.services.mcp_index_service import _celery_app
+
+    _celery_app().send_task(INDEX_DOCUMENTS_TASK)
 
 
 # --------------------------------------------------------------------------- #
@@ -317,6 +377,8 @@ class SearchRequest(BaseModel):
     # Strict vector requirement (ADR-0018): when true, a search with no
     # configured embedder refuses with 503 instead of answering BM25-only.
     require_vector: bool = False
+    #: Search what the documents said at this moment instead of now (#781).
+    at: Moment | None = None
 
 
 class IndexRequest(BaseModel):
@@ -357,7 +419,10 @@ def search(
     # workspace. Any ``workspace_id`` in the request scope is overridden so a
     # client cannot read another tenant's knowledge, and a default (empty) scope
     # never spans all workspaces.
-    scope = request.scope.model_copy(update={"workspace_id": principal.workspace_id})
+    scope = KnowledgeScope.model_validate(
+        request.scope.model_dump()
+        | {"workspace_id": principal.workspace_id, "at": request.at or request.scope.at}
+    )
     if request.require_vector and not svc.vector_configured:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -388,6 +453,12 @@ def search(
         legs=svc.legs,
         vector_leg=svc.vector_leg,
         rerank=rerank,
+        at=scope.at,
+        history_starts=[
+            KnowledgeHistoryStart(**start._asdict()) for start in svc.history_starts(scope)
+        ]
+        if scope.at is not None
+        else [],
         next_offset=request.offset + len(page.results) if page.more else None,
     )
 
@@ -423,7 +494,8 @@ def sync(
     and a checked-out ``root`` can be any size, so both are enqueued for the
     worker (202); the run reports its progress and its failure at
     ``GET /knowledge/sources/{id}/sync``. Inline ``files`` sync in the request.
-    A local checkout source syncs its own ``root`` when the request names none.
+    A local checkout source syncs its own ``root`` when the request names none, and a
+    repository's the one it was last synced from. A web page, a feed and a board need only their id.
     """
     source = _assert_source_in_workspace(factory, request.source_id, principal.workspace_id)
     with factory() as session:
@@ -437,7 +509,11 @@ def sync(
         )
         response.status_code = status.HTTP_202_ACCEPTED
         return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
-    wanted = request.root or (_local_root(source) if request.files is None else None)
+    if read_by_fetcher(source):
+        run_id = _sync_connector(factory, source)
+        response.status_code = status.HTTP_202_ACCEPTED
+        return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
+    wanted = request.root or (_own_root(source) if request.files is None else None)
     try:
         # A stored root is resolved again on every sync, so a link put in its place is refused.
         root = _workspace_root(settings, principal.workspace_id, wanted) if wanted else None
@@ -470,9 +546,25 @@ def sync(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="full sync requires either 'files' or 'root'",
         )
+    if _local_root(source) is None:
+        base = _workspace_root(settings, principal.workspace_id, "")
+        with factory() as session:
+            kept = session.get(KnowledgeSource, source.id, with_for_update=True)
+            if kept is not None:
+                remember_root(kept, os.path.relpath(root, base), prune=request.prune)
+                session.commit()
     run_id = _enqueue_tree_sync(factory, source, request, root)
     response.status_code = status.HTTP_202_ACCEPTED
     return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
+
+
+def _sync_connector(factory: sessionmaker[Session], source: KnowledgeSource) -> uuid.UUID:
+    return _enqueue_run(
+        factory,
+        source,
+        SyncMode.INCREMENTAL,
+        lambda run_id: enqueue_connector_sync(str(source.id), run_id),
+    )
 
 
 def _enqueue_tree_sync(
@@ -504,57 +596,22 @@ def _enqueue_run(
     audit: AuditEvent | None = None,
 ) -> uuid.UUID:
     """Record a pending run of ``source`` (and ``audit``), then ``enqueue`` it by id."""
-    with factory() as session:
-        # The source row lock serialises concurrent requests, so one source gets one open run.
-        locked = session.execute(
-            select(KnowledgeSource.id).where(KnowledgeSource.id == source.id).with_for_update()
-        )
-        if locked.first() is None:  # deleted since the caller read it
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND, detail="knowledge source not found"
-            )
-        _refuse_open_run(session, source.id)
-        # created_at set here, not by the database: it orders a source's runs.
-        run = KnowledgeSyncRun(
-            workspace_id=source.workspace_id,
-            knowledge_source_id=source.id,
-            mode=mode,
-            status=RunStatus.PENDING,
-            created_at=datetime.now(UTC),
-        )
-        session.add(run)
-        if audit is not None:
-            SqlAuditWriter(session).emit(audit)
-        session.commit()
-        run_id = run.id
     try:
-        enqueue(str(run_id))
-    except Exception:
-        with factory() as session:
-            failed = session.get(KnowledgeSyncRun, run_id)
-            if failed is not None:
-                failed.status = RunStatus.FAILED
-                failed.error = "could not enqueue the run"
-                session.commit()
-        raise
-    return run_id
+        return start_run(factory, source.id, mode, enqueue, audit)
+    except LookupError as exc:  # deleted since the caller read it
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="knowledge source not found"
+        ) from exc
+    except OpenRunError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 def _refuse_open_run(session: Session, source_id: uuid.UUID) -> None:
     """409 naming the source's pending or running sync run, when it has one (#560)."""
-    open_run = session.scalars(
-        select(KnowledgeSyncRun)
-        .where(
-            KnowledgeSyncRun.knowledge_source_id == source_id,
-            KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
-        )
-        .limit(1)
-    ).first()
-    if open_run is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"sync run {open_run.id} of this source is {open_run.status.value}",
-        )
+    try:
+        refuse_open_run(session, source_id)
+    except OpenRunError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 def _record_sync(factory: sessionmaker[Session], source_id: uuid.UUID) -> None:
@@ -625,10 +682,14 @@ def _summary(
         kind=source.kind.value,
         uri=strip_uri_credentials(source.uri),
         tracker=tracker if isinstance(tracker, str) else None,
-        syncable=is_tracker_source(source) or _local_root(source) is not None,
+        syncable=syncable(source),
         sync_mode=source.sync_mode.value,
         sync_status=run.status.value if run else None,
         sync_error=run.error if run else None,
+        web_format=web_format(source),
+        refresh_minutes=source.refresh_minutes,
+        next_refresh_at=_utc(source.next_refresh_at),
+        failures=source.failures,
         last_synced_at=_utc(source.last_synced_at),
         last_synced_commit=source.last_synced_commit,
         freshness_sla_minutes=freshness_sla_minutes(source),
@@ -740,6 +801,164 @@ def _reading(session: Session, source: KnowledgeSource) -> KnowledgeReading:
     )
 
 
+# --------------------------------------------------------------------------- #
+# Documents that a person or a program adds (#777)                            #
+# --------------------------------------------------------------------------- #
+
+
+def _document_writer(principal: WriterDep) -> Principal:
+    """WRITE, and no agent: what is added can become facts that nobody decided on."""
+    if principal.agent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="an agent adds no documents or facts: it suggests, with world_remember",
+        )
+    return principal
+
+
+DocumentWriterDep = Annotated[Principal, Depends(_document_writer)]
+
+
+async def _file_body(request: Request) -> bytes:
+    return await request.body()
+
+
+@router.post("/documents", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
+def add_text(
+    principal: DocumentWriterDep, session: DbSession, request: DocumentIn
+) -> DocumentAdded:
+    """Add a document from text (WRITE); ask about it at ``GET /world/documents/{id}``.
+
+    The worker puts it in search. The same text, or the same text under one ``client_ref``,
+    is added once; other text under that ``client_ref`` is a new version. Its facts are
+    read when the source they all belong to is switched on for that.
+    """
+    if len(request.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    title, text = (
+        _read_html(request.text) if request.format == "html" else HtmlPage(None, request.text)
+    )
+    return _add_document(principal, session, text, request.title or title, request.client_ref)
+
+
+@router.post("/documents/file", response_model=DocumentAdded, status_code=status.HTTP_202_ACCEPTED)
+def add_file(
+    principal: DocumentWriterDep,
+    session: DbSession,
+    name: Annotated[str, Query(min_length=1, max_length=255)],
+    body: Annotated[bytes, Depends(_file_body)],
+    client_ref: Annotated[str | None, Query(max_length=512)] = None,
+) -> DocumentAdded:
+    """Add a text, Markdown or HTML file, sent as the request's body (WRITE).
+
+    As ``POST /knowledge/documents``. 413 when it is too large, 415 when it is of another
+    kind, or its content is not what its name says.
+    """
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix not in TEXT_FILES:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"{suffix or 'a file without an ending'} can't be added; "
+            f"these can: {', '.join(TEXT_FILES)}",
+        )
+    if len(body) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    if suffix in (".html", ".htm") and b"\0" not in body:
+        title, text = _read_html(body)
+    else:
+        decoded, _ = decode_text(body)
+        if decoded is None or body.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                detail="this is not a text file in UTF-8 or UTF-16",
+            )
+        text, title = decoded, None
+    return _add_document(principal, session, text, title or name, client_ref)
+
+
+def _read_html(source: str | bytes) -> HtmlPage:
+    try:
+        page = read_html(source)
+    except HtmlRefused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"it can't be read: {exc}"
+        ) from exc
+    if len(page.text.encode("utf-8", "replace")) > DEFAULT_MAX_FILE_BYTES:
+        raise _too_large()
+    return page
+
+
+def _too_large() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+        detail=f"it is larger than {DEFAULT_MAX_FILE_BYTES:,} bytes",
+    )
+
+
+def _add_document(
+    principal: Principal,
+    session: Session,
+    text: str,
+    title: str | None,
+    client_ref: str | None,
+) -> DocumentAdded:
+    world = make_world_service(session)
+    with world_router._world_errors():
+        document, created = add_document(
+            world,
+            principal.workspace_id,
+            text=text,
+            title=title,
+            client_ref=client_ref,
+            added_by=str(principal.user_id),
+        )
+    if created:
+        world_router._audit(
+            world,
+            principal,
+            "document_added",
+            target_type="world_document",
+            target_id=document.id,
+            details={"version": document.version},
+        )
+    session.commit()
+    if created:
+        try:
+            enqueue_document_index()
+        except Exception:  # the worker's sweep finds it within a minute
+            logger.warning("could not enqueue indexing an added document", exc_info=True)
+    return DocumentAdded(created=created, document=world_router._document_out(document))
+
+
+@router.post("/documents/{document_id}/statements", response_model=StatementsOut)
+def add_document_statements(
+    principal: DocumentWriterDep, session: DbSession, document_id: uuid.UUID, request: StatementsIn
+) -> StatementsOut:
+    """Record what a document states (WRITE): up to 500 statements, each with its quote.
+
+    Each has the form that a reading gives (``quote``, ``subject``, ``phrase``, and
+    ``object`` or ``value``; ``time`` when stated) and is checked against the document as
+    one read from it. One that fails says why, and the rest are kept.
+    """
+    world = make_world_service(session)
+    document = world_router._document(world, principal, document_id)
+    with world_router._world_errors():
+        outcomes = add_statements(world, document, request.statements, actor=str(principal.user_id))
+    counts = Counter(outcome.status for outcome in outcomes)
+    world_router._audit(
+        world,
+        principal,
+        "statements_added",
+        target_type="world_document",
+        target_id=document_id,
+        details=dict(counts),
+    )
+    session.commit()
+    return StatementsOut(
+        items=[StatementResult.model_validate(asdict(outcome)) for outcome in outcomes]
+    )
+
+
 @router.delete(
     "/sources/{source_id}",
     response_model=KnowledgeSyncEnqueued,
@@ -777,30 +996,55 @@ def delete_source(
     return KnowledgeSyncEnqueued(source_id=str(source.id), sync_run_id=str(run_id))
 
 
-def _local_root(source: KnowledgeSource) -> str | None:
-    """A local checkout source's root, relative to its workspace's sync directory."""
-    root = (source.config or {}).get("root")
-    return root if isinstance(root, str) and source.repository_connection_id is None else None
+def syncable(source: KnowledgeSource) -> bool:
+    """Whether a person can start its sync: the others follow a push or their own schedule."""
+    return is_tracker_source(source) or read_by_fetcher(source) or _own_root(source) is not None
+
+
+def _own_root(source: KnowledgeSource) -> str | None:
+    """The checkout a sync reads when it names none: its own, or the one used last."""
+    if (root := _local_root(source)) is not None:
+        return root
+    root = ((source.config or {}).get("last_sync") or {}).get("root")
+    return root if isinstance(root, str) else None
+
+
+#: Hourly, daily or weekly.
+RefreshMinutes = Literal[60, 1440, 10080]
 
 
 class SourceCreateRequest(BaseModel):
     """Body for ``POST /knowledge/sources``: a repository source on a connection, or a
-    local checkout source named by its ``root`` in the workspace's sync directory.
-    ``content`` says what of a connected repository is read: its files, or its issues
-    and pull requests."""
+    local checkout source named by its ``root`` in the workspace's sync directory, or a
+    web page or feed by its ``url``, or the issues of a connected GitLab or Jira board.
+    ``content`` says what of a connected repository is read: its files, or its issues and
+    pull requests."""
 
     repository_connection_id: uuid.UUID | None = None
     content: Literal["files", "issues"] = "files"
     root: str | None = Field(default=None, min_length=1, max_length=1024)
+    url: str | None = Field(default=None, min_length=1, max_length=1024)
+    #: What is at ``url``: a page, an RSS or Atom feed, or SCF's own JSON feed.
+    format: Literal["page", "feed", "json_feed"] = "page"
+    pm_connection_id: uuid.UUID | None = None
+    refresh_minutes: RefreshMinutes | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     freshness_sla_minutes: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
-        if (self.repository_connection_id is None) == (self.root is None):
-            raise ValueError("give exactly one of 'repository_connection_id' or 'root'")
-        if self.content == "issues" and self.root is not None:
-            raise ValueError("issues are read from a 'repository_connection_id', not a 'root'")
+        targets = [self.repository_connection_id, self.root, self.url, self.pm_connection_id]
+        if targets.count(None) != 3:
+            raise ValueError(
+                "give exactly one of 'repository_connection_id', 'root', 'url' "
+                "or 'pm_connection_id'"
+            )
+        if self.content == "issues" and self.repository_connection_id is None:
+            raise ValueError("issues are read from a 'repository_connection_id'")
+        if self.refresh_minutes is not None and not (self.url or self.pm_connection_id):
+            raise ValueError(
+                "'refresh_minutes' is for a 'url' or a board; set it after the first sync"
+            )
         return self
 
 
@@ -829,8 +1073,20 @@ def create_source(
     that is the whole sync directory, or that is, contains or lies inside another
     source's root, is refused (409).
 
-    Fill it with ``POST /knowledge/sync``.
+    On a ``url``: a web page, an RSS or Atom feed or a JSON feed, at a public address
+    (422 otherwise), once in a workspace (409). Its first sync starts at once.
+
+    On a ``pm_connection_id``: the issues of a connected GitLab or Jira board (422 for
+    another kind), once (409), read with the key it was connected with. Everyone in the
+    workspace can then find what that key can see, so this one needs ADMIN. Its first sync
+    starts at once.
+
+    Fill any other with ``POST /knowledge/sync``.
     """
+    if request.pm_connection_id is not None:
+        return _create_board_source(principal, request, factory, request.pm_connection_id)
+    if request.url is not None:
+        return _create_web_source(principal, request, factory, request.url)
     if request.root is not None:
         return _create_local_source(principal, request, factory, settings, request.root)
     with factory() as session:
@@ -924,6 +1180,176 @@ def _create_local_source(
         return _summary(source, datetime.now(UTC))
 
 
+def _create_web_source(
+    principal: Principal,
+    request: SourceCreateRequest,
+    factory: sessionmaker[Session],
+    url: str,
+) -> KnowledgeSourceSummary:
+    url = url.strip().partition("#")[0]
+    try:
+        parts = urlsplit(url)
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("an address with a user name or a password in it is not read")
+        # Asked again at every request the worker makes: this only answers the person sooner.
+        if parts.scheme not in ("http", "https") or not is_public_host(parts.hostname or ""):
+            raise ValueError("only a public http:// or https:// address can be read")
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    with factory() as session:
+        # The workspace's lock: two requests at once can't both find that there is none yet.
+        session.execute(
+            select(Workspace.id).where(Workspace.id == principal.workspace_id).with_for_update()
+        )
+        same = session.scalars(
+            select(KnowledgeSource).where(
+                KnowledgeSource.workspace_id == principal.workspace_id,
+                KnowledgeSource.kind == KnowledgeSourceKind.URL,
+                KnowledgeSource.uri == url,
+            )
+        )
+        for source in same:
+            if web_format(source) is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"knowledge source {source.id} already reads this address",
+                )
+        source = KnowledgeSource(
+            workspace_id=principal.workspace_id,
+            kind=KnowledgeSourceKind.URL,
+            # Without the query, which may hold a feed's key: ``uri`` is shown without it too.
+            name=request.name or f"{parts.netloc}{parts.path}"[:255],
+            uri=url,
+            freshness_sla_minutes=request.freshness_sla_minutes,
+            refresh_minutes=request.refresh_minutes,
+            config={"format": request.format},
+        )
+        schedule(source, now=datetime.now(UTC))
+        session.add(source)
+        session.commit()
+    return _first_sync(factory, source)
+
+
+def _first_sync(factory: sessionmaker[Session], source: KnowledgeSource) -> KnowledgeSourceSummary:
+    try:
+        _sync_connector(factory, source)
+    except Exception:  # it is there; the button and the schedule start it later
+        logger.warning("could not start the first sync of source %s", source.id, exc_info=True)
+    return _summary(source, datetime.now(UTC))
+
+
+def _create_board_source(
+    principal: Principal,
+    request: SourceCreateRequest,
+    factory: sessionmaker[Session],
+    connection_id: uuid.UUID,
+) -> KnowledgeSourceSummary:
+    try:
+        ensure(principal.role, Permission.ADMIN)
+    except PermissionDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    with factory() as session:
+        # Locked, so two requests cannot both find that the board has no source yet.
+        board = session.get(PMConnection, connection_id, with_for_update=True)
+        if (
+            board is None
+            or board.workspace_id != principal.workspace_id
+            or board.status == PMConnectionStatus.DISABLED
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="board connection not found"
+            )
+        tracker = board.provider.value
+        if tracker not in BOARD_TRACKERS:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="only the issues of a GitLab or a Jira board can be read",
+            )
+        for other in session.scalars(
+            select(KnowledgeSource).where(
+                KnowledgeSource.workspace_id == principal.workspace_id,
+                KnowledgeSource.kind == KnowledgeSourceKind.URL,
+            )
+        ):
+            if (other.config or {}).get("pm_connection_id") == str(board.id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"knowledge source {other.id} already reads this board",
+                )
+        site = (board.external_base_url or "https://gitlab.com").rstrip("/")
+        source = KnowledgeSource(
+            workspace_id=principal.workspace_id,
+            kind=KnowledgeSourceKind.URL,
+            name=request.name or f"{board.name} issues"[:255],
+            uri=f"{site.removesuffix('/api/v4')}/{board.external_project_key}"[:1024],
+            freshness_sla_minutes=request.freshness_sla_minutes,
+            refresh_minutes=request.refresh_minutes,
+            config={"tracker": tracker, "pm_connection_id": str(board.id)},
+        )
+        schedule(source, now=datetime.now(UTC))
+        session.add(source)
+        session.commit()
+    return _first_sync(factory, source)
+
+
+class SourceUpdateRequest(BaseModel):
+    """Body for ``PATCH /knowledge/sources/{id}``."""
+
+    #: How often it is read again; null is only by hand.
+    refresh_minutes: RefreshMinutes | None
+
+
+@router.patch("/sources/{source_id}", response_model=KnowledgeSourceSummary)
+def update_source(
+    principal: AdminDep,
+    source_id: str,
+    request: SourceUpdateRequest,
+    factory: KnowledgeSessionFactoryDep,
+    settings: SettingsDep,
+) -> KnowledgeSourceSummary:
+    """Choose how often a source of any kind is read again (ADMIN).
+
+    422 for one that can't be read without a person, such as a repository that was never
+    synced. The worker looks for the sources that are due every five minutes.
+    """
+    found = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
+    now = datetime.now(UTC)
+    with factory() as session:
+        source = session.get(KnowledgeSource, found.id, with_for_update=True)
+        if source is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="knowledge source not found"
+            )
+        if request.refresh_minutes is not None:
+            try:
+                refresh_job(source, settings.knowledge_sync_root)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+                ) from exc
+        before = source.refresh_minutes
+        source.refresh_minutes = request.refresh_minutes
+        # Counted from its last sync, so one that is overdue is read soon.
+        schedule(source, now=_utc(source.last_synced_at) or now)
+        if source.next_refresh_at is not None:
+            source.next_refresh_at = max(source.next_refresh_at, now)
+        SqlAuditWriter(session).emit(
+            AuditEvent(
+                workspace_id=principal.workspace_id,
+                action="knowledge_source.refresh_changed",
+                actor_id=principal.user_id,
+                target_type="knowledge_source",
+                target_id=source.id,
+                before={"refresh_minutes": before},
+                after={"refresh_minutes": source.refresh_minutes},
+            )
+        )
+        session.commit()
+        return _summary(source, now)
+
+
 def _refuse_overlapping_root(session: Session, workspace_id: uuid.UUID, root: str) -> None:
     """409 for a root that is the whole sync directory or overlaps another source's (#673)."""
     if root == os.curdir:
@@ -1009,6 +1435,36 @@ def workspace_source(session: Session, workspace_id: uuid.UUID, source: str) -> 
     return found[0]
 
 
+@router.get("/settings/history", response_model=HistorySettings)
+def get_history_settings(principal: ReaderDep, session: DbSession) -> HistorySettings:
+    """How many days documents that changed or went can be searched back (READ)."""
+    workspace = session.get_one(Workspace, principal.workspace_id)
+    return HistorySettings.model_validate((workspace.settings or {}).get(HISTORY_SETTING) or {})
+
+
+@router.put("/settings/history", response_model=HistorySettings)
+def put_history_settings(
+    principal: AdminDep, session: DbSession, body: HistorySettings
+) -> HistorySettings:
+    """Set it (admin, audited). What is older is deleted the next night, for good."""
+    workspace = session.get_one(Workspace, principal.workspace_id, with_for_update=True)
+    before = (workspace.settings or {}).get(HISTORY_SETTING)
+    workspace.settings = {**(workspace.settings or {}), HISTORY_SETTING: body.model_dump()}
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="knowledge.history_settings_updated",
+            actor_id=principal.user_id,
+            target_type="workspace",
+            target_id=workspace.id,
+            before=before,
+            after=body.model_dump(),
+        )
+    )
+    session.commit()
+    return body
+
+
 @router.get("/document", response_model=KnowledgeDocumentResponse)
 def document(
     principal: ReaderDep,
@@ -1016,6 +1472,7 @@ def document(
     source: Annotated[str, Query(min_length=1, description="Knowledge source id, name or uri")],
     path: Annotated[str, Query(min_length=1, description="Document path in that source")],
     max_tokens: Annotated[int, Query(ge=1, le=MAX_DOCUMENT_TOKENS)] = 8_000,
+    at: Annotated[Moment | None, Query(description="The document as it was at this moment")] = None,
     cursor: Annotated[
         str | None, Query(max_length=64, description="next_cursor of the part before")
     ] = None,
@@ -1029,25 +1486,33 @@ def document(
     Whole chunks only, never a cut one; each passage costs its serialized
     size, metadata included, and ``truncated`` says the rest was left out.
     Symbol summaries are index entries, not document text, so they are
-    skipped. Workspace-scoped: another workspace's source is not found.
+    skipped. Workspace-scoped: another workspace's source is not found. With
+    ``at``, the document as SCF had it at that moment (#781).
     """
     found = workspace_source(session, principal.workspace_id, source)
-    rows = session.scalars(
-        select(RetrievalChunk)
-        .where(
-            RetrievalChunk.knowledge_source_id == found.id,
-            RetrievalChunk.workspace_id == principal.workspace_id,
-            RetrievalChunk.path == path,
-            RetrievalChunk.chunk_type != ChunkType.SUMMARY,
+    rows: list[RetrievalChunk | RetrievalChunkPast] = []
+    for of in passage_tables(at):
+        rows += session.scalars(
+            select(of)
+            .join(KnowledgeSource, KnowledgeSource.id == of.knowledge_source_id)
+            .where(
+                of.knowledge_source_id == found.id,
+                of.workspace_id == principal.workspace_id,
+                of.path == path,
+                of.chunk_type != ChunkType.SUMMARY,
+                *there_at(of, at),
+            )
+            .order_by(of.start_line.asc().nulls_last(), of.end_line, of.content_hash)
         )
-        .order_by(
-            RetrievalChunk.start_line.asc().nulls_last(),
-            RetrievalChunk.end_line,
-            RetrievalChunk.content_hash,
-        )
-    ).all()
+    if at is not None:
+        rows.sort(key=lambda r: (r.start_line is None, r.start_line, r.end_line, r.content_hash))
     if not rows:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="document not found")
+        detail = "document not found"
+        scope = KnowledgeScope(workspace_id=principal.workspace_id, at=at)
+        for start in history_starts(session, scope):
+            if start.source_id == str(found.id):
+                detail = f"history for this source starts on {start.starts_at:%Y-%m-%d %H:%M} UTC"
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=detail)
     version = hashlib.sha256("".join(row.content_hash for row in rows).encode()).hexdigest()[:16]
     first = _document_position(cursor, version) if cursor is not None else 0
     uri = strip_uri_credentials(found.uri)

@@ -48,6 +48,7 @@ from scf_db.models import (
     ModelPrice,
     User,
     Workspace,
+    WorldDatabase,
     WorldFact,
     WorldMessage,
 )
@@ -807,8 +808,20 @@ def test_an_answer_whose_server_went_away_is_not_running_for_ever(factory) -> No
 
 
 @pytest.mark.parametrize("text", ["Ana [[Ana]].", "I think it is Ana."])
-def test_a_fact_removed_while_it_is_answered_is_not_saved(factory, text: str) -> None:
+@pytest.mark.parametrize("database", [False, True])
+def test_a_fact_removed_while_it_is_answered_is_not_saved(
+    factory, text: str, database: bool
+) -> None:
     fact = say(factory, "is led by", "Ana", quote="Ana leads Apollo")
+    if database:
+        with factory() as session:
+            where = {"host": "db", "port": 5432, "database": "d", "username": "u", "tls": "disable"}
+            session.add(
+                WorldDatabase(
+                    workspace_id=WS, name="Shop", secret_ref=str(uuid.uuid4()), tables=[], **where
+                )
+            )
+            session.commit()
     chat_id = conversation(factory)
 
     class Removing(ScriptedModel):
@@ -829,8 +842,12 @@ def test_a_fact_removed_while_it_is_answered_is_not_saved(factory, text: str) ->
 
     ask(factory, Removing(FACTS, text=text), "Who leads it?", conversation_id=chat_id)
 
-    answer = opened(factory, chat_id)["messages"][1]
+    chat = opened(factory, chat_id)
+    asked, answer = chat["messages"]
     assert (answer["status"], answer["text"], answer["sources"]) == ("done", "[removed]", [])
+    # The removal could not know that a database was asked, so its question goes here too.
+    kept = "[removed]" if database else "Who leads it?"
+    assert (chat["title"], asked["text"]) == (kept, kept)
 
 
 @pytest.mark.parametrize("db_engine", ["postgres"], indirect=True)

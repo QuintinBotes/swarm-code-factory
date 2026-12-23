@@ -194,6 +194,10 @@ class WorldDatabases:
                 raise DatabaseRefusedError(f"The login can't read {', '.join(missing[:5])}.")
             if body.tables is not None:
                 changed["tables"] = [table.model_dump() for table in tables]
+        if body.tables is not None:
+            # Before the row, as :meth:`_record` does, or this and a question can deadlock. The
+            # first hold of the row ended when the other server was read.
+            self._world.repository.lock_names(self._principal.workspace_id)
         row = self.row(database_id, hold=True)
         if row.updated_at != seen:
             raise ConflictError("Someone else changed this database meanwhile. Look at it again.")

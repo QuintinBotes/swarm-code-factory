@@ -323,6 +323,19 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
             "model_label": "a",
         },
     ),
+    (
+        "FailedTask",
+        "FailedTask",
+        {
+            "task_name": "scf.pm.resume_dispatch",
+            "task_id": "a-task-id",
+            "fingerprint": "a",
+            "arguments": {"args": ["a"], "kwargs": {}},
+            "error": "a",
+            "first_failed_at": NOW,
+            "last_failed_at": NOW,
+        },
+    ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
     ("BoardRoute", "POST /integration/routes", {"pm_connection_id": "{PMConnection}", **_ROUTE}),
     ("PolicyProfile", "PolicyProfile", {"name": "a-policy"}),
@@ -541,6 +554,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "POST /world/facts/{fact_id}/confirm": ("WorldFact",),
     "GET /world/facts/{fact_id}/removal": ("WorldFact",),
     "POST /world/facts/{fact_id}/removal": ("WorldFact",),
     "GET /world/conversations/{conversation_id}": ("WorldConversation",),
@@ -564,8 +578,12 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
+    "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
+    # The other kinds of jobs: test_world_router.py.
+    "POST /world/jobs/{kind}/{job_id}/retry": ("=document", "WorldDocument"),
+    "POST /world/jobs/{kind}/{job_id}/cancel": ("=document", "WorldDocument"),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
@@ -736,6 +754,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
     "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "POST /failed-tasks/{failed_task_id}/retry": ("FailedTask",),
+    "POST /failed-tasks/{failed_task_id}/discard": ("FailedTask",),
     "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
@@ -828,6 +848,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "PUT /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
+    "PATCH /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
@@ -883,10 +904,12 @@ NAMED: dict[str, str] = {
     "POST /knowledge/index source_id": "KnowledgeSource",
     "POST /knowledge/sync source_id": "KnowledgeSource",
     "POST /knowledge/sources repository_connection_id": "RepositoryConnection",
+    "POST /knowledge/sources pm_connection_id": "PMConnection",
     "GET /knowledge/document source": "KnowledgeSource",
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
     "POST /world/proposals subject_id": "WorldEntity",
+    "POST /world/proposals/decisions decisions[].proposal_id": "WorldProposal",
     "POST /world/merges survivor_id": "WorldEntity",
     "POST /world/merges merged_id": "WorldEntity2",
     "POST /world/decisions fact_ids": "WorldFact",
@@ -1014,6 +1037,8 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/databases": ("WorldDatabase",),
     "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
+    "GET /world/jobs": ("WorldDocument",),
+    "GET /world/activity": ("WorldEntity",),
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/links": ("WorldPhraseLink",),
@@ -1028,6 +1053,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
+    "GET /failed-tasks": ("FailedTask",),
     "GET /marketplace/listings": ("MarketplaceListing",),
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
@@ -1054,6 +1080,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /autonomy/agreement": ("JudgedRepository",),
     "GET /scim/v2/Users": ("Users",),
     "GET /scim/v2/Groups": ("Groups",),
+    "GET /workspace/export": ("Task", "AgentRun", "KnowledgeSource", "AuditLog", "BoardRoute"),
 }
 
 #: Bodies for writes, so a call reaches its handler (others are built from the schema).
@@ -1110,6 +1137,7 @@ BODIES: dict[str, Any] = {
     },
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
+    "POST /world/proposals/decisions decisions[].proposal_id": {"decisions": [{"accept": True}]},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
@@ -1161,6 +1189,12 @@ UPSERTS: dict[str, str] = {
 #: refused (422) before a lookup, whatever A holds, so B's answer for an identifier of
 #: nothing cannot be the one for A's; that A's resource is left alone is still checked.
 KEYED_UPSERTS = frozenset({"PUT /spec/specs/{spec_id}", "PUT /spec/specs/{spec_id}/manifest"})
+
+#: Writes that answer 200 with a result for each item, and what a refused item says there:
+#: B naming A's must get exactly that, as naming nothing does.
+REFUSED_PER_ITEM: dict[str, str] = {
+    "POST /world/proposals/decisions decisions[].proposal_id": '"decided":false',
+}
 
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
@@ -1241,6 +1275,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
     "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "PagingSetting": ("GET /integration/slack/paging", "PUT /integration/slack/paging"),
+    "WorkspaceRetention": ("GET /workspace/retention", "PUT /workspace/retention"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -1266,6 +1301,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     ),
     "MCPIndexedResource": ("GET /mcp/connections/{connection_id}/index",),
     "RetrievalChunk": ("POST /knowledge/search", "GET /knowledge/document"),
+    "RetrievalChunkPast": ("POST /knowledge/search", "GET /knowledge/document"),
     "RetrievalTermStat": ("POST /knowledge/search",),
     "RetrievalWorkspaceStat": ("POST /knowledge/search",),
     "PMTaskLink": ("GET /integrations/pm/connections/{connection_id}/links",),
@@ -2219,7 +2255,9 @@ def _expect_named_hidden(
     answer = _send(world, key, own, (param, value))
     none = _send(world, key, own, (param, _missing(value)))
     write = not _reads(key) and f"{key} {param}" not in UPSERTS
-    if answer != none or (write and answer[0] < 400):
+    said = REFUSED_PER_ITEM.get(f"{key} {param}")
+    refused = answer[0] >= 400 or (said is not None and said in answer[1])
+    if answer != none or (write and not refused):
         wrong.append(f"{key} {param}: A's -> {answer[0]} {answer[1][:200]}; none -> {none[0]}")
 
 

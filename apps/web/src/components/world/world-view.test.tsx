@@ -24,6 +24,7 @@ import type {
 import { seriousAxeViolations } from "@/lib/test-axe";
 
 import { DocumentView } from "./document-view";
+import { JobsView } from "./jobs-view";
 import { formatValidBound } from "./world-format";
 import { WorldView } from "./world-view";
 
@@ -256,14 +257,14 @@ function makeClient(overrides: MockClient = {}): ScfApiClient {
   } as unknown as ScfApiClient;
 }
 
-function renderView(client: ScfApiClient) {
+function renderView(client: ScfApiClient, view?: ReactNode) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   );
-  return render(<WorldView client={client} />, { wrapper });
+  return render(view ?? <WorldView client={client} />, { wrapper });
 }
 
 async function selectAda(client: ScfApiClient) {
@@ -984,6 +985,319 @@ async function open(button: string) {
   fireEvent.click(await screen.findByRole("button", { name: button }));
   return within(screen.getByRole("dialog"));
 }
+
+describe("What waits for a person (#771)", () => {
+  const queue = {
+    suggestions: 14,
+    duplicates: 3,
+    links: 0,
+    contradictions: 1,
+    doubtful: 2,
+    failed_readings: 5,
+  };
+
+  beforeEach(() => {
+    mockSearchParams = new URLSearchParams();
+  });
+
+  it("counts each queue on its tab", async () => {
+    renderView(
+      makeClient({ getWorldQueue: vi.fn(() => Promise.resolve(queue)) }),
+    );
+    for (const name of [
+      "Proposals 14",
+      "Duplicates 3",
+      "Conflicts 1",
+      "Low confidence 2",
+      "Failed readings 5",
+    ]) {
+      expect(await screen.findByRole("tab", { name })).toBeInTheDocument();
+    }
+    expect(screen.getByRole("tab", { name: "Links" })).toBeInTheDocument();
+  });
+
+  it("opens the queue that a link names, oldest first and by page", async () => {
+    mockSearchParams = new URLSearchParams("tab=duplicates");
+    const page = Array.from({ length: 50 }, (_, i) => ({
+      ...proposal,
+      id: `p${i}`,
+    }));
+    const listWorldProposals = vi.fn(({ offset }: { offset: number }) =>
+      Promise.resolve({ items: offset === 0 ? page : [proposal] }),
+    );
+    renderView(makeClient({ listWorldProposals }));
+    fireEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await waitFor(() =>
+      expect(listWorldProposals).toHaveBeenLastCalledWith({
+        status: "proposed",
+        kind: ["merge"],
+        sort: "oldest",
+        limit: 50,
+        offset: 50,
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Load more" })).toBeNull(),
+    );
+  });
+
+  it("decides several at once, and says which one could not be", async () => {
+    mockSearchParams = new URLSearchParams("tab=proposals");
+    const other = {
+      ...proposal,
+      id: "p2",
+      payload: { subject: "Acme", phrase: "is in", object: "Oslo" },
+    };
+    let waiting = [proposal, other];
+    const decideWorldProposals = vi.fn(() => {
+      waiting = [other];
+      return Promise.resolve({
+        items: [
+          { proposal_id: "p1", decided: true, error: null, proposal },
+          {
+            proposal_id: "p2",
+            decided: false,
+            error: "you suggested this yourself",
+            proposal: null,
+          },
+        ],
+      });
+    });
+    renderView(
+      makeClient({
+        listWorldProposals: vi.fn(() => Promise.resolve({ items: waiting })),
+        decideWorldProposals,
+      }),
+    );
+    fireEvent.click(await screen.findByLabelText("Select all shown"));
+    fireEvent.click(screen.getByRole("button", { name: "Reject 2 selected" }));
+    expect(screen.getByText("Say why you reject them.")).toBeInTheDocument();
+    expect(decideWorldProposals).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Accept 2 selected" }));
+    expect(
+      await screen.findByText("1 decided, 1 not: see why below."),
+    ).toHaveAttribute("role", "status");
+    expect(decideWorldProposals).toHaveBeenCalledWith([
+      { proposal_id: "p1", accept: true },
+      { proposal_id: "p2", accept: true },
+    ]);
+    expect(
+      await screen.findByText("you suggested this yourself"),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByLabelText(/^Select “/)).toHaveLength(1),
+    );
+    expect(screen.getByLabelText("Select “Acme is in Oslo”")).toBeChecked();
+  });
+
+  it("offers a viewer nothing to select", async () => {
+    mockSearchParams = new URLSearchParams("tab=proposals");
+    renderView(
+      makeClient({
+        me: vi.fn(() =>
+          Promise.resolve({ user_id: "u", workspace_id: "w", role: "viewer" }),
+        ),
+      }),
+    );
+    await screen.findByText("Notes on the Analytical Engine");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
+  it("lets a person say that a low-confidence fact is right", async () => {
+    mockSearchParams = new URLSearchParams("tab=doubtful");
+    let items = [fact({ confidence: 0.4 })];
+    const confirmWorldFact = vi.fn(() => {
+      items = [];
+      return Promise.resolve();
+    });
+    renderView(
+      makeClient({
+        listWorldFacts: vi.fn(() =>
+          Promise.resolve({
+            items,
+            things: { ...neighbour(ada), ...neighbour(engine) },
+            next_cursor: null,
+          }),
+        ),
+        confirmWorldFact,
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "This is right: Ada Lovelace worked on Analytical Engine",
+      }),
+    );
+    expect(await screen.findByText("No low-confidence facts")).toBeVisible();
+    expect(confirmWorldFact).toHaveBeenCalledWith("f1");
+    expect(screen.getByRole("tab", { name: "Low confidence" })).toHaveFocus();
+  });
+
+  it("shows low-confidence facts, and leads to the thing", async () => {
+    mockSearchParams = new URLSearchParams("tab=doubtful");
+    const listWorldFacts = vi.fn(() =>
+      Promise.resolve({
+        items: [fact({ confidence: 0.4 })],
+        things: { ...neighbour(ada), ...neighbour(engine) },
+        next_cursor: null,
+      }),
+    );
+    renderView(makeClient({ listWorldFacts }));
+    expect(
+      await screen.findByText("Ada Lovelace worked on Analytical Engine"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("40% sure")).toBeInTheDocument();
+    expect(listWorldFacts).toHaveBeenCalledWith(
+      expect.objectContaining({ doubtful: true, offset: 0 }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open Ada Lovelace" }));
+    expect(
+      await screen.findByRole("heading", { name: "Ada Lovelace" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows why a reading failed, and lets an admin retry it", async () => {
+    mockSearchParams = new URLSearchParams("tab=readings");
+    const changeWorldJob = vi.fn(() => Promise.resolve());
+    renderView(
+      makeClient({
+        me: vi.fn(() =>
+          Promise.resolve({ user_id: "u", workspace_id: "w", role: "admin" }),
+        ),
+        listWorldDocuments: vi.fn(() =>
+          Promise.resolve({
+            items: [
+              {
+                id: "d1",
+                source_ref: "s/plan.md",
+                path: "plan.md",
+                error: "the model could not be reached",
+                created_at: "2026-01-02T00:00:00Z",
+              },
+            ],
+          }),
+        ),
+        changeWorldJob,
+      }),
+    );
+    expect(
+      await screen.findByText(/the model could not be reached/),
+    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Retry plan.md" }));
+    await waitFor(() =>
+      expect(changeWorldJob).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "document", id: "d1" }),
+        "retry",
+      ),
+    );
+  });
+
+  it("lists what changed lately and who did it", async () => {
+    mockSearchParams = new URLSearchParams("tab=activity");
+    const change = (id: string, action: string, actor: string | null) => ({
+      id,
+      action,
+      actor,
+      created_at: "2026-01-02T00:00:00Z",
+      thing_id: actor ? "e1" : null,
+      thing: actor ? "Ada Lovelace" : null,
+    });
+    renderView(
+      makeClient({
+        listWorldActivity: vi.fn(() =>
+          Promise.resolve({
+            items: [
+              change("a1", "world.fact_superseded", "Grace"),
+              change("a2", "world.document_read", null),
+              change("a3", "world.something_new", null),
+            ],
+            next_cursor: null,
+          }),
+        ),
+      }),
+    );
+    expect(await screen.findByText("Grace corrected a fact")).toBeVisible();
+    expect(screen.getByText("SCF read a document")).toBeVisible();
+    expect(screen.getByText("SCF something new")).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Ada Lovelace" }),
+    ).toBeInTheDocument();
+  });
+
+  it("lists the jobs with reason and cost, to retry or cancel by an admin only", async () => {
+    const job = {
+      kind: "document",
+      id: "d1",
+      name: "plan.md",
+      state: "running",
+      reason: null,
+      cost_usd: 0.0123,
+      since: "2026-01-02T00:00:00Z",
+      next_attempt_at: null,
+      can_retry: false,
+      can_cancel: true,
+    };
+    const jobs = [
+      job,
+      {
+        ...job,
+        kind: "sync",
+        id: "s1",
+        name: "Wiki",
+        state: "failed",
+        reason: "the source could not be reached",
+        cost_usd: null,
+        can_retry: true,
+        can_cancel: false,
+      },
+    ];
+    const jobsClient = (role: string) =>
+      makeClient({
+        me: vi.fn(() =>
+          Promise.resolve({ user_id: "u", workspace_id: "w", role }),
+        ),
+        listWorldJobs: vi.fn(() =>
+          Promise.resolve({ items: jobs, next_cursor: null }),
+        ),
+        changeWorldJob: vi.fn(() => Promise.resolve()),
+      });
+    const admin = jobsClient("admin");
+    const { unmount } = renderView(admin, <JobsView client={admin} />);
+    const reading = within(await screen.findByRole("row", { name: /plan\.md/ }));
+    expect(reading.getByText("Running")).toBeInTheDocument();
+    expect(reading.getByText("$0.0123")).toBeInTheDocument();
+    const sync = within(screen.getByRole("row", { name: /Wiki/ }));
+    expect(sync.getByText("the source could not be reached")).toBeVisible();
+    expect(sync.getByText("Not measured")).toBeInTheDocument();
+
+    fireEvent.click(
+      await reading.findByRole("button", { name: "Cancel job plan.md" }),
+    );
+    fireEvent.click(
+      reading.getByRole("button", { name: "Confirm cancel job plan.md" }),
+    );
+    await waitFor(() =>
+      expect(admin.changeWorldJob).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "document", id: "d1" }),
+        "cancel",
+      ),
+    );
+    fireEvent.click(sync.getByRole("button", { name: "Retry Wiki" }));
+    await waitFor(() =>
+      expect(admin.changeWorldJob).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: "sync", id: "s1" }),
+        "retry",
+      ),
+    );
+    unmount();
+
+    const member = jobsClient("member");
+    renderView(member, <JobsView client={member} />);
+    await screen.findByRole("row", { name: /plan\.md/ });
+    await waitFor(() => expect(member.me).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: /Retry|Cancel/ })).toBeNull();
+  });
+});
 
 describe("Putting the world model right", () => {
   it("corrects a fact, then closes and gives the focus to the page", async () => {
@@ -2237,7 +2551,7 @@ describe("Links tab", () => {
   function linksClient(role = "member", more: MockClient = {}): ScfApiClient {
     return makeClient({
       me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
-      listWorldWords: vi.fn(() => Promise.resolve({ items: [sitsIn, weighs] })),
+      listWorldProposals: vi.fn(() => Promise.resolve({ items: [sitsIn, weighs] })),
       listWorldLinks: vi.fn(() =>
         Promise.resolve({
           items: [
@@ -2321,7 +2635,7 @@ describe("Links tab", () => {
         uses: 0,
       });
     const client = linksClient("member", {
-      listWorldWords: vi.fn(() =>
+      listWorldProposals: vi.fn(() =>
         Promise.resolve({
           items: [
             suggestion("t1", { kind: "table", phrase: "public.firms", target_key: "company" }),
@@ -2401,6 +2715,20 @@ describe("Links tab", () => {
         reason: "Not needed",
       }),
     );
+  });
+
+  it("puts the words in the order asked for", async () => {
+    const client = linksClient();
+    await openLinks(client);
+    const sorts = () =>
+      vi
+        .mocked(client.listWorldProposals)
+        .mock.calls.map(([query]) => query?.sort);
+    expect(sorts()).toEqual(["uses"]);
+    fireEvent.change(await screen.findByLabelText("Order"), {
+      target: { value: "oldest" },
+    });
+    await waitFor(() => expect(sorts()).toEqual(["uses", "oldest"]));
   });
 
   it("undoes a link", async () => {

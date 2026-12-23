@@ -25,13 +25,21 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.middleware.idempotency_db import DbIdempotencyStore
 from scf_db.models import AuditLog, PlatformAPIKey
 from scf_db.session import create_session_factory
 from scf_worker.celery_app import celery_app
 
-__all__ = ["PURGE_EXPIRED_KEYS_TASK", "purge_expired_keys", "run_purge_expired_keys"]
+__all__ = [
+    "PURGE_EXPIRED_KEYS_TASK",
+    "PURGE_IDEMPOTENCY_KEYS_TASK",
+    "purge_expired_keys",
+    "purge_idempotency_keys",
+    "run_purge_expired_keys",
+]
 
 PURGE_EXPIRED_KEYS_TASK = "auth.purge_expired_keys"
+PURGE_IDEMPOTENCY_KEYS_TASK = "auth.purge_idempotency_keys"
 
 
 def _enum_value(value: object) -> str:
@@ -81,3 +89,9 @@ def purge_expired_keys() -> int:
     factory: sessionmaker[Session] = create_session_factory()
     with factory() as session:
         return run_purge_expired_keys(session)
+
+
+@celery_app.task(name=PURGE_IDEMPOTENCY_KEYS_TASK)
+def purge_idempotency_keys() -> int:
+    """Beat entrypoint: delete the cached responses that expired; how many."""
+    return DbIdempotencyStore(create_session_factory()).purge_expired()

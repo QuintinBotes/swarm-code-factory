@@ -2,7 +2,7 @@
 
 /**
  * The Links tab: what the words in documents mean in the vocabulary. First the
- * words that wait for a person, most used first; then the links there are. A
+ * words that wait for a person, most used or oldest first; then the links there are. A
  * model only suggests, within a daily limit that an admin sets here.
  */
 
@@ -20,26 +20,38 @@ import {
   useCanEditWorld,
   useWorldEdit,
   useWorldLinks,
+  useWorldProposals,
   useWorldUpkeep,
   useWorldVocabulary,
-  useWorldWords,
   type WorldVocabulary,
 } from "@/lib/api/world";
 
+import { SelectOne, useDecideMany, type Selection } from "./decide-many";
 import { AgreementTable, OpinionOnDecided } from "./opinion";
+import { LoadMore } from "./paged";
 import { CheckField, SelectField, TextField } from "./world-form";
 import { errorDetail } from "./world-format";
 
 /** What to set the daily limit to when nobody has an idea. */
 const SUGGESTED_CALLS = 50;
 
+const WORDS = ["link", "vocabulary"];
+const ORDERS: ["uses" | "oldest", string][] = [
+  ["uses", "Most used first"],
+  ["oldest", "Oldest first"],
+];
+
 export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
-  const words = useWorldWords(client);
+  const [order, setOrder] = useState(ORDERS[0][0]);
+  const words = useWorldProposals(WORDS, order, client);
   const links = useWorldLinks(client);
   const vocabulary = useWorldVocabulary(client);
   const canEdit = useCanEditWorld(client);
   const [decided, setDecided] = useState<ProposalOut>();
   const isAdmin = useCurrentUser(client).data?.role === "admin";
+
+  const waiting = words.data?.pages.flatMap((page) => page.items) ?? [];
+  const many = useDecideMany(client, waiting);
 
   if (words.isLoading || links.isLoading || vocabulary.isLoading) {
     return (
@@ -80,7 +92,18 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
           Words to decide
         </h2>
         <OpinionOnDecided decided={decided} />
-        {words.data.items.length === 0 ? (
+        {waiting.length > 0 ? (
+          <SelectField
+            label="Order"
+            value={order}
+            options={ORDERS}
+            onChange={(value) =>
+              setOrder(value === "oldest" ? "oldest" : "uses")
+            }
+          />
+        ) : null}
+        {canEdit && waiting.length > 0 ? many.bar : null}
+        {waiting.length === 0 ? (
           <EmptyState
             icon={<Link2 aria-hidden />}
             title="No words to decide"
@@ -88,17 +111,19 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
           />
         ) : (
           <ul className="flex flex-col gap-3">
-            {words.data.items.map((item) => (
+            {waiting.map((item) => (
               <WordsCard
                 key={item.id}
                 item={item}
                 names={names}
                 client={canEdit ? client : null}
                 onDecided={setDecided}
+                selection={many.selection}
               />
             ))}
           </ul>
         )}
+        <LoadMore query={words} />
       </section>
       {links.data.items.length > 0 ? (
         <section aria-labelledby="world-links" className="flex flex-col gap-3">
@@ -165,9 +190,11 @@ function WordsCard({
   names,
   client,
   onDecided,
+  selection,
 }: {
   item: ProposalOut;
   names: Names;
+  selection: Selection;
   /** Absent for someone who may not decide. */
   client: ScfApiClient | null;
   onDecided: (decided: ProposalOut) => void;
@@ -181,6 +208,7 @@ function WordsCard({
   const target = names[kind].get(suggested) ?? suggested;
   return (
     <li className="flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3 text-sm">
+      {client ? <SelectOne proposal={item} selection={selection} /> : null}
       <div className="flex flex-col gap-1">
         <p className="font-medium text-foreground">
           {isNew
@@ -374,7 +402,7 @@ function UpkeepLimit({ client }: { client: ScfApiClient }) {
       />
       <p className="text-muted-foreground">
         0 is off. {SUGGESTED_CALLS} is enough for most workspaces. A model only
-        suggests; a person decides.
+        suggests; a person decides. What an agent asks SCF to remember counts too.
       </p>
       {save.isError ? (
         <p role="alert" className="text-destructive">

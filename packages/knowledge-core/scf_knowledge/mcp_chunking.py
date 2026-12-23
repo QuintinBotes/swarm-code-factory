@@ -6,7 +6,7 @@
 
 * ``text/markdown`` / ``text/x-markdown`` -> the F05 markdown splitter (headings +
   paragraphs).
-* ``text/html`` -> tag-stripped, then the markdown splitter.
+* ``text/html`` -> its readable text (:mod:`~scf_knowledge.html_text`), then the markdown splitter.
 * ``application/json`` -> structured key-path windows (one chunk per top-level key).
 * ``text/plain`` / unknown text / ``None`` -> the paragraph/line-window splitter.
 * non-text (binary / ``blob``) -> **skipped** (returns ``[]``; the caller records a
@@ -22,9 +22,7 @@ Approval-UI provenance contract).
 from __future__ import annotations
 
 import hashlib
-import html
 import json
-import re
 from typing import Any
 
 from pydantic import BaseModel
@@ -33,6 +31,7 @@ from scf_contracts.constants import CHUNK_TYPE_WEIGHTS
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
 from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_markdown
+from scf_knowledge.html_text import html_to_markdown
 
 __all__ = ["McpResourceChunker", "McpResourceSnapshot", "provenance_uri"]
 
@@ -51,11 +50,6 @@ _TEXT_APPLICATION_MIMES: frozenset[str] = frozenset(
     }
 )
 
-_TAG_RE = re.compile(r"<[^>]+>")
-_SCRIPT_STYLE_RE = re.compile(r"(?is)<(script|style)\b.*?>.*?</\1>")
-_WS_RUN_RE = re.compile(r"[ \t]+")
-_BLANK_RUN_RE = re.compile(r"\n{3,}")
-
 
 class McpResourceSnapshot(BaseModel):
     """A fetched MCP resource (already redacted + size-capped by the gateway)."""
@@ -68,16 +62,24 @@ class McpResourceSnapshot(BaseModel):
     title: str | None = None
     url: str | None = None
     change_token: str | None = None
+    #: Not all of it could be read now: text that was read in full is not replaced by it.
+    partial: bool = False
 
 
 def provenance_uri(connection_slug: str, resource_uri: str) -> str:
-    """Stable provenance path for an MCP-indexed chunk: ``mcp://{slug}/{uri}``."""
-    return f"mcp://{connection_slug}/{resource_uri}"
+    """Stable provenance path for an MCP-indexed chunk: ``mcp://{slug}/{uri}``.
+
+    What was not read through a connection has no slug, and its uri is its path.
+    """
+    return f"mcp://{connection_slug}/{resource_uri}" if connection_slug else resource_uri
 
 
-def _hash(path: str, index: int, content: str) -> str:
-    """Per-resource-unique content hash (path + index keep identical bodies distinct)."""
-    return hashlib.sha256(f"{path}\0{index}\0{content}".encode()).hexdigest()
+def _hash(path: str, index: int, title: str | None, content: str) -> str:
+    """Per-resource-unique content hash (path + index keep identical bodies distinct).
+
+    The title is kept with each chunk, so another one makes another chunk.
+    """
+    return hashlib.sha256(f"{path}\0{index}\0{title}\0{content}".encode()).hexdigest()
 
 
 def _normalise_mime(mime_type: str | None) -> str:
@@ -90,15 +92,6 @@ def _is_text(mime: str) -> bool:
     if mime.startswith("text/"):
         return True
     return mime in _TEXT_APPLICATION_MIMES
-
-
-def _strip_html(raw: str) -> str:
-    without_blocks = _SCRIPT_STYLE_RE.sub(" ", raw)
-    text = _TAG_RE.sub(" ", without_blocks)
-    text = html.unescape(text)
-    text = _WS_RUN_RE.sub(" ", text)
-    text = _BLANK_RUN_RE.sub("\n\n", text)
-    return "\n".join(line.strip() for line in text.splitlines()).strip()
 
 
 def _json_blocks(raw: str) -> list[str]:
@@ -151,7 +144,7 @@ class McpResourceChunker:
                     path=path,
                     language=mime or None,
                     weight=_MCP_WEIGHT,
-                    content_hash=_hash(path, index, content),
+                    content_hash=_hash(path, index, snapshot.title, content),
                     metadata=metadata,
                 )
             )
@@ -163,7 +156,7 @@ class McpResourceChunker:
         if mime == "application/json":
             return [(block, {}) for block in _json_blocks(content)] or [(content, {})]
         if mime == "text/html":
-            content = _strip_html(content)
+            content = html_to_markdown(content)
             if not content.strip():
                 return []
         # markdown, text/plain, and unknown text all use the markdown/paragraph

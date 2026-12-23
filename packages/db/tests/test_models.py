@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, configure_mappers
 
 import scf_db.models as models
-from scf_db.base import Base
+from scf_db.base import AUDIT_TABLES, Base
 from scf_db.models import (
     EMBEDDING_DIM,
     APIKey,
@@ -47,6 +47,7 @@ EXPECTED_MODELS = [
     "SkillProfile",
     "KnowledgeSource",
     "RetrievalChunk",
+    "RetrievalChunkPast",
     "Project",
     "Constitution",
     "Epic",
@@ -261,12 +262,16 @@ EXPECTED_MODELS = [
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
+    # #949: how long a workspace keeps run logs and search content.
+    "WorkspaceRetention",
     # #625: the outbox of pages to a person, and where a workspace's go.
     "Page",
     "PagingSetting",
     # #610: who stopped the factory, and who resumed it.
     "FactoryPause",
     "FactoryStop",
+    # #950: background tasks that failed for good.
+    "FailedTask",
     # #624: a repository's autonomy level and its history.
     "RepositoryAutonomy",
     # #208: external runners, and the runs parked for one of them.
@@ -355,6 +360,10 @@ def test_workspace_scoping_on_tenant_tables() -> None:
             assert "workspace_id" not in table.c
             continue
         assert "workspace_id" in table.c, f"{name} missing workspace_id"
+        if table.name in AUDIT_TABLES:
+            # #949: the audit record outlives its workspace.
+            assert not table.c.workspace_id.foreign_keys
+            continue
         fks = {fk.column.table.name for fk in table.c.workspace_id.foreign_keys}
         assert "workspace" in fks, f"{name}.workspace_id must FK to workspace"
 

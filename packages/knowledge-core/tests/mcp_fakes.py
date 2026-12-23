@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections import Counter
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -112,15 +113,28 @@ class FakeChunkStore:
 
     def index(self, source_id: str, chunks: list[Chunk]) -> IndexResult:
         self.index_calls.append((source_id, list(chunks)))
-        for chunk in chunks:
-            self.by_path.setdefault(chunk.path or "", []).append(chunk)
-            self.embed_count += 1
-        return IndexResult(source_id=source_id, indexed=len(chunks))
+        new = 0
+        for chunk in chunks:  # what it has it skips, as the real store does
+            kept = self.by_path.setdefault(chunk.path or "", [])
+            if chunk.content_hash not in {one.content_hash for one in kept}:
+                kept.append(chunk)
+                new += 1
+        self.embed_count += new
+        return IndexResult(source_id=source_id, indexed=new, skipped=len(chunks) - new)
 
     def delete_source_paths(self, source_id: str, paths: object) -> int:
         removed = 0
         for path in list(paths):  # type: ignore[call-overload]
             removed += len(self.by_path.pop(path, []))
+        return removed
+
+    def delete_stale(self, source_id: str, current: Mapping[str, Collection[str]]) -> int:
+        removed = 0
+        for path, hashes in current.items():
+            chunks = self.by_path.get(path, [])
+            left = [chunk for chunk in chunks if chunk.content_hash in hashes]
+            removed += len(chunks) - len(left)
+            self.by_path[path] = left
         return removed
 
     def reset_calls(self) -> None:
@@ -146,6 +160,15 @@ class FakeLedger:
     def mark_seen(self, source_id: uuid.UUID, resource_uri: str, *, sync_run_id: uuid.UUID) -> None:
         self.seen[(source_id, resource_uri)] = sync_run_id
 
+    def unseen(self, source_id: uuid.UUID, *, sync_run_id: uuid.UUID) -> list[str]:
+        return [
+            uri
+            for (sid, uri), row in self.rows.items()
+            if sid == source_id
+            and row.deleted_at is None
+            and self.seen.get((sid, uri)) != sync_run_id
+        ]
+
     def tombstone_unseen(self, source_id: uuid.UUID, *, sync_run_id: uuid.UUID) -> list[str]:
         purged: list[str] = []
         for (sid, uri), row in self.rows.items():
@@ -156,6 +179,11 @@ class FakeLedger:
                 row.deleted_at = datetime.now(UTC)
                 purged.append(uri)
         return purged
+
+    def live_count(self, source_id: uuid.UUID) -> int:
+        return sum(
+            sid == source_id and row.deleted_at is None for (sid, _), row in self.rows.items()
+        )
 
     def purge_source(self, source_id: uuid.UUID) -> int:
         keys = [k for k in self.rows if k[0] == source_id]
@@ -174,6 +202,9 @@ class FakeRunRecorder:
         self, *, source_id: uuid.UUID, workspace_id: uuid.UUID, mode: SyncDirection
     ) -> uuid.UUID:
         return uuid.uuid4()
+
+    def progress(self, report: SyncReport) -> None:
+        pass
 
     def close(self, report: SyncReport) -> None:
         self.reports.append(report)

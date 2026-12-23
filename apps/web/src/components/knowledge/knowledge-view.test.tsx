@@ -35,6 +35,9 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     chunk_count: 340,
     embedded_chunk_count: 12,
     newest_chunk_at: "2026-11-01T00:00:00Z",
+    refresh_minutes: null,
+    next_refresh_at: null,
+    failures: 0,
     ...over,
   };
 }
@@ -133,6 +136,9 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     searchKnowledge: vi.fn(() => Promise.resolve(searchResponse)),
     getKnowledgeDocument: vi.fn(() => Promise.resolve(documentResponse)),
     getSourceReading: vi.fn(() => Promise.resolve(reading())),
+    listPmConnections: vi.fn(() => Promise.resolve([])),
+    getKnowledgeHistory: vi.fn(() => Promise.resolve({ days: 365 })),
+    listWorldDocuments: vi.fn(() => Promise.resolve({ items: [], next_cursor: null })),
     ...over,
   } as unknown as ScfApiClient;
 }
@@ -354,6 +360,117 @@ describe("KnowledgeView", () => {
     expect(screen.queryByLabelText("Checkout path")).toBeNull();
   });
 
+  it("lets an admin add a feed and choose how often it is read", async () => {
+    const feed = source({ id: "s7", name: "example.com/news.xml", kind: "url", syncable: true });
+    const client = makeClient({
+      me: asAdmin(),
+      createWebKnowledgeSource: vi.fn(() => Promise.resolve(feed)),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText("Web address"), "https://example.com/news.xml");
+    await user.selectOptions(screen.getByLabelText("What is there"), "Feed (RSS or Atom)");
+    await user.selectOptions(screen.getByLabelText("Read again"), "Hourly");
+    await user.click(screen.getByRole("button", { name: "Add address" }));
+
+    expect(client.createWebKnowledgeSource).toHaveBeenCalledWith(
+      "https://example.com/news.xml",
+      "feed",
+      60,
+    );
+    expect(await screen.findByText(/Added example\.com\/news\.xml\./)).toBeInTheDocument();
+  });
+
+  it("adds a board's issues only once the person agrees that everyone can read them", async () => {
+    const board = source({ id: "s9", name: "Platform issues", tracker: "jira", syncable: true });
+    const connection = {
+      id: "c1",
+      provider: "jira",
+      name: "Platform",
+      external_project_key: "ENG",
+      status: "connected",
+    };
+    const client = makeClient({
+      me: asAdmin(),
+      createBoardKnowledgeSource: vi.fn(() => Promise.resolve(board)),
+      listPmConnections: vi.fn(() =>
+        Promise.resolve([
+          connection,
+          { ...connection, id: "c2", provider: "trello", name: "Cards" },
+          { ...connection, id: "c3", name: "Old", status: "disabled" },
+        ]),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    const select = await screen.findByLabelText("Board");
+    expect(within(select).getAllByRole("option").map((o) => o.textContent)).toEqual([
+      "Choose a board",
+      "Platform (ENG)",
+    ]);
+    await user.selectOptions(select, "c1");
+    const add = screen.getByRole("button", { name: "Add board" });
+    expect(add).toBeDisabled();
+    await user.click(
+      screen.getByRole("checkbox", { name: /Everyone in this workspace will be able to read/ }),
+    );
+    await user.click(add);
+
+    expect(client.createBoardKnowledgeSource).toHaveBeenCalledWith("c1", 1440);
+    expect(await screen.findByText(/Added Platform issues\./)).toBeInTheDocument();
+  });
+
+  it("shows why a source failed and when it is tried again, and changes how often", async () => {
+    const failing = source({
+      id: "s8",
+      name: "example.com/guide",
+      kind: "url",
+      syncable: true,
+      sync_status: "failed",
+      sync_error: "the server said 503",
+      refresh_minutes: 60,
+      next_refresh_at: "2026-11-01T04:00:00Z",
+      failures: 2,
+    });
+    const client = makeClient({
+      me: asAdmin(),
+      listKnowledgeSources: vi.fn(() => Promise.resolve([failing])),
+      updateKnowledgeSource: vi.fn(() =>
+        Promise.reject(new ApiError(422, "PATCH failed", { detail: "sync it once first" })),
+      ),
+    });
+    renderView(client);
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Last sync failed: the server said 503")).toBeInTheDocument();
+    expect(screen.getByText(/Failed 2 times in a row\. Next try/)).toBeInTheDocument();
+    const often = await screen.findByLabelText("Read again example.com/guide");
+    expect(often).toHaveValue("60");
+    await user.selectOptions(often, "By hand");
+    expect(client.updateKnowledgeSource).toHaveBeenCalledWith("s8", null);
+    expect(await screen.findByRole("alert")).toHaveTextContent("sync it once first");
+  });
+
+  it("shows a member when a source is read next, without the choice", async () => {
+    const client = makeClient({
+      listKnowledgeSources: vi.fn(() =>
+        Promise.resolve([
+          source({
+            syncable: true,
+            refresh_minutes: 1440,
+            next_refresh_at: "2026-11-01T04:00:00Z",
+          }),
+        ]),
+      ),
+    });
+    renderView(client);
+    expect(await screen.findByText(/^Next/, { selector: "p" })).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Read again/)).toBeNull();
+    expect(screen.queryByLabelText("Web address")).toBeNull();
+  });
+
   it("adds the issues and pull requests of a connected GitHub repository", async () => {
     const repo = (id: string, path: string, over = {}) => ({
       id,
@@ -548,9 +665,10 @@ describe("KnowledgeView", () => {
   it("deletes a document after asking, and brings it back with Undo", async () => {
     const user = userEvent.setup();
     let deletedAt: string | null = null;
-    const listWorldDocuments = vi.fn(() =>
+    // The library below asks for every source's documents; this is about the row's own list.
+    const listWorldDocuments = vi.fn((query: { source?: string }) =>
       Promise.resolve({
-        items: [
+        items: !query.source ? [] : [
           {
             id: "d1",
             path: "docs/a.md",
@@ -604,9 +722,9 @@ describe("KnowledgeView", () => {
         me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
         listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
         getSourceReading: vi.fn(() => Promise.resolve(reading({ documents: { done: 1 } }))),
-        listWorldDocuments: vi.fn(() =>
+        listWorldDocuments: vi.fn((query: { source?: string }) =>
           Promise.resolve({
-            items: ["gone.md", "here.md"].map((path) => ({
+            items: (query.source ? ["gone.md", "here.md"] : []).map((path) => ({
               id: path,
               path,
               source_ref: path,
@@ -680,8 +798,10 @@ describe("KnowledgeView", () => {
     );
     renderView(makeClient({ searchKnowledge }));
     const user = userEvent.setup();
-    await screen.findByRole("option", { name: "forge tracker" });
-    await user.selectOptions(screen.getByLabelText("Source"), "forge tracker");
+    // The list of documents has a filter by source of its own.
+    const form = within(screen.getByRole("region", { name: "Search" }));
+    await form.findByRole("option", { name: "forge tracker" });
+    await user.selectOptions(form.getByLabelText("Source"), "forge tracker");
     await user.type(screen.getByLabelText("File path"), "docs/");
     fireEvent.change(screen.getByLabelText("Indexed from"), { target: { value: "2026-11-01" } });
     fireEvent.change(screen.getByLabelText("Indexed until"), { target: { value: "2026-11-02" } });
@@ -707,9 +827,9 @@ describe("KnowledgeView", () => {
   });
 
   it("reads a long document on to its end", async () => {
-    const getKnowledgeDocument = vi.fn((_source: string, _path: string, cursor?: string) =>
+    const getKnowledgeDocument = vi.fn((_source: string, _path: string, part: { cursor?: string }) =>
       Promise.resolve(
-        cursor
+        part.cursor
           ? {
               ...documentResponse,
               passages: [passage({ id: "d2", content: "The end." })],
@@ -726,7 +846,7 @@ describe("KnowledgeView", () => {
 
     expect(await screen.findByText("The end.")).toBeInTheDocument();
     expect(screen.getByText(/# Rotation/)).toBeInTheDocument();
-    expect(getKnowledgeDocument).toHaveBeenLastCalledWith("s1", "docs/rotation.md", "1.v1");
+    expect(getKnowledgeDocument).toHaveBeenLastCalledWith("s1", "docs/rotation.md", { cursor: "1.v1" });
     expect(screen.queryByRole("button", { name: "Read on" })).toBeNull();
   });
 
@@ -802,6 +922,83 @@ describe("KnowledgeView", () => {
     expect(within(item).getByText("External content (MCP resource)")).toBeInTheDocument();
   });
 
+  it("links a web passage to its page, and only to a web address", async () => {
+    const web = (id: string, url: string) =>
+      passage({
+        id,
+        path: "https://example.com/guide",
+        metadata: { source_kind: "url", url },
+      });
+    renderView(
+      makeClient({
+        searchKnowledge: vi.fn(() =>
+          Promise.resolve({
+            ...searchResponse,
+            results: [web("w1", "https://example.com/guide"), web("w2", "javascript:alert(1)")],
+          }),
+        ),
+      }),
+    );
+    await searchFor("rotation");
+    const [page, script] = within(
+      screen.getByRole("list", { name: "Search results" }),
+    ).getAllByRole("listitem");
+    expect(within(page).getByText("External content (web page)")).toBeInTheDocument();
+    expect(within(page).getByRole("link", { name: /Open original/ })).toHaveAttribute(
+      "href",
+      "https://example.com/guide",
+    );
+    expect(within(script).queryByRole("link")).toBeNull();
+  });
+
+  it("searches a past date, says so, and opens the document as it was then", async () => {
+    const client = makeClient({
+      searchKnowledge: vi.fn(() =>
+        Promise.resolve({
+          ...searchResponse,
+          results: [passage()],
+          history_starts: [
+            { source_id: "s2", name: "forge tracker", starts_at: "2026-05-03T10:00:00Z" },
+          ],
+        }),
+      ),
+    });
+    renderView(client);
+    fireEvent.change(await screen.findByLabelText("On a past date (optional)"), {
+      target: { value: "2026-04-01" },
+    });
+    const user = await searchFor("rotation");
+
+    const at = new Date("2026-04-01T23:59:59.999").toISOString();
+    expect(client.searchKnowledge).toHaveBeenCalledWith(expect.objectContaining({ at }));
+    expect(await screen.findByText(/not what they say now/)).toBeInTheDocument();
+    expect(screen.getByText(/History for forge tracker starts on .*2026/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "docs/rotation.md" }));
+    await screen.findByRole("dialog");
+    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md", { at });
+  });
+
+  it("lets an admin, and nobody else, change how long history is kept", async () => {
+    const client = makeClient({
+      me: asAdmin(),
+      setKnowledgeHistory: vi.fn((days: number) => Promise.resolve({ days })),
+    });
+    const { unmount } = renderView(client);
+    const user = userEvent.setup();
+    const days = await screen.findByLabelText("Days of history kept");
+    expect(days).toHaveValue(365);
+    await user.clear(days);
+    await user.type(days, "90");
+    await user.click(screen.getByRole("button", { name: "Save history" }));
+    await waitFor(() => expect(client.setKnowledgeHistory).toHaveBeenCalledWith(90));
+    unmount();
+
+    const member = makeClient();
+    renderView(member, <RoleProbe client={member} />);
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
+    expect(screen.queryByLabelText("Days of history kept")).toBeNull();
+  });
+
   it("renders document text literally (no HTML from the document view)", async () => {
     const client = makeClient({
       getKnowledgeDocument: vi.fn(() =>
@@ -830,7 +1027,7 @@ describe("KnowledgeView", () => {
     await user.click(hit);
 
     const dialog = await screen.findByRole("dialog");
-    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md", undefined);
+    expect(client.getKnowledgeDocument).toHaveBeenCalledWith("s1", "docs/rotation.md", {});
     expect(
       await within(dialog).findByText("Showing 1 of 3 chunks."),
     ).toBeInTheDocument();
@@ -885,5 +1082,87 @@ describe("KnowledgeView", () => {
     const dialog = await screen.findByRole("dialog");
     expect(await within(dialog).findByText("Document didn't load")).toBeInTheDocument();
     expect(within(dialog).getByText("document not found")).toBeInTheDocument();
+  });
+});
+
+describe("the library", () => {
+  const note = {
+    id: "d1",
+    source_ref: "knowledge:s9/added/ab12.md",
+    path: "added/ab12.md",
+    title: "Billing",
+    index_state: "pending",
+    index_error: null,
+    version: 1,
+    status: "unread",
+    error: null,
+    created_at: "2026-12-01T00:00:00Z",
+    deleted_at: null,
+    can_restore: false,
+  };
+
+  it("adds pasted text and says when it is here already", async () => {
+    const addDocumentText = vi
+      .fn()
+      .mockResolvedValueOnce({ created: true, document: note })
+      .mockResolvedValueOnce({ created: false, document: note });
+    renderView(makeClient({ addDocumentText }));
+    const user = userEvent.setup();
+    const button = await screen.findByRole("button", { name: "Add document" });
+    expect(button).toBeDisabled();
+
+    await user.type(screen.getByLabelText("Or text"), "Acme runs billing.");
+    await user.click(button);
+    expect(await screen.findByText(/Billing is added/)).toBeInTheDocument();
+    expect(addDocumentText).toHaveBeenCalledWith("Acme runs billing.", undefined);
+
+    await user.type(screen.getByLabelText("Or text"), "Acme runs billing.");
+    await user.click(button);
+    expect(await screen.findByText(/Billing is here already/)).toBeInTheDocument();
+  });
+
+  it("adds a file, and shows why one is refused", async () => {
+    const addDocumentFile = vi
+      .fn()
+      .mockRejectedValue(new ApiError(415, "failed", { detail: "this is not a text file" }));
+    renderView(makeClient({ addDocumentFile }));
+    const user = userEvent.setup();
+    const file = new File(["hello"], "note.txt", { type: "text/plain" });
+    await user.upload(await screen.findByLabelText("File"), file);
+    await user.click(screen.getByRole("button", { name: "Add document" }));
+    expect(await screen.findByText("this is not a text file")).toBeInTheDocument();
+    expect(addDocumentFile).toHaveBeenCalledWith(file);
+  });
+
+  it("filters, pages and links each document", async () => {
+    const listWorldDocuments = vi.fn(() => Promise.resolve({ items: [note], next_cursor: 50 }));
+    renderView(makeClient({ listWorldDocuments }));
+    const user = userEvent.setup();
+    const link = await screen.findByRole("link", { name: "Billing" });
+    expect(link).toHaveAttribute("href", "/world/documents/d1");
+    expect(screen.getByText(/Not in search yet · Reading is off/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Older" }));
+    await waitFor(() =>
+      expect(listWorldDocuments).toHaveBeenLastCalledWith({ latest: true, limit: 50, offset: 50 }),
+    );
+    await user.selectOptions(await screen.findByLabelText("Kind"), "url");
+    await waitFor(() =>
+      expect(listWorldDocuments).toHaveBeenLastCalledWith({
+        kind: "url",
+        latest: true,
+        limit: 50,
+        offset: 0,
+      }),
+    );
+  });
+
+  it("offers a viewer no form", async () => {
+    const viewer = makeClient({
+      me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role: "viewer" })),
+    });
+    renderView(viewer, <RoleProbe client={viewer} />);
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("viewer"));
+    expect(screen.queryByRole("button", { name: "Add document" })).toBeNull();
   });
 });

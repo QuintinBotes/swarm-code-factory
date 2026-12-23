@@ -183,6 +183,20 @@ export interface KnowledgeSearchRequest {
   k?: number;
   /** `next_offset` of the page before. */
   offset?: number;
+  /** Search what the documents said at this moment instead of now. */
+  at?: string;
+}
+
+/** A source that can't say what it held at the moment asked for. */
+export interface KnowledgeHistoryStart {
+  source_id: string;
+  name: string;
+  starts_at: string;
+}
+
+/** `GET /knowledge/settings/history`: how long passages that changed or went are kept. */
+export interface KnowledgeHistorySettings {
+  days: number;
 }
 
 /** `POST /knowledge/search` (spec J §2.5): the hits plus which legs ran. */
@@ -193,6 +207,10 @@ export interface KnowledgeSearchResponse {
   vector_leg: string;
   /** "off", the provider name, or "fallback" when this call fell back to RRF. */
   rerank: string;
+  /** The moment that was searched, null for now. */
+  at?: string | null;
+  /** The sources whose history begins only after it. */
+  history_starts?: KnowledgeHistoryStart[];
   /** `offset` of the next page; null after the last one. */
   next_offset: number | null;
 }
@@ -252,7 +270,15 @@ export interface KnowledgeSourceSummary {
   chunk_count: number;
   embedded_chunk_count: number;
   newest_chunk_at: string | null;
+  /** How often it is read again, null for only by hand; and when next. */
+  refresh_minutes: number | null;
+  next_refresh_at: string | null;
+  /** Failed syncs in a row; each doubles the wait. */
+  failures: number;
 }
+
+/** What is at the address of a web source. */
+export type WebFormat = "page" | "feed" | "json_feed";
 
 /** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
 export interface KnowledgeReading {
@@ -272,6 +298,11 @@ export interface WorldDocumentOut {
   id: string;
   source_ref: string;
   path: string | null;
+  /** What it was called by who added it; null for a synced one. */
+  title?: string | null;
+  /** `pending` until an added document is in search. */
+  index_state?: string | null;
+  index_error?: string | null;
   version: number;
   /** When the document says it was written. */
   doc_date: string | null;
@@ -282,6 +313,12 @@ export interface WorldDocumentOut {
   deleted_at: string | null;
   /** Whether a person can undo its deletion. */
   can_restore: boolean;
+}
+
+/** A document that was added, or was here already (`created` is false). */
+export interface DocumentAdded {
+  created: boolean;
+  document: WorldDocumentOut;
 }
 
 /** `GET /world/documents/{id}`: one version, with the facts read from any version. */
@@ -675,13 +712,16 @@ export type InboxKind =
   | "budget_over_cap"
   | "page"
   | "autonomy_proposal"
-  | "autonomy_lowered";
+  | "autonomy_lowered"
+  | "world_review"
+  | "world_alert";
 
 /** Why an item needs a person: `ExceptionReason` of the API (#625). */
 export type ExceptionReason =
   | "kill_switch"
   | "fuse_tripped"
   | "benchmark_regression"
+  | "task_failed"
   | "canary_restore_failed"
   | "security_finding"
   | "factory_paused"
@@ -711,7 +751,9 @@ export type ExceptionReason =
   | "not_ready"
   | "run_failed"
   | "incident"
-  | "autonomy_proposal";
+  | "autonomy_proposal"
+  | "world_review"
+  | "world_alert";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -3667,6 +3709,72 @@ export interface ProposalListOut {
   items: ProposalOut[];
 }
 
+/** What waits for a person, by queue (GET /world/queue). */
+export interface WorldQueueOut {
+  suggestions: number;
+  duplicates: number;
+  links: number;
+  contradictions: number;
+  doubtful: number;
+  failed_readings: number;
+}
+
+/** One page of GET /world/facts. */
+export interface WorldFactsOut {
+  items: FactOut[];
+  /** The things in the facts, by their id. */
+  things: Record<string, { id: string; label: string; type_key: string | null }>;
+  next_cursor: number | null;
+}
+
+/** How one of several decisions went (POST /world/proposals/decisions). */
+export interface WorldOneDecided {
+  proposal_id: string;
+  decided: boolean;
+  /** Why it could not be decided. */
+  error: string | null;
+  proposal: ProposalOut | null;
+}
+
+/** Work on the world model in the background (GET /world/jobs). */
+export interface WorldJobOut {
+  /** A reading, a job over the whole model, or a source's sync. */
+  kind: "document" | "upkeep" | "sync";
+  id: string;
+  name: string;
+  state: "running" | "failed" | "waiting" | "cancelled";
+  reason: string | null;
+  /** Null for a sync, which is not measured. */
+  cost_usd: number | null;
+  since: string;
+  next_attempt_at: string | null;
+  can_retry: boolean;
+  can_cancel: boolean;
+}
+
+export interface WorldJobsOut {
+  items: WorldJobOut[];
+  next_cursor: number | null;
+}
+
+/** One change to the world model (GET /world/activity). */
+export interface WorldActivityOut {
+  id: string;
+  /** Such as `world.fact_asserted`. */
+  action: string;
+  /** Null when SCF did it. */
+  actor: string | null;
+  created_at: string;
+  /** What it was about, as it is called now. */
+  thing_id: string | null;
+  thing: string | null;
+}
+
+export interface WorldActivityListOut {
+  items: WorldActivityOut[];
+  next_cursor: number | null;
+}
+
 /** Body for POST /world/proposals/{id}/decision. */
 export interface ProposalDecisionIn {
   accept: boolean;
@@ -3910,6 +4018,23 @@ export type WorldVocabularyImportIn = WorldVocabularySource & {
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
   kind?: string[];
+  sort?: "newest" | "oldest" | "uses";
   limit?: number;
   offset?: number;
+}
+
+/** A background task that failed for good (`GET /failed-tasks`, #950). */
+export interface FailedTask {
+  id: string;
+  task_name: string;
+  /** Redacted; `null` when too large to keep. */
+  arguments: { args: unknown[]; kwargs: Record<string, unknown> } | null;
+  error: string;
+  failures: number;
+  first_failed_at: string;
+  last_failed_at: string;
+  state: "open" | "retried" | "discarded";
+  resolved_at: string | null;
+  /** Why it can't be retried; `null` when it can. */
+  retry_refused: string | null;
 }

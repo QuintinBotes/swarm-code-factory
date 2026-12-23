@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 
 from scf_api.auth.rbac import Permission, can
 from scf_api.auth.service import AuthServiceDep
@@ -40,6 +40,11 @@ from scf_db.models import WorldTableLink
 router = APIRouter(
     prefix="/world/databases", tags=["world"], dependencies=[Depends(get_current_principal)]
 )
+
+
+#: No replay store keeps a question's rows, nor a refusal that repeats its words: a removal for
+#: good would miss them.
+_NO_STORE = {"Cache-Control": "no-store"}
 
 
 def get_world_databases(
@@ -193,15 +198,24 @@ def unlink_a_table(
 
 @router.post("/{database_id}/ask", response_model=DatabaseAnswer)
 def ask_database(
-    principal: ReaderDep, databases: DatabasesDep, database_id: uuid.UUID, body: DatabaseAskIn
+    principal: ReaderDep,
+    databases: DatabasesDep,
+    database_id: uuid.UUID,
+    body: DatabaseAskIn,
+    response: Response,
 ) -> DatabaseAnswer:
     """Read the rows for a question put as a form: SCF writes the SQL. Only for a person."""
     if not principal.web_session:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN, detail="only a signed-in person asks a database"
         )
-    with _database_errors(principal):
-        return databases.ask(database_id, body.question, body.query)
+    response.headers.update(_NO_STORE)
+    try:
+        with _database_errors(principal):
+            return databases.ask(database_id, body.question, body.query)
+    except HTTPException as exc:
+        exc.headers = {**(exc.headers or {}), **_NO_STORE}
+        raise
 
 
 __all__ = ["get_world_databases", "router"]

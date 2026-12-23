@@ -525,12 +525,16 @@ class _Prepared:
     def spans(
         self, facts: Sequence[FactData], limits: _Limits
     ) -> Iterator[tuple[WorldBound, WorldBound, tuple[FactData, ...]]]:
-        """Every span of time in which the rule holds, with the first facts that made it so.
+        """Every span of time in which the rule holds, with why: up to ``MAX_PREMISES`` facts.
+
+        First those that have a date at which it starts or ends, for it repeats that date and
+        has to go when they are removed; then the first ones that made it so.
 
         Between two dates of its facts nothing changes, so each stretch is asked about once.
         Stretches that touch are one span: other facts may come to make it so, but it is so.
         """
         turns: dict[datetime, WorldBound] = {}
+        dated: dict[datetime, list[FactData]] = {}
         for fact in facts:
             ends = [fact.from_bound if fact.valid_from is not None else fact.known_bound]
             if fact.predicate_key not in self.events:
@@ -538,6 +542,14 @@ class _Prepared:
             for bound in ends:
                 if bound.instant is not None:
                     turns.setdefault(bound.instant, replace(bound, end_after_period=False))
+                    dated.setdefault(bound.instant, []).append(fact)
+
+        def why(*ends: WorldBound) -> tuple[FactData, ...]:
+            each = MAX_PREMISES // 2  # so that neither end leaves the other without a fact
+            at_ends = [f for end in ends if end.instant for f in dated[end.instant][:each]]
+            used = {fact.id: fact for fact in (*at_ends, *made.values())}
+            return tuple(used.values())[:MAX_PREMISES]
+
         start: WorldBound | None = None
         made: dict[uuid.UUID, FactData] = {}
         for moment in (_EARLIEST, *sorted(turns)):
@@ -548,19 +560,17 @@ class _Prepared:
                 now = None
             if now is None:
                 if start is not None:
-                    yield start, turns[moment], tuple(made.values())
+                    yield start, turns[moment], why(start, turns[moment])
                 start, made = None, {}
                 continue
             if start is None:
                 start = turns.get(moment, WorldBound.unknown())
-                # The fact that made the difference first, so that it is always a reason.
-                now = tuple(sorted(now, key=lambda fact: _since(fact) != moment))
             for fact in now:
                 if len(made) >= MAX_PREMISES:
                     break
                 made.setdefault(fact.id, fact)
         if start is not None:
-            yield start, WorldBound.unknown(), tuple(made.values())
+            yield start, WorldBound.unknown(), why(start)
 
 
 def _by_thing(facts: Iterable[FactData]) -> dict[uuid.UUID, list[FactData]]:

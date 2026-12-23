@@ -43,6 +43,7 @@ WORLD_TOOLS = {
     "world_rules",
     "world_rule_matches",
     "world_propose",
+    "world_remember",
 }
 
 
@@ -117,12 +118,12 @@ def test_member_sees_every_world_tool(factory, audit) -> None:
     assert names >= WORLD_TOOLS
 
 
-def test_viewer_cannot_see_or_call_world_propose(factory, audit) -> None:
+def test_viewer_cannot_see_the_write_tools_or_call_world_propose(factory, audit) -> None:
     client = _client(factory, audit, UserRole.VIEWER)
     with _mcp(client) as mcp:
         names = {tool.name for tool in mcp.list_tools()}
-        assert names >= WORLD_TOOLS - {"world_propose"}
-        assert "world_propose" not in names
+        assert names >= WORLD_TOOLS - {"world_propose", "world_remember"}
+        assert not names & {"world_propose", "world_remember"}
     reply = client.post(
         "/mcp",
         json={

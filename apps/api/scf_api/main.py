@@ -13,12 +13,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy.exc import OperationalError
 
 from scf_api.auth.vault import SecretExpiredError
 from scf_api.middleware import install_middleware, lifespan
 from scf_api.observability.redaction import install_log_redaction
 from scf_api.routers import FEATURE_ROUTERS, HEALTH_ROUTER
 from scf_api.routers.a2a import card_router as a2a_card_router
+from scf_api.routers.knowledge import DOCUMENTS_PATH, MAX_DOCUMENT_BODY_BYTES
 from scf_api.routers.run_record import HANDOFF_PATH
 from scf_api.routers.world_vocabulary import VOCABULARY_IMPORT_PATH
 from scf_api.security import (
@@ -97,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             HANDOFF_PATH: cfg.run_handoff_max_body_bytes,
             # A file of the largest size, and what JSON adds to it.
             VOCABULARY_IMPORT_PATH: max(cfg.max_body_bytes, 2 * MAX_BYTES),
+            DOCUMENTS_PATH: MAX_DOCUMENT_BODY_BYTES,
             # The bundle in base64, and what the result carries besides.
             RUNNER_RESULT_PATH: cfg.runner_bundle_max_bytes * 4 // 3 + cfg.max_body_bytes,
         },
@@ -138,6 +141,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return JSONResponse(
             status_code=409,
             content={"detail": "secret has expired; rotate this credential"},
+        )
+
+    # The request waited too long for a lock (``db.limit_lock_waits``): nothing was changed.
+    @app.exception_handler(OperationalError)
+    async def _locked_handler(_request: Request, exc: OperationalError) -> JSONResponse:
+        if getattr(exc.orig, "sqlstate", None) != "55P03":  # lock_not_available
+            raise exc
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "The data is locked by other work; try again."},
+            headers={"Retry-After": "5"},
         )
 
     # A refused value may be a credential, so a 422 says where it was and not what it was.

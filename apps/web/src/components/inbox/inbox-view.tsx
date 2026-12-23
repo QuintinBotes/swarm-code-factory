@@ -18,6 +18,7 @@ const REASON_LABELS: Record<ExceptionReason, string> = {
   kill_switch: "Factory stopped",
   fuse_tripped: "Autonomy withdrawn",
   benchmark_regression: "Benchmark regressions",
+  task_failed: "Failed background tasks",
   canary_restore_failed: "Failed canary restores",
   security_finding: "Security findings",
   factory_paused: "Factory paused",
@@ -48,6 +49,8 @@ const REASON_LABELS: Record<ExceptionReason, string> = {
   run_failed: "Failed runs",
   incident: "Incidents",
   autonomy_proposal: "Autonomy promotions to confirm",
+  world_review: "Knowledge to review",
+  world_alert: "Knowledge that stopped coming in",
 };
 
 export const INBOX_REASONS = Object.entries(REASON_LABELS) as [

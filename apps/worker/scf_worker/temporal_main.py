@@ -65,6 +65,7 @@ from scf_worker.temporal_services import (
     run_checks_service,
     withdraw_gate_service,
 )
+from scf_worker.workspace_deletion import start_sweeping
 from scf_workflow import WorkflowRunNotFoundError
 from scf_workflow.store import SqlAlchemyWorkflowStore
 from scf_workflow.temporal.activities import WorkflowActivities
@@ -305,6 +306,7 @@ async def run(settings: TemporalSettings | None = None) -> None:
 def main() -> None:
     # Refuses to start on an unknown tier, or worktree outside development (#184).
     SandboxSettings.from_env()
+    start_sweeping()
     asyncio.run(run())
 
 

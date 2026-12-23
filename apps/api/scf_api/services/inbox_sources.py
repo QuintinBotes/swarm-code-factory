@@ -13,9 +13,11 @@ Each is read from the surface a person resolves it on and only for a caller who 
   approved the spec and the one who last wrote it (#775).
 * ``spec_facts_unrecorded``: the facts behind an approval could not be recorded yet, for
   the person who approved (#775).
+* ``world_review`` and ``world_alert``: what the world model has waiting for a decision,
+  as one item, and a source that its daily limit stopped or that keeps failing (#771).
 
-All take the write permission but a budget and the autonomy items, which take an admin,
-and the last two, which are for these people whatever their role.
+All take the write permission but a budget, the autonomy items and an alert, which take
+an admin, and the two spec fact items, which are for these people whatever their role.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.rbac import Permission, can
 from scf_api.deps import Principal
 from scf_api.schemas.inbox import InboxItem
-from scf_api.services import autonomy, spec_facts
+from scf_api.services import autonomy, spec_facts, world_work
 from scf_api.services.deployment_service import authorize_approver
 from scf_api.services.incident_service import CLOSED_STATES, lifecycle
 from scf_api.services.observability_analytics_service import ObservabilityAnalyticsService
@@ -244,7 +246,10 @@ def source_items(
         items += _spec_questions(session, principal, specs)
         items += _incidents(session, workspace_id)
         items += _pages(session, workspace_id)
+        if principal.web_session:  # no key decides about the world model
+            items += world_work.review_items(session, workspace_id, principal.user_id)
     if can(principal.role, Permission.ADMIN):
+        items += world_work.alert_items(session, workspace_id)
         items += _budgets(session, workspace_id, analytics)
         items += autonomy.inbox_items(session, workspace_id)
     return items

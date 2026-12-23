@@ -58,6 +58,7 @@ import type {
   Constitution,
   CycleLeadTimeReport,
   DeploymentDecisionRequest,
+  DocumentAdded,
   DeploymentDetail,
   DeploymentListQuery,
   DeploymentRead,
@@ -70,6 +71,7 @@ import type {
   FactoryMetricsReport,
   FactoryPauseScope,
   FactoryStatus,
+  FailedTask,
   GoalAlignment,
   HealthResponse,
   HeldOutScenario,
@@ -86,6 +88,7 @@ import type {
   HelpGuide,
   HelpSearchResponse,
   KnowledgeDocumentResponse,
+  KnowledgeHistorySettings,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
   KnowledgeReading,
@@ -170,8 +173,10 @@ import type {
   TaskDTO,
   TaskStatus,
   ValidationReport,
+  WebFormat,
   WorldChangeQuery,
   WorldClassEditIn,
+  WorldActivityListOut,
   WorldAgreementOut,
   WorldClassIn,
   WorldClassOut,
@@ -228,6 +233,11 @@ import type {
   WorkflowRunPage,
   WorkflowValidationIssue,
   WorldRemovalIn,
+  WorldFactsOut,
+  WorldJobOut,
+  WorldJobsOut,
+  WorldOneDecided,
+  WorldQueueOut,
   WorldRemovalPreviewOut,
 } from "./types";
 
@@ -351,8 +361,10 @@ export class ScfApiClient {
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
-    let body: string | undefined;
-    if (options.body !== undefined) {
+    let body: BodyInit | undefined;
+    if (options.body instanceof Blob) {
+      body = options.body; // a file goes as it is
+    } else if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(options.body);
     }
@@ -545,6 +557,40 @@ export class ScfApiClient {
     });
   }
 
+  /** Create a source for a public web page or feed; its first sync starts at once. */
+  createWebKnowledgeSource(
+    url: string,
+    format: WebFormat,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { url, format, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: read the issues of a connected GitLab or Jira board; its first sync starts at once. */
+  createBoardKnowledgeSource(
+    connectionId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { pm_connection_id: connectionId, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Choose how often a source is read again; null is only by hand. */
+  updateKnowledgeSource(
+    sourceId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}`,
+      { method: "PATCH", body: { refresh_minutes: refreshMinutes } },
+    );
+  }
+
   /** Create a source for the issues and pull requests of a connected repository. */
   createIssuesKnowledgeSource(
     repositoryConnectionId: string,
@@ -597,10 +643,30 @@ export class ScfApiClient {
   listWorldDocuments(query: {
     source?: string;
     status?: string;
+    kind?: string;
+    /** Part of the document's name. */
+    q?: string;
     latest?: boolean;
+    /** Only those that couldn't be read, oldest first. */
+    failed?: boolean;
     limit?: number;
-  }): Promise<{ items: WorldDocumentOut[] }> {
+    offset?: number;
+  }): Promise<{ items: WorldDocumentOut[]; next_cursor?: number | null }> {
     return this.request("/world/documents", { query });
+  }
+
+  /** Add a document from text; the same text is added once. */
+  addDocumentText(text: string, title?: string): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents", { method: "POST", body: { text, title } });
+  }
+
+  /** Add a text, Markdown or HTML file. */
+  addDocumentFile(file: File): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents/file", {
+      method: "POST",
+      query: { name: file.name },
+      body: file,
+    });
   }
 
   /** One version of a document, with its text. */
@@ -629,10 +695,23 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
-    cursor?: string,
+    { at, cursor }: { at?: string; cursor?: string } = {},
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path, cursor },
+      query: { source, path, at, cursor },
+    });
+  }
+
+  /** How many days documents that changed or went can be searched back. */
+  getKnowledgeHistory(): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history");
+  }
+
+  /** Set it (admin). What is older is deleted the next night. */
+  setKnowledgeHistory(days: number): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history", {
+      method: "PUT",
+      body: { days },
     });
   }
 
@@ -740,6 +819,26 @@ export class ScfApiClient {
       `/integration/repositories/${encodeURIComponent(connectionId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** Background tasks that failed for good and wait for an admin (#950). */
+  listFailedTasks(): Promise<FailedTask[]> {
+    return this.request<FailedTask[]>("/failed-tasks");
+  }
+
+  /** Send a failed task again; it may repeat work it already did. */
+  retryFailedTask(id: string): Promise<FailedTask> {
+    return this.request<FailedTask>(`/failed-tasks/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+      body: { acknowledge_repeat: true },
+    });
+  }
+
+  /** Close a failed task without running it again. */
+  discardFailedTask(id: string): Promise<FailedTask> {
+    return this.request<FailedTask>(`/failed-tasks/${encodeURIComponent(id)}/discard`, {
+      method: "POST",
+    });
   }
 
   /** Every board with its routes in the order they are tried. */
@@ -2146,7 +2245,12 @@ export class ScfApiClient {
   }
 
   /** Functional conflicts and reasoning violations at a world time. */
-  listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
+  listWorldConflicts(query?: {
+    at?: string;
+    sort?: "oldest";
+    limit?: number;
+    offset?: number;
+  }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
     });
@@ -2179,21 +2283,62 @@ export class ScfApiClient {
     });
   }
 
+  /** How much waits for a person, by queue. */
+  getWorldQueue(): Promise<WorldQueueOut> {
+    return this.request("/world/queue");
+  }
+
+  /** Facts with their evidence, oldest first; `doubtful` ones have little confidence. */
+  listWorldFacts(query: {
+    doubtful?: boolean;
+    limit?: number;
+    offset?: number;
+  }): Promise<WorldFactsOut> {
+    return this.request("/world/facts", { query });
+  }
+
+  /** Say that a low-confidence fact is right, so that it leaves its queue. */
+  confirmWorldFact(factId: string): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/confirm`, {
+      method: "POST",
+    });
+  }
+
+  /** The background work that runs, failed or waits. */
+  listWorldJobs(query?: { offset?: number }): Promise<WorldJobsOut> {
+    return this.request("/world/jobs", { query: { ...query } });
+  }
+
+  /** Start background work again, or stop it (admin). */
+  changeWorldJob(
+    job: Pick<WorldJobOut, "kind" | "id">,
+    change: "retry" | "cancel",
+  ): Promise<unknown> {
+    return this.request(
+      `/world/jobs/${job.kind}/${encodeURIComponent(job.id)}/${change}`,
+      { method: "POST" },
+    );
+  }
+
+  /** What changed in the world model and who did it, newest first. */
+  listWorldActivity(query?: { offset?: number }): Promise<WorldActivityListOut> {
+    return this.request("/world/activity", { query: { ...query } });
+  }
+
+  /** Decide up to 100 suggestions; one that fails leaves the rest be. */
+  decideWorldProposals(
+    decisions: { proposal_id: string; accept: boolean; reason?: string }[],
+  ): Promise<{ items: WorldOneDecided[] }> {
+    return this.request("/world/proposals/decisions", {
+      method: "POST",
+      body: { decisions },
+    });
+  }
+
   /** The proposal review queue, newest first, optionally by status. */
   listWorldProposals(query?: WorldProposalQuery): Promise<ProposalListOut> {
     return this.request<ProposalListOut>("/world/proposals", {
       query: query as RequestOptions["query"],
-    });
-  }
-
-  /** The words that wait for a link or a place in the vocabulary, most used first. */
-  listWorldWords(): Promise<ProposalListOut> {
-    return this.request("/world/proposals", {
-      query: {
-        status: "proposed",
-        kind: ["link", "vocabulary"],
-        sort: "uses",
-      },
     });
   }
 
