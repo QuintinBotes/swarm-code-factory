@@ -17,7 +17,7 @@ from scf_api.deps import DbSession, Principal
 from scf_api.routers._rbac import require_permission
 from scf_api.services.audit import SqlAuditWriter
 from scf_contracts.audit import AuditEvent, AuditSeverity
-from scf_db.models import WorkspaceRetention
+from scf_db.models import Workspace, WorkspaceRetention
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
 
@@ -28,7 +28,7 @@ Days = Annotated[int, Field(ge=1, le=3650)]
 class RetentionSetting(BaseModel):
     """Both are required, so that leaving one out never changes it unnoticed."""
 
-    model_config = ConfigDict(from_attributes=True, extra="forbid")
+    model_config = ConfigDict(extra="forbid")
 
     #: Days to keep a finished run's events, recordings and steps; ``null`` keeps them.
     run_log_days: Days | None
@@ -36,14 +36,22 @@ class RetentionSetting(BaseModel):
     index_days: Days | None
 
 
-@router.get("/retention", response_model=RetentionSetting, summary="How long data is kept.")
-def get_retention(principal: AdminDep, session: DbSession) -> RetentionSetting:
+class RetentionOut(RetentionSetting):
+    #: The caller's own workspace; what ``POST /workspace/deletion`` asks an admin to type.
+    workspace_name: str
+
+
+@router.get("/retention", response_model=RetentionOut, summary="How long data is kept.")
+def get_retention(principal: AdminDep, session: DbSession) -> RetentionOut:
+    name = session.get_one(Workspace, principal.workspace_id).name
     row = session.scalar(
         select(WorkspaceRetention).where(WorkspaceRetention.workspace_id == principal.workspace_id)
     )
-    if row is None:
-        return RetentionSetting(run_log_days=None, index_days=None)
-    return RetentionSetting.model_validate(row)
+    return RetentionOut(
+        workspace_name=name,
+        run_log_days=row.run_log_days if row else None,
+        index_days=row.index_days if row else None,
+    )
 
 
 @router.put("/retention", response_model=RetentionSetting, summary="Set how long data is kept.")

@@ -72,6 +72,8 @@ import type {
   FactoryPauseScope,
   FactoryStatus,
   FailedTask,
+  RetentionSetting,
+  WorkspaceRetention,
   GoalAlignment,
   HealthResponse,
   HeldOutScenario,
@@ -826,6 +828,27 @@ export class ScfApiClient {
       `/integration/repositories/${encodeURIComponent(connectionId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** Everything the workspace holds, as NDJSON, without its secrets (#949). */
+  async exportWorkspace(): Promise<Blob> {
+    return (await this.send("/workspace/export", {}, "application/x-ndjson")).blob();
+  }
+
+  getRetention(): Promise<WorkspaceRetention> {
+    return this.request<WorkspaceRetention>("/workspace/retention");
+  }
+
+  putRetention(body: RetentionSetting): Promise<RetentionSetting> {
+    return this.request<RetentionSetting>("/workspace/retention", { method: "PUT", body });
+  }
+
+  /** Delete the workspace and all it owns; `confirmName` is its exact name. */
+  async deleteWorkspace(confirmName: string): Promise<void> {
+    await this.request("/workspace/deletion", {
+      method: "POST",
+      body: { confirm_name: confirmName },
+    });
   }
 
   /** Background tasks that failed for good and wait for an admin (#950). */

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
+  Archive,
   Activity,
   AlertTriangle,
   Cable,
@@ -111,6 +112,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
       { label: "Databases", href: "/settings/databases", icon: Database },
       { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
+      { label: "Workspace data", href: "/settings/workspace", icon: Archive },
     ],
   },
 ];
