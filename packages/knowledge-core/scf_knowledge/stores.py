@@ -83,6 +83,7 @@ from scf_db.models import (
 )
 from scf_db.models.enums import ChunkType as DbChunkType
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
+from scf_knowledge.allowance import scan_pages, scans_used
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
@@ -942,6 +943,20 @@ class PgVectorStore:
                 .where(RetrievalChunk.path.isnot(None), mark.isnot(None))
             )
             return {path or "": found for path, found in rows}
+
+    def scan_pages(self, source_id: str) -> tuple[int, int] | None:
+        """How many pages of scans may be read, today still and in a day (#785)."""
+        with self._session_factory() as session:
+            source = session.get(KnowledgeSource, uuid.UUID(str(source_id)))
+            return scan_pages(session, source, now=datetime.now(UTC)) if source else None
+
+    def scans_used(self, source_id: str, pages: int) -> None:
+        """Count ``pages`` of scans that were read."""
+        with self._session_factory() as session:
+            source = session.get(KnowledgeSource, uuid.UUID(str(source_id)))
+            if source is not None:
+                scans_used(session, source, pages, now=datetime.now(UTC))
+            session.commit()
 
     def files_refused(self, source_id: str) -> dict[str, tuple[str, str | None, int]]:
         """The files the file reader did not read (``scf_knowledge.sync.Refusal``)."""

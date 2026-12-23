@@ -160,6 +160,8 @@ class KnowledgeSourceSummary(BaseModel):
     kind: str
     uri: str
     tracker: str | None = None
+    #: Which shared drive or cloud storage it is.
+    drive: str | None = None
     syncable: bool = False
     sync_mode: str
     sync_status: str | None = None
@@ -186,11 +188,16 @@ class KnowledgeReadingIn(BaseModel):
     """``PUT /knowledge/sources/{id}/reading``: how many pages a day are read for facts; 0 is off.
 
     A page is one model call over at most 6,000 characters. ``versions_kept`` is how many
-    versions of each document keep their text; left out, it stays as it is.
+    versions of each document keep their text. With ``read_scans``, scans and pictures are
+    read too, and each of their pages counts as one. With ``read_recordings``, only for the
+    documents added by hand, what is said in a recording is written out, and ten minutes count
+    as a page. Left out, each stays as it is.
     """
 
     pages_per_day: int = Field(ge=0, le=10_000)
     versions_kept: int | None = Field(default=None, ge=1, le=50)
+    read_scans: bool | None = None
+    read_recordings: bool | None = None
 
 
 class KnowledgeReading(KnowledgeReadingIn):
@@ -200,6 +207,8 @@ class KnowledgeReading(KnowledgeReadingIn):
     """
 
     versions_kept: int
+    read_scans: bool
+    read_recordings: bool
     pages_today: int
     cost_usd: float
     documents: dict[str, int]

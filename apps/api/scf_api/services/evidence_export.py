@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,9 +20,9 @@ from sqlalchemy.orm import Session
 
 from scf_api import __version__
 from scf_api.observability.redaction import redact_text
-from scf_api.services.attestation_service import _names_commit
+from scf_api.services.attestation_service import _names_commit, _signed_predicate, work_item_of
 from scf_contracts import AgentObjective
-from scf_contracts.attestation import SCF_AGENT
+from scf_contracts.attestation import CHANGE_PROVENANCE_PREDICATE_TYPE, SCF_AGENT
 from scf_contracts.audit import canonical_json
 from scf_contracts.run_context import CHECKS_KEY, CRITERIA_KEY, MERGE_GUARD_KEY, REVIEWS_KEY
 from scf_db.attest.repository import AttestationRepository
@@ -40,12 +41,10 @@ from scf_obs.analytics.factory import PRIMARY_ROLE
 __all__ = ["CLAIMED_LEVEL", "SPEC_VERSION", "EvidenceUnavailable", "export_evidence"]
 
 SPEC_VERSION = "0.1"
-#: What every exported bundle claims. SCF signs its own predicate type, not the
-#: specification's, so no run's evidence supports ``attested`` yet (ATT-02).
-CLAIMED_LEVEL = "traceable"
+#: What a bundle claims when it holds the specification's statement (#1068), signed when
+#: the change was attested. Any other bundle claims ``traceable``: see ``_claim``.
+CLAIMED_LEVEL = "attested"
 
-#: The recorded inputs that make up the work item as the builder read it.
-_WORK_ITEM_FIELDS = ("key", "objective", "description", "acceptance_criteria")
 _DECISIONS = {
     "approve": "approved",
     "reject": "rejected",
@@ -228,6 +227,16 @@ def _decision_record(session: Session, run: WorkflowRun) -> dict[str, Any] | Non
     }
 
 
+def _claim(predicates: list[Mapping[str, Any]], recorded: dict[str, Any]) -> str:
+    """``attested`` when every signed predicate says what the bundle records and names a
+    builder's model (ATT-05, ATT-06), else ``traceable``."""
+    supported = predicates and all(
+        all(p.get(k) == v for k, v in recorded.items()) and any(b["model"] for b in p["builders"])
+        for p in predicates
+    )
+    return CLAIMED_LEVEL if supported else "traceable"
+
+
 def export_evidence(
     session: Session, *, workspace_id: uuid.UUID, run_id: uuid.UUID
 ) -> dict[str, bytes] | None:
@@ -262,15 +271,10 @@ def export_evidence(
         raise EvidenceUnavailable("the run recorded no change (repository, base and head commit)")
     builder, artifacts = built[0]
     base, head = str(artifacts["base_commit"]), str(artifacts["head_commit"])
-    read = {k: builder.inputs[k] for k in _WORK_ITEM_FIELDS if builder.inputs.get(k)}
-    if not read:
+    work_item = work_item_of(workspace_id, task, builder)
+    if work_item is None:
         raise EvidenceUnavailable("the run did not record the work item it read")
-
-    work_item = {
-        "source": f"urn:uuid:{workspace_id}",  # the workspace whose board holds the item
-        "id": task.key,
-        "revision": "sha256:" + _sha256(canonical_json(read).encode())["sha256"],
-    }
+    criteria = builder.inputs.get("acceptance_criteria") or []
     change = {"repository": target.repo, "base_revision": base, "head_revision": head}
     attempts = [a for a in run.context.get(CHECKS_KEY) or [] if a.get("head_commit") == head]
     attempt: dict[str, Any] = max(attempts, key=lambda a: a.get("attempt", 0), default={})
@@ -282,9 +286,7 @@ def export_evidence(
                 "run_id": str(run.id),
                 "work_item": work_item,
                 "change": change,
-                "criteria": list(
-                    dict.fromkeys(str(c["id"]) for c in read.get("acceptance_criteria", []))
-                ),
+                "criteria": list(dict.fromkeys(str(c["id"]) for c in criteria)),
                 "started_at": _iso(run.started_at or run.created_at),
                 "finished_at": _iso(run.completed_at),
             },
@@ -299,9 +301,17 @@ def export_evidence(
         ),
         ("decision-record", "decision-record", _decision_record(session, run)),
     ]
-    for row in AttestationRepository(session).list(workspace_id, workflow_run_id=run.id):
-        if _names_commit(row, target.repo, head):
-            items.append(("attestation", f"attestation-{row.id}", row.envelope))
+    attested = [
+        row
+        for row in AttestationRepository(session).list(workspace_id, workflow_run_id=run.id)
+        if _names_commit(row, target.repo, head)
+    ]
+    # The format holds no other statement type than its own (ATT-02). A run attested
+    # before SCF signed one keeps SCF's own statement in its bundle.
+    published = [r for r in attested if r.predicate_type == CHANGE_PROVENANCE_PREDICATE_TYPE]
+    items += [
+        ("attestation", f"attestation-{row.id}", row.envelope) for row in published or attested
+    ]
 
     files: dict[str, bytes] = {}
     evidence = []
@@ -319,7 +329,10 @@ def export_evidence(
         evidence.append({"type": kind, "path": path, "digest": _sha256(files[path])})
     manifest = {
         "spec_version": SPEC_VERSION,
-        "claimed_level": CLAIMED_LEVEL,
+        "claimed_level": _claim(
+            [_signed_predicate(r) for r in published],
+            {"work_item": work_item, **change, "run_id": str(run.id)},
+        ),
         "factory": {"name": "Swarm Code Factory", "version": __version__},
         "work_item": work_item,
         "change": change,

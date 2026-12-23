@@ -33,7 +33,8 @@ By hand:
    or use SCF's published App.
 2. Permissions (least privilege): **Contents: Read & write**, **Pull requests:
    Read & write**, **Checks: Read-only** (the merge guard reads CI, #280),
-   **Metadata: Read-only**. Subscribe to the **Push**,
+   **Issues: Read-only** (indexing issues as knowledge), **Metadata: Read-only**, and to
+   deploy through GitHub **Actions** and **Deployments: Read & write**. Subscribe to the **Push**,
    **Check run/suite**, **Status**, and **Workflow run** webhook events.
 3. Set a **Webhook secret** (a long random string). Record it.
 4. **Generate a private key** → downloads a `.pem`. This file is the only

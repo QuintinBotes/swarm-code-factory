@@ -38,10 +38,13 @@ compose_refs() {
 }
 
 # Every `FROM <ref>` in the Dockerfiles (multi-stage: ref is the 2nd token). A
-# `FROM ${ARG}` names a first-party image built first (the sandbox base), not a pull.
+# `FROM ${ARG}` names a first-party image built first (the sandbox base), and a
+# `FROM <stage>` an earlier stage of the same file: neither is a pull.
 dockerfile_refs() {
   # shellcheck disable=SC2046 # dockerfiles() emits one safe path per line
-  grep -hE '^FROM ' $(dockerfiles) | awk '{print $2}' | grep -v '^\$' | sort -u
+  awk 'FNR == 1 { split("", stage) }
+    /^FROM / { if (!($2 in stage)) print $2; if (tolower($3) == "as") stage[$4] }' \
+    $(dockerfiles) | grep -v '^\$' | sort -u
 }
 
 check() {

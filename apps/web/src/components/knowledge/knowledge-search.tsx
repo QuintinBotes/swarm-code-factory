@@ -10,7 +10,7 @@
 
 import { useInfiniteQuery, type UseInfiniteQueryResult } from "@tanstack/react-query";
 import { SearchX } from "lucide-react";
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { errorDetail, passagePlace } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
@@ -263,6 +263,21 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const read = doc.data?.pages.flatMap((part) => part.passages) ?? [];
   const lastPart = doc.data?.pages.at(-1);
 
+  // A result from a page or a time opens there, however many parts come before it.
+  const opened = useRef<HTMLDivElement | null>(null);
+  const isLoaded = read.some((passage) => passage.id != null && passage.id === open?.id);
+  const isAhead =
+    !isLoaded && open?.id != null && passagePlace(open.metadata) !== null && doc.hasNextPage;
+  const { fetchNextPage, isFetching, isError } = doc;
+  useEffect(() => {
+    if (isAhead && !isFetching && !isError) void fetchNextPage();
+  }, [isAhead, isFetching, isError, fetchNextPage]);
+  useEffect(() => {
+    if (isLoaded && passagePlace(open?.metadata) !== null) {
+      opened.current?.scrollIntoView?.({ block: "start" });
+    }
+  }, [isLoaded, open]);
+
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
     const query = text.trim();
@@ -499,7 +514,11 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                 </p>
               ) : null}
               {read.map((passage, index) => (
-                <div key={passage.id ?? index} className="flex flex-col gap-1 text-xs">
+                <div
+                  key={passage.id ?? index}
+                  ref={passage.id != null && passage.id === open?.id ? opened : undefined}
+                  className="flex flex-col gap-1 text-xs"
+                >
                   <Place passage={passage} />
                   <PlainText text={passage.content} />
                 </div>

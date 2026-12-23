@@ -119,9 +119,13 @@ budget; the worker re-reads the caps at most every five seconds. A cap that
 cannot be evaluated (no exchange rate for its currency, or a budget store or
 ledger that cannot be read) refuses too. A budget that is not a hard cap never
 refuses: its overrun shows on `/observability/analytics/budgets`. A run can carry
-its own US-dollar cap in `context.cost_cap_usd`. Unpriced usage (local CLIs)
-counts toward no currency cap; the token budget (`SCF_AGENT_RUN_TOKEN_BUDGET`)
-still bounds it. The budget charges each model call the input it adds over the
+its own US-dollar cap in `context.cost_cap_usd`. A call without a price (a
+local CLI, or a model missing from the price table) counts toward no currency cap,
+and a hard cap does not refuse because of it. It is never shown as free: the cost
+page, the budget (`unpriced_calls`, and `alert` on a hard cap) and a refusal's reason
+say how many such calls the spend leaves out. The token budget
+(`SCF_AGENT_RUN_TOKEN_BUDGET`) still bounds them. Tokens read from or written to a
+provider's prompt cache are not in the ledger, so spend reads a little low. The budget charges each model call the input it adds over the
 previous call plus its output, not the whole re-sent conversation, so it grows
 with what a run reads and writes rather than with the square of its calls; past
 80% of it the model is asked to wrap up and finish. A run also stops after
@@ -354,8 +358,9 @@ low. Search the `api` and `worker` logs for the ledger's error, usually the data
 
 ### Unpriced model
 
-A model ran that has no price, so its calls count as free and no currency budget stops
-them. Add the price with `scf cost price-set`, then run `scf cost reprice`.
+A model ran that has no price, so no budget counts its calls and no currency budget
+stops them. SCF's default models have a price. Add the missing one with
+`scf cost price-set`, then run `scf cost reprice`.
 
 ### Agent failure rate
 

@@ -63,12 +63,13 @@ from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pul
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
 from scf_reader.client import (
     FileRefusedError,
+    FileWaitsError,
     ReaderLostError,
     ReaderUnavailableError,
     ask_reader,
     readable,
 )
-from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION
+from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION, TOO_SLOW, is_picture, is_recording
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
@@ -99,6 +100,7 @@ __all__ = [
     "is_tracker_source",
     "iter_source_files",
     "knowledge_rules",
+    "left_for_later",
     "read_repo_files",
     "resolve_sync_root",
     "sync_source",
@@ -282,6 +284,8 @@ MAX_LOST = 3
 READER_STOPPED = "the file reader stopped each time it read this file"
 #: Why a file was left for a later sync, which has to look at it again.
 NO_FILE_READER = "no_file_reader"
+#: What the reason starts with when a scan can be read on another day (#785).
+LATER = "later: "
 
 #: A file that was not read: what its bytes are known by, why it is refused (``None`` when it is
 #: to be tried again), and how often the reader was lost on it.
@@ -299,6 +303,27 @@ class ReadFilesStore(Protocol):
     def keep_refused(self, source_id: str, refused: Mapping[str, Refusal]) -> None: ...
 
 
+@runtime_checkable
+class ScanStore(Protocol):
+    """A store that knows how many pages of scans may be read, and counts them (#785)."""
+
+    def scan_pages(self, source_id: str) -> tuple[int, int] | None: ...
+
+    def scans_used(self, source_id: str, pages: int) -> None: ...
+
+
+def left_for_later(result: IndexResult) -> bool:
+    """Whether a later sync has to look at a file again, though it has not changed."""
+    return any(why == NO_FILE_READER or why.startswith(LATER) for why in result.files_skipped)
+
+
+def scans_too_many(pages: int, limit: int, *, recording: bool = False) -> str:
+    """Why a file with more scanned pages than a day allows is not read."""
+    if recording:
+        return f"it takes {pages} pages of 10 minutes, more than the daily limit of {limit}"
+    return f"it has {pages} scanned pages, more than the daily limit of {limit}"
+
+
 class FileReading:
     """The files of one sync that only the file reader can read, such as a PDF (#784).
 
@@ -312,13 +337,19 @@ class FileReading:
         store: object = None,
         source_id: str = "",
         *,
-        ask: Callable[[str, bytes], Mapping[str, Any]] = ask_reader,
+        retry_slow: bool = False,
+        ask: Callable[..., Mapping[str, Any]] = ask_reader,
     ) -> None:
         self._store = store if isinstance(store, ReadFilesStore) else None
         self._source = source_id
         self._known = self._store.files_read(source_id) if self._store else {}
         self._refused = self._store.files_refused(source_id) if self._store else {}
+        self._scans = store if isinstance(store, ScanStore) else None
+        #: Whether scans and pictures are read too.
+        self.scans = self._scans is not None and self._scans.scan_pages(source_id) is not None
         self._ask = ask
+        #: Ask again for what took too long.
+        self._again = (*TOO_SLOW, READER_STOPPED) if retry_slow else ()
         self._gone = False  # nobody waits for a missing reader once for each file
         #: Files whose passages stay as they are.
         self.kept: set[str] = set()
@@ -327,9 +358,26 @@ class FileReading:
         #: The files of this sync that were not read.
         self.refused: dict[str, Refusal] = {}
 
-    def read(self, path: str, data: bytes) -> tuple[str | None, str | None]:
-        """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``."""
-        mark = f"{READER_VERSION}.{CHUNKER_VERSION}:{hashlib.sha256(data).hexdigest()}"
+    def _mark(self, content: bytes) -> str:
+        mark = f"{READER_VERSION}.{CHUNKER_VERSION}:{hashlib.sha256(content).hexdigest()}"
+        return mark + (":scans" if self.scans else "")
+
+    def refused_before(self, path: str, known_as: str) -> str | None:
+        """Why the file at ``path`` was refused, if it was when it was ``known_as`` this."""
+        before = self._refused.get(path)
+        if before is None or before[0] != self._mark(known_as.encode()):
+            return None
+        self.refused[path] = before
+        return before[1]
+
+    def read(
+        self, path: str, data: bytes, *, known_as: str | None = None
+    ) -> tuple[str | None, str | None]:
+        """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``.
+
+        ``known_as`` tells its versions apart instead of its bytes.
+        """
+        mark = self._mark(known_as.encode() if known_as else data)
         if self._known.get(path) == mark:
             self.kept.add(path)
             return None, None
@@ -338,12 +386,15 @@ class FileReading:
             before = None
         if before is not None:
             self.refused[path] = before
-            if before[1] is not None:
+            if before[1] is not None and not before[1].startswith(self._again):
                 return None, before[1]
         try:
             if self._gone:
                 raise ReaderUnavailableError
-            text = str(self._ask(path.rsplit("/", 1)[-1], data)["text"])
+            text = self._text(path.rsplit("/", 1)[-1], data)
+        except FileWaitsError as exc:
+            self.kept.add(path)
+            return None, str(exc)
         except FileRefusedError as exc:
             self._refuse(path, (mark, str(exc), 0))
             return None, str(exc)
@@ -360,6 +411,23 @@ class FileReading:
         self.refused.pop(path, None)
         self.marks[path] = mark
         return text, None
+
+    def _text(self, name: str, data: bytes) -> str:
+        pages = self._scans.scan_pages(self._source) if self._scans and self.scans else None
+        if self._scans is None or pages is None:
+            return str(self._ask(name, data)["text"])
+        left, limit = pages
+        try:
+            found = self._ask(name, data, scans=left)
+        except FileRefusedError as exc:
+            self._scans.scans_used(self._source, exc.scanned)
+            if isinstance(exc, FileWaitsError) and exc.pages > limit:
+                raise FileWaitsError(scans_too_many(exc.pages, limit)) from None
+            if isinstance(exc, FileWaitsError):
+                raise FileWaitsError(f"{LATER}{exc}") from None
+            raise
+        self._scans.scans_used(self._source, found.get("scanned", 0))
+        return str(found["text"])
 
     def _refuse(self, path: str, refusal: Refusal) -> None:
         """Stored at once: a sync that is stopped, such as by its time limit, never gets to
@@ -662,9 +730,11 @@ def _walk(
                 skipped.setdefault("excluded_dir", []).extend(left_out)
         dirnames[:] = kept
         for filename in sorted(filenames):
-            if Path(filename).suffix.lower() in exclude_suffix_set or any(
-                fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS
-            ):
+            picture = is_picture(filename)
+            if (
+                Path(filename).suffix.lower() in exclude_suffix_set
+                and not (picture and reading.scans)
+            ) or any(fnmatch.fnmatch(filename.lower(), glob) for glob in DEFAULT_EXCLUDE_GLOBS):
                 continue
             rel_path = prefix + filename
             if (
@@ -674,7 +744,8 @@ def _walk(
             ):
                 continue
             try:
-                by_reader = readable(filename)
+                by_reader = readable(filename) and (reading.scans or not picture)
+                by_reader = by_reader and not is_recording(filename)  # only added by hand
                 limit = MAX_FILE_BYTES if by_reader else max_bytes
                 data, reason = _read_at(dir_fd, filename, limit)
             except OSError as exc:
@@ -1244,6 +1315,7 @@ def sync_source(
     prune: bool = True,
     max_commits: int | None = None,
     progress: SyncProgress | None = None,
+    retry_slow: bool = False,
 ) -> IndexResult:
     """Drive a sync from a checked-out repository ``root``.
 
@@ -1256,7 +1328,8 @@ def sync_source(
     memory holds one batch's text and chunks, not the tree's. ``progress`` is
     called after each batch. With ``max_commits`` (see :func:`commit_limit`) and
     ``root`` a git checkout, up to that many commits (of ``HEAD`` on a full sync,
-    ``base_ref..head_ref`` on an incremental one) are indexed too.
+    ``base_ref..head_ref`` on an incremental one) are indexed too. ``retry_slow`` asks
+    the file reader again for what took too long before.
     """
     check_ref(base_ref)
     check_ref(head_ref)
@@ -1266,7 +1339,7 @@ def sync_source(
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
     redact = redactor(store, source_id)
-    reading = FileReading(store, source_id)
+    reading = FileReading(store, source_id, retry_slow=retry_slow)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
         history = _history(root, "HEAD", max_commits, redact)
         files = iter_source_files(root, skipped=skipped, rules=rules, reading=reading)

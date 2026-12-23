@@ -103,6 +103,7 @@ class AttestationRepository:
         *,
         subject_digest: str | None = None,
         predicate_type: str | None = None,
+        exclude_predicate_type: str | None = None,
         workflow_run_id: UUID | None = None,
         agent_run_id: UUID | None = None,
         spec_key: str | None = None,
@@ -115,6 +116,8 @@ class AttestationRepository:
             query = query.where(Attestation.subject_digest == subject_digest)
         if predicate_type is not None:
             query = query.where(Attestation.predicate_type == predicate_type)
+        if exclude_predicate_type is not None:
+            query = query.where(Attestation.predicate_type != exclude_predicate_type)
         if workflow_run_id is not None:
             query = query.where(Attestation.workflow_run_id == workflow_run_id)
         if agent_run_id is not None:

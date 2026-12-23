@@ -27,6 +27,7 @@ outbound ``activity_events`` scan.
 from __future__ import annotations
 
 import builtins
+import contextlib
 import hashlib
 import importlib
 import logging
@@ -208,13 +209,8 @@ class PMConnectionService:
                 account_label = cfg.api_token_email
 
             # Per-connection webhook signing secret -> vault.
-            webhook_secret = secrets.token_hex(32)
-            wh_info = self._vault.put_secret(
-                workspace_id=workspace_id,
-                name=f"pm-webhook:{cfg.provider.value}:{cfg.external_project_key}",
-                secret=webhook_secret,
-                kind=APIKeyKind.INTEGRATION_TOKEN,
-                provider=cfg.provider.value,
+            webhook_secret_ref, _ = self._put_webhook_secret(
+                workspace_id, provider, cfg.external_project_key
             )
 
             config: dict = {}
@@ -241,7 +237,7 @@ class PMConnectionService:
                 status_map=cfg.status_map or default_status,
                 priority_map=cfg.priority_map or default_priority,
                 field_map=cfg.field_map,
-                webhook_secret_ref=str(wh_info.id),
+                webhook_secret_ref=webhook_secret_ref,
                 status=PMConnectionStatus.PENDING,
                 config=config,
             )
@@ -397,6 +393,27 @@ class PMConnectionService:
             session.expunge(conn)
             return conn
 
+    def replace_webhook_secret(
+        self, workspace_id: uuid.UUID, connection_id: uuid.UUID
+    ) -> tuple[PMConnection, str]:
+        """Give the connection a new webhook secret; the old one stops working at once (#1075).
+
+        Also for a connection whose stored secret is gone.
+        """
+        with self._sf() as session:
+            conn = self._load(session, workspace_id, connection_id, lock=True)
+            old_ref = conn.webhook_secret_ref
+            conn.webhook_secret_ref, secret = self._put_webhook_secret(
+                workspace_id, conn.provider, conn.external_project_key
+            )
+            session.commit()
+            session.refresh(conn)
+            session.expunge(conn)
+        if old_ref:
+            with contextlib.suppress(SecretNotFoundError, ValueError):
+                self._vault.delete_secret(workspace_id, uuid.UUID(old_ref))
+        return conn, secret
+
     def disconnect(self, workspace_id: uuid.UUID, connection_id: uuid.UUID) -> PMConnection:
         """Best-effort unregister webhook + mark disabled; retain links + audit."""
         with self._sf() as session:
@@ -471,7 +488,7 @@ class PMConnectionService:
         skipped deliveries (disabled / outbound-only) are never enqueued.
         """
         adapter = self._build_adapter(connection)
-        secret = self._webhook_secret(connection)
+        secret = self.webhook_secret(connection)
         if not adapter.verify_webhook(body, headers, secret or ""):
             return 401, None
 
@@ -646,9 +663,14 @@ class PMConnectionService:
     # ------------------------------------------------------------------ #
 
     def _load(
-        self, session: Session, workspace_id: uuid.UUID, connection_id: uuid.UUID
+        self,
+        session: Session,
+        workspace_id: uuid.UUID,
+        connection_id: uuid.UUID,
+        *,
+        lock: bool = False,
     ) -> PMConnection:
-        conn = session.get(PMConnection, connection_id)
+        conn = session.get(PMConnection, connection_id, with_for_update=lock or None)
         if conn is None or conn.workspace_id != workspace_id:
             raise PMConnectionNotFound(str(connection_id))
         return conn
@@ -701,7 +723,21 @@ class PMConnectionService:
             return linear_auth.api_key_header(secret)
         return linear_auth.bearer_header(secret)
 
-    def _webhook_secret(self, connection: PMConnection) -> str | None:
+    def _put_webhook_secret(
+        self, workspace_id: uuid.UUID, provider: PMProvider, project_key: str
+    ) -> tuple[str, str]:
+        """Store a new webhook secret; its vault reference and the secret itself."""
+        secret = secrets.token_hex(32)
+        info = self._vault.put_secret(
+            workspace_id=workspace_id,
+            name=f"pm-webhook:{provider.value}:{project_key}",
+            secret=secret,
+            kind=APIKeyKind.INTEGRATION_TOKEN,
+            provider=provider.value,
+        )
+        return str(info.id), secret
+
+    def webhook_secret(self, connection: PMConnection) -> str | None:
         if not connection.webhook_secret_ref:
             return None
         try:

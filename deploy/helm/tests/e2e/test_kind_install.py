@@ -639,7 +639,7 @@ def test_an_agent_run_is_its_own_job_and_leaves_nothing_behind(pod_backend: str)
         "--set", "runs.executor=kubernetes,runs.memoryMb=512",
         "--set-json", "runs.cpus=0.25",
         "--set", "networkPolicy.enabled=true",
-        "--set-string", "secrets.data.SCF_ALLOW_SCRIPTED_AGENT=1",
+        "--set", "scf.allowScriptedAgent=true",
         "--set-string", "secrets.data.SCF_RUN_RECONCILE_INTERVAL_SECONDS=5",
         "--wait", "--timeout", "10m",
     )  # fmt: skip

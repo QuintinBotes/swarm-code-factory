@@ -25,7 +25,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: file-reader
-          image: {{ include "swarm-code-factory.image" (dict "ctx" . "wl" .Values.worker) }}
+          image: {{ include "swarm-code-factory.image" (dict "ctx" . "wl" (dict "image" (.Values.fileReader.image | default .Values.worker.image))) }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["python", "-m", "scf_reader.server"]
           securityContext:
@@ -50,9 +50,20 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.fileReader.speechModels.existingClaim }}
+            - name: models
+              mountPath: /models
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             medium: Memory
-            sizeLimit: 256Mi
+            sizeLimit: {{ .Values.fileReader.tmpSize }}
+        {{- with .Values.fileReader.speechModels.existingClaim }}
+        - name: models
+          persistentVolumeClaim:
+            claimName: {{ . }}
+            readOnly: true
+        {{- end }}
 {{- end }}

@@ -1051,6 +1051,7 @@ def test_sources_never_return_config_or_uri_credentials(
         "sync_mode",
         "sync_status",
         "web_format",
+        "drive",
         "refresh_minutes",
         "next_refresh_at",
         "failures",
@@ -1294,7 +1295,15 @@ def test_the_reading_is_audited_and_says_what_it_used_and_cost(
             select(AuditLog).where(AuditLog.action == "knowledge_source.reading_changed")
         ).all()
         changes = [(e.before, e.after) for e in entries]
-        off, on = ({"pages_per_day": pages, "versions_kept": 5} for pages in (0, 25))
+        off, on = (
+            {
+                "pages_per_day": pages,
+                "versions_kept": 5,
+                "read_scans": False,
+                "read_recordings": False,
+            }
+            for pages in (0, 25)
+        )
         assert (off, on) in changes
 
 
@@ -1335,6 +1344,35 @@ def test_an_admin_says_how_many_versions_of_a_document_are_kept(
     with session_factory() as session:
         rows = session.scalars(select(WorldDocument).order_by(WorldDocument.version))
         assert [row.text for row in rows] == [None, None, "words"]
+
+
+def test_switching_scans_on_has_the_next_push_look_at_them_all(
+    client: TestClient, source_id: uuid.UUID, session_factory: sessionmaker[Session]
+) -> None:
+    kept = []
+    for saved in ({"pages_per_day": 3}, {"pages_per_day": 3, "read_scans": True}):
+        with session_factory() as session:
+            session.get_one(KnowledgeSource, source_id).last_synced_commit = "a" * 40
+            session.commit()
+        client.put(f"/knowledge/sources/{source_id}/reading", json=saved)
+        with session_factory() as session:
+            kept.append(session.get_one(KnowledgeSource, source_id).last_synced_commit)
+    assert kept == ["a" * 40, None]
+
+
+def test_scans_are_read_only_when_an_admin_says_so_too(
+    client: TestClient, source_id: uuid.UUID
+) -> None:
+    url = f"/knowledge/sources/{source_id}/reading"
+    assert client.put(url, json={"pages_per_day": 3}).json()["read_scans"] is False
+    # Only what is added by hand may be a recording (#785).
+    sound = client.put(url, json={"pages_per_day": 3, "read_recordings": True})
+    assert (sound.status_code, "Added by hand" in sound.text) == (422, True)
+    saved = client.put(url, json={"pages_per_day": 3, "read_scans": True})
+    assert saved.json()["read_scans"] is True
+    assert client.put(url, json={"pages_per_day": 4}).json()["read_scans"] is True
+    # Without a limit nothing is read, scans neither.
+    assert client.put(url, json={"pages_per_day": 0}).json()["read_scans"] is False
 
 
 def test_the_reading_of_another_workspaces_source_is_not_found(

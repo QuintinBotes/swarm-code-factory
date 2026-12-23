@@ -257,6 +257,7 @@ class InMemoryCostLedger:
             entry.prompt_tokens += row["prompt_tokens"]
             entry.completion_tokens += row["completion_tokens"]
             entry.request_count += 1
+            entry.unpriced_calls += row["price_id"] is None
             total += row["cost_usd"]
             prompt += row["prompt_tokens"]
             completion += row["completion_tokens"]
@@ -266,6 +267,7 @@ class InMemoryCostLedger:
             total_cost_usd=total,
             total_prompt_tokens=prompt,
             total_completion_tokens=completion,
+            unpriced_calls=sum(b.unpriced_calls for b in buckets.values()),
             group_by=group_by,
             buckets=sorted(buckets.values(), key=lambda b: b.key),
             from_=frm,
@@ -504,6 +506,7 @@ class SqlCostReader:
                 entry.prompt_tokens += row.prompt_tokens
                 entry.completion_tokens += row.completion_tokens
                 entry.request_count += 1
+                entry.unpriced_calls += row.price_id is None
                 total += cost
                 prompt += row.prompt_tokens
                 completion += row.completion_tokens
@@ -513,6 +516,7 @@ class SqlCostReader:
             total_cost_usd=total,
             total_prompt_tokens=prompt,
             total_completion_tokens=completion,
+            unpriced_calls=sum(b.unpriced_calls for b in buckets.values()),
             group_by=group_by,
             buckets=sorted(buckets.values(), key=lambda b: b.key),
             from_=frm,

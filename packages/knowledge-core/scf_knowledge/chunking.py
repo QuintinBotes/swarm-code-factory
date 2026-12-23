@@ -77,7 +77,10 @@ DEFAULT_MAX_CHARS: int = 1200
 _HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(\S.*)$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 #: Markdown, and what the file reader turns into it (#784).
-_MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx", ".csv")
+_MARKDOWN_SUFFIXES = (
+    *(".md", ".mdx", ".mdc", ".markdown", ".csv"),
+    *(".pdf", ".docx", ".pptx", ".xlsx", ".png", ".jpg", ".jpeg", ".tif", ".tiff"),
+)
 #: The row of dashes under a table's heading row, and what ends a cell.
 TABLE_RULE_RE = re.compile(r"^(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
 CELL_END_RE = re.compile(r"(?<!\\)\|")
@@ -86,7 +89,8 @@ _QUOTED_RE = re.compile(r'(^|[,;\t|\n])"(?:[^"]|"")*(?:"|$)')
 #: Where in a file that isn't text itself what follows is from (``scf_reader.marks``).
 _MARK_RE = re.compile(
     r"^<!-- (?:(?P<kind>page|slide) (?P<number>\d{1,6})"
-    r"|sheet (?P<sheet>.+) (?P<cells>[A-Z]+\d+:[A-Z]+\d+)) -->$"
+    r"|sheet (?P<sheet>.+) (?P<cells>[A-Z]+\d+:[A-Z]+\d+)"
+    r"|time (?P<start>\d+:\d\d:\d\d) (?P<end>\d+:\d\d:\d\d) (?P<speaker>Speaker \d+)) -->$"
 )
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 # A top-level front-matter key (no indentation), and a body line that starts
@@ -729,8 +733,16 @@ def _not_prose(line: str) -> bool:
 def _place(mark: re.Match[str]) -> dict[str, object]:
     if mark["kind"]:
         return {mark["kind"]: int(mark["number"])}
+    if mark["speaker"]:
+        start, end = (_seconds(mark[at]) for at in ("start", "end"))
+        return {"start": start, "end": end, "speaker": mark["speaker"]}
     # A spreadsheet program allows 31 letters, a file any number.
     return {"sheet": mark["sheet"][:MAX_SHEET_CHARS], "cells": mark["cells"]}
+
+
+def _seconds(clock: str) -> int:
+    hours, minutes, seconds = map(int, clock.split(":"))
+    return hours * 3_600 + minutes * 60 + seconds
 
 
 def _fit_header(header: str, max_chars: int) -> tuple[str, int]:
@@ -813,7 +825,8 @@ def chunk_markdown(
     breadcrumb too; ``start_line``/``end_line`` span the body after it.
 
     A mark such as ``<!-- page 12 -->`` ends a chunk and isn't part of any; those after it
-    have ``page``, ``slide``, or ``sheet`` and ``cells`` in their metadata (#784).
+    have ``page``, ``slide``, or ``sheet`` and ``cells`` in their metadata (#784), or of a
+    recording ``start`` and ``end`` in seconds and ``speaker`` (#785).
     """
     if not src.strip():
         return []

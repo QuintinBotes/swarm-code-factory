@@ -4,8 +4,8 @@
 * ``scf.knowledge.mcp_incremental_sync`` — skip unchanged by change-token/hash,
   still tombstone-sweep on a complete enumeration.
 
-A web page or a feed (#778) and a connected board (#780) are synced the same way, by
-another fetcher. When a source is read again is
+A web page or a feed (#778), a connected board and a shared drive (#780) are synced the same
+way, by another fetcher. When a source is read again is
 :mod:`~scf_worker.tasks.knowledge_refresh`'s business.
 
 The heavy lifting is :class:`~scf_knowledge.mcp_indexer.McpSyncIndexer`; the
@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.auth.service import get_auth_service
 from scf_api.observability.audit import AuditLog
 from scf_api.security.ssrf import SsrfPinnedTransport
+from scf_api.services.drives import open_source, service_client
 from scf_api.services.pm_service import PMConnectionService
 from scf_api.settings import get_settings
 from scf_contracts import MCPCapabilities, MCPConnection
@@ -41,6 +42,7 @@ from scf_knowledge import (
     SqlSyncRunRecorder,
     SyncDirection,
 )
+from scf_knowledge.drives import DriveFetcher
 from scf_knowledge.fetch import WebClient
 from scf_knowledge.mcp_chunking import McpResourceSnapshot
 from scf_knowledge.mcp_indexer import (
@@ -51,8 +53,8 @@ from scf_knowledge.mcp_indexer import (
     server_token,
 )
 from scf_knowledge.schedule import OpenRunError
-from scf_knowledge.sync import redactor
-from scf_knowledge.web_sources import read_by_fetcher, web_fetcher, web_format
+from scf_knowledge.sync import FileReading, redactor
+from scf_knowledge.web_sources import drive_kind, read_by_fetcher, web_fetcher, web_format
 from scf_worker.adapters.boards import WebTransport, board_fetcher
 from scf_worker.adapters.gateway_fetcher import GatewayMcpResourceFetcher
 from scf_worker.celery_app import celery_app
@@ -66,6 +68,10 @@ __all__ = [
     "mcp_incremental_sync_task",
     "run_sync",
 ]
+
+
+#: The longest one file of a drive may take to come in.
+DRIVE_SECONDS = 180.0
 
 
 def _int_env(name: str, default: int) -> int:
@@ -153,19 +159,7 @@ def _web_client() -> WebClient:
 
 def _service_client() -> WebClient:
     """For a service someone connected: a private address only if the operator allows it."""
-    settings = get_settings()
-    return WebClient(
-        lambda inner: SsrfPinnedTransport(
-            inner=inner,
-            allow_private=settings.ssrf_allow_private,
-            allowlist=settings.outbound_allowlist,
-        ),
-        any_port=settings.outbound_allowlist,
-        refused=(
-            "is not a public address, which only the operator can allow "
-            "(SCF_OUTBOUND_ALLOWLIST or SCF_SSRF_ALLOW_PRIVATE)"
-        ),
-    )
+    return service_client(get_settings())
 
 
 def _connections(
@@ -204,7 +198,10 @@ def run_sync(
     own = descriptor["own"]
     client = None
     if own is not None and fetcher is None:
-        client = _web_client() if web_format(own) else _service_client()
+        if drive_kind(own):
+            client = service_client(get_settings(), total_seconds=DRIVE_SECONDS)
+        else:
+            client = _web_client() if web_format(own) else _service_client()
     store = store if store is not None else build_knowledge_service()
 
     def known(uri: str) -> str | None:
@@ -213,6 +210,12 @@ def run_sync(
 
     if client is not None and web_format(own):
         fetcher = web_fetcher(own, client, known)
+    elif client is not None and drive_kind(own):
+        try:
+            drive = open_source(own, get_auth_service().vault, client)
+            fetcher = DriveFetcher(drive, FileReading(store, str(source_uuid)))
+        except ValueError as exc:
+            fetcher = _NoFetcher(exc)
     elif client is not None:
         connections = _connections(factory, WebTransport(client))
         try:
@@ -246,6 +249,8 @@ def run_sync(
     finally:
         if client is not None:
             client.close()
+    if isinstance(fetcher, DriveFetcher):
+        fetcher.done(complete=report.error is None and not report.sweep_skipped)
     _finalize_source(
         factory,
         source_uuid,

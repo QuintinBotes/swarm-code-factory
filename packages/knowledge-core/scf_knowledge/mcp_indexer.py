@@ -42,6 +42,7 @@ _logger = logging.getLogger("scf_knowledge.mcp_indexer")
 __all__ = [
     "ChunkIndexStore",
     "LedgerRow",
+    "LeftOutError",
     "McpResourceChunkerProto",
     "McpResourceFetcher",
     "McpSyncIndexer",
@@ -66,6 +67,11 @@ MAX_TITLE = 1000
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+class LeftOutError(ValueError):
+    """What a fetcher's ``read_resource`` raises for a document that it can't read; the message
+    is the reason. It stops no other, and what was read of it before stays."""
 
 
 class SyncDirection(StrEnum):
@@ -320,7 +326,14 @@ class McpSyncIndexer:
             self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
             return
 
-        snapshot = self._fetcher.read_resource(ref.uri)
+        try:
+            snapshot = self._fetcher.read_resource(ref.uri)
+        except LeftOutError as exc:
+            _skipped(report, ref.uri, str(exc))
+            report.resources_skipped += 1
+            if live:
+                self._ledger.mark_seen(source_id, ref.uri, sync_run_id=run_id)
+            return
         if snapshot.partial:  # not noted as read, so that the next sync tries again
             token = None
             if live and live.change_token is not None:  # what is indexed was read in full

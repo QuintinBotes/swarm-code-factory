@@ -15,7 +15,10 @@ grounded seams) and turns it into a signed, tamper-evident record:
 4. INSERT one append-only :class:`Attestation` row;
 5. emit ``changeset.attested`` through :class:`SqlAuditWriter` (atomic + per-
    workspace hash-chained), whose ``detail_ref`` points back at the attestation
-   row; the returned :attr:`AuditLog.seq` is recorded on the attestation.
+   row; the returned :attr:`AuditLog.seq` is recorded on the attestation;
+6. sign the Software Factory Specification's own change-provenance statement for the
+   same change and store it as a second row, once per change (#1068), so a tool that
+   knows only the specification can check it.
 
 Because the ``attestation`` table is append-only (a BEFORE UPDATE trigger on
 Postgres), ``audit_seq`` cannot be written by a post-insert UPDATE. The service
@@ -52,6 +55,7 @@ from scf_approval.models import (
 )
 from scf_contracts import AgentObjective
 from scf_contracts.attestation import (
+    CHANGE_PROVENANCE_PREDICATE_TYPE,
     CHANGESET_PROVENANCE_PREDICATE_TYPE,
     DSSE_PAYLOAD_TYPE_INTOTO,
     AssistanceIdentity,
@@ -71,6 +75,7 @@ from scf_contracts.attestation import (
     Verification,
     WeakenedTestsSummary,
     decode_statement,
+    encode_statement,
 )
 from scf_contracts.audit import AuditEvent, canonical_json
 from scf_contracts.run_context import (
@@ -80,10 +85,14 @@ from scf_contracts.run_context import (
     INDEPENDENT_REVIEW_CHECK,
     INSTRUCTION_FILES_KEY,
     MERGE_GUARD_KEY,
+    MODEL_FALLBACK_KEY,
     MUTATION_KEY,
+    POLICY_SHA256_KEY,
     RED_TEAM_CHECK,
     REPOSITORIES_KEY,
     REVIEWS_KEY,
+    REVISION_BRANCH_KEY,
+    REVISION_BRANCHES_KEY,
     SCOPE_KEY,
     TEST_INTEGRITY_KEY,
 )
@@ -134,8 +143,15 @@ def attestation_for(
     repository: str,
     head_commit: str,
 ) -> Attestation | None:
-    """The run's stored attestation naming ``head_commit`` of ``repository``, if any (#195)."""
-    rows = AttestationRepository(session).list(workspace_id, workflow_run_id=workflow_run_id)
+    """The run's stored attestation naming ``head_commit`` of ``repository``, if any (#195).
+
+    SCF's own; never the specification's statement signed beside it (#1068).
+    """
+    rows = AttestationRepository(session).list(
+        workspace_id,
+        workflow_run_id=workflow_run_id,
+        exclude_predicate_type=CHANGE_PROVENANCE_PREDICATE_TYPE,
+    )
     return next((r for r in rows if _names_commit(r, repository, head_commit)), None)
 
 
@@ -153,6 +169,63 @@ def _made_commits(run: AgentRun) -> bool:
     return bool(head and base and head != base)
 
 
+#: The recorded inputs that make up the work item as the builder read it.
+_WORK_ITEM_FIELDS = ("key", "objective", "description", "acceptance_criteria")
+
+
+def work_item_of(workspace_id: uuid.UUID, task: Task, builder: AgentRun) -> dict[str, str] | None:
+    """The specification's name for the work item ``builder`` read; ``None`` if unrecorded.
+
+    The signed statement and the exported manifest both take it from here (ATT-05).
+    """
+    read = {k: builder.inputs[k] for k in _WORK_ITEM_FIELDS if builder.inputs.get(k)}
+    if not read:
+        return None
+    return {
+        "source": f"urn:uuid:{workspace_id}",  # the workspace whose board holds the item
+        "id": task.key,
+        "revision": "sha256:" + hashlib.sha256(canonical_json(read).encode()).hexdigest(),
+    }
+
+
+def _in_repository(run: AgentRun, repository: str) -> Mapping[str, Any]:
+    """The run's artifacts, or its entry for ``repository`` when it has several (#381)."""
+    artifacts = _artifacts(run)
+    entries = artifacts.get(REPOSITORIES_KEY)
+    if not entries:
+        return artifacts
+    return next((e for e in entries if e.get("repo") == repository), {})
+
+
+def _started_from(run: AgentRun, repository: str) -> str | None:
+    """The head of an earlier run that ``run`` continued in ``repository`` (#387, #1071)."""
+    context = (run.inputs or {}).get("context") or {}
+    several = context.get(REVISION_BRANCHES_KEY) or {}
+    return (several.get(repository) or context.get(REVISION_BRANCH_KEY) or {}).get("head")
+
+
+def _writers(runs: list[AgentRun], builder: AgentRun, repository: str) -> list[AgentRun]:
+    """Every run whose commits are in the change ``builder`` left, the latest first (ATT-07).
+
+    Follows the heads each run continued from, so an attempt whose commits were dropped
+    is not named, nor is one that left the head as it found it.
+    """
+    wrote, seen, chain = [], {builder.id}, [builder]
+    for run in chain:  # grows with the runs each one continued
+        left, start = _in_repository(run, repository), _started_from(run, repository)
+        if left.get("head_commit") != (start or left.get("base_commit")):
+            wrote.append(run)
+        for other in runs:
+            if (
+                start
+                and other.id not in seen
+                and _in_repository(other, repository).get("head_commit") == start
+            ):
+                seen.add(other.id)
+                chain.append(other)
+    return wrote
+
+
 __all__ = [
     "ATTESTED_ACTION",
     "AttestationService",
@@ -160,6 +233,7 @@ __all__ = [
     "attestation_for",
     "compute_policy_version_hash",
     "spec_and_prs",
+    "work_item_of",
 ]
 
 #: Agent runs on a workflow run that judge or draft checks, never build the change.
@@ -287,7 +361,8 @@ class AttestationService:
 
         Reads the truthful provenance, signs an in-toto Statement, inserts the
         append-only :class:`Attestation`, and chains a ``changeset.attested``
-        audit event whose ``seq`` is recorded on the row. Returns the row.
+        audit event whose ``seq`` is recorded on the row. Returns the row. The
+        specification's statement for the same change is stored beside it (#1068).
 
         ``policy_approver`` is the decider of a policy approval (``policy_decider``).
 
@@ -318,6 +393,8 @@ class AttestationService:
         spec_key, spec_version, link_prs = spec_and_prs(self._session, workspace_id, run.task_id)
         resolved_prs = pr_numbers if pr_numbers is not None else link_prs
         prompt_spec_revision = self._prompt_spec_revision(workspace_id, spec_key, spec_version)
+        # The digest of the policy file, when the run recorded one with this commit (#1068).
+        policy_digest = artifacts.get(POLICY_SHA256_KEY) if recorded and policy is None else None
         policy_source = policy if policy is not None else _run_policy(run)
 
         external = self._external_execution(agent)
@@ -328,7 +405,7 @@ class AttestationService:
             model_version=None if external else _model_version(agent.output),
             prompt_spec_revision=prompt_spec_revision,
             sandbox_tier=None if external else SandboxKind(agent.sandbox_kind.value),
-            policy_version_hash=compute_policy_version_hash(policy_source),
+            policy_version_hash=policy_digest or compute_policy_version_hash(policy_source),
             tool_calls=[] if external else _tool_calls(agent.steps),
             human_approver=human_approver,
             policy_approver=policy_approver,
@@ -366,12 +443,129 @@ class AttestationService:
             predicate=predicate,
         )
 
+        row = self._store(
+            statement,
+            subject_digest=f"sha256:{subject_hex}",
+            workspace_id=workspace_id,
+            workflow_run_id=workflow_run_id,
+            agent_run_id=agent.id,
+            pr_numbers=list(resolved_prs),
+            spec_key=spec_key,
+            spec_version=spec_version,
+            actor_id=actor_id,
+        )
+        if repository is not None and head_commit is not None:
+            self._attest_for_specification(row, run, repository, head_commit, actor_id)
+        return row
+
+    def _attest_for_specification(
+        self,
+        beside: Attestation,
+        run: WorkflowRun,
+        repository: str,
+        head_commit: str,
+        actor_id: uuid.UUID | None,
+    ) -> None:
+        """Sign the specification's change-provenance statement (section 5.4), once per change.
+
+        It says only what the run recorded: a run with no base commit, work item or policy
+        digest on record (one made before #1068 has no digest) gets none. The builder is the
+        latest run that recorded the head, whichever caller attests it, so every attestation
+        of a change yields the same statement and only the first stores it.
+        """
+        task = self._session.get(Task, run.task_id)
+        builder = self._representative_agent_run(run.id, head_commit=head_commit)
+        assert task is not None and builder is not None  # a run has both once it is attested
+        left = _in_repository(builder, repository)
+        base, policy = left.get("base_commit"), left.get(POLICY_SHA256_KEY)
+        work_item = work_item_of(run.workspace_id, task, builder)
+        if left.get("head_commit") != head_commit or not (base and policy and work_item):
+            return
+        runs = list(
+            self._session.scalars(
+                select(AgentRun)
+                .where(AgentRun.workflow_run_id == run.id, AgentRun.role.not_in(_NOT_BUILDERS))
+                .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
+            )
+        )
+        wrote = _writers(runs, builder, repository)
+        builders = [one for writer in wrote for one in self._builders(writer)]
+        if not builders:
+            return
+        predicate: dict[str, Any] = {
+            "work_item": work_item,
+            "repository": repository,
+            "base_revision": base,
+            "head_revision": head_commit,
+            "run_id": str(run.id),
+            "builders": [b for n, b in enumerate(builders) if b not in builders[:n]],
+            "policy_digest": {"sha256": policy},
+        }
+        tiers = {
+            None if self._external_execution(writer) else writer.sandbox_kind.value
+            for writer in wrote
+        }
+        if len(tiers) == 1 and (tier := tiers.pop()):  # the format has room for one
+            predicate["isolation_tier"] = tier
+        statement = Statement(
+            subject=[
+                Subject(
+                    name=repository, digest=DigestSet.model_validate({"gitCommit": head_commit})
+                )
+            ],
+            predicateType=CHANGE_PROVENANCE_PREDICATE_TYPE,
+            predicate=predicate,
+        )
+        stored = self._repo.list(
+            run.workspace_id,
+            workflow_run_id=run.id,
+            predicate_type=CHANGE_PROVENANCE_PREDICATE_TYPE,
+        )
+        if encode_statement(statement) in [row.envelope["payload"] for row in stored]:
+            return
+        self._store(
+            statement,
+            subject_digest=f"gitCommit:{head_commit}",
+            workspace_id=run.workspace_id,
+            workflow_run_id=run.id,
+            agent_run_id=builder.id,
+            pr_numbers=beside.pr_numbers,
+            spec_key=beside.spec_key,
+            spec_version=beside.spec_version,
+            actor_id=actor_id,
+        )
+
+    def _builders(self, run: AgentRun) -> list[dict[str, str | None]]:
+        """Who wrote ``run``'s commits: its models, or the external runner that made them.
+
+        A runner's model is only its own claim, so it reads as not known (#262).
+        """
+        if external := self._external_execution(run):
+            return [{"identity": external.runner, "model": None}]
+        fell_back = (_artifacts(run).get(MODEL_FALLBACK_KEY) or {}).get("to")
+        ran = run.model or None
+        models = [fell_back, ran] if fell_back else [ran]
+        return [{"identity": AssistanceIdentity(model=m).trailer, "model": m} for m in models]
+
+    def _store(
+        self,
+        statement: Statement,
+        *,
+        subject_digest: str,
+        workspace_id: uuid.UUID,
+        workflow_run_id: uuid.UUID,
+        agent_run_id: uuid.UUID,
+        pr_numbers: list[Any],
+        spec_key: str | None,
+        spec_version: int | None,
+        actor_id: uuid.UUID | None,
+    ) -> Attestation:
+        """Sign ``statement`` and append it, chained to its own audit event."""
         payload_bytes = canonical_json(statement.model_dump(mode="json", by_alias=True)).encode(
             "utf-8"
         )
         envelope = self._signer.sign(payload_type=DSSE_PAYLOAD_TYPE_INTOTO, payload=payload_bytes)
         payload_hash = hashlib.sha256(pae(DSSE_PAYLOAD_TYPE_INTOTO, payload_bytes)).hexdigest()
-        subject_digest = f"sha256:{subject_hex}"
 
         # Pre-generate the id so the audit event's detail_ref can point at this
         # row before it is inserted; the append-only table forbids writing
@@ -390,12 +584,12 @@ class AttestationService:
                 detail_ref={"table": "attestation", "id": str(attestation_id)},
                 details={
                     "keyid": self._signer.keyid,
-                    "predicate_type": CHANGESET_PROVENANCE_PREDICATE_TYPE,
+                    "predicate_type": statement.predicateType,
                     "subject_digest": subject_digest,
                     "payload_hash": payload_hash,
-                    "agent_run_id": str(agent.id),
+                    "agent_run_id": str(agent_run_id),
                     "workflow_run_id": str(workflow_run_id),
-                    "pr_numbers": list(resolved_prs),
+                    "pr_numbers": pr_numbers,
                     "spec_key": spec_key,
                     "spec_version": spec_version,
                 },
@@ -406,13 +600,13 @@ class AttestationService:
             workspace_id,
             id=attestation_id,
             subject_digest=subject_digest,
-            predicate_type=CHANGESET_PROVENANCE_PREDICATE_TYPE,
+            predicate_type=statement.predicateType,
             envelope=envelope.model_dump(mode="json"),
             payload_hash=payload_hash,
             keyid=self._signer.keyid,
             workflow_run_id=workflow_run_id,
-            agent_run_id=agent.id,
-            pr_numbers=list(resolved_prs),
+            agent_run_id=agent_run_id,
+            pr_numbers=pr_numbers,
             spec_key=spec_key,
             spec_version=spec_version,
             audit_seq=audit_log.seq,
@@ -438,7 +632,11 @@ class AttestationService:
         if run is None:
             raise ValueError(f"workflow_run {workflow_run_id} not found")
         ci = self._verification(run, head_commit, phase).ci
-        for row in self._repo.list(run.workspace_id, workflow_run_id=workflow_run_id):
+        for row in self._repo.list(
+            run.workspace_id,
+            workflow_run_id=workflow_run_id,
+            exclude_predicate_type=CHANGE_PROVENANCE_PREDICATE_TYPE,
+        ):
             predicate = _signed_predicate(row)
             signed = predicate.get("verification") or {}
             if (

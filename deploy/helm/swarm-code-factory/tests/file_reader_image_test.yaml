@@ -1,0 +1,34 @@
+suite: file reader image (#785)
+templates:
+  - templates/file-reader/deployment.yaml
+tests:
+  - it: runs from the worker's image
+    set:
+      worker.image.repository: worker
+      worker.image.tag: "9.9.9"
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: /worker:9\.9\.9$
+  - it: runs from its own image when it is given one, such as the one that reads scans
+    set:
+      fileReader.image.repository: file-reader
+      fileReader.image.tag: "9.9.9"
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: /file-reader:9\.9\.9$
+  - it: gets the speech models read-only, and only when there are any
+    set:
+      fileReader.speechModels.existingClaim: speech
+      fileReader.tmpSize: 512Mi
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: models, mountPath: /models, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content: {name: models, persistentVolumeClaim: {claimName: speech, readOnly: true}}
+      - equal:
+          path: spec.template.spec.volumes[0].emptyDir.sizeLimit
+          value: 512Mi

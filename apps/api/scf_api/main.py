@@ -33,7 +33,7 @@ from scf_api.settings import Settings, get_settings
 from scf_api.sso.errors import ScimApiError
 from scf_contracts.sso import ScimError
 from scf_obs.telemetry import setup_telemetry
-from scf_reader.kinds import MAX_FILE_BYTES
+from scf_reader.kinds import MAX_RECORDING_BYTES
 from scf_world.vocabulary_file import MAX_BYTES
 
 
@@ -101,7 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # A file of the largest size, and what JSON adds to it.
             VOCABULARY_IMPORT_PATH: max(cfg.max_body_bytes, 2 * MAX_BYTES),
             DOCUMENTS_PATH: MAX_DOCUMENT_BODY_BYTES,
-            FILES_PATH: MAX_FILE_BYTES,
+            FILES_PATH: MAX_RECORDING_BYTES,  # the route has a lower limit for other files
             # The bundle in base64, and what the result carries besides.
             RUNNER_RESULT_PATH: cfg.runner_bundle_max_bytes * 4 // 3 + cfg.max_body_bytes,
         },

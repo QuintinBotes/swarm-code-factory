@@ -103,9 +103,18 @@ def test_missing_fx_rate_still_alerts_a_hard_cap_budget_never_silently_blind() -
     assert status.spend_in_budget_currency is None
 
 
-def _reason(budget: Budget, spend: str, **kwargs: bool) -> str | None:
-    status = evaluate_budget(budget, Decimal(spend), fx=InMemoryFxRateBook(), at=NOW)
-    return hard_cap_reason(budget, status, **kwargs)
+def test_calls_without_a_price_alert_a_hard_cap_and_never_refuse() -> None:
+    fx = InMemoryFxRateBook()
+    for hard in (True, False):
+        budget = _budget(hard_cap=hard)
+        status = evaluate_budget(budget, Decimal(0), fx=fx, at=NOW, unpriced_calls=3)
+        assert (status.unpriced_calls, status.alert, status.over_budget) == (3, hard, False)
+        assert hard_cap_reason(budget, status) is None
+
+
+def _reason(budget: Budget, spend: str, **kwargs: int) -> str | None:
+    status = evaluate_budget(budget, Decimal(spend), fx=InMemoryFxRateBook(), at=NOW, **kwargs)
+    return hard_cap_reason(budget, status)
 
 
 def test_a_hard_cap_refuses_once_spend_reaches_its_amount_and_names_itself() -> None:
@@ -128,6 +137,6 @@ def test_a_hard_cap_without_an_exchange_rate_refuses_as_unavailable() -> None:
     assert "EUR" in reason
 
 
-def test_a_refusal_over_unpriced_usage_says_the_cap_could_not_be_applied() -> None:
-    reason = _reason(_budget(hard_cap=True, currency="EUR"), "0", unpriced_only=True)
-    assert reason is not None and "could not be applied" in reason
+def test_a_refusal_says_how_many_calls_it_does_not_count() -> None:
+    reason = _reason(_budget(hard_cap=True, currency="EUR"), "0", unpriced_calls=2)
+    assert reason is not None and "not counted: 2 call(s) without a price" in reason

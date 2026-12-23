@@ -35,7 +35,7 @@ from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.services.approval_service import get_approval_service
-from scf_api.services.attestation_service import AttestationService
+from scf_api.services.attestation_service import AttestationService, attestation_for
 from scf_approval import (
     ApprovalAuthorizer,
     ApprovalService,
@@ -45,6 +45,8 @@ from scf_approval import (
 from scf_approval.models import GateType
 from scf_contracts import UserRole
 from scf_contracts.attestation import (
+    CHANGE_PROVENANCE_PREDICATE_TYPE,
+    CHANGESET_PROVENANCE_PREDICATE_TYPE,
     ChangesetProvenance,
     DsseEnvelope,
     Statement,
@@ -692,6 +694,53 @@ def test_a_change_with_commits_is_named_by_its_head_commit_repository_and_ref(
     # The predicate's own digest stays, so a stored record keeps its meaning.
     assert statement.subject[0].name == f"workflow-run/{run_id}"
     assert statement.subject[0].digest.sha256 is not None
+
+
+def test_the_specifications_statement_is_listed_but_never_stands_in_for_scfs_own(
+    factory, signer
+) -> None:
+    """#1068: also when it is the run's newest record."""
+    run_id = _seed_run(factory)
+    _record_change(factory, run_id, head=HEAD)
+    own_id = _mint(factory, signer, run_id)  # no policy digest yet: SCF's own only
+    with factory() as s:
+        agent = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).one()
+        artifacts = {**agent.output["artifacts"], "policy_sha256": "e" * 64}
+        agent.output = {**agent.output, "artifacts": artifacts}
+        agent.inputs = {"key": "APP-1", "objective": "Add a page"}
+        run, own = s.get(WorkflowRun, run_id), s.get(Attestation, own_id)
+        assert run is not None and own is not None
+        AttestationService(s, signer=signer)._attest_for_specification(
+            own, run, "acme/app", HEAD, None
+        )
+        s.commit()
+        found = attestation_for(s, WS, run_id, repository="acme/app", head_commit=HEAD)
+        assert found is not None and found.id == own_id
+    service = _approval_service()
+    client = _client(factory, _principal(), approval_service=service)
+    approval_id = _open_pr_gate(service, workflow_run_id=run_id)
+
+    listed = client.get("/attestations", params={"workflow_run_id": str(run_id)}).json()["items"]
+    assert [i["predicate_type"] for i in listed] == [
+        CHANGE_PROVENANCE_PREDICATE_TYPE,
+        CHANGESET_PROVENANCE_PREDICATE_TYPE,
+    ]
+    assert all(i["verified"] for i in listed)
+    assert client.get(f"/approvals/{approval_id}/attestation").json()["id"] == str(own_id)
+
+
+def test_scfs_statement_names_the_policy_file_the_run_read(factory, signer) -> None:
+    run_id = _seed_run(factory)
+    _record_change(factory, run_id, head=HEAD)
+    with factory() as s:
+        agent = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).one()
+        artifacts = {**agent.output["artifacts"], "policy_sha256": "e" * 64}
+        agent.output = {**agent.output, "artifacts": artifacts}
+        s.commit()
+
+    statement = _statement_of(factory, _mint(factory, signer, run_id))
+
+    assert statement.predicate["policy_version_hash"] == "e" * 64
 
 
 def test_the_pull_request_statement_names_the_ref_too(factory, signer) -> None:

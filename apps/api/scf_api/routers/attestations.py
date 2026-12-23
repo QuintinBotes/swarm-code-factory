@@ -47,7 +47,11 @@ from scf_api.schemas.attestation import (
 from scf_api.services.approval_service import get_approval_service
 from scf_approval import ApprovalNotFoundError, ApprovalService
 from scf_auth.errors import KeyMaterialError
-from scf_contracts.attestation import DsseEnvelope, decode_statement
+from scf_contracts.attestation import (
+    CHANGE_PROVENANCE_PREDICATE_TYPE,
+    DsseEnvelope,
+    decode_statement,
+)
 from scf_db.attest.repository import AttestationRepository
 from scf_db.models import Attestation
 
@@ -168,7 +172,9 @@ async def get_approval_attestation(
 
     rows = (
         AttestationRepository(session).list(
-            principal.workspace_id, workflow_run_id=request.workflow_run_id
+            principal.workspace_id,
+            workflow_run_id=request.workflow_run_id,
+            exclude_predicate_type=CHANGE_PROVENANCE_PREDICATE_TYPE,
         )
         if request.workflow_run_id is not None
         else []

@@ -24,12 +24,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import ValidationError
 
 from scf_api.auth.rbac import Permission
+from scf_api.auth.service import AuthService, AuthServiceDep
 from scf_api.deps import Principal
 from scf_api.routers._rbac import require_permission
 from scf_api.schemas.pm import (
     PMConnectionDetail,
     PMConnectionPatch,
     PMConnectionResponse,
+    PMConnectionWithSecret,
     PMDispatchConfig,
     PMDispatchState,
     PMLinkResponse,
@@ -91,15 +93,40 @@ def _to_response(service: PMConnectionService, conn: PMConnection) -> PMConnecti
     return resp
 
 
+def _show_webhook_secret_once(
+    connection: PMConnectionResponse,
+    secret: str,
+    principal: Principal,
+    auth: AuthService,
+    response: Response,
+) -> PMConnectionWithSecret:
+    """Answer with a webhook secret just made; no other route returns it (#1075)."""
+    response.headers["Cache-Control"] = "no-store"  # the secret: no replay store keeps it
+    auth.audit.redactor.register_known_secret(secret)
+    auth.audit.emit(
+        action="pm_webhook.secret_set",
+        principal=principal,
+        target_type="pm_connection",
+        target_id=connection.id,
+        details={"provider": connection.provider.value},
+    )
+    return PMConnectionWithSecret(**connection.model_dump(), webhook_secret=secret)
+
+
 # --------------------------------------------------------------------------- #
 # connections                                                                  #
 # --------------------------------------------------------------------------- #
 
 
-@router.post("/connections", response_model=PMConnectionResponse, status_code=201)
+@router.post("/connections", response_model=PMConnectionWithSecret, status_code=201)
 def create_connection(
-    config: PMConnectionConfig, principal: AdminDep, service: PMServiceDep
-) -> PMConnectionResponse:
+    config: PMConnectionConfig,
+    principal: AdminDep,
+    service: PMServiceDep,
+    auth: AuthServiceDep,
+    response: Response,
+) -> PMConnectionWithSecret:
+    """Connect a board. The answer shows the webhook secret, this once."""
     try:
         conn = service.create(principal.workspace_id, config)
     except PMConflictExists as exc:
@@ -116,7 +143,25 @@ def create_connection(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"invalid dispatch config: {exc}",
         ) from exc
-    return _to_response(service, conn)
+    secret = service.webhook_secret(conn)
+    assert secret is not None  # stored by create
+    return _show_webhook_secret_once(_to_response(service, conn), secret, principal, auth, response)
+
+
+@router.post("/connections/{connection_id}/webhook-secret", response_model=PMConnectionWithSecret)
+def replace_webhook_secret(
+    connection_id: uuid.UUID,
+    principal: AdminDep,
+    service: PMServiceDep,
+    auth: AuthServiceDep,
+    response: Response,
+) -> PMConnectionWithSecret:
+    """Make a new webhook secret and show it, this once. The old one stops working at once."""
+    try:
+        conn, secret = service.replace_webhook_secret(principal.workspace_id, connection_id)
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="connection not found") from exc
+    return _show_webhook_secret_once(_to_response(service, conn), secret, principal, auth, response)
 
 
 @router.get("/connections", response_model=list[PMConnectionResponse])

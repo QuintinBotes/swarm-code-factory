@@ -21,6 +21,7 @@ on this worker) raises, so ``scf.create_approval`` retries.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import subprocess
 import tempfile
@@ -139,6 +140,12 @@ def _policy_bytes(mirror: Path, ref: str) -> bytes | None:
     return None
 
 
+def policy_sha256(mirror: Path, ref: str) -> str | None:
+    """The digest of the policy file at ``ref``, as ``git show`` and ``sha256sum`` give it."""
+    raw = _policy_bytes(mirror, ref)
+    return hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+
 def run_policy(path: Path) -> Policy:
     """:func:`load_policy`, whose error a run records: it names each failing field and its
     error type, as the ``/policy`` routes do, and quotes nothing from the file."""
@@ -199,5 +206,6 @@ __all__ = [
     "pin_policy_commit",
     "policy_at",
     "policy_ref",
+    "policy_sha256",
     "review_rules_stamp",
 ]

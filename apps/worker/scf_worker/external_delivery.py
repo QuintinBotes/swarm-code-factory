@@ -29,6 +29,7 @@ from scf_api.services.external_runs import end_external_run
 from scf_approval.models import GateType
 from scf_contracts import AgentObjective, AgentRunResult, Policy, RepoChangeSet, RunStatus
 from scf_contracts.legacy_names import BRANCH_PREFIX
+from scf_contracts.run_context import POLICY_SHA256_KEY
 from scf_contracts.run_events import OBSERVED_BY_SCF
 from scf_db.models import AgentRun, ApprovalGate, ApprovalRequest, ExternalRun, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -45,7 +46,13 @@ from scf_worker.approval_activity import build_approval_service
 from scf_worker.diff_gates import PublicRegistry, diff_gate_checks
 from scf_worker.dispatch import resolve_run_repository
 from scf_worker.launched_runs import _close_out_lease
-from scf_worker.review_rules import POLICY_COMMIT_KEY, _commit, base_branch, policy_at
+from scf_worker.review_rules import (
+    POLICY_COMMIT_KEY,
+    _commit,
+    base_branch,
+    policy_at,
+    policy_sha256,
+)
 from scf_worker.run_workspace import REVISION_BRANCH_KEY, run_branch
 
 __all__ = [
@@ -339,6 +346,8 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
         "head_commit": head,
         POLICY_COMMIT_KEY: policy_commit,
     }
+    if digest := policy_sha256(mirror, policy_commit):
+        result.artifacts[POLICY_SHA256_KEY] = digest
     if head == start:
         return
     governed = objective.context.get("workflow_run_id") is not None  # its own checks judge it

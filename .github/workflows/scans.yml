@@ -1,0 +1,85 @@
+name: scans
+
+# Reads a page with the real Tesseract, and a recording with the real speech models (#785).
+# The other lanes stand in for them, so one that answers differently shows here. So does a
+# WebDAV or an S3 server (#780): rclone serves both.
+
+on:
+  schedule:
+    # Weekly, Mondays at 04:41 UTC.
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scans:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Tesseract
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-chi-sim
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Sync workspace
+        run: uv sync --all-packages
+      - name: Read a page
+        run: |
+          tesseract --version
+          uv run pytest -q packages/file-reader/tests/test_file_reader_scans.py -k tesseract_reads
+
+  recordings:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      # The commands of the guide, so that they are tested too.
+      - name: Download the speech models
+        run: |
+          sudo install -d -o "$USER" /srv/speech-models
+          awk '/^   mkdir -p \/srv\/speech-models/,/^   ```$/' docs/self-hosting/knowledge-sync.md \
+            | sed -e 's/^   //' -e '/^```$/d' > "$RUNNER_TEMP/models.sh"
+          bash -euo pipefail "$RUNNER_TEMP/models.sh"
+          sudo ln -s /srv/speech-models /models
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Sync workspace
+        run: |
+          uv sync --all-packages
+          uv pip install --no-deps --require-hashes -r deploy/docker/file-reader-requirements.txt
+      - name: Write out a recording
+        run: |
+          uv run --no-sync pytest -q packages/file-reader/tests/test_file_reader_recordings.py \
+            -k models_write_out
+
+  drives:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RCLONE: rclone-v1.76.1-linux-amd64
+      RCLONE_SHA256: 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install rclone
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/rclone/rclone/releases/download/v1.76.1/$RCLONE.zip"
+          echo "$RCLONE_SHA256  $RCLONE.zip" | sha256sum -c -
+          unzip -q "$RCLONE.zip"
+          echo "$RUNNER_TEMP/$RCLONE" >> "$GITHUB_PATH"
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Sync workspace
+        run: uv sync --all-packages
+      - name: Read from a WebDAV and an S3 server
+        run: |
+          rclone version
+          uv run pytest -q packages/knowledge-core/tests/test_drives.py

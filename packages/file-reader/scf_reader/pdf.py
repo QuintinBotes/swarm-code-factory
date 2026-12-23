@@ -21,6 +21,7 @@ from pdfplumber.utils.exceptions import PdfminerException
 
 from scf_reader.kinds import Refused
 from scf_reader.marks import markdown_table, page_mark, plain
+from scf_reader.scans import DPI, MAX_PIXELS, check, words_in
 
 __all__ = ["MAX_PAGES", "read"]
 
@@ -51,7 +52,8 @@ class Run:
         return self.bottom - self.top
 
 
-def read(data: bytes) -> dict[str, Any]:
+def read(data: bytes, scans: int | None = None) -> dict[str, Any]:
+    drawn: dict[int, str] = {}
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             if len(pdf.pages) > MAX_PAGES:
@@ -59,26 +61,46 @@ def read(data: bytes) -> dict[str, Any]:
             pages = []
             for page in pdf.pages:
                 pages.append((_runs(page), float(page.width), float(page.height)))
+                if scans is not None and not pages[-1][0] and page.images:
+                    drawn[page.page_number] = ""
                 page.close()  # what it kept of the page
+            if drawn:
+                check(len(drawn), scans or 0)
+                for number in drawn:
+                    drawn[number] = _words_drawn(pdf.pages[number - 1])
+                    pdf.pages[number - 1].close()
     except PdfminerException as exc:  # pdfplumber's wrapper around what pdfminer raised
         if isinstance(exc.args[0] if exc.args else None, PDFPasswordIncorrect):
             raise Refused("it is locked with a password") from None
         raise
     except PDFPasswordIncorrect:
         raise Refused("it is locked with a password") from None
-    if not any(runs for runs, _, _ in pages):
+    if not any(runs for runs, _, _ in pages) and not any(drawn.values()):
+        if drawn:
+            raise Refused("there is no text in it", scanned=len(drawn))
         raise Refused("This looks like a scan: there is no text in it")
-    empty = [str(number) for number, (runs, _, _) in enumerate(pages, 1) if not runs]
+    empty = [
+        str(number)
+        for number, (runs, _, _) in enumerate(pages, 1)
+        if not (runs or drawn.get(number))
+    ]
     repeated = _repeated(pages)
     parts = []
     for number, (runs, width, height) in enumerate(pages, 1):
         kept = [run for run in runs if _margin_key(run, height) not in repeated]
-        text = "\n\n".join(_blocks(kept, width))
+        text = drawn.get(number) or "\n\n".join(_blocks(kept, width))
         parts.append(f"{page_mark(number)}\n\n{text}".strip())  # an empty page shows as one
     if empty:
         more = ", and more" if len(empty) > 20 else ""
         parts.append(f"_No text on page {', '.join(empty[:20])}{more}._")
-    return {"text": "\n\n".join(parts)}
+    return {"text": "\n\n".join(parts), "scanned": len(drawn)}
+
+
+def _words_drawn(page: Any) -> str:
+    """What is written in the picture that a page is."""
+    dots = float(page.width) * float(page.height) / 72**2
+    dpi = min(DPI, int((MAX_PIXELS / dots) ** 0.5))
+    return words_in(page.to_image(resolution=dpi, antialias=True).original.convert("L"))
 
 
 def _runs(page: Any) -> list[Run]:

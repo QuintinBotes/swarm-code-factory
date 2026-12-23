@@ -10,6 +10,7 @@ the Protocol here is sync (same deviation every DB-backed slice made).
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
 
 __all__ = ["DbPriceBook", "InMemoryPriceBook", "PriceBook", "compute_cost"]
 
+#: A provider may answer as a dated snapshot of the model it was asked for.
+_SNAPSHOT = re.compile(r"-\d{4}-?\d{2}-?\d{2}$")
 _ONE_K = Decimal(1000)
 _CENTI_MICRO = Decimal("0.00000001")  # numeric(14,8) scale
 
@@ -90,7 +93,10 @@ class InMemoryPriceBook:
 
 
 class DbPriceBook:
-    """Price book over the durable ``model_price`` table (scf_db)."""
+    """Price book over the durable ``model_price`` table (scf_db).
+
+    A dated snapshot without a price of its own has its model's.
+    """
 
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
@@ -113,7 +119,7 @@ class DbPriceBook:
                 select(ModelPriceRow)
                 .where(
                     ModelPriceRow.provider == provider,
-                    ModelPriceRow.model == model,
+                    ModelPriceRow.model.in_({model, _SNAPSHOT.sub("", model)}),
                     ModelPriceRow.kind == kind,
                     ModelPriceRow.effective_from <= at,
                     or_(
@@ -121,8 +127,9 @@ class DbPriceBook:
                         ModelPriceRow.workspace_id.is_(None),
                     ),
                 )
-                # Workspace override beats global; then newest effective_from.
+                # Its own price first; workspace override beats global; then newest.
                 .order_by(
+                    (ModelPriceRow.model == model).desc(),
                     ModelPriceRow.workspace_id.is_(None).asc(),
                     ModelPriceRow.effective_from.desc(),
                 )

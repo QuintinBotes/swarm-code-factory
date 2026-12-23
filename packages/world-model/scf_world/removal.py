@@ -47,6 +47,7 @@ from scf_db.models.world import (
     WorldRule,
     WorldScenario,
     WorldScenarioChange,
+    WorldSpeaker,
 )
 from scf_knowledge.removed import (
     Removals,
@@ -1093,6 +1094,11 @@ def remove_fact(
             document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    for speaker in session.scalars(
+        select(WorldSpeaker).where(WorldSpeaker.workspace_id == workspace_id)
+    ):
+        if plan.match.quotes.mask(speaker.name) != speaker.name:
+            session.delete(speaker)  # and is "Speaker 1" again
     session.execute(
         update(WorldMessage)
         .where(WorldMessage.id.in_(plan.rows["world_message"]))

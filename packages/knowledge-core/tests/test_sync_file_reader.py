@@ -21,6 +21,7 @@ from scf_knowledge.stores import PgVectorStore
 from scf_knowledge.sync import NO_FILE_READER, READER_STOPPED, FileReading, sync_source
 from scf_reader import server
 from scf_reader.client import READER_URL_ENV, FileRefusedError, ReaderLostError
+from scf_reader.kinds import TOO_SLOW
 
 SOURCE = uuid.UUID(int=2)
 
@@ -46,9 +47,9 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     names: list[str] = []
     read_apart = server.read_apart
 
-    def noted(name: str, data: bytes) -> dict[str, object]:
+    def noted(name: str, data: bytes, scans: int | None = None) -> dict[str, object]:
         names.append(name)
-        return read_apart(name, data)
+        return read_apart(name, data, scans)
 
     monkeypatch.setattr(server, "read_apart", noted)
     running = server.serve("127.0.0.1", 0)
@@ -161,6 +162,30 @@ def test_a_sync_that_is_stopped_remembers_what_was_refused(
             sync_source(store, str(SOURCE), tmp_path)
     assert asked == ["z.pdf", "a.pdf", "b.pdf", "c.pdf", "c.pdf"]
     assert set(store.files_refused(str(SOURCE))) == {"a.pdf", "b.pdf", "z.pdf"}
+
+
+def test_what_took_too_long_is_tried_again_only_when_asked(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = []
+
+    def ask(name: str, data: bytes) -> dict[str, str]:
+        asked.append(name)
+        raise FileRefusedError(reasons[name])
+
+    reasons = {
+        "a.pdf": "it is broken",
+        "b.pdf": f"{TOO_SLOW[0]} 120 seconds to read",
+        "c.pdf": TOO_SLOW[1],
+    }
+    monkeypatch.setitem(FileReading.__init__.__kwdefaults__, "ask", ask)
+    store = PgVectorStore(factory, None)
+    for name in reasons:
+        (tmp_path / name).write_bytes(name.encode())
+    for again in (False, False, True):
+        result = sync_source(store, str(SOURCE), tmp_path, retry_slow=again)
+        assert sum(result.files_skipped.values()) == 3
+    assert asked == ["a.pdf", "b.pdf", "c.pdf", "b.pdf", "c.pdf"]
 
 
 def test_a_file_that_stops_the_reader_is_left_out_after_three_times(

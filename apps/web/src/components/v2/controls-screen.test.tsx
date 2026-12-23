@@ -60,6 +60,7 @@ function renderScreen(overrides: Record<string, unknown> = {}, role = "admin") {
           spend_in_budget_currency: "120",
           pct_used: 1.2,
           over_budget: true,
+          unpriced_calls: 1,
         },
         {
           ...BUDGET,
@@ -159,7 +160,7 @@ describe("ControlsScreen", () => {
     const rows = await within(await panel("Budgets")).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
       "$12.50 of $100.00 (12.5%)",
-      "$120.00 of $100.00 (120.0%) Over budget",
+      "$120.00 of $100.00 (120.0%) Over budget · 1 call without a price, not counted",
       "$12.50 spent, with no exchange rate, of €100.00",
     ]);
   });

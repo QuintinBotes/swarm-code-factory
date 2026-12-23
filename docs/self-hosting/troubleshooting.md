@@ -154,8 +154,8 @@ Back up first if the data matters — see [backup.md](backup.md).
   `psql -U scf -d scf -c "select count(*) from retrieval_chunks;"`.
 - Blank `EMBEDDING_*` config means no live embeddings are produced; set it to
   enable real retrieval. Separately, with no `SCF_MODEL_PROVIDER` + BYOK key
-  (`SCF_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) the worker runs
-  the offline scripted model — set those to enable live agent runs.
+  (`SCF_MODEL_API_KEY`, or `ANTHROPIC_API_KEY`/`OPENAI_API_KEY`) every agent run
+  fails and says that no model provider is configured — set those to enable them.
 
 ## Knowledge search answers 503 "took longer than"
 
