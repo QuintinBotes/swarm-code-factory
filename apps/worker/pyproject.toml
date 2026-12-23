@@ -12,6 +12,7 @@ dependencies = [
     # The pod sandbox backend (#234) runs in the worker.
     "scf-agent[kubernetes]",
     "scf-knowledge",
+    "scf-reader",
     "scf-mcp",
     "scf-board",
     "scf-skill",

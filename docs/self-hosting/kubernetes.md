@@ -333,6 +333,7 @@ Key blocks:
 | `scf.domain` / `scf.publicUrl` | Public DNS name + base URL. |
 | `image.registry` / per-workload `image.{repository,tag,digest}` | Image refs (digest-pin in production). |
 | `api`/`worker`/`web`/`mcpGateway` | Replicas, resources, probes, `autoscaling`, `pdb`. |
+| `fileReader` | The service that opens PDF and Office files, on by default ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)). |
 | `worker.keda` | Redis-list autoscaling for the Celery worker. |
 | `secrets.create` / `secrets.existingSecret` / `secrets.data` | In-chart Secret (dev) vs operator-managed Secret (prod). |
 | `postgresql` / `externalDatabase` | Bundled (evaluation only) XOR external Postgres. |

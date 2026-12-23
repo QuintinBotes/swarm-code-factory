@@ -20,7 +20,7 @@ from scf_api.middleware import install_middleware, lifespan
 from scf_api.observability.redaction import install_log_redaction
 from scf_api.routers import FEATURE_ROUTERS, HEALTH_ROUTER
 from scf_api.routers.a2a import card_router as a2a_card_router
-from scf_api.routers.knowledge import DOCUMENTS_PATH, MAX_DOCUMENT_BODY_BYTES
+from scf_api.routers.knowledge import DOCUMENTS_PATH, FILES_PATH, MAX_DOCUMENT_BODY_BYTES
 from scf_api.routers.run_record import HANDOFF_PATH
 from scf_api.routers.world_vocabulary import VOCABULARY_IMPORT_PATH
 from scf_api.security import (
@@ -33,6 +33,7 @@ from scf_api.settings import Settings, get_settings
 from scf_api.sso.errors import ScimApiError
 from scf_contracts.sso import ScimError
 from scf_obs.telemetry import setup_telemetry
+from scf_reader.kinds import MAX_FILE_BYTES
 from scf_world.vocabulary_file import MAX_BYTES
 
 
@@ -100,6 +101,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             # A file of the largest size, and what JSON adds to it.
             VOCABULARY_IMPORT_PATH: max(cfg.max_body_bytes, 2 * MAX_BYTES),
             DOCUMENTS_PATH: MAX_DOCUMENT_BODY_BYTES,
+            FILES_PATH: MAX_FILE_BYTES,
             # The bundle in base64, and what the result carries besides.
             RUNNER_RESULT_PATH: cfg.runner_bundle_max_bytes * 4 // 3 + cfg.max_body_bytes,
         },

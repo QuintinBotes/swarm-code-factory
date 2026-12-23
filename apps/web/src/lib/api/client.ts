@@ -655,7 +655,14 @@ export class ScfApiClient {
     return this.request("/knowledge/documents", { method: "POST", body: { text, title } });
   }
 
-  /** Add a text, Markdown or HTML file. */
+  /** Have an uploaded file that could not be read read again. */
+  retryDocumentFile(id: string): Promise<WorldDocumentOut> {
+    return this.request(`/knowledge/documents/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+    });
+  }
+
+  /** Add a text, Markdown, HTML, CSV, PDF, Word, PowerPoint or Excel file. */
   addDocumentFile(file: File): Promise<DocumentAdded> {
     return this.request("/knowledge/documents/file", {
       method: "POST",

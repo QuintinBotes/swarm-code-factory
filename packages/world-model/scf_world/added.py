@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.orm import Session
 
 from scf_contracts.redaction import redact_secrets
@@ -107,11 +107,36 @@ def add_document(
         raise WorldValidationError("there is no text in it")
     title = _title(removals.mask(redact_secrets(title or "")), text)
     digest = content_hash(text)
-    name = f"ref:{client_ref}" if client_ref else f"text:{digest}"
+    row, created = _store(
+        world,
+        source,
+        known_as=f"ref:{client_ref}" if client_ref else f"text:{digest}",
+        title=title,
+        digest=digest,
+        text=text,
+        added_by=added_by,
+    )
+    if created:
+        replace_older(world, row)
+    return row, created
+
+
+def _store(
+    world: WorldModelService,
+    source: KnowledgeSource,
+    *,
+    known_as: str,
+    title: str,
+    digest: str,
+    text: str | None,
+    added_by: str,
+) -> tuple[WorldDocument, bool]:
+    """The newest version of what is ``known_as`` this: with this ``digest``, or a new one."""
+    session = world.session
     # No name a caller chose is part of the path: some file names mean something to SCF.
-    path = f"added/{hashlib.sha256(name.encode()).hexdigest()[:32]}.md"
+    path = f"added/{hashlib.sha256(known_as.encode()).hexdigest()[:32]}.md"
     row = WorldDocument(
-        workspace_id=workspace_id,
+        workspace_id=source.workspace_id,
         knowledge_source_id=source.id,
         source_ref=document_ref(source.id, path),
         path=path,
@@ -121,7 +146,8 @@ def add_document(
         text=text,
         version=1,
         index_state="pending",
-        status="pending" if pages_per_day(source.config) else "unread",
+        # Without its text, which is still to come, there is nothing to read.
+        status="pending" if text is not None and pages_per_day(source.config) else "unread",
     )
     newest = next(iter(versions_of(session, row, locked=True)), None)
     if newest is not None:
@@ -132,38 +158,50 @@ def add_document(
         if newest.content_hash == digest:
             return newest, False
         row.version = newest.version + 1
-        session.execute(
-            update(WorldDocument)
-            .where(
-                WorldDocument.workspace_id == workspace_id,
-                WorldDocument.source_ref == row.source_ref,
-                WorldDocument.status.in_(("pending", "waiting", "failed", "unread")),
-            )
-            .values(status="cancelled", error="a newer version was added")
-        )
-    now = world._now()
-    row.created_at = row.updated_at = now
+    row.created_at = row.updated_at = world._now()
     session.add(row)
     session.flush()
-    if newest is not None and row.status == "unread":
-        # Nothing is going to read it, and what it no longer says needs no model to see.
-        world.withdraw_read_from(workspace_id, row.source_ref, reason=InvalidatedReason.UNSTATED)
-        prune_versions(
-            session,
-            WorldDocument.workspace_id == workspace_id,
-            WorldDocument.source_ref == row.source_ref,
-            keep=versions_kept(source.config),
-        )
     return row, True
 
 
+def replace_older(world: WorldModelService, row: WorldDocument) -> None:
+    """Let ``row``, whose text is here now, take the place of the versions before it."""
+    session = world.session
+    of = (
+        WorldDocument.workspace_id == row.workspace_id,
+        WorldDocument.source_ref == row.source_ref,
+    )
+    session.execute(
+        update(WorldDocument)
+        .where(
+            *of,
+            WorldDocument.version < row.version,
+            WorldDocument.status.in_(("pending", "waiting", "failed", "unread")),
+        )
+        .values(status="cancelled", error="a newer version was added")
+    )
+    if row.version > 1 and row.status == "unread":
+        # Nothing is going to read it, and what it no longer says needs no model to see.
+        world.withdraw_read_from(
+            row.workspace_id, row.source_ref, reason=InvalidatedReason.UNSTATED
+        )
+        source = session.get(KnowledgeSource, row.knowledge_source_id)
+        prune_versions(session, *of, keep=versions_kept(source.config if source else None))
+
+
 def pending_added(session: Session) -> list[uuid.UUID]:
-    """The added documents whose text is not in search yet, oldest first."""
+    """The added documents whose text is not in search yet, oldest first; files that are
+    still to be read (:mod:`scf_world.uploads`) come last, as they take longest, and of those
+    the ones that the reader was lost on."""
     return list(
         session.scalars(
             select(WorldDocument.id)
             .where(WorldDocument.index_state == "pending", WorldDocument.deleted_at.is_(None))
-            .order_by(WorldDocument.created_at)
+            .order_by(
+                WorldDocument.text.is_(None),
+                case((WorldDocument.text.is_(None), WorldDocument.attempts), else_=0),
+                WorldDocument.created_at,
+            )
         )
     )
 
@@ -189,8 +227,9 @@ def index_added(world: WorldModelService, document_id: uuid.UUID) -> uuid.UUID |
     )
     if row is None:
         return None
-    newest = versions_of(session, row)[0]
-    if newest.id == row.id and row.text is not None:
+    if versions_of(session, row)[0].id == row.id:
+        if row.text is None:  # a file that is still to be read
+            return None
         index_document(world, row, row.text)
     row.index_state, row.index_error = "done", None
     session.flush()
@@ -271,5 +310,6 @@ __all__ = [
     "add_statements",
     "index_added",
     "pending_added",
+    "replace_older",
     "storable",
 ]

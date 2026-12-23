@@ -572,6 +572,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
+    "POST /knowledge/documents/{document_id}/retry": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
     # The other kinds of jobs: test_world_router.py.
@@ -1350,6 +1351,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "WorldDatabaseQuestion": "Written when a database is asked and blanked by a removal, both in "
     "the caller's own workspace; no route serves it",
+    "KnowledgeUpload": "The bytes of an added file until the worker has read them; written with "
+    "the caller's own document, and no route serves them",
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
     "body, for its own run's repository; no route serves it",
     "AutomationTrigger": "Written by the producer of a trigger in its own workspace and read by "
