@@ -65,7 +65,9 @@ jobs:
         # creep back in.
         include:
           - part: api
-            run: uv run pytest -q apps/api
+            run: uv run pytest -q apps/api --ignore-glob='apps/api/tests/test_[n-z]*.py'
+          - part: api n-z
+            run: uv run pytest -q apps/api/tests/test_[n-z]*.py
           - part: worker
             run: uv run pytest -q apps/worker --cov=scf_worker --cov-report= --cov-fail-under=90
           - part: world

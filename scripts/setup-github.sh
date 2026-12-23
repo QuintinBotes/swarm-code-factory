@@ -44,6 +44,7 @@ BRANCH="${2:-${BRANCH:-main}}"
 REQUIRED_CHECKS=(
   "python (lint + types)"
   "python tests (api)"
+  "python tests (api n-z)"
   "python tests (worker)"
   "python tests (world)"
   "python tests (agent-runtime)"

@@ -79,6 +79,9 @@ def test_the_python_test_parts_leave_no_folder_out() -> None:
         p["part"]: p["run"].split() for p in jobs["python-tests"]["strategy"]["matrix"]["include"]
     }
     rest = runs.pop("rest")
+    # The API's tests are two parts: what the one ignores is all that the other runs.
+    [late] = [arg for arg in runs.pop("api n-z") if arg.startswith("apps/")]
+    assert runs["api"][-1] == f"--ignore-glob='{late}'"
     ignored = [arg.removeprefix("--ignore=") for arg in rest if arg.startswith("--ignore=")]
     named = [arg for run in runs.values() for arg in run if arg.startswith(("apps/", "packages/"))]
     assert sorted(named) == sorted(ignored)

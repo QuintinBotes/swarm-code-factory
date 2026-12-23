@@ -70,6 +70,7 @@ the resulting configuration so you can confirm it landed.
 
 - `python (lint + types)`
 - `python tests (api)`
+- `python tests (api n-z)`
 - `python tests (worker)`
 - `python tests (world)`
 - `python tests (agent-runtime)`
