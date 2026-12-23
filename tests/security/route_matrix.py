@@ -153,6 +153,16 @@ UNGUARDED: dict[str, str] = {
         "the path; every API key, session and personal token gets 401 "
         "(apps/api/tests/test_run_token.py)",
     ),
+    **dict.fromkeys(
+        [
+            "POST /runner/runs/{run_id}/renew",
+            "POST /runner/runs/{run_id}/events",
+            "POST /runner/runs/{run_id}/result",
+        ],
+        "External runner (#208), mounted only when SCF_RUNNER_PROTOCOL_ENABLED is on: "
+        "require_lease accepts only the live lease token of the run in the path; every other "
+        "credential gets 401 (apps/api/tests/test_runner_protocol.py)",
+    ),
     "WS /ws": "Pushes the workspace's events to the caller; what the client sends is ignored",
     "WS /ws/spec/{spec_id}": "Closes a socket that sends an edit without write "
     "(can(principal.role, WRITE)); neither token holds write",
@@ -164,6 +174,8 @@ UNGUARDED: dict[str, str] = {
     "owner's own (the token walk calls it)",
     "GET /.well-known/agent-card.json": "Public by design: the A2A Agent Card, the same for "
     "every caller, with no workspace data (test_a2a_card.py)",
+    "GET /a2a/jwks.json": "Public by design: the public key the Agent Card is signed with "
+    "(test_a2a_card_signature.py)",
     "POST /a2a": "Each A2A operation checks its own permission before it reads its parameters: "
     "run_agent to send, write to cancel, read for the rest (test_a2a_interface.py)",
     **dict.fromkeys(
@@ -276,6 +288,12 @@ DECLARED: dict[str, Permission] = {
             "DELETE /world/documents/{document_id}",
             "POST /world/documents/{document_id}/restore",
             "POST /world/proposals/{proposal_id}/decision",
+            "DELETE /world/links/{link_id}",
+            "POST /world/rules",
+            "POST /world/rules/preview",
+            "PUT /world/rules/{key}",
+            "DELETE /world/rules/{key}",
+            "POST /world/conflicts/{key}/dismiss",
             "POST /world/merges",
             "POST /world/merges/{merge_id}/revert",
             "POST /world/derive",
@@ -361,6 +379,10 @@ DECLARED: dict[str, Permission] = {
             "GET /world/facts/{fact_id}/feedback",
             "GET /world/facts/{fact_id}/why",
             "GET /world/proposals",
+            "GET /world/links",
+            "GET /world/agreement",
+            "GET /world/rules",
+            "GET /world/rules/{key}/matches",
             "GET /world/conflicts",
             "GET /world/drops",
             "GET /world/merges",
@@ -370,6 +392,7 @@ DECLARED: dict[str, Permission] = {
             "GET /world/decisions/{decision_id}",
             "GET /world/decisions/{decision_id}/drift",
             "GET /world/settings/run-lessons",
+            "GET /world/settings/upkeep",
             "GET /world/documents",
             "GET /world/documents/{document_id}",
             "GET /world/documents/{document_id}/versions",
@@ -512,6 +535,7 @@ DECLARED: dict[str, Permission] = {
             "DELETE /ao/role-config/{role}",
             "PUT /ao/settings",
             "PUT /world/settings/run-lessons",
+            "PUT /world/settings/upkeep",
             "GET /world/export",
             "GET /world/export/ontology",
             "GET /world/facts/{fact_id}/removal",
@@ -569,6 +593,8 @@ DECLARED: dict[str, Permission] = {
             "PUT /repositories/{connection_id}/autonomy/security-work",
             "PUT /integration/slack/digest",
             "PUT /integration/slack/paging",
+            "GET /runner/opt-in",
+            "PUT /runner/opt-in",
             "POST /observability/analytics/budgets",
             "PUT /observability/analytics/budgets/{budget_id}",
             "DELETE /observability/analytics/budgets/{budget_id}",
@@ -578,6 +604,8 @@ DECLARED: dict[str, Permission] = {
     **dict.fromkeys(
         [
             "POST /agent/runs",
+            "POST /runner/registrations",
+            "POST /runner/leases",
             "POST /agent/runs/{run_id}/fork",
             "POST /policy/simulate",
             "POST /policy/static-gate",

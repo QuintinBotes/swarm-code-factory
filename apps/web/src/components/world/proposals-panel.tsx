@@ -4,8 +4,7 @@
  * The Proposals tab: the pending queue, newest first. Machines propose —
  * ingest, agents and the `world_propose` MCP tool — and people decide
  * here. Each card shows the proposed statement (payload keys rendered
- * defensively), who proposed it and why, and the shadow gate's decision
- * when present. Accepting writes the fact; a refusal from the API (a
+ * defensively), who proposed it and why. Accepting writes the fact; a refusal from the API (a
  * viewer deciding, or a proposer deciding their own proposal) is shown
  * with the API's own `detail`.
  */
@@ -22,7 +21,6 @@ import type { ProposalOut } from "@/lib/api/types";
 import {
   errorDetail,
   formatTimestamp,
-  gateSummary,
   proposalPayloadEntries,
   proposedBy,
 } from "./world-format";
@@ -38,6 +36,75 @@ export interface ProposalsPanelProps {
   decisionError?: { proposalId: string; error: unknown } | null;
   /** Absent for someone who may not decide. */
   onDecide?: (proposalId: string, accept: boolean, reason?: string) => void;
+}
+
+/** Two things that may be one, side by side; the first is the one that stays. */
+function SameThing({ proposal }: { proposal: ProposalOut }) {
+  const things = proposal.things ?? [];
+  const names = things.map((thing) => `“${thing.label}”`).join(" and ");
+  return (
+    <div className="flex flex-col gap-3 text-sm text-foreground">
+      <p>
+        {things.length === 2
+          ? `Are ${names} the same thing?`
+          : "These are one thing by now."}
+      </p>
+      {proposal.quotes?.map((quote) => (
+        <Quote key={quote}>{quote}</Quote>
+      ))}
+      <div className="grid gap-3 sm:grid-cols-2">
+        {things.map((thing) => (
+          <section
+            key={thing.id}
+            aria-label={thing.label}
+            className="flex min-w-0 flex-col gap-2 rounded-md border border-border px-3 py-2"
+          >
+            <h3 className="font-medium">
+              {thing.label}
+              {thing.type_key ? (
+                <span className="font-normal text-muted-foreground">
+                  {" "}
+                  ({thing.type_key})
+                </span>
+              ) : null}
+            </h3>
+            {thing.names.length > 0 ? (
+              <p className="text-muted-foreground">
+                Also {thing.names.join(", ")}
+              </p>
+            ) : null}
+            {thing.facts.length > 0 ? (
+              <ul className="flex flex-col gap-2">
+                {thing.facts.map((fact) => (
+                  <li key={fact.text} className="flex flex-col gap-1">
+                    {fact.text}
+                    {fact.quotes.map((quote) => (
+                      <Quote key={quote}>{quote}</Quote>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-muted-foreground">No facts yet.</p>
+            )}
+          </section>
+        ))}
+      </div>
+      {proposal.payload.embedded === false ? (
+        <p className="text-muted-foreground">
+          Compared by name only: no embedder could be used.
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function Quote({ children }: { children: string }) {
+  return (
+    <blockquote className="border-l-2 border-border pl-3 text-muted-foreground">
+      {children}
+    </blockquote>
+  );
 }
 
 export function ProposalsPanel({
@@ -91,7 +158,7 @@ export function ProposalsPanel({
     <ul className="flex flex-col gap-3">
       {proposals.map((proposal) => {
         const entries = proposalPayloadEntries(proposal.payload);
-        const gate = gateSummary(proposal.gate);
+        const isMerge = proposal.kind === "merge";
         const isDeciding = decidingId === proposal.id;
         const reason = reasonFor(proposal.id);
         const isUnexplained = unexplainedId === proposal.id && !reason;
@@ -104,7 +171,19 @@ export function ProposalsPanel({
             key={proposal.id}
             className="flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3"
           >
-            {entries.length > 0 ? (
+            {proposal.kind === "withdraw" ? (
+              <div className="flex flex-col gap-2 text-sm text-foreground">
+                <p>
+                  Withdraw “{proposal.about?.text ?? "a fact that is gone"}”?
+                  Its quotes:
+                </p>
+                {proposal.quotes?.map((quote) => (
+                  <Quote key={quote}>{quote}</Quote>
+                ))}
+              </div>
+            ) : proposal.kind === "merge" ? (
+              <SameThing proposal={proposal} />
+            ) : entries.length > 0 ? (
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm">
                 {entries.map((entry) => (
                   <div key={entry.key} className="contents">
@@ -127,7 +206,6 @@ export function ProposalsPanel({
                 {formatTimestamp(proposal.created_at)}
               </p>
               {proposal.rationale ? <p>{proposal.rationale}</p> : null}
-              {gate ? <p>Gate: {gate}</p> : null}
             </div>
 
             {onDecide ? (
@@ -137,7 +215,9 @@ export function ProposalsPanel({
                     htmlFor={`proposal-reason-${proposal.id}`}
                     className="text-sm font-medium text-foreground"
                   >
-                    Reason (required to reject)
+                    {isMerge
+                      ? "Reason (required if they differ)"
+                      : "Reason (required to reject)"}
                   </label>
                   <input
                     id={`proposal-reason-${proposal.id}`}
@@ -163,7 +243,9 @@ export function ProposalsPanel({
                       role="alert"
                       className="text-sm text-destructive"
                     >
-                      Say why you reject it.
+                      {isMerge
+                        ? "Say why they are different."
+                        : "Say why you reject it."}
                     </p>
                   ) : null}
                 </div>
@@ -181,7 +263,7 @@ export function ProposalsPanel({
                     disabled={isDeciding}
                     onClick={() => onDecide(proposal.id, true, reason)}
                   >
-                    Accept
+                    {isMerge ? "Same" : "Accept"}
                   </Button>
                   <Button
                     type="button"
@@ -199,7 +281,7 @@ export function ProposalsPanel({
                       }
                     }}
                   >
-                    Reject
+                    {isMerge ? "Different" : "Reject"}
                   </Button>
                 </div>
               </>

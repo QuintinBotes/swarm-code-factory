@@ -37,13 +37,18 @@ import type {
   EntityProfileOut,
   ProposalDecisionOut,
   ProposalListOut,
+  WorldAgreementOut,
   WorldChangeQuery,
   WorldClassOut,
   WorldDropsOut,
   WorldEntityQuery,
   WorldMergesOut,
+  WorldPhraseLinkOut,
   WorldProposalQuery,
   WorldRelationOut,
+  WorldRuleDefinition,
+  WorldRuleMatchesOut,
+  WorldRuleOut,
   WorldTimeQuery,
   WorldVocabularyProblemOut,
 } from "./types";
@@ -65,6 +70,13 @@ export const worldKeys = {
   proposalList: (query?: WorldProposalQuery) =>
     ["world", "proposals", query ?? {}] as const,
   vocabulary: () => ["world", "vocabulary"] as const,
+  words: () => ["world", "words"] as const,
+  links: () => ["world", "links"] as const,
+  upkeep: () => ["world", "upkeep"] as const,
+  agreement: () => ["world", "agreement"] as const,
+  rules: () => ["world", "rules"] as const,
+  ruleMatches: (key: string, time?: WorldTimeQuery) =>
+    ["world", "rules", key, time ?? {}] as const,
 } as const;
 
 /** Entity search (name/label, optionally typed) on both clocks. */
@@ -233,6 +245,78 @@ export function useWorldVocabulary(
       };
     },
   });
+}
+
+/** The words that wait for a link or a place in the vocabulary, most used first. */
+export function useWorldWords(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<ProposalListOut> {
+  return useQuery({
+    queryKey: worldKeys.words(),
+    queryFn: () => client.listWorldWords(),
+  });
+}
+
+/** What the words in documents mean in the vocabulary. */
+export function useWorldLinks(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldPhraseLinkOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.links(),
+    queryFn: () => client.listWorldLinks(),
+  });
+}
+
+/** How many model calls a day keeping the world model up may take. */
+export function useWorldUpkeep(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ calls_per_day: number }> {
+  return useQuery({
+    queryKey: worldKeys.upkeep(),
+    queryFn: () => client.getWorldUpkeep(),
+  });
+}
+
+/** How often people decide suggestions as SCF would have. */
+export function useWorldAgreement(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldAgreementOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.agreement(),
+    queryFn: () => client.getWorldAgreement(),
+  });
+}
+
+/** The rules people wrote. */
+export function useWorldRules(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldRuleOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.rules(),
+    queryFn: () => client.listWorldRules(),
+  });
+}
+
+export function useWorldRuleMatches(
+  key: string,
+  time?: WorldTimeQuery,
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldRuleMatchesOut> {
+  return useQuery({
+    queryKey: worldKeys.ruleMatches(key, time),
+    queryFn: () => client.listWorldRuleMatches(key, time),
+  });
+}
+
+/** What a rule would match; it changes nothing. */
+export function useWorldRulePreview(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<
+  WorldRuleMatchesOut,
+  Error,
+  { definition: WorldRuleDefinition; key?: string }
+> {
+  return useMutation({ mutationFn: (body) => client.previewWorldRule(body) });
 }
 
 /** Whether the person may change the world model. */

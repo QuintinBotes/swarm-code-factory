@@ -15,13 +15,14 @@ import scf_worker.launched_runs as launched_runs
 import scf_worker.multi_agent as multi_agent
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_db.base import Base
-from scf_db.models import AgentRun, Project, Task, TaskStatus, Workspace
+from scf_db.models import AgentRun, ExternalRun, Project, Task, TaskStatus, Workspace
 from scf_db.models import WorkflowRun as DbWorkflowRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_worker.beat import BEAT_SCHEDULE, STALE_INLINE_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.launched_runs import STALE_INLINE_RUN, sweep_stale_inline_runs
 from scf_worker.run_record import EXECUTOR_KEY
+from scf_worker.tasks.external_runs import expire_external_run_leases
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000000514")
 
@@ -235,3 +236,18 @@ def test_a_supervised_run_moves_its_task(factory, task: uuid.UUID) -> None:
     result = AgentRunResult(run_id=run_id, status=RunStatus.SUCCEEDED)
     multi_agent._finalize_parent_agent_run(factory, result=result)
     assert _status(factory, task) == "in_review"
+
+
+def test_a_run_for_an_external_runner_is_not_an_inline_run(factory) -> None:
+    """It waits for a runner and then lives by its lease, however old it is (#208)."""
+    old = datetime.now(UTC) - timedelta(days=2)
+    run_id = _run(factory, created_at=old)
+    with factory() as s:
+        s.add(ExternalRun(workspace_id=WS, agent_run_id=run_id, started_by=uuid.uuid4()))
+        s.commit()
+
+    assert sweep_stale_inline_runs() == 0
+    assert _row(factory, run_id).status is DbRunStatus.PENDING
+    sweep = BEAT_SCHEDULE["agent-expire-external-run-leases"]["task"]
+    assert sweep == expire_external_run_leases.name
+    assert "scf_worker.tasks.external_runs" in celery_app.conf.include

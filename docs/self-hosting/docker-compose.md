@@ -220,7 +220,10 @@ their commands in sandbox containers as before. Two things differ from `inline`:
 container cannot store a recording (`SCF_RECORD_RUNS`), and the packages its
 policy's `setup` downloads are not kept for later runs. An automation line's
 agent stations do not run in a container of their own: they need `inline`, and read
-`not_configured` otherwise.
+`not_configured` otherwise. A run over
+[several repositories](../trust-layer.md#one-run-over-several-repositories-381) needs
+`inline` too: with another executor it waits at admission, which says so. A task for an
+external runner starts no container.
 
 The development stack (`docker-compose.dev.yml`) and the single-user profile
 (`docker-compose.single-user.yml`) are unchanged and run the loop inline.

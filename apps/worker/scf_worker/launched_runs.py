@@ -44,7 +44,7 @@ from scf_auth.redaction import SecretRedactor
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus
 from scf_contracts import env as scf_env
 from scf_contracts.audit import AuditEvent
-from scf_db.models import AgentRun
+from scf_db.models import AgentRun, ExternalRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.session import create_session_factory
 from scf_db.task_board import agent_run_ended
@@ -502,6 +502,8 @@ def sweep_stale_inline_runs(*, now: datetime | None = None) -> int:
                 AgentRun.completed_at.is_(None),
                 AgentRun.status.in_((DbRunStatus.PENDING, DbRunStatus.RUNNING)),
                 AgentRun.created_at < stale_before,
+                # A run for an external runner waits, and then lives by its lease (#208).
+                AgentRun.id.not_in(select(ExternalRun.agent_run_id)),
             )
             .with_for_update(skip_locked=True)
         )

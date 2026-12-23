@@ -9,7 +9,7 @@ import pytest
 from conftest import T0, make_fact
 
 from scf_world import Precision, held_at, holds_at, parse_bound
-from scf_world.time import bucket_end, bucket_start
+from scf_world.time import DocumentDate, bucket_end, bucket_start, resolve_relative
 
 
 def _dt(
@@ -122,3 +122,89 @@ def test_held_at_edges() -> None:
 
     live = make_fact(subject=subject, recorded_at=T0)
     assert held_at(live, _dt(2999))
+
+
+#: Sunday 3 May 2026: the last day of its week, in the second quarter.
+WRITTEN = DocumentDate(_dt(2026, 5, 3), Precision.DAY)
+
+
+@pytest.mark.parametrize(
+    ("words", "start", "precision"),
+    [
+        ("last year", _dt(2025), Precision.YEAR),
+        ("Last  Year", _dt(2025), Precision.YEAR),
+        ("this year", _dt(2026), Precision.YEAR),
+        ("next year", _dt(2027), Precision.YEAR),
+        ("last quarter", _dt(2026, 1), Precision.QUARTER),
+        ("this quarter", _dt(2026, 4), Precision.QUARTER),
+        ("next quarter", _dt(2026, 7), Precision.QUARTER),
+        ("last month", _dt(2026, 4), Precision.MONTH),
+        ("this month", _dt(2026, 5), Precision.MONTH),
+        ("next month", _dt(2026, 6), Precision.MONTH),
+        ("last week", _dt(2026, 4, 20), Precision.WEEK),
+        ("this week", _dt(2026, 4, 27), Precision.WEEK),
+        ("next week", _dt(2026, 5, 4), Precision.WEEK),
+        ("a year ago", _dt(2025), Precision.YEAR),
+        ("two years ago", _dt(2024), Precision.YEAR),
+        ("10 years ago", _dt(2016), Precision.YEAR),
+        ("three quarters ago", _dt(2025, 7), Precision.QUARTER),
+        ("two months ago", _dt(2026, 3), Precision.MONTH),
+        ("six months ago", _dt(2025, 11), Precision.MONTH),
+        ("three weeks ago", _dt(2026, 4, 6), Precision.WEEK),
+        ("five days ago", _dt(2026, 4, 28), Precision.DAY),
+        ("two years from now", _dt(2028), Precision.YEAR),
+        ("a quarter from now", _dt(2026, 7), Precision.QUARTER),
+        ("eight months from now", _dt(2027, 1), Precision.MONTH),
+        ("in two weeks", _dt(2026, 5, 11), Precision.WEEK),
+        ("in 30 days", _dt(2026, 6, 2), Precision.DAY),
+        ("yesterday", _dt(2026, 5, 2), Precision.DAY),
+        ("today", _dt(2026, 5, 3), Precision.DAY),
+        ("tomorrow", _dt(2026, 5, 4), Precision.DAY),
+        ("since last year", _dt(2025), Precision.YEAR),
+        ("until next month", _dt(2026, 6), Precision.MONTH),
+        ("earlier this year", _dt(2026), Precision.YEAR),
+    ],
+)
+def test_words_become_a_date_as_exact_as_they_are(
+    words: str, start: datetime, precision: Precision
+) -> None:
+    bound = resolve_relative(words, WRITTEN)
+    assert (bound.instant, bound.precision) == (start, precision)
+    assert resolve_relative(words, WRITTEN, is_end=True).instant == bucket_end(start, precision)
+    assert resolve_relative(words, None).is_unknown  # nothing else is ever counted from
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        *("recently", "soon", "currently", "now", "years ago", "last", "in two weeks ago"),
+        *("a while ago", "last March", "the last two years", "two years", "9999 years ago", ""),
+        "999999999999 days ago",
+    ],
+)
+def test_words_that_name_no_date_stay_unknown(words: str) -> None:
+    assert resolve_relative(words, WRITTEN).is_unknown
+
+
+def test_words_are_never_more_exact_than_the_documents_date() -> None:
+    may = DocumentDate(_dt(2026, 5), Precision.MONTH)
+    assert resolve_relative("last year", may).instant == _dt(2025)
+    assert resolve_relative("last month", may).instant == _dt(2026, 4)
+    assert resolve_relative("yesterday", may).is_unknown
+    assert resolve_relative("last week", may).is_unknown
+
+
+def test_a_quarter_and_a_week_are_read_as_they_are_written() -> None:
+    assert parse_bound("2026-Q2").instant == _dt(2026, 4)
+    assert parse_bound("2026-Q4", is_end=True).instant == _dt(2027)
+    assert parse_bound("2026-W01").instant == _dt(2025, 12, 29)
+    assert parse_bound("2026-W18", is_end=True).instant == _dt(2026, 5, 4)
+    with pytest.raises(ValueError):
+        parse_bound("2026-W60")
+
+
+def test_a_fact_known_on_a_day_holds_from_that_day() -> None:
+    fact = make_fact(subject=uuid.uuid4(), known_on=_dt(2026, 5, 3), valid_to=_dt(2027))
+    assert not holds_at(fact, _dt(2026, 5, 2))
+    assert holds_at(fact, _dt(2026, 5, 3))
+    assert not holds_at(fact, _dt(2027))

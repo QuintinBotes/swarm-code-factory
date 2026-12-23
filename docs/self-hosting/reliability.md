@@ -170,7 +170,9 @@ worker never runs the loop itself in place of a failed executor.
 
 An automation line's agent stations need `inline`: they share one worktree in the
 worker, which a unit does not see. With another executor the station is refused
-before its agent starts, and reads `not_configured`.
+before its agent starts, and reads `not_configured`. A run over several repositories
+needs `inline` as well, because a unit is given one repository; otherwise admission holds it
+with the gap `needs_inline_executor`.
 
 The worker refuses to start when the value is unknown, when a non-inline executor
 is combined with the `worktree` sandbox tier, when the executor and

@@ -861,6 +861,81 @@ def test_monitoring_scrapes_loads_the_rules_and_collects_traces(
     _until("spans from the api", traced, True, seconds=60)
 
 
+# --------------------------------------------------------------------------- #
+# #939: the scheduled backup, run now, restores a wiped database and store.   #
+# --------------------------------------------------------------------------- #
+def _backup_job(ctx: str, name: str, *args: str) -> str:
+    """Run the CronJob's pod once, with ``args``, and return its log."""
+    made = _kubectl(
+        ctx, "create", "job", name, f"--from=cronjob/{RELEASE}-backup", "--dry-run=client",
+        "-o", "json",
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+    job = json.loads(made.stdout)
+    job["spec"]["template"]["spec"]["containers"][0]["args"] = list(args)
+    apply = [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"]
+    assert _run(apply, input=json.dumps(job)).returncode == 0
+
+    def ended() -> bool:
+        got = _kubectl(ctx, "get", "job", name, "-o", "jsonpath={.status.conditions[*].type}")
+        return "Complete" in got.stdout or "Failed" in got.stdout
+
+    _until(f"job {name} ended", ended, True, seconds=300)
+    log = _kubectl(ctx, "logs", f"job/{name}")
+    done = _kubectl(ctx, "get", "job", name, "-o", "jsonpath={.status.succeeded}")
+    assert done.stdout == "1", log.stdout + log.stderr
+    return log.stdout
+
+
+@requires_kind
+def test_a_scheduled_backup_restores_a_wiped_install(cluster: str, tmp_path: Path) -> None:
+    ctx = cluster
+    certificate = tmp_path / "backup-certificate.pem"
+    made = _run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=scf-backup",
+         "-keyout", str(tmp_path / "private.pem"), "-out", str(certificate)]
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+    claim = {
+        "apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "scf-backups"},
+        "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}},
+    }  # fmt: skip
+    apply = [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"]
+    assert _run(apply, input=json.dumps(claim)).returncode == 0
+    upgrade = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "--set", "backup.enabled=true", "--set-file", f"backup.certificate={certificate}",
+        "--set", "backup.existingClaim=scf-backups", "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    token, state = _admin_token(ctx), tmp_path / "seed.json"
+    with _api_url(ctx) as base:
+        _seed("seed", base, token, state)
+    log = _backup_job(ctx, "backup-now", "once")
+    assert "==> encryption keys" in log
+    name = next(line for line in log.splitlines() if line.startswith("OK: ")).rpartition("/")[2]
+
+    def psql(statement: str) -> str:
+        pod = f"statefulset/{RELEASE}-postgresql"
+        done = _kubectl(ctx, "exec", pod, "--", "psql", "-U", "scf", "-d", "scf", "-tAc", statement)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    assert psql("SELECT current_setting('scf.backup_ok')") == "1"
+    psql("DROP SCHEMA public CASCADE")
+    psql("CREATE SCHEMA public")
+    wipe = "find /srv/scf/specs -mindepth 1 -delete"
+    assert _kubectl(ctx, "exec", f"deploy/{RELEASE}-api", "--", "sh", "-c", wipe).returncode == 0
+
+    _backup_job(ctx, "restore-now", "restore", name)
+    _kubectl(ctx, "rollout", "restart", f"deploy/{RELEASE}-api")
+    rolled = _kubectl(ctx, "rollout", "status", f"deploy/{RELEASE}-api", "--timeout=180s")
+    assert rolled.returncode == 0, rolled.stderr
+    with _api_url(ctx) as base:
+        _seed("verify", base, token, state)
+
+
 @requires_kind
 @pytest.mark.upgrade_e2e
 def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) -> None:

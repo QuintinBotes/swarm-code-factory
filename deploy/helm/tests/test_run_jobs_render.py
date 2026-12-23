@@ -99,7 +99,7 @@ def test_run_pods_have_an_account_of_their_own_for_the_sandbox_namespace_only() 
         ("scf-sandbox", "scf-sandbox")
     ]
     assert _granted(_one(docs, "Role", "scf-sandbox", "scf-sandbox")) == {
-        "pods": {"create", "get", "list", "watch", "delete"},
+        "pods": {"create", "get", "list", "delete"},
         "pods/exec": {"create", "get"},
         "namespaces": {"get"},
     }

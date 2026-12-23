@@ -398,7 +398,6 @@ def _file(
                     proposer_kind=SourceKind.AGENT,
                     proposer=PROPOSER,
                     rationale=f"Learned by run {run_id} on {repository}. Evidence: {evidence}",
-                    confidence=LESSON_CONFIDENCE,
                 )
             except RemovedError:  # an admin removed this lesson for good
                 continue

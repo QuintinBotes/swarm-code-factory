@@ -10,7 +10,7 @@ immediately before** and a **pinned version you can roll back to**.
 2. Take a full backup and confirm it completed — see [backup.md](backup.md):
 
    ```bash
-   deploy/scripts/backup.sh ./backups
+   deploy/scripts/backup.sh ./backups      # must end with OK, and exit 0
    ```
 
 3. Record the version you are on so you can roll back to it:
@@ -163,14 +163,23 @@ docker compose -f deploy/docker-compose.yml exec redis \
   redis-cli DEL knowledge auth marketplace
 ```
 
+## Compose runs each agent run in its own container (#240)
+
+The default changed from running agents inside the workers to
+[one container per run](docker-compose.md#per-run-execution). `up -d` adds the
+`run-docker-proxy` service and the `scf_run_units` network. An automation line's agent
+stations, runs over several repositories and run recordings (`SCF_RECORD_RUNS`) need the
+old behaviour: set `SCF_RUN_EXECUTOR=inline` in `.env` to keep it. Upgrade while no run is
+active.
+
 ## The chart runs each agent run as a Job (#242)
 
 The chart's default changed from running agents inside the worker pods to one Job per run.
 Choose before you upgrade:
 
 - create the [shared storage](kubernetes.md#before-you-install-storage-for-runs) and set
-  `sandbox.kubernetes.worktreeClaim`. An automation line's agent stations then stop working:
-  they need `inline` and read `not_configured` otherwise; or
+  `sandbox.kubernetes.worktreeClaim`. An automation line's agent stations and runs over
+  several repositories then stop working: they need `inline`; or
 - set `runs.executor=inline` to keep what you have.
 
 With neither set, `helm upgrade` stops with a message and changes nothing. **If your values

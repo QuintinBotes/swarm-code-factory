@@ -109,6 +109,8 @@ added it:
   permission alone decide. GitHub's answer is reused for up to five minutes. When
   GitHub cannot answer, no run starts and the delivery is retried. The check
   needs only the App's **Metadata: Read-only** permission, which every App has.
+  When the route names several repositories, the person needs the permission on each (see
+  [one run over several repositories](../trust-layer.md#one-run-over-several-repositories-381)).
 - **Jira, Linear, GitLab.** `allowed_senders` alone decides, by the tracker's
   stable user id; an empty list allows nobody.
 

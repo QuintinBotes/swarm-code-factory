@@ -241,6 +241,14 @@ EXPECTED_MODELS = [
     # #760: the documents read for facts, and what a daily limit has used.
     "WorldDocument",
     "WorldAllowance",
+    # #762: upkeep in the background, and what documents' words mean in the vocabulary.
+    "WorldJob",
+    "WorldPhraseLink",
+    "WorldFactLink",
+    "WorldCheck",
+    "WorldEntityVector",
+    "WorldRule",
+    "WorldOpinion",
     # #395: the daily Slack digest's setting and its once-a-day delivery key.
     "SlackDigestSetting",
     "SlackDigestDelivery",
@@ -252,6 +260,10 @@ EXPECTED_MODELS = [
     "FactoryStop",
     # #624: a repository's autonomy level and its history.
     "RepositoryAutonomy",
+    # #208: external runners, and the runs parked for one of them.
+    "ExternalRunner",
+    "ExternalRunnerOptIn",
+    "ExternalRun",
 ]
 
 # Tables that are NOT the tenant root and therefore must carry a workspace FK.

@@ -159,6 +159,7 @@
       "type": "object",
       "properties": {
         "outboundAllowlist": {"type": "array", "items": {"type": "string"}},
+        "githubApiUrl": {"type": "string", "pattern": "^(https?://.+)?$"},
         "ssrfAllowPrivate": {"type": "boolean"}
       }
     },
@@ -298,6 +299,18 @@
         "create": {"type": "boolean"},
         "name": {"type": "string"},
         "annotations": {"type": "object"}
+      }
+    },
+    "backup": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "schedule": {"type": "string", "minLength": 1},
+        "keepDays": {"type": "integer", "minimum": 1},
+        "dueHours": {"type": "integer", "minimum": 1},
+        "existingClaim": {"type": "string"},
+        "certificate": {"type": "string", "pattern": "^$|BEGIN CERTIFICATE"},
+        "withoutKeys": {"type": "boolean"}
       }
     },
     "metrics": {

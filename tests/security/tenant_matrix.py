@@ -43,6 +43,12 @@ _RULE = {
 #: A board route's rule, sent to the caller's own repository connection.
 _ROUTE = {"priority": 0, "targets": [{"repository_connection_id": "{RepositoryConnection}"}]}
 
+_WORLD_RULE = {
+    "class": "a_class",
+    "when": {"conditions": [{"field": "known_as", "op": "is_null"}]},
+    "then": {"label": "a"},
+}
+
 #: How workspace A's instance of each resource type is made, in order: a create route
 #: called by A's admin (the id is read from the response's ``id``), or a model whose row
 #: is inserted with these columns. ``"{Type}"`` stands for A's instance of that type.
@@ -175,6 +181,9 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("SpecTask", f"={task_id_for('SPEC-1', 'SPEC-1-T1')}", {}),
     ("Constitution", "POST /spec/constitution", {"project_id": "{Project}"}),
     ("AgentRunLive", "AgentRun", {"status": "running"}),
+    ("ExternalRunner", "ExternalRunner", {"owner_user_id": "{User}", "name": "a-runner"}),
+    ("AgentRunParked", "AgentRun", {"inputs": {"objective": "a"}}),
+    ("ExternalRun", "ExternalRun", {"agent_run_id": "{AgentRunParked}", "started_by": "{User}"}),
     (
         "RunRecording",
         "RunRecording",
@@ -204,7 +213,28 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
         {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     ),
     ("WorldRelation", "POST /world/ontology/relations", {"key": "a_rel", "label": "A"}),
+    (
+        "WorldPhraseLink",
+        "WorldPhraseLink",
+        {
+            "kind": "relation",
+            "phrase_norm": "a phrase",
+            "target_key": "a_rel",
+            "target_fingerprint": "f",
+            "decided_by": "scf:link",
+        },
+    ),
     ("RelationKey", "=a_rel", {}),
+    (
+        "WorldRule",
+        "POST /world/rules",
+        {
+            "key": "a_rule",
+            "name": "A",
+            "definition": _WORLD_RULE,
+        },
+    ),
+    ("RuleKey", "=a_rule", {}),
     ("WorkflowDefinition", "POST /workflow/editor/definitions#name", {"name": "a_flow"}),
     ("RegistrySlug", "=a-reg", {}),
     (
@@ -486,11 +516,15 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
+    "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
     "PUT /world/ontology/relations/{key}": ("RelationKey",),
     "DELETE /world/ontology/relations/{key}": ("RelationKey",),
+    "PUT /world/rules/{key}": ("RuleKey",),
+    "DELETE /world/rules/{key}": ("RuleKey",),
+    "GET /world/rules/{key}/matches": ("RuleKey",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -774,6 +808,8 @@ NAMED: dict[str, str] = {
     # Before B makes a spec of its own (B's SPEC-1 has the same id as A's).
     "POST /context/assemble spec_ids": "Spec",
     "POST /context/assemble agent_run_id": "AgentRunLive",
+    "POST /runner/leases runner_id": "ExternalRunner",
+    "POST /runner/leases run_id": "AgentRunParked",
     "GET /board/tasks project_id": "Project",
     "GET /board/tasks epic_id": "Epic",
     "GET /board/tasks sprint_id": "Sprint",
@@ -923,6 +959,8 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/drops": ("WorldExtractionDrop",),
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
+    "GET /world/links": ("WorldPhraseLink",),
+    "GET /world/rules": ("WorldRule",),
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
@@ -998,8 +1036,10 @@ BODIES: dict[str, Any] = {
     },
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
+    "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
+    "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
     "POST /approvals": {"gate_type": "spec", "subject_type": "task"},
     # The caller's own project, so the commander and repository are what decide the answer.
     "POST /incidents": {"title": "x", "project_id": "{Project}"},
@@ -1084,6 +1124,7 @@ QUERIES: dict[str, dict[str, Any]] = {
 #: The types workspace B makes too, so B's own calls name B's parents. Types a workspace
 #: names itself (spec key, definition name, connection id, slug) are left out.
 B_SEEDS = {
+    "ExternalRunner",
     "Project",
     "MarketplaceRegistry",
     "RegistrySlug",
@@ -1187,6 +1228,14 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
     "WorldFactFeedback": ("GET /world/facts",),
+    "WorldFactLink": ("GET /world/facts",),
+    # What was decided about a phrase: written with the decision, and listed nowhere.
+    "WorldCheck": ("POST /world/proposals/{proposal_id}/decision",),
+    "WorldJob": ("PUT /world/settings/upkeep",),
+    # What a thing is like, to compare it: made and read by the upkeep only, in one workspace
+    # (test_postgres.py proves the search stays in it).
+    "WorldEntityVector": ("GET /world/proposals",),
+    "WorldOpinion": ("GET /world/proposals", "GET /world/agreement"),
     "WorldRemoval": ("GET /world/facts", "POST /world/facts/{fact_id}/removal"),
     "RiskGateObservation": ("GET /risk/agreement",),
     # Counted, never listed, in the caller's own factory metrics (no identifier taken).
@@ -1195,6 +1244,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
         "GET /observability/analytics/lead-time",
         "GET /observability/analytics/outcomes",
     ),
+    "ExternalRun": ("POST /runner/leases",),
+    "ExternalRunnerOptIn": ("GET /runner/opt-in", "PUT /runner/opt-in"),
     "ChangeVerdict": ("GET /observability/analytics/outcomes",),
     "RunIntervention": ("GET /observability/analytics/factory",),
     # The caller's own marks, for the caller's own workspace and user (no identifier taken).
@@ -1212,7 +1263,12 @@ NO_API_SURFACE: dict[str, str] = {
     "IntegrationQueueEntry": "Written and read only by the worker's automatic integration "
     "queue (#195), keyed by the entry's own workspace; no route serves it",
     **dict.fromkeys(
-        ["AgentRepoWorkspace", "PRGroup", "SandboxInstance", "SpecDocument"],
+        ["AgentRepoWorkspace", "PRGroup"],
+        "Written and read only by the worker inside a run over several repositories (#381); no "
+        "route reads it or takes its identifier",
+    ),
+    **dict.fromkeys(
+        ["SandboxInstance", "SpecDocument"],
         "No code outside its model and migrations reads or writes this table",
     ),
     "APIKey": "No code reads or writes this table; the API keeps its keys in platform_api_key",
@@ -1245,6 +1301,8 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
     "POST /benchmarks/{slug}/{version}/baseline": "The slug and version name a shared suite, "
     "no stored resource: the route accepts the newest check of the caller's own workspace "
     "(test_benchmark_schedule.py)",
+    "POST /world/conflicts/{key}/dismiss": "The key of a contradiction is looked up only among "
+    "those the caller's own facts have now; any other key is 404 and nothing is stored",
     "POST /integrations/alerts/{provider}/webhook": "Webhook (a non-goal of #189): the provider "
     "names no stored resource; check_workspace_selector_scoped probes its workspace selector",
     **dict.fromkeys(
@@ -1266,6 +1324,15 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
         "Run token only (require_run_token): every credential but the live token of the run "
         "in the path gets the same 401, so B's admin is refused whatever it names; "
         "test_run_token.py refuses another workspace's run token alike for any run id",
+    ),
+    **dict.fromkeys(
+        [
+            "POST /runner/runs/{run_id}/renew",
+            "POST /runner/runs/{run_id}/events",
+            "POST /runner/runs/{run_id}/result",
+        ],
+        "Lease token only (require_lease): every credential but the live lease token of the "
+        "run in the path gets the same 401 (test_runner_protocol.py)",
     ),
     "POST /integrations/pm/webhooks/{provider}/{connection_id}": (
         "Webhook (a non-goal of #189): authenticated by the connection's own shared secret"
@@ -1344,6 +1411,8 @@ NOT_NAMED: dict[str, str] = {
     "(test_the_handoff_is_stored_under_its_own_run_whatever_the_body_says)",
     "POST /agent/runs/{run_id}/record/handoff task_id": "Kept only in the run's own handoff; "
     "close-out acts on the task in the run's stored objective, never on this field",
+    "POST /runner/runs/{run_id}/events events[].event_id": "The runner's own idempotency key, "
+    "scoped to its leased run",
     "POST /agent/runs/{run_id}/record/usage request_id": "The call's own idempotency key, "
     "unique only inside the run token's workspace; the ledger keys are the token's run",
     "GET /observability/audit connection_id": "An MCP connection's id: a name its workspace "
@@ -1484,7 +1553,7 @@ def coverage() -> list[str]:
     from scf_api.main import create_app
     from scf_api.settings import Settings
 
-    app = create_app(Settings(public_leaderboard_enabled=True))
+    app = create_app(Settings(public_leaderboard_enabled=True, runner_protocol_enabled=True))
     spec = app.openapi()
     wrong: list[str] = []
     models = workspace_scoped_models()
@@ -1642,6 +1711,7 @@ def tenants() -> Iterator[Tenants]:
             "SCF_RATELIMIT_ENABLED": "false",
             "SCF_ALLOW_SCRIPTED_AGENT": "true",
             "SCF_DEV_INSECURE": "1",
+            "SCF_RUNNER_PROTOCOL_ENABLED": "true",
             **{f"SCF_{name}_BACKEND": "db" for name in _BACKENDS},
         }
         engine = create_engine(url)
@@ -2071,6 +2141,7 @@ MCP_TOOLS: dict[str, str] = {
     "world_timeline entity_id": "WorldEntity",
     "world_changes entity_id": "WorldEntity",
     "world_decision_drift decision_id": "WorldDecision",
+    "world_rule_matches entity_id": "WorldEntity",
     "world_paths from_id": "WorldEntity",
     "world_paths to_id": "WorldEntity2",
     "spec_list project_id": "Project",

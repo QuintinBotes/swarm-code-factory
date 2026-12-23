@@ -153,6 +153,28 @@ groups:
           summary: "Background tasks are piling up"
           description: "{{ $value }} tasks wait in Redis for a worker."
           runbook: "docs/self-hosting/observability.md#task-queue"
+      - alert: ScfBackupFailed
+        expr: |
+          min(scf_backup_ok) == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "The last backup failed"
+          description: "The last backup did not finish, or it is not complete."
+          runbook: "docs/self-hosting/observability.md#backups"
+      - alert: ScfBackupOverdue
+        expr: |
+          time() > max(scf_backup_due_timestamp_seconds)
+        for: 5m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "The scheduled backup is late"
+          description: "No backup has succeeded in the time the schedule allows for it."
+          runbook: "docs/self-hosting/observability.md#backups"
       - alert: ScfRunQueueStalled
         expr: |
           max(scf_run_oldest_seconds{state="pending"}) > 900

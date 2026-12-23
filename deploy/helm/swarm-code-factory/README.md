@@ -88,6 +88,7 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `runs.executor` | `kubernetes` | One Job per agent run, or `inline` in the worker pods. |
 | `runs.egress.model` / `runs.egress.clusterApi` | public HTTPS / read from the cluster | What run pods may reach besides SCF's API and DNS. |
 | `sandbox.kubernetes.worktreeClaim` | `""` | The shared ReadWriteMany claim. **Required** unless runs are `inline` without sandbox pods. |
+| `backup.enabled` | `false` | Scheduled backups of the database, the specs and the keys. |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator `ServiceMonitor`. |
 | `metrics.serviceMonitor.namespace` | `monitoring` | The namespace Prometheus scrapes from. |
 | `metrics.prometheusRule.enabled` | `false` | Compose's alert rules, as `PrometheusRule`s. |

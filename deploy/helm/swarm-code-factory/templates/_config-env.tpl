@@ -141,5 +141,8 @@ JINA_RERANKER_URL: {{ . | quote }}
 GITHUB_APP_ID: {{ .Values.config.githubAppId | quote }}
 GITHUB_APP_SLUG: {{ .Values.config.githubAppSlug | quote }}
 GITHUB_APP_CLIENT_ID: {{ .Values.config.githubAppClientId | quote }}
+{{- with .Values.config.githubApiUrl }}
+SCF_GITHUB_API_URL: {{ . | quote }}
+{{- end }}
 GITHUB_APP_PRIVATE_KEY_PATH: {{ .Values.config.githubAppPrivateKeyPath | quote }}
 {{- end -}}

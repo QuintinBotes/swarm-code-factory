@@ -37,7 +37,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from scf_api.observability.audit import AuditCategory, AuditLog
-from scf_api.services.board_routes import routed_target, routes_of
+from scf_api.services.board_routes import MULTI_REPOSITORY_ROUTE, routed_targets, routes_of
 from scf_api.services.factory_pause import FactoryPaused, refuse_paused
 from scf_api.services.observability_analytics_service import (
     ObservabilityAnalyticsService,
@@ -54,7 +54,7 @@ from scf_contracts import (
 from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import stored_target, with_default_branch
 from scf_db.factory_pause import target_repos
-from scf_db.models import AgentRun, RepositoryConnection, Task, TaskDependency
+from scf_db.models import AgentRun, ExternalRun, RepositoryConnection, Task, TaskDependency
 from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.enums import RepoProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -91,6 +91,9 @@ SERVER_OWNED_CONTEXT = frozenset(
         "station",
         # The plan a person approved for the run (#821).
         "approved_plan",
+        # Each repository of a run over several, and the branch a revision continues (#381).
+        "repositories",
+        "revision_branches",
     }
 )
 
@@ -138,6 +141,10 @@ class UngovernedRunRefused(GovernedRunRefused):
 
     def __init__(self, why: str) -> None:
         super().__init__(f"ungoverned_run_refused: {why}")
+
+
+class ExternalRunRefused(GovernedRunRefused):
+    """The run asks for an external runner and cannot have one (#208)."""
 
 
 class TaskBlocked(GovernedRunRefused):
@@ -270,11 +277,11 @@ def _with_task_spec(objective: AgentObjective, task: Task) -> AgentObjective:
 def route_task_run(
     session: Session, workspace_id: uuid.UUID, objective: AgentObjective
 ) -> AgentObjective:
-    """A native task run naming no repository gets its project's routed one (#374).
+    """A native task run naming no repository gets its project's routed ones (#374).
 
     Only when neither the run nor its task names a repository and the project has
     routes: a task that names one keeps it, and a project without routes runs as
-    before. ``NotRouted`` when the routes give no single repository.
+    before. ``NotRouted`` when the routes give no repository.
     """
     if objective.task_id is None or objective.repo_targets:
         return objective
@@ -284,8 +291,8 @@ def route_task_run(
     if not routes_of(session, workspace_id, project_id=task.project_id):
         return objective
     facts = RoutingFacts(labels=[str(label) for label in task.labels or []])
-    target = routed_target(session, workspace_id, facts, project_id=task.project_id)
-    return objective.model_copy(update={"repo_targets": [target]})
+    targets = routed_targets(session, workspace_id, facts, project_id=task.project_id)
+    return objective.model_copy(update={"repo_targets": targets})
 
 
 def session_analytics(session: Session) -> ObservabilityAnalyticsService:
@@ -344,8 +351,14 @@ def create_and_enqueue_run(
     server_context: dict | None = None,
     caps: ObservabilityAnalyticsService | None = None,
     audit: AuditLog | None = None,
+    park_for: uuid.UUID | None = None,
 ) -> AgentRunResult:
     """Persist an ``AgentRun`` for ``objective`` and enqueue it.
+
+    With ``park_for``, the person who starts it, the run is parked for an external runner
+    instead (#208): SCF's worker never executes it, and ``enqueue`` only has it resolve the
+    commit a repository run starts from (#261). A setting only the worker would apply is
+    then refused (``ExternalRunRefused``) rather than accepted and dropped.
 
     Trust boundary: paths, identities, roles and tracker provenance in the run
     context are the server's to set. A caller-supplied ``repo_path`` or
@@ -361,6 +374,13 @@ def create_and_enqueue_run(
     factory is paused for it (``FactoryPaused``, #610).
     """
     refuse_ungoverned(objective)
+    if len(objective.repo_targets) > 1 and objective.execution_mode == ExecutionMode.SINGLE_AGENT:
+        # This path works in one repository and opens one pull request (#381).
+        raise GovernedRunRefused(
+            f"{MULTI_REPOSITORY_ROUTE}: only a run of the durable engine takes several repositories"
+        )
+    if park_for is not None and (unsupported := _unsupported_settings(objective, None)):
+        raise ExternalRunRefused(f"external_run_unsupported: {', '.join(unsupported)}")
     project_id = None
     if objective.task_id is not None:
         task = session.get(Task, objective.task_id)
@@ -403,8 +423,20 @@ def create_and_enqueue_run(
         status=DbRunStatus.PENDING,
     )
     session.add(row)
+    if park_for is not None:
+        session.flush()
+        session.add(
+            ExternalRun(
+                workspace_id=workspace_id,
+                agent_run_id=run_id,
+                started_by=park_for,
+                repo=context.get("repo_full_name"),
+            )
+        )
     # A fast worker must see the row before it consumes the message.
     session.commit()
+    if park_for is not None and objective.primary_repo_target is None:
+        return AgentRunResult(run_id=run_id, task_id=objective.task_id)
     try:
         enqueue(objective)
     except Exception as exc:
@@ -417,10 +449,10 @@ def create_and_enqueue_run(
 
 
 def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
-    """Make ``task`` name the objective's repository; ``False`` when it names another.
+    """Make ``task`` name the objective's repositories; ``False`` when it names others.
 
     Every step of a governed run (the guard, the agent, the checks, the pull
-    request) reads the task's repository, and a task with none gets the objective's.
+    requests) reads the task's repositories, and a task with none gets the objective's.
     The caller commits.
     """
     target = objective.primary_repo_target
@@ -428,19 +460,23 @@ def claim_task_repository(task: Task, objective: AgentObjective) -> bool:
         return True
     current = AgentObjective(objective="claim", repo_targets=task.repo_targets)
     if current.primary_repo_target is None:
-        task.repo_targets = [stored_target(target)]
+        task.repo_targets = [stored_target(t) for t in objective.repo_targets]
         return True
-    return current.primary_repo_target.repo.lower() == target.repo.lower()
+    named = {t.repo.lower() for t in current.repo_targets}
+    return (
+        current.primary_repo_target.repo.lower() == target.repo.lower()
+        and {t.repo.lower() for t in objective.repo_targets} == named
+    )
 
 
 def _delivery_differs(task: Task, objective: AgentObjective) -> bool:
     """Whether the objective asks for another ``delivery`` than its task, whose one counts."""
-    asked = objective.primary_repo_target
-    if asked is None or "delivery" not in asked.model_fields_set:
-        return False
-    current = AgentObjective(objective="deliver", repo_targets=task.repo_targets)
-    stored = current.primary_repo_target
-    return stored is not None and stored.delivery != asked.delivery
+    stored = {t.repo.lower(): t.delivery for t in map(RepoTarget.model_validate, task.repo_targets)}
+    return any(
+        "delivery" in asked.model_fields_set
+        and stored.get(asked.repo.lower(), asked.delivery) != asked.delivery
+        for asked in objective.repo_targets
+    )
 
 
 #: What a governed run's agent step takes from the kept objective; the task sets the
@@ -453,7 +489,7 @@ _GOVERNED_FIELDS = frozenset(
 #: Where a setting goes instead, when that is not the task's field of its name.
 _SETTING_GOES = {
     "instructions": "put it in the task's description",
-    "repo_targets": "name one repository, and set its skill profile on the task",
+    "repo_targets": "set the skill profile on the task",
     "execution_mode": "set single_agent on the task",
 } | dict.fromkeys(("model", "run_kind", "confidence_threshold", "max_retries"), "leave it out")
 
@@ -461,14 +497,25 @@ _SETTING_GOES = {
 def _unsupported_settings(objective: AgentObjective, task: Task | None) -> list[str]:
     """The settings a governed run's agent would not apply, so must not be accepted."""
     unsupported = set(objective.model_dump(exclude_defaults=True)) - _GOVERNED_FIELDS
-    targets = objective.repo_targets
-    if len(targets) > 1 or (targets and targets[0].skill_profile):
-        unsupported.add("repo_targets")  # one repository, with the task's skill profile
+    if any(target.skill_profile for target in objective.repo_targets):
+        unsupported.add("repo_targets")  # every repository takes the task's skill profile
     if task is not None and task.execution_mode == ExecutionMode.SUPERVISED_MULTI_AGENT:
         unsupported.add("execution_mode")  # the agent step refuses it (ADR-0007)
     return [
         f"{name} ({_SETTING_GOES.get(name, 'set it on the task')})" for name in sorted(unsupported)
     ]
+
+
+#: The key of a workflow run's trigger that says who executes its agent steps (#264).
+EXECUTION_TARGET_KEY = "execution_target"
+EXTERNAL_RUNNER = "external_runner"
+
+
+def runner_ignores(task: Task) -> list[str]:
+    """The task's settings an external runner would ignore."""
+    ignored = [name for name in ("allowed_actions", "restricted_actions") if getattr(task, name)]
+    # A lease names one repository, and its bundle holds one (#264, #381).
+    return ignored + ["repo_targets"] * (len(target_repos(task.repo_targets)) > 1)
 
 
 def start_governed_run(
@@ -478,6 +525,7 @@ def start_governed_run(
     objective: AgentObjective,
     started_by: str,
     server_context: dict | None = None,
+    external_runner: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     """Start the workflow run a repository-changing objective runs inside (#276).
 
@@ -487,10 +535,13 @@ def start_governed_run(
     every problem it has in the one refusal (#724).
     Returns the workflow run's id and the id its first agent step will take.
     Server-owned and tracker context keys are stripped: ``server_context`` is
-    SCF's own provenance for a tracker reference or an A2A message.
+    SCF's own provenance for a tracker reference or an A2A message. With ``external_runner``
+    each agent step is parked for a runner instead of running on SCF's worker (#264); every
+    gate stays.
     """
     from scf_api.services.workflow_engine import select_workflow_engine
-    from scf_workflow.exceptions import DuplicateRunError
+    from scf_workflow.exceptions import DuplicateRunError, WorkflowError
+    from scf_workflow.multi_repo import MergePlanBuilder
     from scf_workflow.temporal.engine import TemporalWorkflowEngine
     from scf_workflow.temporal.ids import agent_run_id
 
@@ -531,15 +582,24 @@ def start_governed_run(
         problems.append("task_repository_mismatch")
     elif task is not None and _delivery_differs(task, objective):
         problems.append("task_delivery_mismatch: set delivery on the task's repository target")
+    if external_runner and task is not None and (ignored := runner_ignores(task)):
+        problems.append(f"external_run_unsupported: {', '.join(ignored)} (change it on the task)")
+    if task is not None and task.repo_targets:
+        try:  # what the run does with several repositories, before anything is cloned (#381)
+            MergePlanBuilder.build([RepoTarget.model_validate(t) for t in task.repo_targets])
+        except WorkflowError as exc:
+            problems.append(f"repo_targets: {exc}")
     if problems or task is None:
         raise GovernedRunRefused("; ".join(problems))
-    refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
-        session_analytics(session),
-        workspace_id=workspace_id,
-        project_id=task.project_id,
-        repository=target.repo if (target := objective.primary_repo_target) else None,
-        task_id=task.id,
-    )
+    repositories: list[str | None] = [*target_repos(task.repo_targets)]
+    for repository in repositories or [None]:
+        refuse_spent_caps(  # as the direct path does, before any gate runs (#898)
+            session_analytics(session),
+            workspace_id=workspace_id,
+            project_id=task.project_id,
+            repository=repository,
+            task_id=task.id,
+        )
     refuse_paused(session, workspace_id, target_repos(task.repo_targets))
     objective = _with_task_spec(objective, task)
     own = {k: v for k, v in objective.context.items() if k not in STRIPPED_CONTEXT}
@@ -554,6 +614,8 @@ def start_governed_run(
         trigger["tracker"] = server_context.get("tracker")
         if "a2a" in server_context:  # what the A2A message named (#211)
             trigger["a2a"] = server_context["a2a"]
+    if external_runner:
+        trigger[EXECUTION_TARGET_KEY] = EXTERNAL_RUNNER
     engine = select_workflow_engine(session=session, workspace_id=workspace_id)
     assert isinstance(engine, TemporalWorkflowEngine)  # the caller selected the durable engine
     try:
@@ -599,7 +661,7 @@ def build_tracker_objective(
     external: ExternalTask,
     *,
     connection_id: uuid.UUID,
-    repo_target: RepoTarget | None,
+    repo_targets: list[RepoTarget],
     actor: str,
     sender_login: str | None = None,
     delivery_id: str | None = None,
@@ -621,7 +683,7 @@ def build_tracker_objective(
         key=external.external_key,
         objective=external.title,
         description=body,
-        repo_targets=[repo_target] if repo_target else [],
+        repo_targets=repo_targets,
         acceptance_criteria=parse_acceptance_criteria(body),
     )
     server_context = {

@@ -4,7 +4,7 @@ A board is a tracker connection or a native project of the caller's workspace. E
 target must be an active repository connection of that workspace. The matching
 itself is :func:`scf_integrations.routing.resolve`; this module only stores routes and
 reads them back in the form it takes, and turns its decision into a run's repository
-(:func:`routed_target`) for dispatch, ``POST /agent/runs`` and native task runs (#374).
+(:func:`routed_targets`) for dispatch, ``POST /agent/runs`` and native task runs (#374).
 """
 
 from __future__ import annotations
@@ -24,7 +24,8 @@ from scf_db.models.project import Project
 from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_integrations.routing import resolve
 
-#: The reason a route with several targets is refused while a run takes one repository.
+#: The reason a route with several targets is refused for a run outside a workflow run,
+#: which works in one repository.
 MULTI_REPOSITORY_ROUTE = "multi_repository_route"
 
 
@@ -205,20 +206,18 @@ def repository_paths(
     return {r.id: f"{r.host}/{r.name}" for r in rows}
 
 
-def routed_target(
+def routed_targets(
     session: Session,
     workspace_id: uuid.UUID,
     facts: RoutingFacts,
     *,
     pm_connection_id: uuid.UUID | None = None,
     project_id: uuid.UUID | None = None,
-) -> RepoTarget:
-    """The repository the board's routes send an item with ``facts`` to, or ``NotRouted``.
+) -> list[RepoTarget]:
+    """The repositories the board's routes send an item with ``facts`` to, or ``NotRouted``.
 
-    Unroutable and ambiguous items carry the resolver's reason. A route with several
-    targets is refused (:data:`MULTI_REPOSITORY_ROUTE`) until runs take several
-    repositories. The caller still checks the repository is connected: a route can
-    outlive a deactivated repository.
+    Unroutable and ambiguous items carry the resolver's reason. The caller still checks
+    each repository is connected: a route can outlive a deactivated repository.
     """
     routes = board_routes(
         session, workspace_id, pm_connection_id=pm_connection_id, project_id=project_id
@@ -226,15 +225,15 @@ def routed_target(
     decision = resolve(routes, facts)
     if decision.outcome != "routed":
         raise NotRouted(f"{decision.outcome}: {decision.reason}")
-    if len(decision.targets) > 1:
-        raise NotRouted(
-            f"{MULTI_REPOSITORY_ROUTE}: route {decision.route_id} names "
-            f"{len(decision.targets)} repositories and a run takes one"
-        )
-    target = decision.targets[0]
-    repo = session.get(RepositoryConnection, target.repository_connection_id)
-    assert repo is not None  # a foreign key; targets are checked against the workspace
-    return RepoTarget(repo=repo.name, base_branch=target.base_branch or repo.default_branch)
+    several = len(decision.targets) > 1  # one target keeps the shape it always had
+    routed = []
+    for target in decision.targets:
+        repo = session.get(RepositoryConnection, target.repository_connection_id)
+        assert repo is not None  # a foreign key; targets are checked against the workspace
+        base = target.base_branch or repo.default_branch
+        one = RepoTarget(repo=repo.name, base_branch=base)
+        routed.append(one.model_copy(update={"role": target.role.value}) if several else one)
+    return routed
 
 
 def board_repositories(
@@ -272,7 +271,7 @@ __all__ = [
     "find_board",
     "find_route",
     "repository_paths",
-    "routed_target",
+    "routed_targets",
     "routes_of",
     "to_contract",
     "update_route",

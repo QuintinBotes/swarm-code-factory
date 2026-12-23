@@ -87,6 +87,7 @@ in `apps/api/tests/fixtures/a2a/`.
 | Binding | JSON-RPC only |
 | What a task is | a governed workflow run (owner decision, 2026-12-22); SCF creates a board task for each message |
 | Waiting sends | refused with `UnsupportedOperationError` (owner decision, 2026-12-22). This departs from section 3.2.2, which makes waiting the default |
+| Card signature | section 8.4: RFC 8785 canonical JSON in an Ed25519 JWS, with the attestation key when it outlives a restart (#212) |
 | Repository | a data part, `{"repository": "owner/name"}`, or the workspace's only connected one |
 
 `docs/integrations/a2a.md` holds the contract and the recorded compatibility-kit run.

@@ -391,8 +391,10 @@ for it in the release namespace and closes the run out when the Job ends
 worker's, and a worker can be replaced while a run goes on. Close-out removes the Job, its
 pod, its Secret and any sandbox it left.
 
-An automation line's agent stations are the exception: they need `runs.executor: inline`,
-and read `not_configured` otherwise.
+Two kinds of work are the exception and need `runs.executor: inline`: an automation line's
+agent stations, which read `not_configured` otherwise, and a run over
+[several repositories](../trust-layer.md#one-run-over-several-repositories-381), which
+admission holds otherwise.
 
 ```yaml
 runs:
@@ -489,7 +491,8 @@ What the chart adds when it is enabled:
   the cloud metadata address. Your cluster's network plugin has to enforce
   NetworkPolicy: a sandbox gets its first command only once its policy is in effect, and
   a run fails when that takes over 30 seconds. SCF checks it against the API server's
-  address; `sandbox.kubernetes.policyCheckAddress` names another one
+  address; `sandbox.kubernetes.policyCheckAddress` names another one, which run pods
+  must reach too: add it to `runs.egress.model` when it is not a public HTTPS address
   ([details](security.md#kubernetes-pod-backend-233)). Some plugins, kind's own among
   them, do not filter traffic from a pod to its own node. There a sandbox can connect to
   what listens on that node, the API server included on a single-node cluster, though it
@@ -753,10 +756,11 @@ kubectl get pods -n scf
 
 ## Backup and restore
 
-Cluster backup/restore that preserves the (bundled or external) Postgres —
-including the immutable `audit_log` and the encrypted `api_key` rows — is covered
-in [backup.md](backup.md) and [restore.md](restore.md). The KEK
-(`SCF_VAULT_KEYS`) must be backed up alongside the database.
+`backup.enabled` schedules backups of the database, the spec store and the keys in the
+chart's Secret: see [backup.md](backup.md#scheduled-backups-kubernetes), and
+[restore.md](restore.md#kubernetes) for putting one back. With a managed Postgres you may
+prefer the provider's own backups for the database; the spec store and the keys still need
+this one.
 
 ## Troubleshooting
 

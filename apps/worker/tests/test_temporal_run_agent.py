@@ -24,6 +24,7 @@ from temporalio.testing import ActivityEnvironment
 import scf_worker.agent_runner as agent_runner_module
 import scf_worker.temporal_services as temporal_services_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
+from scf_api.services.agent_dispatch import EXECUTION_TARGET_KEY, EXTERNAL_RUNNER
 from scf_api.services.spec_version_service import record_version
 from scf_contracts import AgentObjective, AgentRunResult, ModelResponse, SpecManifest, TokenUsage
 from scf_db.base import Base
@@ -463,6 +464,53 @@ async def test_a_station_agent_is_refused_where_runs_have_their_own_unit(
     assert client.requests == []
     with factory() as s:
         assert s.scalars(select(AgentRun)).all() == []
+
+
+async def test_a_run_over_several_repositories_is_refused_where_runs_have_their_own_unit(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#381: a unit is given one repository, so it would leave the others unchanged."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        task = s.get_one(Task, task_id)
+        task.repo_targets = [
+            {"repo": REPO, "role": "primary"},
+            {"repo": "acme/web", "role": "secondary"},
+        ]
+        s.commit()
+
+    with pytest.raises(ApplicationError, match="SCF_RUN_EXECUTOR=inline") as refused:
+        await _run(factory, _input(run_id, task_id))
+
+    assert refused.value.type == "ActivityNotConfigured" and refused.value.non_retryable
+    with factory() as s:
+        assert s.scalars(select(AgentRun)).all() == []
+
+
+def test_a_run_for_an_external_runner_gets_no_unit(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#208: it waits for its runner, whatever the executor is."""
+    monkeypatch.setenv("SCF_RUN_EXECUTOR", "docker")
+
+    def in_unit(*_a: object, **_k: object) -> None:
+        raise AssertionError("a unit was launched for an external runner's task")
+
+    prepared: list[uuid.UUID] = []
+    monkeypatch.setattr(temporal_services_module, "run_in_unit", in_unit)
+    monkeypatch.setattr(temporal_services_module, "prepare_external_run", prepared.append)
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        trigger = {EXECUTION_TARGET_KEY: EXTERNAL_RUNNER, "started_by": f"user:{uuid.uuid4()}"}
+        s.get_one(WorkflowRun, run_id).context = {"trigger": trigger}
+        s.commit()
+
+    # The service itself: the activity around it waits for the runner.
+    result = temporal_services_module.agent_run_service(factory)(_input(run_id, task_id))
+
+    assert result.status == "parked"
+    assert prepared == [result.agent_run_id]
 
 
 async def test_a_station_agent_cannot_use_a_tool_its_role_lacks(

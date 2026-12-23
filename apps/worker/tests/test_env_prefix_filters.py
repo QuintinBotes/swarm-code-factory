@@ -7,10 +7,13 @@ needs must reach it under either name.
 
 from __future__ import annotations
 
+import inspect
+import re
 import uuid
 
 import pytest
 
+from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.local import _command_env
 from scf_contracts import env as scf_env
 from scf_worker import review
@@ -59,3 +62,11 @@ def test_a_worktree_command_never_gets_the_github_app_variables(prefix: str) -> 
 
 def test_the_reviewer_drops_the_worker_model_settings_under_both_names() -> None:
     assert set(review._MODEL_PREFIXES) == {prefix + "MODEL_" for prefix in PREFIXES}
+
+
+def test_a_run_process_may_hold_every_sandbox_setting() -> None:
+    """It starts its own sandboxes, so one it lacks would silently take its default there."""
+    source = inspect.getsource(SandboxSettings.from_env)
+    names = set(re.findall(r"SCF_SANDBOX_[A-Z0-9_]+", source))
+    assert "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS" in names
+    assert names <= RUN_PROCESS_ALLOWED_ENV

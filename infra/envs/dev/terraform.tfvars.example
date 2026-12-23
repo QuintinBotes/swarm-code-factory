@@ -37,4 +37,3 @@ tags = {
 #     single-node deployment; uncomment only to deviate) ---
 # server_type          = "cpx21"
 # postgres_volume_size = 20
-# minio_volume_size    = 20

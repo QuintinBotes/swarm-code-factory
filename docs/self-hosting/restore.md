@@ -1,118 +1,118 @@
 # Restore
 
-This guide restores a Swarm Code Factory instance from a backup produced by
-[backup.md](backup.md) and verifies that the restore actually worked. Read it
-end to end before you start: the Postgres restore is **destructive** and
-overwrites the target database.
+This guide puts back a backup made as [backup.md](backup.md) describes and checks that it
+worked. Read it to the end before you start: a restore is **destructive** and overwrites
+the databases and the volumes.
 
-## Prerequisites
+You need the backup directory, the private key of your backup certificate (or your own
+copy of `.env` and `deploy/secrets/`), and the version of SCF the backup was made with, or
+a newer one.
 
-- A backup directory containing `postgres.dump` (and optionally `specs/`).
-- The **matching `.env`** — specifically the `SECRET_KEY` that was in effect
-  when the backup was taken. Without it the BYOK secrets vault cannot be
-  decrypted and integrations will fail even though every row restores cleanly.
-- A running stack: `docker compose -f deploy/docker-compose.yml up -d`.
+## Docker Compose
 
-## The restore script
-
-Use [../../deploy/scripts/restore.sh](../../deploy/scripts/restore.sh). It asks
-for explicit confirmation because it drops and recreates database objects.
-
-```bash
-deploy/scripts/restore.sh ./backups/<UTC-timestamp>
-# This will OVERWRITE database 'forge'. Type 'yes' to continue: yes
-```
-
-It runs `pg_restore --clean --if-exists` against the `db` service, dropping
-existing objects before recreating them from the dump.
-
-## Restore order
-
-1. **Put the matching `.env` in place** in the repo root, then start the stack
-   so the database is healthy:
+1. **Get the keys back.** On the machine that has the private key (OpenSSL 3):
 
    ```bash
-   docker compose -f deploy/docker-compose.yml up -d db
-   docker compose -f deploy/docker-compose.yml ps
+   openssl cms -decrypt -inform DER -in <backup>/keys.cms \
+     -inkey backup-private-key.pem | tar -x
    ```
 
-2. **Restore Postgres:**
+   This writes `env/`, with one file per variable, and `secrets/`. Put the values of
+   `env/SCF_SECRET_KEY` and `env/TEMPORAL_CODEC_KEY` in the server's `.env`, and the
+   files of `secrets/` in `deploy/secrets/`. Then delete both directories. **Without the
+   `SCF_SECRET_KEY` the backup was made with, no stored credential can be read**, even
+   though every row comes back.
+
+2. **Start only the database.** On a stack that is running, stop the rest first, with
+   `docker compose -f deploy/docker-compose.yml down` (without `-v`):
 
    ```bash
-   deploy/scripts/restore.sh ./backups/<UTC-timestamp>
+   docker compose -f deploy/docker-compose.yml up -d --wait db
    ```
 
-3. **Restore the spec documents.** `restore.sh` copies `specs/` back onto the
-   `scf-specs` volume for you when the backup contains it, through a one-off
-   `api` container, so it works before the application tier is up. This step is
-   a check, not extra work. Confirm it reported a restore rather than
-   `No spec documents`:
+3. **Restore.** It checks the backup against its `SHA256SUMS`, asks you to type `yes`,
+   and restores the databases and the volumes:
 
    ```bash
-   docker compose -f deploy/docker-compose.yml run --rm --no-deps -T api \
-     sh -c 'ls "${SCF_SPEC_ROOT:-/srv/scf/specs}"'
+   deploy/scripts/restore.sh ./backups/<UTC time>
    ```
 
-   The spec engine is filesystem backed, so a database-only restore brings back
-   every spec's *version history* while every live spec 404s — and the key
-   allocator, which reads the documents, starts again at `SPEC-1` and hands out
-   keys that are already in use.
+   It also takes a backup from before scheduled backups existed. For that one you need your
+   own copy of the keys, and a `minio/` in it is ignored.
 
-4. **Bring the application tier up** (it was held back until data was in place):
+4. **Start the stack.** The `migrate` service first brings an older backup up to the
+   schema of this version:
 
    ```bash
    docker compose -f deploy/docker-compose.yml up -d
    ```
 
-5. **Apply any pending migrations.** If the backup predates the running image,
-   the schema may need to move forward (this is also the seam between restore and
-   [upgrade.md](upgrade.md)):
+Files that were made after the backup stay in the volumes. For exactly the state of the
+backup, restore into empty volumes.
 
-   ```bash
-   docker compose -f deploy/docker-compose.yml exec api \
-     alembic -c packages/db/alembic.ini upgrade head
-   ```
+## Kubernetes
+
+Restore the Secret first when it is lost: decrypt `keys.cms` as above, and create the
+Secret from the files in `env/`. Then stop what writes, and run the CronJob's pod once
+with another command (`jq` edits the Job):
+
+```bash
+WRITERS='app.kubernetes.io/component in (api, worker, beat, temporal-worker)'
+kubectl -n scf scale deploy -l "$WRITERS" --replicas=0
+kubectl -n scf create job restore --from=cronjob/scf-backup --dry-run=client -o json |
+  jq '.spec.template.spec.containers[0].args = ["restore", "<UTC time>"]
+      | del(.spec.template.spec.affinity)' |
+  kubectl -n scf apply -f -
+kubectl -n scf wait --for=condition=complete job/restore --timeout=30m
+helm upgrade scf <chart> --reset-then-reuse-values     # brings the schema up to this version
+kubectl -n scf scale deploy -l "$WRITERS" --replicas=1     # autoscaling takes over
+```
+
+`kubectl -n scf logs job/restore` lists what it restored. The names of the backups are the
+directories in the backup claim, and the end of each backup Job's log.
 
 ## Verify the restore
 
-Do not declare success until every check below passes.
+Do not declare success until every check passes.
 
 ```bash
-# 1. API is healthy (through the Caddy edge: the production stack publishes no API port)
+# 1. The API is healthy, through the edge: the production stack publishes no API port.
 curl -fsS "https://$DOMAIN/api/health"
 
-# 2. Core tables have the expected row counts (compare to pre-backup notes)
-docker compose -f deploy/docker-compose.yml exec -T db \
-  psql -U scf -d scf -c \
-  "select 'workspaces', count(*) from workspaces
-   union all select 'projects', count(*) from projects
-   union all select 'tasks', count(*) from tasks
-   union all select 'retrieval_chunks', count(*) from retrieval_chunks;"
+# 2. The tables hold what you expect.
+docker compose -f deploy/docker-compose.yml exec -T db psql -U scf -d scf -c \
+  "select 'workspace', count(*) from workspace
+   union all select 'project', count(*) from project
+   union all select 'task', count(*) from task;"
 
-# 3. Spec documents are back, and a known spec reads through the API rather
-#    than merely existing on disk
-docker compose -f deploy/docker-compose.yml exec -T api \
-  sh -c 'ls "${SCF_SPEC_ROOT:-/srv/scf/specs}"'
+# 3. A spec you know reads through the API, not only on disk.
 curl -fsS -H "Authorization: Bearer $KEY" \
   "https://$DOMAIN/api/spec/specs/SPEC-1" | head -c 200
 ```
 
-Then verify at the application layer:
+Then, in the app:
 
-- Sign in through the web UI and confirm a known board renders.
-- Open a run trace and confirm steps and audit entries are present.
-- Confirm a BYOK-dependent feature works (e.g. `/knowledge/search`), which
-  proves the vault decrypted with the restored `SECRET_KEY`.
+- Sign in and look at a board you know.
+- Open a run trace, and check its steps and audit entries.
+- Use something that needs a stored credential, such as a model connection. That proves
+  the keys are the right ones.
+
+## Practise it
+
+`deploy/scripts/restore-drill.sh` does all of this on a stack of its own, and CI runs it
+every night. Practise with one of your own backups every quarter, and write down how long
+it took: that is your real recovery time.
 
 ## Troubleshooting
 
-- **`pg_restore` errors about existing objects:** ensure you used the provided
-  script (it passes `--clean --if-exists`); a manual `pg_restore` without those
-  flags will collide with existing tables.
-- **Auth/integrations fail after a clean data restore:** the `.env` `SECRET_KEY`
-  does not match the backup. Restore the matching `.env` and restart `api` and
-  `worker`. Vault rows cannot be salvaged without the original key.
-- **Vector search returns nothing:** confirm the `pgvector` extension survived
-  the restore (`\dx` in `psql`) and that re-indexing has run.
+- **`<name> is damaged`:** a file is not the one that was backed up. Copy the backup from
+  its off-host copy again, or take the one before it.
+- **`pg_restore` errors about objects in use:** something else is connected. Stop
+  everything but `db`.
+- **Integrations fail after a clean restore:** `SCF_SECRET_KEY` is not the one the backup
+  was made with. Set the right one and restart `api` and the workers. Stored credentials
+  cannot be read without it.
+- **Vector search returns nothing:** check that the `vector` extension is there (`\dx` in
+  `psql`) and that indexing has run.
 
-See [troubleshooting.md](troubleshooting.md) for the wider error catalogue.
+See [troubleshooting.md](troubleshooting.md) for the wider list.

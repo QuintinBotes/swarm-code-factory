@@ -65,6 +65,7 @@ def test_the_code_host_interface_names_only_what_the_governed_run_uses() -> None
         "find_pr",
         "open_pr",
         "comment_pr",
+        "update_pr",
         "ci_verdict",
         "close_pr",
         "delete_branch",
@@ -93,6 +94,7 @@ def test_each_pull_request_and_branch_operation_is_githubs_rest_call_with_the_to
     found = host.find_pr(REPO, "scf/run-1", token=TOKEN)
     host.open_pr(request, token=TOKEN)
     host.comment_pr(REPO, 3, "addressed", token=TOKEN)
+    host.update_pr(REPO, 3, "linked", token=TOKEN)
     host.close_pr(REPO, 3, token=TOKEN)
     host.delete_branch(REPO, "scf/run-1", token=TOKEN)
 
@@ -101,6 +103,7 @@ def test_each_pull_request_and_branch_operation_is_githubs_rest_call_with_the_to
         ("GET", f"/repos/{REPO}/pulls"),
         ("POST", f"/repos/{REPO}/pulls"),
         ("POST", f"/repos/{REPO}/issues/3/comments"),
+        ("PATCH", f"/repos/{REPO}/pulls/3"),
         ("PATCH", f"/repos/{REPO}/pulls/3"),
         ("DELETE", f"/repos/{REPO}/git/refs/heads/scf/run-1"),
     ]

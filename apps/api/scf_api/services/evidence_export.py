@@ -132,6 +132,7 @@ def _review_verdict(run: WorkflowRun, attempt: dict[str, Any], head: str) -> dic
         if (
             attempt
             and review.get("attempt") == attempt.get("attempt")
+            and review.get("repository") == attempt.get("repository")  # one of several (#381)
             and review.get("verdict")
             and review.get("reviewer_model")
             and not review.get("refused")

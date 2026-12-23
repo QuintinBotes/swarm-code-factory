@@ -11,7 +11,7 @@ import uuid
 from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
@@ -59,7 +59,8 @@ from scf_api.services.agent_dispatch import (
     route_task_run,
     start_governed_run,
 )
-from scf_api.services.board_routes import NotRouted, board_repositories, routed_target
+from scf_api.services.board_routes import NotRouted, board_repositories, routed_targets
+from scf_api.services.external_runs import runners_allowed
 from scf_api.services.fork_service import (
     PromptOverrideModelClient,
     fork_recording,
@@ -273,6 +274,17 @@ def enqueue_agent_run(objective: AgentObjective) -> None:
     )
 
 
+def enqueue_external_prepare(objective: AgentObjective) -> None:
+    """Have the worker resolve what a run parked for an external runner starts from (#261)."""
+    _celery_app().send_task(
+        "agent.prepare_external_run", args=[objective.context["agent_run_id"]], queue=WORKER_QUEUE
+    )
+
+
+def get_external_prepare() -> Callable[[AgentObjective], None]:
+    return enqueue_external_prepare
+
+
 def get_agent_enqueue() -> Callable[[AgentObjective], None]:
     return enqueue_agent_run
 
@@ -280,6 +292,7 @@ def get_agent_enqueue() -> Callable[[AgentObjective], None]:
 RunnerDep = Annotated[AgentRunner, Depends(get_agent_runner)]
 StoreDep = Annotated[AgentRunStore, Depends(get_agent_store)]
 EnqueueDep = Annotated[Callable[[AgentObjective], None], Depends(get_agent_enqueue)]
+PrepareDep = Annotated[Callable[[AgentObjective], None], Depends(get_external_prepare)]
 
 
 # --------------------------------------------------------------------------- #
@@ -398,6 +411,8 @@ class CreateRunRequest(AgentObjective):
 
     objective: str = ""
     tracker_ref: str | None = None
+    #: Who executes the run: SCF's worker, or an external runner that leases it (#208).
+    execution_target: Literal["worker", "external_runner"] = "worker"
 
 
 class CreateRunResponse(AgentRunResult):
@@ -462,10 +477,10 @@ def _objective_from_tracker_ref(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=f"repository {outside[0]!r} is not a target of this board's routes",
             )
-        repo_target = body.primary_repo_target
+        targets = body.repo_targets
     else:
         try:
-            repo_target = routed_target(
+            targets = routed_targets(
                 store.session, principal.workspace_id, external.routing, pm_connection_id=board
             )
         except NotRouted as exc:
@@ -475,7 +490,7 @@ def _objective_from_tracker_ref(
     return build_tracker_objective(
         external,
         connection_id=resolved.connection.id,
-        repo_target=repo_target,
+        repo_targets=targets,
         actor=f"user:{principal.user_id}",
         task_id=resolved.task_id,
     )
@@ -502,6 +517,7 @@ def run(
     runner: RunnerDep,
     store: StoreDep,
     enqueue: EnqueueDep,
+    prepare: PrepareDep,
     tracker_adapters: TrackerAdapterFactoryDep,
     settings: SettingsDep,
     body: CreateRunRequest,
@@ -514,6 +530,18 @@ def run(
     402 and a detail naming the cap (#230).
     """
     server_context: dict | None = None
+    external = body.execution_target == "external_runner"
+    if external and not settings.runner_protocol_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="external_runner_disabled")
+    if external and not runners_allowed(
+        store.session, principal.workspace_id, settings.environment
+    ):
+        raise HTTPException(status.HTTP_409_CONFLICT, detail="external_runner_not_allowed")
+    if external and body.tracker_ref:  # its write-back runs in the worker
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="a run for an external runner takes an objective, not a tracker_ref",
+        )
     if body.tracker_ref and body.run_kind == "report":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -531,7 +559,7 @@ def run(
             )
         # Unset fields stay unset, so admission can tell a base branch nobody named (#515).
         objective = AgentObjective.model_validate(
-            body.model_dump(exclude={"tracker_ref"}, exclude_unset=True)
+            body.model_dump(exclude={"tracker_ref", "execution_target"}, exclude_unset=True)
         )
         _enforce_skill_profiles(objective, settings, principal)
         if objective.local_root is not None:
@@ -557,6 +585,7 @@ def run(
                 objective=objective,
                 started_by=f"user:{principal.user_id}",
                 server_context=server_context,
+                external_runner=external,
             )
             return CreateRunResponse(
                 run_id=agent_run_id, task_id=objective.task_id, workflow_run_id=workflow_run_id
@@ -565,8 +594,9 @@ def run(
             store.session,
             workspace_id=principal.workspace_id,
             objective=objective,
-            enqueue=enqueue,
+            enqueue=prepare if external else enqueue,
             server_context=server_context,
+            park_for=principal.user_id if external else None,
         )
     except RepoNotConnected as exc:
         raise HTTPException(
