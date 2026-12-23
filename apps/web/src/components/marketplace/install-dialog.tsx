@@ -15,6 +15,7 @@ import {
   usePreviewInstall,
 } from "@/lib/api/marketplace";
 import type { InstallResult, Listing } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { Button } from "@/components/ui/button";
@@ -51,7 +52,7 @@ function blockReasonFrom(error: unknown): string {
     if (typeof detail === "string") return detail;
   }
   if (error instanceof Error) return error.message;
-  return "Preview failed.";
+  return t("Preview failed.");
 }
 
 /**
@@ -139,7 +140,7 @@ export function InstallDialog({
       },
       {
         onSuccess: (result) => {
-          toast.success(`Installed ${listing.name} · v${resolvedVersion}`);
+          toast.success(t("Installed {name} · v{resolvedVersion}", { name: listing.name, resolvedVersion }));
           onInstalled?.(result);
           onOpenChange(false);
         },
@@ -156,11 +157,11 @@ export function InstallDialog({
       >
         <DialogHeader>
           <DialogTitle className="font-display">
-            Install {listing.name}
+            {t("Install {name}", { name: listing.name })}
           </DialogTitle>
           <DialogDescription id="install-dialog-desc">
             {kindLabel(listing.kind)} · {listing.registry_slug} ·{" "}
-            <span className="font-mono">v{resolvedVersion}</span>
+            <span className="font-mono">{t("v{resolvedVersion}", { resolvedVersion })}</span>
           </DialogDescription>
         </DialogHeader>
 
@@ -170,7 +171,7 @@ export function InstallDialog({
             className="flex items-center gap-2 rounded-md border border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground"
           >
             <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-            Assaying package — verifying content hash and signature…
+            {t("Assaying package — verifying content hash and signature…")}
           </div>
         ) : hardBlocked ? (
           <div
@@ -180,7 +181,7 @@ export function InstallDialog({
           >
             <div className="flex items-center gap-2 font-medium">
               <Ban className="h-4 w-4" aria-hidden />
-              Installation blocked
+              {t("Installation blocked")}
             </div>
             <p className="text-danger/90">
               {plan?.block_reason ?? blockReasonFrom(preview.error)}
@@ -195,7 +196,7 @@ export function InstallDialog({
           >
             <div className="flex items-center gap-2 font-medium text-foreground">
               <AlertTriangle className="h-4 w-4 text-warning" aria-hidden />
-              Preview unavailable
+              {t("Preview unavailable")}
             </div>
             <p>{blockReasonFrom(preview.error)}</p>
           </div>
@@ -239,7 +240,7 @@ export function InstallDialog({
                 className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2"
               >
                 <p className="text-xs font-medium text-muted-foreground">
-                  Admin follow-up after install
+                  {t("Admin follow-up after install")}
                 </p>
                 <ul className="flex flex-col gap-1">
                   {plan.requires_admin_followup.map((f) => (
@@ -267,22 +268,21 @@ export function InstallDialog({
                   checked={acknowledged}
                   onChange={(e) => setAcknowledged(e.target.checked)}
                   className="mt-0.5 h-4 w-4 accent-primary"
-                  aria-label="Acknowledge unverified package"
+                  aria-label={t("Acknowledge unverified package")}
                 />
                 <span className="flex items-center gap-1.5">
                   <ShieldAlert
                     className="h-3.5 w-3.5 shrink-0 text-warning"
                     aria-hidden
                   />
-                  I understand this package is not cryptographically verified and
-                  choose to install it anyway.
+                  {t("I understand this package is not cryptographically verified and choose to install it anyway.")}
                 </span>
               </label>
             ) : null}
 
             {install.isError ? (
               <p role="alert" className="text-xs text-danger">
-                Install failed — {blockReasonFrom(install.error)}
+                {t("Install failed — {error}", { error: blockReasonFrom(install.error) })}
               </p>
             ) : null}
           </div>
@@ -295,7 +295,7 @@ export function InstallDialog({
             onClick={() => onOpenChange(false)}
             disabled={install.isPending}
           >
-            Cancel
+            {t("Cancel")}
           </Button>
           <Button
             size="sm"
@@ -304,7 +304,7 @@ export function InstallDialog({
             disabled={!canInstall || install.isPending}
           >
             <Download className="h-4 w-4" aria-hidden />
-            {install.isPending ? "Installing…" : "Install"}
+            {install.isPending ? t("Installing…") : t("Install")}
           </Button>
         </div>
       </DialogContent>

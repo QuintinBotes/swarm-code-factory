@@ -23,6 +23,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WebsocketProvider } from "y-websocket";
 import * as Y from "yjs";
 
+import { t } from "@/lib/i18n";
+
 import { resolveSpecWsBaseUrl } from "./ws-url";
 
 /** The two CRDT-synced spec surfaces; each is a named `Y.Text` in the doc. */
@@ -191,7 +193,7 @@ function readPeers(awareness: AwarenessLike): CollabPeer[] {
         : null;
     peers.push({
       clientId,
-      name: typeof user.name === "string" && user.name ? user.name : "Anonymous",
+      name: typeof user.name === "string" && user.name ? user.name : t("Anonymous"),
       colorVar: cursorColorVar(clientId),
       cursor,
       isSelf: clientId === self,
@@ -267,7 +269,7 @@ export function useSpecCollab(
 
     const awareness = provider.awareness;
     awarenessRef.current = awareness;
-    awareness.setLocalStateField("user", { name: userName ?? "Anonymous" });
+    awareness.setLocalStateField("user", { name: userName ?? t("Anonymous") });
 
     let seeded = false;
     const maybeSeed = () => {

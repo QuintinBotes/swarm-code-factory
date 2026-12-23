@@ -12,6 +12,8 @@
 
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import type { StageLatency, TrendSeries } from "./observability-metrics";
@@ -199,7 +201,7 @@ export function StageLatencyBars({
   return (
     <ul
       data-testid={testId}
-      aria-label="Retrieval latency by stage"
+      aria-label={t("Retrieval latency by stage")}
       className="flex flex-col gap-3"
     >
       {stages.map((s) => {
@@ -214,12 +216,12 @@ export function StageLatencyBars({
                   isTotal ? "font-semibold text-foreground" : "text-foreground",
                 )}
               >
-                {s.stage}
+                {codeWords(s.stage)}
               </span>
               <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                 {formatValue(s.meanSeconds)}
                 <span className="ml-2 text-muted-foreground/70">
-                  {compactNumber(s.count)} q
+                  {t("{count} q", { count: compactNumber(s.count) })}
                 </span>
               </span>
             </div>
@@ -232,7 +234,10 @@ export function StageLatencyBars({
                     ? "hsl(var(--chart-1))"
                     : "hsl(var(--chart-3))",
                 }}
-                title={`${s.stage}: ${formatValue(s.meanSeconds)} mean`}
+                title={t(
+                  "{stage}: {meanSeconds} mean",
+                  { stage: s.stage, meanSeconds: formatValue(s.meanSeconds) },
+                )}
               />
             </div>
           </li>
@@ -326,7 +331,7 @@ export function TrendChart({
             "hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           )}
         >
-          {showTable ? "Hide table" : "Table"}
+          {showTable ? t("Hide table") : t("Table")}
         </button>
       </div>
 
@@ -335,7 +340,7 @@ export function TrendChart({
           viewBox={`0 0 ${CHART_W} ${CHART_H}`}
           className="w-full"
           role="img"
-          aria-label={`Spend over time across ${series.length} series`}
+          aria-label={t("Spend over time across {count} series", { count: series.length })}
           onMouseLeave={() => setActive(null)}
         >
           <defs>
@@ -479,7 +484,7 @@ function Legend({ series }: { series: TrendSeries[] }) {
     );
   }
   return (
-    <ul aria-label="Series legend" className="flex flex-wrap items-center gap-3">
+    <ul aria-label={t("Series legend")} className="flex flex-wrap items-center gap-3">
       {series.map((s) => (
         <li
           key={s.key}
@@ -558,11 +563,11 @@ function TrendTable({
 }) {
   return (
     <div className="max-h-56 overflow-auto rounded-md border border-border">
-      <table className="w-full text-xs" aria-label="Spend over time (data table)">
+      <table className="w-full text-xs" aria-label={t("Spend over time (data table)")}>
         <thead className="sticky top-0 bg-muted/80 text-muted-foreground backdrop-blur">
           <tr>
             <th scope="col" className="px-3 py-1.5 text-left font-medium">
-              Bucket
+              {t("Bucket")}
             </th>
             {series.map((s) => (
               <th

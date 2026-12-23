@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { WorkflowRunSummary } from "@/lib/api/types";
 import { ENDED_RUNS, useWorkflowRuns } from "@/lib/api/workflow-runs";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { changeHref } from "./change-drawer";
@@ -36,7 +37,7 @@ export function FactoryScreen({ client = apiClient }: { client?: ScfApiClient })
   if (query.isError) {
     return (
       <ErrorState
-        title="Could not load the runs"
+        title={t("Could not load the runs")}
         description={query.error.message}
         onRetry={() => void query.refetch()}
       />
@@ -58,27 +59,27 @@ export function FactoryScreen({ client = apiClient }: { client?: ScfApiClient })
     runs: shown.filter((run) => run.station === station),
   }));
   if (elsewhere.length > 0) {
-    columns.push({ name: "Elsewhere", runs: elsewhere });
+    columns.push({ name: t("Elsewhere"), runs: elsewhere });
   }
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Factory</h1>
+          <h1 className="text-xl font-semibold">{t("Factory")}</h1>
           <p className="text-sm text-muted-foreground">
-            Every run in flight, and the last {ENDED_RUNS} that ended.
+            {t("Every run in flight, and the last {count} that ended.", { count: ENDED_RUNS })}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-4 text-sm">
           <label className="flex items-center gap-2">
-            Repository
+            {t("Repository")}
             <select
               value={repository}
               onChange={(event) => setChosen(event.target.value)}
               className="h-9 rounded-md border border-input bg-background px-2"
             >
-              <option value="">All</option>
+              <option value="">{t("All")}</option>
               {repositories.map((name) => (
                 <option key={name}>{name}</option>
               ))}
@@ -90,12 +91,12 @@ export function FactoryScreen({ client = apiClient }: { client?: ScfApiClient })
               checked={problemsOnly}
               onChange={(event) => setProblemsOnly(event.target.checked)}
             />
-            Show only problems
+            {t("Show only problems")}
           </label>
         </div>
       </div>
       {query.data.length === 0 ? (
-        <EmptyState icon={<Factory aria-hidden />} title="No runs yet" />
+        <EmptyState icon={<Factory aria-hidden />} title={t("No runs yet")} />
       ) : (
         <div className="grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           {columns.map(({ name, runs }) => (
@@ -120,11 +121,11 @@ function RunCard({ run }: { run: WorkflowRunSummary }) {
   const failed = run.status === "failed";
   const ended = ENDED.includes(run.status);
   const label = failed
-    ? "Failed"
+    ? t("Failed")
     : run.waiting_on_person
-      ? "Needs you"
+      ? t("Needs you")
       : run.status === "cancelled"
-        ? "Cancelled"
+        ? t("Cancelled")
         : null;
   const repairs = Math.max(run.attempts - 1, 0);
   return (
@@ -157,15 +158,15 @@ function RunCard({ run }: { run: WorkflowRunSummary }) {
           {label}
         </span>
       ) : null}
-      <span className="break-words">{run.repository ?? "No repository"}</span>
+      <span className="break-words">{run.repository ?? t("No repository")}</span>
       {STATIONS.includes(run.station ?? "") ? null : (
-        <span>{run.station ? humanizeKey(run.station) : "Station not recorded"}</span>
+        <span>{run.station ? humanizeKey(run.station) : t("Station not recorded")}</span>
       )}
       <span>
-        {ended ? `Ended ${relativeTime(run.updated_at)}` : `Here ${timeSince(run.station_since)}`}
+        {ended ? t("Ended {updated_at}", { updated_at: relativeTime(run.updated_at) }) : t("Here {station_since}", { station_since: timeSince(run.station_since) })}
       </span>
       <span>
-        {repairs} {repairs === 1 ? "repair" : "repairs"} · {cost(run)}
+        {repairs === 1 ? t("{repairs} repair · {run}", { repairs, run: cost(run) }) : t("{repairs} repairs · {run}", { repairs, run: cost(run) })}
       </span>
     </li>
   );
@@ -173,13 +174,17 @@ function RunCard({ run }: { run: WorkflowRunSummary }) {
 
 function timeSince(at: string | null): string {
   return at === null
-    ? "since a time not recorded"
-    : `for ${formatDuration(Math.max(Date.now() - Date.parse(at), 0) / 1000)}`;
+    ? t("since a time not recorded")
+    : t(
+      "for {duration}",
+      { duration: formatDuration(Math.max(Date.now() - Date.parse(at), 0) / 1000) },
+    );
 }
 
 function cost(run: WorkflowRunSummary): string {
   if (run.cost_usd === null) {
-    return run.unpriced_calls > 0 ? "cost unknown" : "no cost yet";
+    return run.unpriced_calls > 0 ? t("cost unknown") : t("no cost yet");
   }
-  return `${formatUsd(run.cost_usd)}${run.unpriced_calls > 0 ? " or more" : ""}`;
+  const known = formatUsd(run.cost_usd);
+  return run.unpriced_calls > 0 ? t("{cost} or more", { cost: known }) : known;
 }

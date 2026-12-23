@@ -28,8 +28,9 @@ Three entry points use data SCF already persists:
 
 * :func:`post_run_writeback` — when a run that carries a tracker ref reaches a
   terminal state, post exactly one run-state comment (state, PR link if any,
-  hidden ``<!-- scf:run:<run_id> -->`` marker) to the originating issue and,
-  only when a PR was opened, apply the connection's mapped
+  whether the change has a verified attestation, hidden
+  ``<!-- scf:run:<run_id> -->`` marker) to the originating issue and, only when a
+  PR was opened, apply the connection's mapped
   ``status_on_pr_opened`` transition. Best-effort: failures are logged and
   recorded on the run row, never raised into the run's outcome. A governed run
   writes back from its workflow states instead (:func:`post_workflow_writeback`).
@@ -57,6 +58,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from scf_agent.providers.base import ModelCreditExhausted
+from scf_api.cli_verify import resolve_verification_key, verify_stored_attestation
 from scf_api.observability.audit import AuditCategory, AuditEntry, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig
 from scf_api.services.agent_dispatch import (
@@ -81,9 +83,15 @@ from scf_api.services.factory_pause import FACTORY_PAUSED
 from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_api.services.pm_service import PMConnectionService
 from scf_contracts import AgentObjective, AgentRunResult, RunStatus, WorkflowRun
+from scf_contracts.attestation import (
+    CHANGE_PROVENANCE_PREDICATE_TYPE,
+    DsseEnvelope,
+    decode_statement,
+)
 from scf_contracts.automation import IntakeSource
 from scf_contracts.pm import ExternalTask, StatusCategory, TriggerHint
-from scf_contracts.run_context import PULL_REQUEST_KEY, PULL_REQUESTS_KEY
+from scf_contracts.run_context import DELIVERY_KEY, PULL_REQUEST_KEY, PULL_REQUESTS_KEY
+from scf_db.attest.repository import AttestationRepository
 from scf_db.factory_pause import pauses_in_force
 from scf_db.models import AgentRun, Task
 from scf_db.models.enums import PMConnectionStatus, PMProvider, PMSyncDirection
@@ -1327,12 +1335,62 @@ def post_run_writeback(
             if result.error == ModelCreditExhausted.reason
             else f"SCF run `{run_id}` finished with state **{result.status.value}**."
         ),
+        attestation=_NOT_VERIFIED,  # only a governed run is attested
         pr_urls=pr_urls,
         pr_opened=bool(pr_urls),
         workspace_id=workspace_id,
         tracker=tracker,
         connections=connections,
     )
+
+
+#: ``scripts/roadmap-loop.sh --scf`` matches this line and the verified one: change them together.
+_NOT_VERIFIED = "Attestation: **not verified**."
+
+
+def _attestation_line(
+    session_factory: sessionmaker[Session],
+    workspace_id: uuid.UUID,
+    run_id: uuid.UUID,
+    context: dict[str, Any],
+) -> str:
+    """Whether every head the run delivered has a stored attestation that verifies now.
+
+    Checked as ``scf-verify --run`` does; the checks verdict is the signed one. Anything
+    missing or unreadable is "not verified", never an error: the comment is still posted.
+    """
+    try:
+        delivered = [context.get(PULL_REQUEST_KEY), *(context.get(PULL_REQUESTS_KEY) or [])]
+        heads = {pr.get("head") for pr in delivered if pr}
+        if delivery := context.get(DELIVERY_KEY):
+            heads.add(delivery.get("commit"))
+        with session_factory() as session:
+            rows = AttestationRepository(session).list(
+                workspace_id,
+                workflow_run_id=run_id,
+                exclude_predicate_type=CHANGE_PROVENANCE_PREDICATE_TYPE,
+            )
+            signed = [(decode_statement(r.envelope["payload"]).predicate, r) for r in rows]
+            verdicts = set()
+            for head in heads:  # the newest attestation of each head
+                found = next(((p, r) for p, r in signed if head and p["head_commit"] == head), None)
+                if found is None:
+                    return _NOT_VERIFIED
+                predicate, row = found
+                if not verify_stored_attestation(
+                    DsseEnvelope.model_validate(row.envelope),
+                    row.payload_hash,
+                    public_key_b64=resolve_verification_key(session=session),
+                ).ok:
+                    return _NOT_VERIFIED
+                verdicts.add(predicate["verification"]["checks_verdict"])
+    except Exception:
+        logger.exception("attestation of run %s could not be verified (non-fatal)", run_id)
+        return _NOT_VERIFIED
+    if not verdicts:
+        return _NOT_VERIFIED
+    checks = "passed" if verdicts == {"passed"} else "not passed"
+    return f"Attestation: **verified**. Recorded checks: **{checks}**."
 
 
 def _opened_urls(*records: object) -> list[str]:
@@ -1433,6 +1491,7 @@ def post_workflow_writeback(
         record=lambda record: _set_state_writeback(session_factory, run_id, state, record),
         run_id=run_id,
         headline=f"SCF workflow run `{run_id}` reached state **{state}**.",
+        attestation=_attestation_line(session_factory, workspace_id, run_id, run.context),
         pr_urls=pr_urls,
         pr_opened=bool(pr_urls) and state == "awaiting_review",
         already_linked=linked,
@@ -1479,12 +1538,13 @@ def _post_writeback(
     tracker: dict,
     connections: PMConnectionService,
     already_linked: frozenset[str] = frozenset(),
+    attestation: str | None = None,  # a line station's own comment reports no run state
 ) -> str:
     """Claim, post the comment (and on ``pr_opened`` the mapped transition), record.
 
-    The comment lists every pull request; each one not ``already_linked`` is also
-    linked from the issue where the tracker can (#379). A transition or link failure
-    is recorded beside the posted comment, never raised.
+    The comment lists every pull request and says if the change is attested; each pull
+    request not ``already_linked`` is also linked from the issue where the tracker can
+    (#379). A transition or link failure is recorded beside the posted comment, never raised.
     """
     try:
         if not claim():
@@ -1507,6 +1567,8 @@ def _post_writeback(
             return "unsupported"
 
         lines = [headline, *(f"Pull request: {url}" for url in pr_urls)]
+        if attestation is not None:
+            lines.append(attestation)
         body = render_run_comment(adapter, "\n\n".join(lines), run_id)
         config = _parse_dispatch_config(connection) if pr_opened else None
         category = config.status_on_pr_opened if config is not None else None

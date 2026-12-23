@@ -16,6 +16,7 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useAgentRuns, useCurrentUser } from "@/lib/api/hooks";
 import { canRunAgents } from "@/lib/api/rbac";
+import { locale, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { StartRunDialog } from "./start-run-dialog";
@@ -30,42 +31,42 @@ export function RunList({ client = apiClient }: { client?: ScfApiClient }) {
   const startButton = canStart ? (
     <Button type="button" onClick={() => setOpen(true)}>
       <Play className="h-4 w-4" />
-      Start run
+      {t("Start run")}
     </Button>
   ) : null;
 
   return (
     <div className="flex h-full flex-col gap-5">
       <header className="flex items-center justify-between gap-4">
-        <h1 className="font-display text-xl font-semibold tracking-tight">Runs</h1>
+        <h1 className="font-display text-xl font-semibold tracking-tight">{t("Runs")}</h1>
         {startButton}
       </header>
 
       {runs.isLoading ? (
-        <Loading label="Loading runs…">
+        <Loading label={t("Loading runs…")}>
           <Skeleton className="h-32 rounded-lg" />
         </Loading>
       ) : runs.isError ? (
         <ErrorState
-          title="Couldn't load runs"
-          description="The run list is temporarily unavailable."
+          title={t("Couldn't load runs")}
+          description={t("The run list is temporarily unavailable.")}
           onRetry={() => void runs.refetch()}
         />
       ) : (runs.data ?? []).length === 0 ? (
         <EmptyState
           data-testid="runs-empty"
           icon={<ListTree />}
-          title="No runs yet"
-          description="Use Start run to have an agent work on an issue from a connected tracker."
+          title={t("No runs yet")}
+          description={t("Use Start run to have an agent work on an issue from a connected tracker.")}
           action={startButton}
         />
       ) : (
         <table className="w-full text-sm">
           <thead className="text-left text-xs uppercase tracking-wide text-muted-foreground">
             <tr>
-              <th className="px-3 py-2 font-medium">Status</th>
-              <th className="px-3 py-2 font-medium">Issue</th>
-              <th className="px-3 py-2 font-medium">Started</th>
+              <th className="px-3 py-2 font-medium">{t("Status")}</th>
+              <th className="px-3 py-2 font-medium">{t("Issue")}</th>
+              <th className="px-3 py-2 font-medium">{t("Started")}</th>
             </tr>
           </thead>
           <tbody>
@@ -88,12 +89,12 @@ export function RunList({ client = apiClient }: { client?: ScfApiClient }) {
                       href={`/runs/${encodeURIComponent(run.id)}`}
                       className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      {run.tracker_ref ?? `Run ${run.id.slice(0, 8)}`}
+                      {run.tracker_ref ?? t("Run {id}", { id: run.id.slice(0, 8) })}
                     </Link>
                   </td>
                   <td className="px-3 py-2 text-muted-foreground">
                     <time dateTime={run.created_at}>
-                      {new Date(run.created_at).toLocaleString()}
+                      {new Date(run.created_at).toLocaleString(locale())}
                     </time>
                   </td>
                 </tr>

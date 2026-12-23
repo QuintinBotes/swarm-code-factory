@@ -37,6 +37,7 @@ import {
   type GateCheckStatus,
   type HealthStatus,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 // --- Tones ---------------------------------------------------------------- //
 
@@ -89,19 +90,19 @@ export interface StateMeta {
 }
 
 const STATE_META: Record<DeploymentState, StateMeta> = {
-  requested: { label: "Requested", tone: "muted", icon: GitCommitHorizontal, attention: 3, active: false },
-  gate_evaluating: { label: "Evaluating gate", tone: "warning", icon: Hourglass, attention: 4, active: true },
-  awaiting_approval: { label: "Awaiting approval", tone: "warning", icon: Clock, attention: 6, active: false },
-  approved: { label: "Approved", tone: "info", icon: ShieldCheck, attention: 5, active: false },
-  deploying: { label: "Deploying", tone: "info", icon: Loader, attention: 5, active: true },
-  verifying: { label: "Verifying", tone: "info", icon: Stethoscope, attention: 5, active: true },
-  canary: { label: "Canary", tone: "info", icon: Stethoscope, attention: 5, active: true },
-  succeeded: { label: "Succeeded", tone: "success", icon: CheckCircle2, attention: 1, active: false },
-  failed: { label: "Failed", tone: "danger", icon: XCircle, attention: 2, active: false },
-  gate_rejected: { label: "Gate rejected", tone: "danger", icon: ShieldX, attention: 2, active: false },
-  rolling_back: { label: "Rolling back", tone: "warning", icon: Undo2, attention: 5, active: true },
-  rolled_back: { label: "Rolled back", tone: "muted", icon: Undo2, attention: 1, active: false },
-  cancelled: { label: "Cancelled", tone: "muted", icon: MinusCircle, attention: 0, active: false },
+  requested: { get label() { return t("Requested"); }, tone: "muted", icon: GitCommitHorizontal, attention: 3, active: false },
+  gate_evaluating: { get label() { return t("Evaluating gate"); }, tone: "warning", icon: Hourglass, attention: 4, active: true },
+  awaiting_approval: { get label() { return t("Awaiting approval"); }, tone: "warning", icon: Clock, attention: 6, active: false },
+  approved: { get label() { return t("Approved"); }, tone: "info", icon: ShieldCheck, attention: 5, active: false },
+  deploying: { get label() { return t("Deploying"); }, tone: "info", icon: Loader, attention: 5, active: true },
+  verifying: { get label() { return t("Verifying"); }, tone: "info", icon: Stethoscope, attention: 5, active: true },
+  canary: { get label() { return t("Canary"); }, tone: "info", icon: Stethoscope, attention: 5, active: true },
+  succeeded: { get label() { return t("Succeeded"); }, tone: "success", icon: CheckCircle2, attention: 1, active: false },
+  failed: { get label() { return t("Failed"); }, tone: "danger", icon: XCircle, attention: 2, active: false },
+  gate_rejected: { get label() { return t("Gate rejected"); }, tone: "danger", icon: ShieldX, attention: 2, active: false },
+  rolling_back: { get label() { return t("Rolling back"); }, tone: "warning", icon: Undo2, attention: 5, active: true },
+  rolled_back: { get label() { return t("Rolled back"); }, tone: "muted", icon: Undo2, attention: 1, active: false },
+  cancelled: { get label() { return t("Cancelled"); }, tone: "muted", icon: MinusCircle, attention: 0, active: false },
 };
 
 export function stateMeta(state: DeploymentState): StateMeta {
@@ -140,9 +141,9 @@ export interface HealthMeta {
 }
 
 const HEALTH_META: Record<HealthStatus, HealthMeta> = {
-  passing: { label: "Healthy", tone: "success", icon: CheckCircle2 },
-  failing: { label: "Failing", tone: "danger", icon: XCircle },
-  unknown: { label: "Unknown", tone: "muted", icon: CircleDashed },
+  passing: { get label() { return t("Healthy"); }, tone: "success", icon: CheckCircle2 },
+  failing: { get label() { return t("Failing"); }, tone: "danger", icon: XCircle },
+  unknown: { get label() { return t("Unknown"); }, tone: "muted", icon: CircleDashed },
 };
 
 export function healthMeta(status: HealthStatus | null | undefined): HealthMeta {
@@ -159,33 +160,39 @@ export interface CheckNameMeta {
 
 const CHECK_NAME_META: Record<GateCheckName, CheckNameMeta> = {
   policy_allows: {
-    label: "Policy",
-    description: "Deployment policy permits this environment for the actor.",
+    get label() { return t("Policy"); },
+    get description() {
+      return t("Deployment policy permits this environment for the actor.");
+    },
     icon: ShieldCheck,
   },
   predecessor_succeeded: {
-    label: "Predecessor",
-    description: "The previous stage has a successful deployment of this commit.",
+    get label() { return t("Predecessor"); },
+    get description() {
+      return t("The previous stage has a successful deployment of this commit.");
+    },
     icon: ArrowRightLeft,
   },
   ci_green: {
-    label: "CI green",
-    description: "Continuous-integration checks are passing for the commit.",
+    get label() { return t("CI green"); },
+    get description() {
+      return t("Continuous-integration checks are passing for the commit.");
+    },
     icon: CheckCircle2,
   },
   spec_validated: {
-    label: "Spec validated",
-    description: "The spec gate has validated the change set.",
+    get label() { return t("Spec validated"); },
+    get description() { return t("The spec gate has validated the change set."); },
     icon: FileCheck2,
   },
   security_clean: {
-    label: "Security",
-    description: "No blocking security findings for the commit.",
+    get label() { return t("Security"); },
+    get description() { return t("No blocking security findings for the commit."); },
     icon: ShieldCheck,
   },
   not_frozen: {
-    label: "Not frozen",
-    description: "No release-freeze window is currently active.",
+    get label() { return t("Not frozen"); },
+    get description() { return t("No release-freeze window is currently active."); },
     icon: Snowflake,
   },
 };
@@ -207,10 +214,10 @@ export interface CheckStatusMeta {
 }
 
 const CHECK_STATUS_META: Record<GateCheckStatus, CheckStatusMeta> = {
-  passed: { label: "Passed", tone: "success", icon: CheckCircle2 },
-  failed: { label: "Failed", tone: "danger", icon: XCircle },
-  pending: { label: "Pending", tone: "warning", icon: Clock },
-  skipped: { label: "Skipped", tone: "muted", icon: MinusCircle },
+  passed: { get label() { return t("Passed"); }, tone: "success", icon: CheckCircle2 },
+  failed: { get label() { return t("Failed"); }, tone: "danger", icon: XCircle },
+  pending: { get label() { return t("Pending"); }, tone: "warning", icon: Clock },
+  skipped: { get label() { return t("Skipped"); }, tone: "muted", icon: MinusCircle },
 };
 
 export function checkStatusMeta(status: GateCheckStatus): CheckStatusMeta {
@@ -292,14 +299,14 @@ export function formatRelativeTime(
   if (Number.isNaN(then)) return "—";
   const diffMs = now - then;
   const sec = Math.round(diffMs / 1000);
-  if (sec < 45) return "just now";
+  if (sec < 45) return t("just now");
   const min = Math.round(sec / 60);
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return t("{count}m ago", { count: min });
   const hr = Math.round(min / 60);
-  if (hr < 24) return `${hr}h ago`;
+  if (hr < 24) return t("{count}h ago", { count: hr });
   const day = Math.round(hr / 24);
-  if (day < 7) return `${day}d ago`;
+  if (day < 7) return t("{count}d ago", { count: day });
   const wk = Math.round(day / 7);
-  if (wk < 5) return `${wk}w ago`;
+  if (wk < 5) return t("{count}w ago", { count: wk });
   return new Date(then).toISOString().slice(0, 10);
 }

@@ -1,5 +1,6 @@
 import { Check, GitBranch, ListChecks, TestTube2 } from "lucide-react";
 
+import { rich, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { RequirementTrace } from "@/lib/api/types";
 
@@ -43,20 +44,20 @@ function StateChip({ trace }: { trace: RequirementTrace }) {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
         <Check className="h-3 w-3" aria-hidden />
-        Sealed
+        {t("Sealed")}
       </span>
     );
   }
   if (trace.satisfied) {
     return (
       <span className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
-        Untested
+        {t("Untested")}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger">
-      Open
+      {t("Open||not closed")}
     </span>
   );
 }
@@ -74,10 +75,9 @@ export function TraceabilityMatrix({ traces }: TraceabilityMatrixProps) {
         className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-card/40 p-10 text-center"
       >
         <ListChecks className="h-7 w-7 text-muted-foreground" aria-hidden />
-        <p className="text-sm font-medium text-foreground">No traceability yet</p>
+        <p className="text-sm font-medium text-foreground">{t("No traceability yet")}</p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          Requirements link to tasks and tests once the spec is planned and
-          validated. Run validation to seal the chain.
+          {t("Requirements link to tasks and tests once the spec is planned and validated. Run validation to seal the chain.")}
         </p>
       </div>
     );
@@ -88,9 +88,10 @@ export function TraceabilityMatrix({ traces }: TraceabilityMatrixProps) {
   return (
     <div className="flex flex-col gap-2">
       <p data-testid="trace-summary" className="text-xs text-muted-foreground">
-        <span className="font-mono text-foreground">{sealed}</span> of{" "}
-        <span className="font-mono text-foreground">{traces.length}</span>{" "}
-        requirements sealed
+        <span className="font-mono text-foreground">{sealed}</span>{" "}{rich(
+          "of {count} requirements sealed",
+          { count: <span className="font-mono text-foreground">{traces.length}</span> },
+        )}
       </p>
       <div className="overflow-x-auto rounded-lg border border-border">
         <table
@@ -100,28 +101,28 @@ export function TraceabilityMatrix({ traces }: TraceabilityMatrixProps) {
           <thead>
             <tr className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wide text-muted-foreground">
               <th scope="col" className="px-4 py-2 font-medium">
-                Requirement
+                {t("Requirement")}
               </th>
               <th scope="col" className="px-4 py-2 font-medium">
                 <span className="inline-flex items-center gap-1.5">
                   <ListChecks className="h-3.5 w-3.5" aria-hidden />
-                  Acceptance
+                  {t("Acceptance")}
                 </span>
               </th>
               <th scope="col" className="px-4 py-2 font-medium">
                 <span className="inline-flex items-center gap-1.5">
                   <GitBranch className="h-3.5 w-3.5" aria-hidden />
-                  Tasks
+                  {t("Tasks")}
                 </span>
               </th>
               <th scope="col" className="px-4 py-2 font-medium">
                 <span className="inline-flex items-center gap-1.5">
                   <TestTube2 className="h-3.5 w-3.5" aria-hidden />
-                  Tests
+                  {t("Tests")}
                 </span>
               </th>
               <th scope="col" className="px-4 py-2 text-right font-medium">
-                State
+                {t("State")}
               </th>
             </tr>
           </thead>
@@ -154,7 +155,7 @@ export function TraceabilityMatrix({ traces }: TraceabilityMatrixProps) {
                   {(trace.test_refs?.length ?? 0) > 0 ? (
                     <RefList refs={trace.test_refs ?? []} />
                   ) : (
-                    <span className="text-xs text-danger/80">no tests</span>
+                    <span className="text-xs text-danger/80">{t("no tests")}</span>
                   )}
                 </td>
                 <td className="px-4 py-3 text-right">

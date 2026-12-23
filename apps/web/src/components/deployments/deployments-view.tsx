@@ -31,6 +31,9 @@ import {
 } from "@/lib/api/deployments";
 import type { DeploymentDecision } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
+
 import { DeploymentList } from "./deployment-list";
 import {
   nextEnvironmentName,
@@ -52,15 +55,15 @@ function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 const DECISION_TOAST: Record<DeploymentDecision, string> = {
-  approve: "Approved.",
-  reject: "Rejected.",
-  changes_requested: "Changes requested.",
+  get approve() { return t("Approved."); },
+  get reject() { return t("Rejected."); },
+  get changes_requested() { return t("Changes requested."); },
 };
 
 function actionErrorMessage(error: unknown, verb: string): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return `You don't have permission to ${verb} this deployment.`;
+      return t("You don't have permission to {verb} this deployment.", { verb });
     if (error.status === 409) {
       const detail =
         error.body && typeof error.body === "object"
@@ -69,13 +72,13 @@ function actionErrorMessage(error: unknown, verb: string): string {
       if (detail && typeof detail === "object" && "blocking_reasons" in detail) {
         const reasons = (detail as { blocking_reasons?: unknown }).blocking_reasons;
         if (Array.isArray(reasons) && reasons.length > 0) {
-          return `Gate blocked: ${reasons.join("; ")}`;
+          return t("Gate blocked: {reasons}", { reasons: reasons.join("; ") });
         }
       }
-      return "That action isn't valid from the current state.";
+      return t("That action isn't valid from the current state.");
     }
   }
-  return `Couldn't ${verb} the deployment. Please try again.`;
+  return t("Couldn't {verb} the deployment. Please try again.", { verb });
 }
 
 export interface DeploymentsViewProps {
@@ -181,7 +184,7 @@ export function DeploymentsView({
     if (!selectedId || cancel.isPending) return;
     setActionError(null);
     cancel.mutate(selectedId, {
-      onSuccess: () => toast.success("Deployment cancelled."),
+      onSuccess: () => toast.success(t("Deployment cancelled.")),
       onError: (err) => setActionError(actionErrorMessage(err, "cancel")),
     });
   }, [selectedId, cancel]);
@@ -190,7 +193,7 @@ export function DeploymentsView({
     if (!selectedId || rollback.isPending) return;
     setActionError(null);
     rollback.mutate(selectedId, {
-      onSuccess: () => toast.success("Rolled back to the previous deployment."),
+      onSuccess: () => toast.success(t("Rolled back to the previous deployment.")),
       onError: (err) => setActionError(actionErrorMessage(err, "roll back")),
     });
   }, [selectedId, rollback]);
@@ -229,8 +232,8 @@ export function DeploymentsView({
     () => [
       {
         id: "promote-deployment",
-        label: "Promote a deployment",
-        group: "Deployments",
+        label: t("Promote a deployment"),
+        group: t("Deployments"),
         icon: <Rocket />,
         shortcut: "P",
         run: () => promoteRef.current(null),
@@ -263,7 +266,7 @@ export function DeploymentsView({
     <div
       data-testid="deployments-view"
       role="application"
-      aria-label="Deployment gates"
+      aria-label={t("Deployment gates")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full flex-col gap-5 outline-none"
@@ -276,14 +279,14 @@ export function DeploymentsView({
           <div>
             <div className="flex items-center gap-2">
               <h1 className="font-display text-xl font-semibold tracking-tight">
-                Deployment gates
+                {t("Deployment gates")}
               </h1>
               {awaitingCount > 0 ? (
                 <span
                   data-testid="awaiting-count"
                   className="inline-flex items-center rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning"
                 >
-                  {awaitingCount} awaiting approval
+                  {t("{awaitingCount} awaiting approval", { awaitingCount })}
                 </span>
               ) : null}
             </div>
@@ -293,7 +296,7 @@ export function DeploymentsView({
                 <span className="font-mono text-xs">{pipeline.repo_id}</span>
               </span>
               <span>
-                Promote a commit across the pipeline once its gate clears.
+                {t("Promote a commit across the pipeline once its gate clears.")}
               </span>
             </p>
           </div>
@@ -301,18 +304,18 @@ export function DeploymentsView({
 
         <Button data-testid="promote-button" onClick={() => openPromote(null)}>
           <Rocket className="h-4 w-4" aria-hidden />
-          Promote
+          {t("Promote")}
         </Button>
       </header>
 
       <span data-testid="deployments-status" role="status" aria-live="polite" className="sr-only">
-        {actionPending ? "Applying deployment action…" : ""}
+        {actionPending ? t("Applying deployment action…") : ""}
       </span>
 
       {/* Pipeline */}
       <section className="flex flex-col gap-2">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Promotion pipeline
+          {t("Promotion pipeline")}
         </h2>
         <PipelineStages
           environments={environments}
@@ -326,7 +329,7 @@ export function DeploymentsView({
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(17rem,21rem)_1fr]">
         <div className="flex min-h-0 flex-col gap-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Recent deployments
+            {t("Recent deployments")}
           </h2>
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto rounded-lg border border-border bg-card/40 p-2">
             {deploymentsQuery.isLoading ? (
@@ -345,7 +348,7 @@ export function DeploymentsView({
                 role="status"
                 className="mt-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
               >
-                Live deployments are unavailable — showing an empty list.
+                {t("Live deployments are unavailable — showing an empty list.")}
               </p>
             ) : null}
           </div>
@@ -393,8 +396,8 @@ function NoSelection({ empty }: { empty: boolean }) {
       <ShieldAlert className="h-8 w-8 text-muted-foreground" aria-hidden />
       <p className="text-sm text-muted-foreground">
         {empty
-          ? "No deployments to review yet."
-          : "Select a deployment to review its gate."}
+          ? t("No deployments to review yet.")
+          : t("Select a deployment to review its gate.")}
       </p>
     </div>
   );
@@ -408,14 +411,14 @@ function EmptyDeployments({ onPromote }: { onPromote: () => void }) {
     >
       <PackageOpen className="h-8 w-8 text-muted-foreground" aria-hidden />
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">No deployments yet</p>
+        <p className="text-sm font-medium text-foreground">{t("No deployments yet")}</p>
         <p className="text-xs text-muted-foreground">
-          Promote a commit into the first environment to start the pipeline.
+          {t("Promote a commit into the first environment to start the pipeline.")}
         </p>
       </div>
       <Button variant="outline" size="sm" onClick={onPromote}>
         <Rocket className="h-3.5 w-3.5" aria-hidden />
-        Promote
+        {t("Promote")}
       </Button>
     </div>
   );
@@ -428,10 +431,9 @@ function NoPipeline() {
       className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-6 py-16 text-center"
     >
       <ServerCog className="h-8 w-8 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">No deployment pipeline</p>
+      <p className="text-sm font-medium text-foreground">{t("No deployment pipeline")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        This project has no promotion pipeline yet. Configure its environments
-        (dev → staging → prod) to gate and promote deployments here.
+        {t("This project has no promotion pipeline yet. Configure its environments (dev → staging → prod) to gate and promote deployments here.")}
       </p>
     </div>
   );
@@ -445,10 +447,9 @@ function ScreenError() {
       className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-6 py-16 text-center"
     >
       <ServerCog className="h-8 w-8 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">Deployments unavailable</p>
+      <p className="text-sm font-medium text-foreground">{t("Deployments unavailable")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        The deployment service is unreachable — the pipeline and gates will return
-        once it is back.
+        {t("The deployment service is unreachable — the pipeline and gates will return once it is back.")}
       </p>
     </div>
   );

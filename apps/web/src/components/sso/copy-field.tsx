@@ -3,6 +3,7 @@
 import { Check, Copy } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface CopyFieldProps {
@@ -89,7 +90,7 @@ export function CopyField({
         <button
           type="button"
           onClick={onCopy}
-          aria-label={`Copy ${label}`}
+          aria-label={t("Copy {label}", { label })}
           className="inline-flex h-auto shrink-0 items-center gap-1.5 self-stretch rounded-md border border-border px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {copied ? (
@@ -97,7 +98,7 @@ export function CopyField({
           ) : (
             <Copy className="h-3.5 w-3.5" aria-hidden />
           )}
-          <span aria-live="polite">{copied ? "Copied" : "Copy"}</span>
+          <span aria-live="polite">{copied ? t("Copied") : t("Copy")}</span>
         </button>
       </div>
     </div>

@@ -25,6 +25,8 @@ import type {
   MemberAllocation,
   VelocitySprintBar,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import {
@@ -136,8 +138,8 @@ export function VelocityChart({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Legend
           items={[
-            { key: "committed", label: "Committed", color: COMMITTED_COLOR },
-            { key: "completed", label: "Completed", color: COMPLETED_COLOR },
+            { key: "committed", label: t("Committed"), color: COMMITTED_COLOR },
+            { key: "completed", label: t("Completed"), color: COMPLETED_COLOR },
           ]}
         />
         <TableToggle pressed={showTable} onToggle={() => setShowTable((v) => !v)} />
@@ -148,7 +150,7 @@ export function VelocityChart({
           viewBox={`0 0 ${V_W} ${V_H}`}
           className="w-full"
           role="img"
-          aria-label={`Committed versus completed story points across ${n} sprints`}
+          aria-label={t("Committed versus completed story points across {n} sprints", { n })}
           onMouseLeave={() => setActive(null)}
         >
           {yTicks.map((t) => (
@@ -213,7 +215,7 @@ export function VelocityChart({
                 className="fill-muted-foreground"
                 style={{ fontSize: 10 }}
               >
-                avg {formatPoints(avg)}
+                {t("avg {avg}", { avg: formatPoints(avg) })}
               </text>
             </g>
           ) : null}
@@ -284,10 +286,10 @@ function VelocityTooltip({
     >
       <div className="mb-1 font-medium text-foreground">{bar.name}</div>
       <ul className="flex flex-col gap-0.5">
-        <TooltipRow color={COMMITTED_COLOR} label="Committed" value={`${formatPoints(bar.committed_points)} pts`} />
-        <TooltipRow color={COMPLETED_COLOR} label="Completed" value={`${formatPoints(bar.completed_points)} pts`} />
+        <TooltipRow color={COMMITTED_COLOR} label={t("Committed")} value={t("{committed_points} pts", { committed_points: formatPoints(bar.committed_points) })} />
+        <TooltipRow color={COMPLETED_COLOR} label={t("Completed")} value={t("{completed_points} pts", { completed_points: formatPoints(bar.completed_points) })} />
         <li className="mt-0.5 flex items-center justify-between gap-3 border-t border-border pt-0.5 text-muted-foreground">
-          <span>Predictability</span>
+          <span>{t("Predictability")}</span>
           <span className="font-mono tabular-nums text-foreground">
             {formatPct(bar.predictability)}
           </span>
@@ -300,13 +302,13 @@ function VelocityTooltip({
 function VelocityTable({ bars }: { bars: VelocitySprintBar[] }) {
   return (
     <div className="max-h-56 overflow-auto rounded-md border border-border">
-      <table className="w-full text-xs" aria-label="Velocity by sprint (data table)">
+      <table className="w-full text-xs" aria-label={t("Velocity by sprint (data table)")}>
         <thead className="sticky top-0 bg-muted/80 text-muted-foreground backdrop-blur">
           <tr>
-            <th scope="col" className="px-3 py-1.5 text-left font-medium">Sprint</th>
-            <th scope="col" className="px-3 py-1.5 text-right font-medium">Committed</th>
-            <th scope="col" className="px-3 py-1.5 text-right font-medium">Completed</th>
-            <th scope="col" className="px-3 py-1.5 text-right font-medium">Predictability</th>
+            <th scope="col" className="px-3 py-1.5 text-left font-medium">{t("Sprint")}</th>
+            <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("Committed")}</th>
+            <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("Completed")}</th>
+            <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("Predictability")}</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
@@ -374,8 +376,8 @@ export function BurndownChart({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Legend
           items={[
-            { key: "remaining", label: "Remaining", color: COMPLETED_COLOR },
-            { key: "ideal", label: "Ideal", color: IDEAL_COLOR, dashed: true },
+            { key: "remaining", label: t("Remaining"), color: COMPLETED_COLOR },
+            { key: "ideal", label: t("Ideal"), color: IDEAL_COLOR, dashed: true },
           ]}
         />
         <TableToggle pressed={showTable} onToggle={() => setShowTable((v) => !v)} />
@@ -386,7 +388,7 @@ export function BurndownChart({
           viewBox={`0 0 ${B_W} ${B_H}`}
           className="w-full"
           role="img"
-          aria-label="Remaining story points against the ideal burndown"
+          aria-label={t("Remaining story points against the ideal burndown")}
           onMouseLeave={() => setActive(null)}
         >
           <defs>
@@ -541,8 +543,8 @@ function BurndownTooltip({
         {formatDateShort(point.snapshot_date)}
       </div>
       <ul className="flex flex-col gap-0.5">
-        <TooltipRow color={COMPLETED_COLOR} label="Remaining" value={`${formatPoints(point.remaining_points)} pts`} />
-        <TooltipRow color={IDEAL_COLOR} label="Ideal" value={`${formatPoints(point.ideal_points)} pts`} dashed />
+        <TooltipRow color={COMPLETED_COLOR} label={t("Remaining")} value={t("{remaining_points} pts", { remaining_points: formatPoints(point.remaining_points) })} />
+        <TooltipRow color={IDEAL_COLOR} label={t("Ideal")} value={t("{ideal_points} pts", { ideal_points: formatPoints(point.ideal_points) })} dashed />
       </ul>
     </div>
   );
@@ -551,13 +553,13 @@ function BurndownTooltip({
 function BurndownTable({ points }: { points: BurndownPoint[] }) {
   return (
     <div className="max-h-56 overflow-auto rounded-md border border-border">
-      <table className="w-full text-xs" aria-label="Burndown by day (data table)">
+      <table className="w-full text-xs" aria-label={t("Burndown by day (data table)")}>
         <thead className="sticky top-0 bg-muted/80 text-muted-foreground backdrop-blur">
           <tr>
-            <th scope="col" className="px-3 py-1.5 text-left font-medium">Day</th>
-            <th scope="col" className="px-3 py-1.5 text-right font-medium">Remaining</th>
-            <th scope="col" className="px-3 py-1.5 text-right font-medium">Ideal</th>
-            <th scope="col" className="px-3 py-1.5 text-right font-medium">Scope</th>
+            <th scope="col" className="px-3 py-1.5 text-left font-medium">{t("Day")}</th>
+            <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("Remaining")}</th>
+            <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("Ideal")}</th>
+            <th scope="col" className="px-3 py-1.5 text-right font-medium">{t("Scope")}</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-border">
@@ -638,7 +640,13 @@ export function CapacityBars({
             </div>
             <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>
-                {formatPoints(m.assigned_points)} / {formatPoints(m.capacity_points)} pts
+                {t(
+                  "{assigned_points} / {capacity_points} pts",
+                  {
+                    assigned_points: formatPoints(m.assigned_points),
+                    capacity_points: formatPoints(m.capacity_points),
+                  },
+                )}
               </span>
               <span className="font-mono tabular-nums">{formatPct(m.utilization)}</span>
             </div>
@@ -675,7 +683,10 @@ export function GoalAlignmentMeter({
     <div data-testid={testId} className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className="text-muted-foreground">
-          {alignment.aligned_count} of {alignment.total_count} tasks aligned
+          {t(
+            "{aligned_count} of {total_count} tasks aligned",
+            { aligned_count: alignment.aligned_count, total_count: alignment.total_count },
+          )}
         </span>
         <span
           className={cn(
@@ -702,9 +713,13 @@ export function GoalAlignmentMeter({
       </div>
       {alignment.unaligned_task_ids.length > 0 ? (
         <p className="text-xs text-muted-foreground">
-          {alignment.unaligned_task_ids.length}{" "}
-          {alignment.unaligned_task_ids.length === 1 ? "task shares" : "tasks share"} no
-          keyword with the goal.
+          {alignment.unaligned_task_ids.length === 1 ? t(
+            "{count} task shares no keyword with the goal.",
+            { count: alignment.unaligned_task_ids.length },
+          ) : t(
+            "{count} tasks share no keyword with the goal.",
+            { count: alignment.unaligned_task_ids.length },
+          )}
         </p>
       ) : null}
     </div>
@@ -788,7 +803,10 @@ export function CFDChart({ points, testId }: { points: CFDPoint[]; testId?: stri
           viewBox={`0 0 ${CFD_W} ${CFD_H}`}
           className="w-full"
           role="img"
-          aria-label={`Cumulative flow diagram across ${n} days and ${statuses.length} statuses`}
+          aria-label={t(
+            "Cumulative flow diagram across {n} days and {count} statuses",
+            { n, count: statuses.length },
+          )}
         >
           {yTicks.map((t) => (
             <g key={t}>
@@ -842,13 +860,13 @@ export function CFDChart({ points, testId }: { points: CFDPoint[]; testId?: stri
 function CFDTable({ points, statuses }: { points: CFDPoint[]; statuses: string[] }) {
   return (
     <div className="max-h-56 overflow-auto rounded-md border border-border">
-      <table className="w-full text-xs" aria-label="Cumulative flow by day (data table)">
+      <table className="w-full text-xs" aria-label={t("Cumulative flow by day (data table)")}>
         <thead className="sticky top-0 bg-muted/80 text-muted-foreground backdrop-blur">
           <tr>
-            <th scope="col" className="px-3 py-1.5 text-left font-medium">Day</th>
+            <th scope="col" className="px-3 py-1.5 text-left font-medium">{t("Day")}</th>
             {statuses.map((s) => (
               <th key={s} scope="col" className="px-3 py-1.5 text-right font-medium">
-                {s}
+                {codeWords(s)}
               </th>
             ))}
           </tr>
@@ -883,7 +901,7 @@ interface LegendItem {
 
 function Legend({ items }: { items: LegendItem[] }) {
   return (
-    <ul aria-label="Series legend" className="flex flex-wrap items-center gap-3">
+    <ul aria-label={t("Series legend")} className="flex flex-wrap items-center gap-3">
       {items.map((it) => (
         <li key={it.key} className="flex items-center gap-1.5 text-xs text-muted-foreground">
           {it.dashed ? (
@@ -949,7 +967,7 @@ function TableToggle({
         "hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
       )}
     >
-      {pressed ? "Hide table" : "Table"}
+      {pressed ? t("Hide table") : t("Table")}
     </button>
   );
 }

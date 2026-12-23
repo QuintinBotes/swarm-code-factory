@@ -14,6 +14,7 @@ import type {
   PublicLeaderboard,
   PublicLeaderboardEntry,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 interface Selection {
@@ -87,22 +88,21 @@ export function LeaderboardView({ client = apiClient }: LeaderboardViewProps) {
     <div
       data-testid="leaderboard-view"
       role="region"
-      aria-label="Benchmark leaderboard"
+      aria-label={t("Benchmark leaderboard")}
       className="flex h-full flex-col gap-4"
     >
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <Trophy className="h-5 w-5 text-primary" aria-hidden />
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Leaderboard
+            {t("Leaderboard")}
           </h1>
           <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-            {suites.length} {suites.length === 1 ? "suite" : "suites"}
+            {suites.length === 1 ? t("{count} suite", { count: suites.length }) : t("{count} suites", { count: suites.length })}
           </span>
         </div>
         <p className="max-w-md text-sm text-muted-foreground">
-          Ranked, independently reproducible submissions to SCF&apos;s
-          published benchmark suites.
+          {t("Ranked, independently reproducible submissions to SCF's published benchmark suites.")}
         </p>
       </header>
 
@@ -114,8 +114,8 @@ export function LeaderboardView({ client = apiClient }: LeaderboardViewProps) {
           ) : suitesQuery.isError ? (
             <ErrorState
               data-testid="suites-error"
-              title="Suites unavailable"
-              description="The public leaderboard couldn't be reached — check back shortly."
+              title={t("Suites unavailable")}
+              description={t("The public leaderboard couldn't be reached — check back shortly.")}
               onRetry={() => void suitesQuery.refetch()}
               className="h-full justify-center border-none bg-transparent"
             />
@@ -123,12 +123,12 @@ export function LeaderboardView({ client = apiClient }: LeaderboardViewProps) {
             <EmptyState
               data-testid="empty-suites"
               icon={<Trophy />}
-              title="No benchmark suites yet"
-              description="Published suites will appear here once available."
+              title={t("No benchmark suites yet")}
+              description={t("Published suites will appear here once available.")}
               className="h-full justify-center border-none bg-transparent"
             />
           ) : (
-            <ul aria-label="Benchmark suites" className="flex flex-col gap-1 p-2">
+            <ul aria-label={t("Benchmark suites")} className="flex flex-col gap-1 p-2">
               {suites.map((suite) => {
                 const active =
                   effective?.slug === suite.slug &&
@@ -152,7 +152,10 @@ export function LeaderboardView({ client = apiClient }: LeaderboardViewProps) {
                     >
                       <span className="truncate font-medium">{suite.title}</span>
                       <span className="truncate text-[11px] text-muted-foreground">
-                        v{suite.version} · {suite.task_count} tasks
+                        {t(
+                          "v{version} · {task_count} tasks",
+                          { version: suite.version, task_count: suite.task_count },
+                        )}
                       </span>
                     </button>
                   </li>
@@ -167,11 +170,11 @@ export function LeaderboardView({ client = apiClient }: LeaderboardViewProps) {
           {!activeSuite ? (
             <EmptyState
               icon={<Trophy />}
-              title={isSuitesLoading ? "Loading suites…" : "Select a suite"}
+              title={isSuitesLoading ? t("Loading suites…") : t("Select a suite")}
               description={
                 isSuitesLoading
                   ? undefined
-                  : "Pick a benchmark suite to see its ranked leaderboard."
+                  : t("Pick a benchmark suite to see its ranked leaderboard.")
               }
               className="h-full border-none bg-transparent"
             />
@@ -202,12 +205,19 @@ function LeaderboardPanel({
             {suite.title}
           </h2>
           <p className="truncate text-xs text-muted-foreground">
-            {suite.primary_metric} · v{suite.version} · {suite.task_count} tasks
+            {t(
+              "{primary_metric} · v{version} · {task_count} tasks",
+              {
+                primary_metric: suite.primary_metric,
+                version: suite.version,
+                task_count: suite.task_count,
+              },
+            )}
           </p>
         </div>
         {query.data ? (
           <span className="shrink-0 text-[11px] text-muted-foreground">
-            Updated {formatDate(query.data.generated_at)}
+            {t("Updated {generated_at}", { generated_at: formatDate(query.data.generated_at) })}
           </span>
         ) : null}
       </div>
@@ -218,8 +228,8 @@ function LeaderboardPanel({
         ) : query.isError ? (
           <ErrorState
             data-testid="leaderboard-error"
-            title="Leaderboard unavailable"
-            description="This suite's leaderboard couldn't be loaded — check back shortly."
+            title={t("Leaderboard unavailable")}
+            description={t("This suite's leaderboard couldn't be loaded — check back shortly.")}
             onRetry={() => void query.refetch()}
             className="h-full justify-center border-none bg-transparent"
           />
@@ -227,8 +237,8 @@ function LeaderboardPanel({
           <EmptyState
             data-testid="empty-leaderboard"
             icon={<Trophy />}
-            title="No submissions yet"
-            description="Once a submission is scored and published, it will be ranked here."
+            title={t("No submissions yet")}
+            description={t("Once a submission is scored and published, it will be ranked here.")}
             className="h-full justify-center border-none bg-transparent"
           />
         ) : (
@@ -239,19 +249,19 @@ function LeaderboardPanel({
             <thead>
               <tr className="border-b border-border bg-muted/40 text-[11px] uppercase tracking-wide text-muted-foreground">
                 <th scope="col" className="px-4 py-2 font-medium">
-                  Rank
+                  {t("Rank")}
                 </th>
                 <th scope="col" className="px-4 py-2 font-medium">
-                  Submitter
+                  {t("Submitter")}
                 </th>
                 <th scope="col" className="px-4 py-2 font-medium">
-                  Model
+                  {t("Model")}
                 </th>
                 <th scope="col" className="px-4 py-2 font-medium">
-                  Score
+                  {t("Score")}
                 </th>
                 <th scope="col" className="px-4 py-2 text-right font-medium">
-                  Status
+                  {t("Status")}
                 </th>
               </tr>
             </thead>
@@ -301,8 +311,10 @@ function LeaderboardRow({ entry }: { entry: PublicLeaderboardEntry }) {
         <div className="flex flex-col gap-0.5">
           <span className="text-foreground">{entry.model_label}</span>
           <span className="text-[11px] text-muted-foreground">
-            {entry.agent_mode}
-            {entry.scf_version ? ` · SCF ${entry.scf_version}` : ""}
+            {entry.scf_version ? t(
+              "{agent_mode} · SCF {scf_version}",
+              { agent_mode: entry.agent_mode, scf_version: entry.scf_version },
+            ) : `${entry.agent_mode}`}
           </span>
         </div>
       </td>
@@ -340,7 +352,7 @@ function VerifiedBadge({ verified }: { verified: boolean }) {
         className="inline-flex items-center gap-1 rounded-full border border-success/40 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success"
       >
         <BadgeCheck className="h-3 w-3" aria-hidden />
-        Verified
+        {t("Verified")}
       </span>
     );
   }
@@ -350,7 +362,7 @@ function VerifiedBadge({ verified }: { verified: boolean }) {
       className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning"
     >
       <ShieldQuestion className="h-3 w-3" aria-hidden />
-      Self-reported
+      {t("Self-reported")}
     </span>
   );
 }
@@ -361,7 +373,7 @@ function SuiteListSkeleton() {
   return (
     <Loading
       data-testid="suites-skeleton"
-      label="Loading benchmark suites…"
+      label={t("Loading benchmark suites…")}
       className="flex flex-col gap-2 p-3"
     >
       {[0, 1, 2].map((i) => (
@@ -375,7 +387,7 @@ function TableSkeleton() {
   return (
     <Loading
       data-testid="leaderboard-skeleton"
-      label="Loading leaderboard…"
+      label={t("Loading leaderboard…")}
       className="flex flex-col gap-2 p-4"
     >
       {[0, 1, 2, 3].map((i) => (

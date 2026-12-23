@@ -483,6 +483,10 @@ class ProposalOut(BaseModel):
     decision_reason: str | None
     fact_id: uuid.UUID | None
     created_at: datetime
+    #: SCF accepted it by itself (#767); ``gate`` has the numbers that rested on.
+    automatic: bool
+    #: When a person took that back, or decided otherwise on one that was left as a check.
+    reversed_at: datetime | None
     #: For words to link or add: how many facts use them, and quotes that do (lists only).
     uses: int | None = None
     quotes: list[str] = Field(default_factory=list)
@@ -501,7 +505,7 @@ class AgreementOut(BaseModel):
     agreed: int
     #: With 95% confidence people agree at least this often; null when ``n`` is 0.
     bound: float | None
-    #: Often enough, over enough decisions. Nothing is accepted because of it.
+    #: Often enough, over enough decisions, for an admin to let SCF accept them by itself.
     meets_bar: bool
     #: The same for those it would have rejected; they don't count for the bar.
     rejects: int
@@ -510,6 +514,33 @@ class AgreementOut(BaseModel):
 
 class AgreementListOut(BaseModel):
     items: list[AgreementOut]
+
+
+class AutoAcceptOut(BaseModel):
+    """Whether SCF accepts one kind of suggestion by itself, and what that rests on (#767)."""
+
+    kind: str
+    enabled: bool
+    #: As in ``AgreementOut``: what the switch rests on.
+    n: int
+    agreed: int
+    bound: float | None
+    meets_bar: bool
+    #: How many of its decisions people reversed in the last 7 days; the second stops it.
+    reversed: int
+    #: When and why it switched itself off, until an admin sets it again.
+    stopped_at: datetime | None
+    stopped_why: str | None
+
+
+class AutoAcceptListOut(BaseModel):
+    items: list[AutoAcceptOut]
+
+
+class AutoAcceptIn(BaseModel):
+    #: ``fact`` or ``link``; a person always decides on the other kinds.
+    kind: str
+    enabled: bool
 
 
 class ProposalListOut(BaseModel):

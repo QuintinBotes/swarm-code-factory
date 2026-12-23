@@ -17,6 +17,8 @@ import {
   useScimTokens,
 } from "@/lib/api/sso";
 import type { ScimTokenCreated, ScimTokenInfo, SsoConfig } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import { CopyField } from "./copy-field";
@@ -102,13 +104,12 @@ export function ScimPanel({
                 id="scim-heading"
                 className="font-display text-base font-semibold tracking-tight"
               >
-                SCIM provisioning
+                {t("SCIM provisioning")}
               </h2>
               <StatusPill active={active} />
             </div>
             <p className="text-sm text-muted-foreground">
-              Sync users and groups from your identity provider with a bearer
-              token.
+              {t("Sync users and groups from your identity provider with a bearer token.")}
             </p>
           </div>
         </div>
@@ -119,14 +120,14 @@ export function ScimPanel({
           className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Plus className="h-4 w-4" aria-hidden />
-          New token
+          {t("New token")}
         </button>
       </div>
 
       <CopyField
-        label="SCIM base URL"
+        label={t("SCIM base URL")}
         value={base}
-        hint="Point your IdP's provisioning here"
+        hint={t("Point your IdP's provisioning here")}
       />
 
       {revokeError ? (
@@ -142,7 +143,7 @@ export function ScimPanel({
           role="status"
           className="rounded-md border border-dashed border-border px-3 py-6 text-center text-sm text-muted-foreground"
         >
-          SCIM tokens are unavailable right now. Try again shortly.
+          {t("SCIM tokens are unavailable right now. Try again shortly.")}
         </p>
       ) : tokens.length === 0 ? (
         <EmptyTokens onCreate={() => setDialogOpen(true)} />
@@ -151,12 +152,12 @@ export function ScimPanel({
           <table className="w-full min-w-[40rem] text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <th className="px-3 py-2 font-medium">Name</th>
-                <th className="px-3 py-2 font-medium">Token</th>
-                <th className="px-3 py-2 font-medium">Created</th>
-                <th className="px-3 py-2 font-medium">Last used</th>
-                <th className="px-3 py-2 font-medium">Expires</th>
-                <th className="px-3 py-2 font-medium">Status</th>
+                <th className="px-3 py-2 font-medium">{t("Name")}</th>
+                <th className="px-3 py-2 font-medium">{t("Token")}</th>
+                <th className="px-3 py-2 font-medium">{t("Created")}</th>
+                <th className="px-3 py-2 font-medium">{t("Last used")}</th>
+                <th className="px-3 py-2 font-medium">{t("Expires")}</th>
+                <th className="px-3 py-2 font-medium">{t("Status")}</th>
                 <th className="px-3 py-2" />
               </tr>
             </thead>
@@ -185,7 +186,7 @@ export function ScimPanel({
                       {formatRelative(token.last_used_at)}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-muted-foreground">
-                      {token.expires_at ? formatDateTime(token.expires_at) : "Never"}
+                      {token.expires_at ? formatDateTime(token.expires_at) : t("Never")}
                     </td>
                     <td className="px-3 py-2.5">
                       <span
@@ -194,7 +195,7 @@ export function ScimPanel({
                           STATUS_STYLE[status],
                         )}
                       >
-                        {status}
+                        {codeWords(status)}
                       </span>
                     </td>
                     <td className="px-3 py-2.5 text-right">
@@ -206,7 +207,7 @@ export function ScimPanel({
                           disabled={revoking === token.id}
                           className="rounded-md px-2 py-1 text-xs font-medium text-danger transition-colors hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                         >
-                          {revoking === token.id ? "Revoking…" : "Revoke"}
+                          {revoking === token.id ? t("Revoking…") : t("Revoke")}
                         </button>
                       ) : null}
                     </td>
@@ -248,8 +249,8 @@ function StatusPill({ active }: { active: number }) {
         aria-hidden
       />
       {live
-        ? `Provisioning active · ${active} token${active === 1 ? "" : "s"}`
-        : "No active tokens"}
+        ? active === 1 ? t("Provisioning active · {active} token", { active }) : t("Provisioning active · {active} tokens", { active })
+        : t("No active tokens")}
     </span>
   );
 }
@@ -262,10 +263,9 @@ function EmptyTokens({ onCreate }: { onCreate: () => void }) {
     >
       <KeyRound className="h-7 w-7 text-muted-foreground" aria-hidden />
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">No SCIM tokens yet</p>
+        <p className="text-sm font-medium text-foreground">{t("No SCIM tokens yet")}</p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          Issue a bearer token, then paste it into your identity provider to
-          start syncing users and groups automatically.
+          {t("Issue a bearer token, then paste it into your identity provider to start syncing users and groups automatically.")}
         </p>
       </div>
       <button
@@ -274,7 +274,7 @@ function EmptyTokens({ onCreate }: { onCreate: () => void }) {
         className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Plus className="h-3.5 w-3.5" aria-hidden />
-        Create your first token
+        {t("Create your first token")}
       </button>
     </div>
   );
@@ -308,11 +308,11 @@ interface CreateTokenDialogProps {
 function createTokenErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to issue SCIM tokens.";
+      return t("You don't have permission to issue SCIM tokens.");
     if (error.status === 409)
-      return "A token with that name already exists. Pick another name.";
+      return t("A token with that name already exists. Pick another name.");
   }
-  return "Couldn't issue the token. Please try again.";
+  return t("Couldn't issue the token. Please try again.");
 }
 
 function CreateTokenDialog({
@@ -369,12 +369,12 @@ function CreateTokenDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display">
             <KeyRound aria-hidden className="h-5 w-5 text-primary" />
-            {created ? "Copy your SCIM token" : "New SCIM token"}
+            {created ? t("Copy your SCIM token") : t("New SCIM token")}
           </DialogTitle>
           <DialogDescription>
             {created
-              ? "This secret is shown once and never again. Store it in your IdP now."
-              : "Issue a bearer token for your identity provider's SCIM connector."}
+              ? t("This secret is shown once and never again. Store it in your IdP now.")
+              : t("Issue a bearer token for your identity provider's SCIM connector.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -383,18 +383,17 @@ function CreateTokenDialog({
             <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
               <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
               <span>
-                You won&apos;t be able to see this token again. Copy it before you
-                close this dialog.
+                {t("You won't be able to see this token again. Copy it before you close this dialog.")}
               </span>
             </div>
-            <CopyField label={`Token · ${created.name}`} value={created.token} />
+            <CopyField label={t("Token · {name}", { name: created.name })} value={created.token} />
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => onOpenChange(false)}
                 className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                I&apos;ve saved it
+                {t("I've saved it")}
               </button>
             </div>
           </div>
@@ -402,13 +401,13 @@ function CreateTokenDialog({
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
               <label htmlFor={nameId} className="text-sm font-medium">
-                Token name
+                {t("Token name")}
               </label>
               <input
                 id={nameId}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Okta production"
+                placeholder={t("e.g. Okta production")}
                 autoFocus
                 required
                 className={FIELD}
@@ -416,7 +415,7 @@ function CreateTokenDialog({
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor={expiryId} className="text-sm font-medium">
-                Expires <span className="text-muted-foreground">(optional)</span>
+                {t("Expires")}{" "}<span className="text-muted-foreground">{t("(optional)")}</span>
               </label>
               <input
                 id={expiryId}
@@ -426,7 +425,7 @@ function CreateTokenDialog({
                 className={FIELD}
               />
               <p className="text-xs text-muted-foreground">
-                Leave blank for a non-expiring token.
+                {t("Leave blank for a non-expiring token.")}
               </p>
             </div>
 
@@ -442,7 +441,7 @@ function CreateTokenDialog({
                 onClick={() => onOpenChange(false)}
                 className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                Cancel
+                {t("Cancel")}
               </button>
               <button
                 type="submit"
@@ -450,7 +449,7 @@ function CreateTokenDialog({
                 className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <KeyRound className="h-4 w-4" aria-hidden />
-                {create.isPending ? "Issuing…" : "Issue token"}
+                {create.isPending ? t("Issuing…") : t("Issue token")}
               </button>
             </div>
           </form>

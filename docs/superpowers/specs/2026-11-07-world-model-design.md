@@ -482,6 +482,7 @@ All new tables are `WorkspaceScopedModel`.
 | `world_entity_vector` | `entity_id` unique, `text_hash`, `embedding` `Vector(1536)`; HNSW cosine index | editable | 8 |
 | `world_rule` | `key`, `name`, `definition` (JSON), `enabled`, `version`; unique `(workspace_id, key)` | editable, audited | 10 |
 | `world_opinion` | `proposal_id` unique, `verdict`, `confidence`, `reason`, `model` | append-only | 11 |
+| `world_auto_accept` | `kind` (`fact`/`link`), `enabled`, `set_by`, `set_at`, `stopped_at`, `stopped_why`; unique `(workspace_id, kind)` | editable, audited | 13 |
 
 `world_check` remembers questions already answered, so nothing is judged or offered twice. Its `key`
 is a hash of ids and of what was judged, so a change to the facts makes a new key.
@@ -493,6 +494,7 @@ is a hash of ids and of what was judged, so a change to the facts makes a new ke
 | `world_fact` | reason `unstated` | 3 |
 | `world_fact` | `known_on`, `known_on_precision`; precisions `quarter`, `week` | 4 |
 | `world_proposal` | CHECK on `kind` | 5 |
+| `world_proposal` | `reversed_at` null | 13 |
 | `world_relation` | `asymmetric`, `irreflexive` | 7 |
 | `world_relation` | `value_type`, `value_unit`, `value_choices` (JSON) | 9 |
 | `world_fact` | `value_norm` (JSON) null | 9 |
@@ -865,31 +867,42 @@ the bound against known values (73 of 73 passes; 72 of 72 does not).
 
 ### 11.13 Accept the easy ones (#767)
 
-**Stored.** `Workspace.settings.world_auto_accept = {"fact": false, "link": false}`.
+**Stored.** `world_auto_accept`: `kind` (`fact`/`link`), `enabled`, `set_by`, `set_at`, `stopped_at`,
+`stopped_why`; one row per workspace and kind, and no row means off. And `world_proposal.reversed_at`.
+Not in `Workspace.settings`: other settings save that whole value at once, and an old copy could
+switch a kind on again that had just stopped itself.
 
-**Always a person:** `merge`, `vocabulary`, `withdraw`; anything that would end or contradict a fact a
-person entered; a kind conflict; a suggestion whose quote was masked. Only `fact` and `link` can be
-switched on, only by an admin, and only while `meets_bar` is true for that kind.
+**Always a person:** `merge`, `vocabulary`, `withdraw`; how a database's tables and columns are read;
+a suggestion that would end or replace any stated fact, or would add a contradiction; one that states
+what is known already; a kind conflict; a link of words that were linked before; a suggestion with a
+masked, removed or unsure part. Only `fact` and `link` can be switched on, one at a time, only by an
+admin who is signed in on the web, and only while `meets_bar` is true for that kind.
 
 **How it works.** When the opinion is recorded and the gate says accept, the job accepts through the
 normal function, with `decided_by = "policy:world-auto@<digest>"` (ADR-0021) and the numbers at that
-moment in `gate`. One in ten, chosen by a hash of the suggestion's id, is left for a person with its
-opinion hidden; those are what keep the measure fed. SCF only ever accepts; it never rejects.
+moment in `gate.automatic`. The acceptance is tried first and undone if it turns out to be one of the
+above. One in ten of those that pass, chosen by a hash of the suggestion's id, is left for a person
+with its opinion hidden; those are what keep the measure fed. SCF only ever accepts; it never
+rejects. What was suggested before the switch stays with people. `GET /world/agreement` leaves out
+every decision that SCF made.
 
-**The fuse.** A person reversing an automatic decision (retracting or correcting the fact, or undoing
-the link), or rejecting a sampled one, within seven days is a reversal. The second in seven days
-switches that kind off. So does `meets_bar` becoming false. The check and the switch take the
-workspace row's lock, so two workers agree. The inbox says so, and switching on again is an admin's
-choice.
+**The fuse.** A reversal is a person retracting or correcting an automatically accepted fact, removing
+it for good because it was added by mistake, undoing the link, or deciding otherwise on a sampled one.
+Two reversals within seven days of each other switch that kind off, however old the decisions are.
+So does `meets_bar` becoming false. All of this takes the workspace's name lock, as every acceptance
+does, so two workers agree. An admin's inbox says so, and switching on again is their choice; the count
+starts again then.
 
 **API.** `GET` and `PUT /world/settings/auto-accept`; `409` with the numbers when the bar is not met.
+`GET /world/proposals?automatic=true` lists what SCF accepted.
 
-**Screens.** A switch per kind, with the numbers. Automatic decisions are marked, and can be listed.
+**Screens.** A switch per kind beside its numbers, and a list of what SCF accepted, each to take back.
 
 **On failure.** Anything unexpected leaves the suggestion for a person.
 
-**Tests.** The six criteria in #767; a hash-chosen sample; the fuse on Postgres with two workers.
-The issue stays open until the owner has seen the report.
+**Tests.** Criteria 1 to 5 of #767; a hash-chosen sample; the fuse on Postgres with two workers.
+Nothing ships switched on. Whether to switch a kind on is the owner's decision, after seeing the
+report (criterion 6), and the issue stays open until then.
 
 ### 11.14 Run the rules after changes, and find wrong facts (#768)
 

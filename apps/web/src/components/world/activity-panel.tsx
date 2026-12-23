@@ -9,47 +9,53 @@ import type { ScfApiClient } from "@/lib/api/client";
 import type { WorldActivityOut } from "@/lib/api/types";
 import { useWorldActivity } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
+
+
 import { Paged } from "./paged";
 import { formatTimestamp } from "./world-format";
 
 const ACTIONS: Record<string, string> = {
-  class_created: "added a kind of thing",
-  class_updated: "changed a kind of thing",
-  class_deleted: "removed a kind of thing",
-  relation_created: "added a relation",
-  relation_updated: "changed a relation",
-  relation_deleted: "removed a relation",
-  conflict_dismissed: "dismissed a contradiction",
-  decision_recorded: "recorded a decision",
-  derived: "worked out what follows from the facts",
-  document_ingested: "added a document",
-  document_queued: "handed in a document to read",
-  document_read: "read a document",
-  document_deleted: "deleted a document",
-  document_restored: "restored a document",
-  entities_merged: "merged two things",
-  merge_reverted: "undid a merge",
-  entity_changed: "changed a thing",
-  fact_asserted: "added a fact",
-  fact_confirmed: "confirmed a fact",
-  fact_superseded: "corrected a fact",
-  fact_retracted: "withdrew a fact",
-  fact_removed: "removed a fact for good",
-  job_retried: "started a job again",
-  job_cancelled: "cancelled a job",
-  link_undone: "undid a link",
-  proposal_created: "made a suggestion",
-  proposal_decided: "decided a suggestion",
-  rule_created: "wrote a rule",
-  rule_updated: "changed a rule",
-  rule_deleted: "removed a rule",
-  upkeep_settings_updated: "changed the daily limit for suggestions",
-  run_lessons_settings_updated: "changed whether runs suggest lessons",
+  get class_created() { return t("added a kind of thing"); },
+  get class_updated() { return t("changed a kind of thing"); },
+  get class_deleted() { return t("removed a kind of thing"); },
+  get relation_created() { return t("added a relation"); },
+  get relation_updated() { return t("changed a relation"); },
+  get relation_deleted() { return t("removed a relation"); },
+  get conflict_dismissed() { return t("dismissed a contradiction"); },
+  get decision_recorded() { return t("recorded a decision"); },
+  get derived() { return t("worked out what follows from the facts"); },
+  get document_ingested() { return t("added a document"); },
+  get document_queued() { return t("handed in a document to read"); },
+  get document_read() { return t("read a document"); },
+  get document_deleted() { return t("deleted a document"); },
+  get document_restored() { return t("restored a document"); },
+  get entities_merged() { return t("merged two things"); },
+  get merge_reverted() { return t("undid a merge"); },
+  get entity_changed() { return t("changed a thing"); },
+  get fact_asserted() { return t("added a fact"); },
+  get fact_confirmed() { return t("confirmed a fact"); },
+  get fact_superseded() { return t("corrected a fact"); },
+  get fact_retracted() { return t("withdrew a fact"); },
+  get fact_removed() { return t("removed a fact for good"); },
+  get job_retried() { return t("started a job again"); },
+  get job_cancelled() { return t("cancelled a job"); },
+  get link_undone() { return t("undid a link"); },
+  get proposal_created() { return t("made a suggestion"); },
+  get proposal_decided() { return t("decided a suggestion"); },
+  get rule_created() { return t("wrote a rule"); },
+  get rule_updated() { return t("changed a rule"); },
+  get rule_deleted() { return t("removed a rule"); },
+  get auto_accept_updated() { return t("changed whether SCF accepts easy suggestions"); },
+  get auto_accept_stopped() { return t("stopped accepting easy suggestions by itself"); },
+  get upkeep_settings_updated() { return t("changed the daily limit for suggestions"); },
+  get run_lessons_settings_updated() { return t("changed whether runs suggest lessons"); },
 };
 
 function inWords(action: string): string {
   const name = action.replace(/^world\./, "");
-  return ACTIONS[name] ?? name.replaceAll("_", " ");
+  return ACTIONS[name] ?? codeWords(name.replaceAll("_", " "));
 }
 
 export function ActivityPanel({
@@ -63,10 +69,10 @@ export function ActivityPanel({
   return (
     <Paged
       query={activity}
-      name="Recent changes"
+      name={t("Recent changes")}
       icon={<History aria-hidden />}
-      emptyTitle="No changes yet"
-      emptyText="What people and SCF change in the graph shows here."
+      emptyTitle={t("No changes yet")}
+      emptyText={t("What people and SCF change in the graph shows here.")}
     >
       {(items: WorldActivityOut[]) => (
         <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">

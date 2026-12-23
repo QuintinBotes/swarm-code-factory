@@ -3,6 +3,7 @@
 import { AlertTriangle, CheckCircle2, ListTree, Eye as EyeIcon, Route } from "lucide-react";
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type UIEvent } from "react";
 
+import { t } from "@/lib/i18n";
 import { constraintKey, constraintText } from "@/lib/spec-studio/constraints";
 import { Button } from "@/components/ui/button";
 import { TraceabilityMatrix } from "@/components/spec/traceability-matrix";
@@ -28,9 +29,9 @@ export interface MarkdownModeProps {
 type PanelTab = "structure" | "preview" | "traceability";
 
 const PANEL_TABS: { id: PanelTab; label: string; icon: typeof ListTree }[] = [
-  { id: "structure", label: "Structure", icon: ListTree },
-  { id: "preview", label: "Preview", icon: EyeIcon },
-  { id: "traceability", label: "Traceability", icon: Route },
+  { id: "structure", get label() { return t("Structure"); }, icon: ListTree },
+  { id: "preview", get label() { return t("Preview"); }, icon: EyeIcon },
+  { id: "traceability", get label() { return t("Traceability"); }, icon: Route },
 ];
 
 function jumpToLine(textareaRef: React.RefObject<HTMLTextAreaElement | null>, line: number) {
@@ -73,7 +74,7 @@ function IssueList({
 }) {
   if (issues.length === 0) return null;
   return (
-    <ul className="flex flex-col gap-1" data-testid="markdown-issues" aria-label="spec.md parse issues">
+    <ul className="flex flex-col gap-1" data-testid="markdown-issues" aria-label={t("spec.md parse issues")}>
       {issues.map((issue, index) => (
         <li key={`${issue.line}-${index}`}>
           <button
@@ -86,7 +87,7 @@ function IssueList({
             )}
             onClick={() => onJump(issue.line)}
           >
-            <span className="font-mono text-[11px] shrink-0">Ln {issue.line}</span>
+            <span className="font-mono text-[11px] shrink-0">{t("Ln {line}", { line: issue.line })}</span>
             <span>{issue.message}</span>
           </button>
         </li>
@@ -100,11 +101,11 @@ function StructurePanel({ manifest }: { manifest: ReturnType<typeof parseSpecMar
   const nudges = computeNudges(manifest);
   const coverage = computeCoverage(manifest);
   const counts: { label: string; count: number }[] = [
-    { label: "Requirements", count: (manifest.requirements ?? []).length },
-    { label: "Acceptance criteria", count: (manifest.acceptance_criteria ?? []).length },
-    { label: "Constraints", count: (manifest.constraints ?? []).length },
-    { label: "Open questions", count: (manifest.open_questions ?? []).length },
-    { label: "Decisions", count: (manifest.decisions ?? []).length },
+    { label: t("Requirements"), count: (manifest.requirements ?? []).length },
+    { label: t("Acceptance criteria"), count: (manifest.acceptance_criteria ?? []).length },
+    { label: t("Constraints"), count: (manifest.constraints ?? []).length },
+    { label: t("Open questions"), count: (manifest.open_questions ?? []).length },
+    { label: t("Decisions"), count: (manifest.decisions ?? []).length },
   ];
   return (
     <div className="flex flex-col gap-4" data-testid="markdown-panel-structure">
@@ -118,7 +119,10 @@ function StructurePanel({ manifest }: { manifest: ReturnType<typeof parseSpecMar
       </dl>
       <div>
         <p className="mb-1 text-xs font-medium text-foreground">
-          Requirement coverage: {coverage.satisfied}/{coverage.total} ({coverage.pct}%)
+          {t(
+            "Requirement coverage: {satisfied}/{total} ({pct}%)",
+            { satisfied: coverage.satisfied, total: coverage.total, pct: coverage.pct },
+          )}
         </p>
         <ul className="flex flex-col gap-1" data-testid="markdown-checklist">
           {checklist.map((item) => (
@@ -158,12 +162,12 @@ function PreviewPanel({ manifest }: { manifest: ReturnType<typeof parseSpecMarkd
   return (
     <div className="flex flex-col gap-5" data-testid="markdown-panel-preview">
       <section>
-        <h3 className="font-display text-sm font-semibold text-foreground">Goal</h3>
+        <h3 className="font-display text-sm font-semibold text-foreground">{t("Goal")}</h3>
         <p className="text-sm text-foreground/90">{manifest.name || "—"}</p>
       </section>
       {requirements.length > 0 ? (
         <section>
-          <h3 className="font-display text-sm font-semibold text-foreground">Requirements</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Requirements")}</h3>
           <ul className="flex flex-col gap-1">
             {requirements.map((r) => (
               <li key={r.id} className="text-sm text-foreground/90">
@@ -175,7 +179,7 @@ function PreviewPanel({ manifest }: { manifest: ReturnType<typeof parseSpecMarkd
       ) : null}
       {criteria.length > 0 ? (
         <section>
-          <h3 className="font-display text-sm font-semibold text-foreground">Acceptance Criteria</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Acceptance Criteria")}</h3>
           <ul className="flex flex-col gap-1">
             {criteria.map((c) => (
               <li key={c.id} className="text-sm text-foreground/90">
@@ -193,7 +197,7 @@ function PreviewPanel({ manifest }: { manifest: ReturnType<typeof parseSpecMarkd
       ) : null}
       {constraints.length > 0 ? (
         <section>
-          <h3 className="font-display text-sm font-semibold text-foreground">Constraints</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Constraints")}</h3>
           <ul className="flex flex-col gap-1">
             {constraints.map((c, i) => (
               <li key={constraintKey(c, i)} className="text-sm text-foreground/90">
@@ -205,13 +209,13 @@ function PreviewPanel({ manifest }: { manifest: ReturnType<typeof parseSpecMarkd
       ) : null}
       {openQuestions.length > 0 ? (
         <section>
-          <h3 className="font-display text-sm font-semibold text-foreground">Open Questions</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Open Questions")}</h3>
           <ul className="flex flex-col gap-1">
             {openQuestions.map((q) => (
               <li key={q.id} className="text-sm text-foreground/90">
                 <span className="font-mono text-xs text-primary">{q.id}</span> {q.text}
                 {q.resolution ? (
-                  <span className="block pl-4 text-xs text-success">Resolution: {q.resolution}</span>
+                  <span className="block pl-4 text-xs text-success">{t("Resolution: {resolution}", { resolution: q.resolution })}</span>
                 ) : null}
               </li>
             ))}
@@ -220,7 +224,7 @@ function PreviewPanel({ manifest }: { manifest: ReturnType<typeof parseSpecMarkd
       ) : null}
       {decisions.length > 0 ? (
         <section>
-          <h3 className="font-display text-sm font-semibold text-foreground">Decisions</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Decisions")}</h3>
           <ul className="flex flex-col gap-2">
             {decisions.map((d) => (
               <li key={d.id} className="text-sm text-foreground/90">
@@ -291,20 +295,19 @@ export function MarkdownMode({
           {invalid ? (
             <span className="inline-flex items-center gap-1 text-danger" data-testid="markdown-status-invalid">
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-              {issues.filter((i) => i.severity === "error").length} issue
-              {issues.filter((i) => i.severity === "error").length === 1 ? "" : "s"}
+              {issues.filter((i) => i.severity === "error").length === 1 ? t("{count} issue", { count: issues.filter((i) => i.severity === "error").length }) : t("{count} issues", { count: issues.filter((i) => i.severity === "error").length })}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-success" data-testid="markdown-status-valid">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
-              Parses cleanly
+              {t("Parses cleanly")}
             </span>
           )}
-          {dirty ? <span className="text-muted-foreground/70">Unsaved changes</span> : null}
+          {dirty ? <span className="text-muted-foreground/70">{t("Unsaved changes")}</span> : null}
           {presence}
         </div>
         <Button size="sm" onClick={onSave} disabled={saving || !dirty} data-testid="markdown-save">
-          {saving ? "Saving…" : "Save spec.md"}
+          {saving ? t("Saving…") : t("Save spec.md")}
         </Button>
       </div>
 
@@ -323,7 +326,7 @@ export function MarkdownMode({
           <textarea
             ref={textareaRef}
             data-testid="markdown-textarea"
-            aria-label="spec.md"
+            aria-label={t("spec.md")}
             spellCheck={false}
             value={value}
             onChange={(event) => onChange(event.target.value)}
@@ -339,7 +342,7 @@ export function MarkdownMode({
         <div className="flex flex-col gap-3 rounded-lg border border-border bg-card/60 p-3">
           <div
             role="tablist"
-            aria-label="spec.md parsed view"
+            aria-label={t("spec.md parsed view")}
             className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
           >
             {PANEL_TABS.map((tab) => {

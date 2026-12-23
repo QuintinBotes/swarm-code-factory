@@ -1,6 +1,7 @@
 "use client";
 
 import { useInboxCount } from "@/lib/api/inbox";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /** The member's open inbox count beside the Inbox link; nothing when zero or unknown. */
@@ -18,7 +19,7 @@ export function InboxCountBadge({ className }: { className?: string }) {
       )}
     >
       {count}
-      <span className="sr-only"> waiting</span>
+      <span className="sr-only">{" "}{t("waiting")}</span>
     </span>
   );
 }

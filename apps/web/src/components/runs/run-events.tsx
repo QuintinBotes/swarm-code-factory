@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { RUN_EVENT_TYPES, type RunEvent } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { PullRequestCard } from "./pull-request-card";
@@ -65,7 +66,7 @@ export function RunEvents({
   const pull = pullRequestOf(events);
 
   return (
-    <section aria-label="Run events" className="flex flex-col gap-3">
+    <section aria-label={t("Run events")} className="flex flex-col gap-3">
       {pull ? (
         <PullRequestCard
           runId={runId}
@@ -75,9 +76,9 @@ export function RunEvents({
           refresh={events[events.length - 1].seq}
         />
       ) : null}
-      <h2 className="font-display text-base font-semibold tracking-tight">Events</h2>
+      <h2 className="font-display text-base font-semibold tracking-tight">{t("Events")}</h2>
       {events.length === 0 ? (
-        <p className="text-sm text-muted-foreground">Waiting for the run&apos;s first event…</p>
+        <p className="text-sm text-muted-foreground">{t("Waiting for the run's first event…")}</p>
       ) : (
         <ol className="flex flex-col gap-1 rounded-xl border border-border bg-card/40 p-2" aria-live="polite">
           {events.map((event) => (

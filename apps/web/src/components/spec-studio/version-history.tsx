@@ -7,6 +7,8 @@ import { useSpecVersionDiff, useSpecVersions } from "@/lib/api/spec-versions";
 import type { ScfApiClient } from "@/lib/api/client";
 import { apiClient } from "@/lib/api/client";
 import type { ListItemChange } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 export interface VersionHistoryProps {
@@ -15,22 +17,21 @@ export interface VersionHistoryProps {
 }
 
 const FIELD_LABELS: Record<string, string> = {
-  requirements: "Requirements",
-  acceptance_criteria: "Acceptance criteria",
-  open_questions: "Open questions",
-  decisions: "Decisions",
+  get requirements() { return t("Requirements"); },
+  get acceptance_criteria() { return t("Acceptance criteria"); },
+  get open_questions() { return t("Open questions"); },
+  get decisions() { return t("Decisions"); },
 };
 
 function formatTimestamp(iso: string): string {
   try {
-    return new Date(iso).toLocaleString();
+    return new Date(iso).toLocaleString(locale());
   } catch {
     return iso;
   }
 }
 
 function ChangeBadge({ change }: { change: ListItemChange["change"] }) {
-  const label = change === "added" ? "added" : change === "removed" ? "removed" : "modified";
   return (
     <span
       className={cn(
@@ -40,7 +41,7 @@ function ChangeBadge({ change }: { change: ListItemChange["change"] }) {
         change === "modified" && "bg-warning/10 text-warning",
       )}
     >
-      {label}
+      {codeWords(change)}
     </span>
   );
 }
@@ -100,7 +101,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
   if (versionsQuery.isLoading) {
     return (
       <p className="text-sm text-muted-foreground" data-testid="version-history-loading">
-        Loading version history…
+        {t("Loading version history…")}
       </p>
     );
   }
@@ -108,7 +109,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
   if (versions.length === 0) {
     return (
       <p className="text-sm text-muted-foreground" data-testid="version-history-empty">
-        No versions yet — save the spec to record its first version.
+        {t("No versions yet — save the spec to record its first version.")}
       </p>
     );
   }
@@ -118,7 +119,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
       <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
         <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
           <History className="h-3.5 w-3.5" aria-hidden />
-          Versions
+          {t("Versions")}
         </div>
         <ul className="flex flex-col gap-1">
           {versions.map((version) => (
@@ -129,10 +130,10 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
             >
               <span className="flex items-center gap-2">
                 <span className="font-mono font-medium text-foreground">
-                  v{version.version_number}
+                  {t("v{version_number}", { version_number: version.version_number })}
                 </span>
                 <span className="text-muted-foreground">{version.name}</span>
-                <span className="text-muted-foreground">· {version.status}</span>
+                <span className="text-muted-foreground">· {codeWords(version.status)}</span>
               </span>
               <span className="text-muted-foreground">{formatTimestamp(version.created_at)}</span>
             </li>
@@ -143,11 +144,11 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
       <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <GitCompare className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
-          <span className="font-semibold text-foreground">Compare</span>
+          <span className="font-semibold text-foreground">{t("Compare")}</span>
           <label className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">From</span>
+            <span className="text-muted-foreground">{t("From")}</span>
             <select
-              aria-label="Compare from version"
+              aria-label={t("Compare from version")}
               data-testid="diff-from-select"
               className="rounded-md border border-border bg-background px-1.5 py-1 text-xs"
               value={fromVersion ?? ""}
@@ -155,15 +156,15 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
             >
               {versions.map((v) => (
                 <option key={v.version_number} value={v.version_number}>
-                  v{v.version_number}
+                  {t("v{version_number}", { version_number: v.version_number })}
                 </option>
               ))}
             </select>
           </label>
           <label className="flex items-center gap-1.5">
-            <span className="text-muted-foreground">To</span>
+            <span className="text-muted-foreground">{t("To")}</span>
             <select
-              aria-label="Compare to version"
+              aria-label={t("Compare to version")}
               data-testid="diff-to-select"
               className="rounded-md border border-border bg-background px-1.5 py-1 text-xs"
               value={toVersion ?? ""}
@@ -171,7 +172,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
             >
               {versions.map((v) => (
                 <option key={v.version_number} value={v.version_number}>
-                  v{v.version_number}
+                  {t("v{version_number}", { version_number: v.version_number })}
                 </option>
               ))}
             </select>
@@ -181,7 +182,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
         {diffQuery.isLoading ? (
           <p className="text-xs text-muted-foreground" data-testid="diff-loading">
             <RefreshCw className="mr-1 inline h-3 w-3 animate-spin" aria-hidden />
-            Diffing versions…
+            {t("Diffing versions…")}
           </p>
         ) : null}
 
@@ -195,7 +196,10 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
             !diff.manifest.constraints_added.length &&
             !diff.manifest.constraints_removed.length ? (
               <p className="text-xs text-muted-foreground" data-testid="diff-no-changes">
-                No manifest changes between v{diff.from_version} and v{diff.to_version}.
+                {t(
+                  "No manifest changes between v{from_version} and v{to_version}.",
+                  { from_version: diff.from_version, to_version: diff.to_version },
+                )}
               </p>
             ) : (
               <div className="flex flex-col gap-3">
@@ -221,7 +225,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
                 {diff.manifest.constraints_added.length > 0 ||
                 diff.manifest.constraints_removed.length > 0 ? (
                   <div className="flex flex-col gap-1">
-                    <p className="text-xs font-semibold text-foreground">Constraints</p>
+                    <p className="text-xs font-semibold text-foreground">{t("Constraints")}</p>
                     {diff.manifest.constraints_added.map((text) => (
                       <p key={`added-${text}`} className="flex items-center gap-1 text-xs text-success">
                         <Plus className="h-3 w-3" aria-hidden />
@@ -240,7 +244,7 @@ export function VersionHistory({ specId, client = apiClient }: VersionHistoryPro
             )}
 
             <div className="flex flex-col gap-1">
-              <p className="text-xs font-semibold text-foreground">spec.md</p>
+              <p className="text-xs font-semibold text-foreground">{t("spec.md")}</p>
               <pre
                 className="max-h-96 overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-xs leading-relaxed"
                 data-testid="diff-markdown"

@@ -3,6 +3,7 @@
 import { AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export type ToastVariant = "success" | "error" | "info";
@@ -137,7 +138,7 @@ export function Toaster() {
             ) : null}
             <button
               type="button"
-              aria-label="Dismiss notification"
+              aria-label={t("Dismiss notification")}
               onClick={() => dismissToast(item.id)}
               className="shrink-0 rounded p-0.5 text-current/70 hover:text-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >

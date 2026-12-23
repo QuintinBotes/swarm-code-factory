@@ -22,9 +22,12 @@ decided X*.
   partial unique index makes duplicate live facts impossible.
 - **Machines propose, people decide.** Only a person who is not the proposer can
   accept a proposal. Within the daily limit, a model gives its own opinion on each
-  one first. It is kept from the person until they decide, nothing is done with it,
-  and `GET /world/agreement` says how often people decide the same
-  (`scf_world.opinions`).
+  one first. It is kept from the person until they decide, and
+  `GET /world/agreement` says how often people decide the same
+  (`scf_world.opinions`). Once that is often enough, an admin can let SCF accept
+  easy facts or links by itself. That is off by default, one in ten still waits for
+  a person, and it switches itself off when people take back two within seven days
+  (`scf_world.auto_accept`).
 - **Server-verified extraction.** A model proposes statements with verbatim
   quotes; the server checks quote, names and time words, computes offsets, and
   stores every rejection as a coded drop row.

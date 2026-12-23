@@ -13,6 +13,8 @@ import { useCreateEpic } from "@/lib/api/hooks";
 import { useCreateSpec, useSpecs } from "@/lib/api/spec";
 import { SPEC_STATUSES, type SpecDraft, type SpecManifest } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
 import { Panel } from "./panel";
 
 /** The Requests screen (#622): ask for something in words, and follow what was asked for. */
@@ -50,7 +52,7 @@ export function RequestsScreen({ client = apiClient }: { client?: ScfApiClient }
   const manifest = draft?.manifest;
   return (
     <div className="flex flex-col gap-6">
-      <h1 className="text-xl font-semibold">Requests</h1>
+      <h1 className="text-xl font-semibold">{t("Requests")}</h1>
       <AiDraftPanel key={added} client={client} onDraft={setDraft} />
       {manifest?.name ? (
         <div className="flex flex-wrap items-center gap-3">
@@ -58,24 +60,24 @@ export function RequestsScreen({ client = apiClient }: { client?: ScfApiClient }
             disabled={createEpic.isPending || createSpec.isPending}
             onClick={() => void add(manifest)}
           >
-            Add {manifest.name}
+            {t("Add {name}", { name: manifest.name })}
           </Button>
           <span className="text-sm text-muted-foreground">
-            Edit it in Spec Studio once it is added.
+            {t("Edit it in Spec Studio once it is added.")}
           </span>
         </div>
       ) : draft ? (
         <p className="text-sm">
-          This draft cannot be added as it is.{" "}
+          {t("This draft cannot be added as it is.")}{" "}
           <Link href="/specs/new" className="underline">
-            Write the spec in Spec Studio
+            {t("Write the spec in Spec Studio")}
           </Link>
         </p>
       ) : null}
-      <Panel title="All requests" query={specs}>
+      <Panel title={t("All requests")} query={specs}>
         {(all) =>
           all.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No requests yet.</p>
+            <p className="text-sm text-muted-foreground">{t("No requests yet.")}</p>
           ) : (
             SPEC_STATUSES.map((status) => ({
               status,

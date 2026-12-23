@@ -34,11 +34,6 @@ running is the version you intend and rollback is a one-line change:
 SCF_VERSION=0.2.0
 ```
 
-> Base images (`db`, `redis`, `caddy`) are pinned to version tags, not
-> immutable `@sha256` digests. Pin them by digest before a production rollout;
-> see the PARKED note at the top of
-> [../../deploy/docker-compose.yml](../../deploy/docker-compose.yml).
-
 Releases publish signed images to GHCR. Check the signature of the version you
 are moving to before you pull it (see
 [kubernetes.md](kubernetes.md#verify-signatures)); an air-gapped install mirrors the
@@ -338,9 +333,8 @@ Four loggers kept the project's old name and are renamed: a log filter or alert 
 ## Tested upgrade path
 
 The oldest version from which a direct upgrade is tested is **the previous
-release**, one version back. No release has been tagged yet, so today no
-upgrade from a release is tested; the first tested path will be from the first
-release to the second. Upgrade across several releases one release at a time.
+release**, one version back. 0.1.0 is the first release, so no upgrade from a
+release is tested before it; the first tested path is from 0.1.0 to the next one. Upgrade across several releases one release at a time.
 
 `deploy/scripts/upgrade-test.sh` runs this page on a populated stack: it starts
 the previous release (the newest `v*` tag), seeds a board with tasks, a decided

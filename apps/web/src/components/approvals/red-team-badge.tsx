@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useRedTeamVerdict } from "@/lib/api/approvals";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { RedTeamRecordOut } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { humanizeKey } from "./format";
@@ -56,10 +57,10 @@ export function RedTeamBadge({ workflowRunId, client = apiClient }: RedTeamBadge
   const notRun = latest.verdict === "not_run" || latest.kind === "parked";
   const Icon = blocked ? ShieldAlert : notRun ? ShieldQuestion : ShieldCheck;
   const label = blocked
-    ? "Blocked by red-team adversary"
+    ? t("Blocked by red-team adversary")
     : notRun
-      ? "Red-team scan not run"
-      : "Survived adversarial review";
+      ? t("Red-team scan not run")
+      : t("Survived adversarial review");
 
   return (
     <div data-testid="red-team-badge" data-verdict={latest.verdict} className="flex flex-col gap-2">
@@ -97,7 +98,7 @@ function RedTeamEvidence({ record }: { record: RedTeamRecordOut }) {
         <span>{humanizeKey(record.kind)}</span>
         {record.adversary_model ? (
           <span className="truncate font-mono text-[11px]">
-            adversary: {record.adversary_model}
+            {t("adversary: {adversary_model}", { adversary_model: record.adversary_model })}
           </span>
         ) : null}
       </div>
@@ -113,7 +114,7 @@ function RedTeamEvidence({ record }: { record: RedTeamRecordOut }) {
           ))}
         </dl>
       ) : (
-        <p className="text-muted-foreground">No evidence recorded.</p>
+        <p className="text-muted-foreground">{t("No evidence recorded.")}</p>
       )}
     </div>
   );

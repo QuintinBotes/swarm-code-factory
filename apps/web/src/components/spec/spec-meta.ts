@@ -13,18 +13,19 @@ import type {
   SpecStatus,
   ValidationReport,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export type StageState = "done" | "current" | "upcoming";
 
 export const STATUS_LABELS: Record<SpecStatus, string> = {
-  draft: "Draft",
-  clarifying: "Clarifying",
-  changes_requested: "Changes requested",
-  rejected: "Rejected",
-  approved: "Approved",
-  implementing: "Implementing",
-  validated: "Validated",
-  closed: "Closed",
+  get draft() { return t("Draft"); },
+  get clarifying() { return t("Clarifying"); },
+  get changes_requested() { return t("Changes requested"); },
+  get rejected() { return t("Rejected"); },
+  get approved() { return t("Approved"); },
+  get implementing() { return t("Implementing"); },
+  get validated() { return t("Validated"); },
+  get closed() { return t("Closed"); },
 };
 
 /** Token-class pill styling for a spec status (semantic, theme-aware). */
@@ -138,11 +139,11 @@ export interface PlainStepMeta {
 }
 
 export const PLAIN_LIFECYCLE_STEPS: readonly PlainStepMeta[] = [
-  { id: "describe", label: "Describe", blurb: "Requirements captured", actionLabel: "Add question template" },
-  { id: "refine", label: "Refine", blurb: "Plan template added", actionLabel: "Add plan template" },
-  { id: "approve", label: "Approve", blurb: "Human gate passed", actionLabel: "Approve" },
-  { id: "build", label: "Build", blurb: "Tasks generated", actionLabel: "Generate tasks" },
-  { id: "verify", label: "Verify", blurb: "Traceability sealed", actionLabel: "Validate" },
+  { id: "describe", get label() { return t("Describe"); }, get blurb() { return t("Requirements captured"); }, get actionLabel() { return t("Add question template"); } },
+  { id: "refine", get label() { return t("Refine"); }, get blurb() { return t("Plan template added"); }, get actionLabel() { return t("Add plan template"); } },
+  { id: "approve", get label() { return t("Approve"); }, get blurb() { return t("Human gate passed"); }, get actionLabel() { return t("Approve"); } },
+  { id: "build", get label() { return t("Build"); }, get blurb() { return t("Tasks generated"); }, get actionLabel() { return t("Generate tasks"); } },
+  { id: "verify", get label() { return t("Verify"); }, get blurb() { return t("Traceability sealed"); }, get actionLabel() { return t("Validate"); } },
 ];
 
 /** The manifest fields the stepper needs to place a spec on the rail. */

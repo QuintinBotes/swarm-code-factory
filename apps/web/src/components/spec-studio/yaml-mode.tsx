@@ -3,6 +3,7 @@
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { useMemo, useRef, useState, type ChangeEvent, type ReactNode, type UIEvent } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { hasErrors, validateManifestYaml } from "@/lib/spec-studio/yaml-schema";
 import { Button } from "@/components/ui/button";
@@ -60,16 +61,15 @@ export function YamlMode({
           {invalid ? (
             <span className="inline-flex items-center gap-1 text-danger" data-testid="yaml-status-invalid">
               <AlertTriangle className="h-3.5 w-3.5" aria-hidden />
-              {issues.filter((i) => i.severity === "error").length} error
-              {issues.filter((i) => i.severity === "error").length === 1 ? "" : "s"}
+              {issues.filter((i) => i.severity === "error").length === 1 ? t("{count} error", { count: issues.filter((i) => i.severity === "error").length }) : t("{count} errors", { count: issues.filter((i) => i.severity === "error").length })}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1 text-success" data-testid="yaml-status-valid">
               <CheckCircle2 className="h-3.5 w-3.5" aria-hidden />
-              Valid manifest
+              {t("Valid manifest")}
             </span>
           )}
-          {dirty ? <span className="text-muted-foreground/70">Unsaved changes</span> : null}
+          {dirty ? <span className="text-muted-foreground/70">{t("Unsaved changes")}</span> : null}
           {presence}
         </div>
         <Button
@@ -78,7 +78,7 @@ export function YamlMode({
           disabled={invalid || saving || !dirty}
           data-testid="yaml-save"
         >
-          {saving ? "Saving…" : "Save manifest.yaml"}
+          {saving ? t("Saving…") : t("Save manifest.yaml")}
         </Button>
       </div>
 
@@ -95,7 +95,7 @@ export function YamlMode({
         </div>
         <textarea
           data-testid="yaml-textarea"
-          aria-label="manifest.yaml"
+          aria-label={t("manifest.yaml")}
           spellCheck={false}
           value={value}
           onChange={onTextChange}
@@ -114,7 +114,7 @@ export function YamlMode({
       ) : null}
 
       {issues.length > 0 ? (
-        <ul className="flex flex-col gap-1" data-testid="yaml-issues" aria-label="Manifest validation issues">
+        <ul className="flex flex-col gap-1" data-testid="yaml-issues" aria-label={t("Manifest validation issues")}>
           {issues.map((issue, index) => (
             <li key={`${issue.line}-${index}`}>
               <button
@@ -128,8 +128,7 @@ export function YamlMode({
                 onClick={() => focusLine(gutterRef, issue.line)}
               >
                 <span className="font-mono text-[11px] shrink-0">
-                  Ln {issue.line}
-                  {issue.column ? `:${issue.column}` : ""}
+                  {issue.column ? t("Ln {line}:{column}", { line: issue.line, column: issue.column }) : t("Ln {line}", { line: issue.line })}
                 </span>
                 <span>{issue.message}</span>
               </button>

@@ -2,6 +2,7 @@
 
 import { useCallback, useState, type KeyboardEvent } from "react";
 
+import { t } from "@/lib/i18n";
 import { constraintKey, constraintText } from "@/lib/spec-studio/constraints";
 import { actionForKey } from "@/components/approvals/approval-meta";
 import { DecisionBar } from "@/components/approvals/decision-bar";
@@ -115,7 +116,7 @@ export function ReadMode({
             {spec.name}
           </h2>
           <p className="text-xs text-muted-foreground">
-            spec.md, rendered read-only for review
+            {t("spec.md, rendered read-only for review")}
           </p>
         </div>
         <span
@@ -134,13 +135,13 @@ export function ReadMode({
         className="flex flex-col gap-5 rounded-lg border border-border bg-card/60 p-5"
       >
         <section>
-          <h3 className="font-display text-sm font-semibold text-foreground">Goal</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Goal")}</h3>
           <p className="mt-1 text-sm leading-relaxed text-foreground/90">{spec.name}</p>
         </section>
 
         {requirements.length > 0 ? (
           <section>
-            <h3 className="font-display text-sm font-semibold text-foreground">Requirements</h3>
+            <h3 className="font-display text-sm font-semibold text-foreground">{t("Requirements")}</h3>
             <ul className="mt-1 flex flex-col gap-1.5">
               {requirements.map((r) => (
                 <li key={r.id} className="text-sm leading-relaxed text-foreground/90">
@@ -154,7 +155,7 @@ export function ReadMode({
         {criteria.length > 0 ? (
           <section>
             <h3 className="font-display text-sm font-semibold text-foreground">
-              Acceptance Criteria
+              {t("Acceptance Criteria")}
             </h3>
             <ul className="mt-1 flex flex-col gap-1.5">
               {criteria.map((c) => {
@@ -175,7 +176,7 @@ export function ReadMode({
 
         {constraints.length > 0 ? (
           <section>
-            <h3 className="font-display text-sm font-semibold text-foreground">Constraints</h3>
+            <h3 className="font-display text-sm font-semibold text-foreground">{t("Constraints")}</h3>
             <ul className="mt-1 flex flex-col gap-1">
               {constraints.map((c, i) => (
                 <li key={constraintKey(c, i)} className="text-sm leading-relaxed text-foreground/90">
@@ -189,7 +190,7 @@ export function ReadMode({
         {openQuestions.length > 0 ? (
           <section>
             <h3 className="font-display text-sm font-semibold text-foreground">
-              Open Questions
+              {t("Open Questions")}
             </h3>
             <ul className="mt-1 flex flex-col gap-1">
               {openQuestions.map((q) => (
@@ -197,7 +198,7 @@ export function ReadMode({
                   <span className="font-mono text-xs text-primary">{q.id}</span> {q.text}
                   {q.resolution ? (
                     <span className="mt-0.5 block pl-4 text-xs text-success">
-                      Resolution: {q.resolution}
+                      {t("Resolution: {resolution}", { resolution: q.resolution })}
                     </span>
                   ) : null}
                 </li>
@@ -208,7 +209,7 @@ export function ReadMode({
 
         {decisions.length > 0 ? (
           <section>
-            <h3 className="font-display text-sm font-semibold text-foreground">Decisions</h3>
+            <h3 className="font-display text-sm font-semibold text-foreground">{t("Decisions")}</h3>
             <ul className="mt-1 flex flex-col gap-2">
               {decisions.map((d) => (
                 <li key={d.id} className="text-sm leading-relaxed text-foreground/90">
@@ -225,7 +226,7 @@ export function ReadMode({
 
       <details className="rounded-lg border border-border bg-card/40 p-4" data-testid="read-manifest-facts">
         <summary className="cursor-pointer font-display text-sm font-semibold text-foreground">
-          Manifest facts
+          {t("Manifest facts")}
         </summary>
         <div className="mt-4">
           <ManifestPanel spec={spec} />
@@ -234,10 +235,10 @@ export function ReadMode({
 
       <div className="rounded-lg border border-border bg-card" data-testid="review-gate">
         <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-          <h3 className="font-display text-sm font-semibold text-foreground">Approval gate</h3>
+          <h3 className="font-display text-sm font-semibold text-foreground">{t("Approval gate")}</h3>
           {!reviewable ? (
             <span className="text-xs text-muted-foreground" data-testid="review-gate-closed">
-              Already past the human gate.
+              {t("Already past the human gate.")}
             </span>
           ) : null}
         </div>
@@ -247,8 +248,7 @@ export function ReadMode({
             data-testid="review-decision"
             className="px-4 pt-3 text-xs text-muted-foreground"
           >
-            {decision === "rejected" ? "Rejected" : "Changes requested"}
-            {spec.review_note ? ` — "${spec.review_note}"` : ""}
+            {decision === "rejected" ? spec.review_note ? t("Rejected — \"{review_note}\"", { review_note: spec.review_note }) : t("Rejected") : spec.review_note ? t("Changes requested — \"{review_note}\"", { review_note: spec.review_note }) : t("Changes requested")}
           </p>
         ) : null}
         <DecisionBar

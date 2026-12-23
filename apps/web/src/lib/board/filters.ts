@@ -8,6 +8,7 @@
  * text query via {@link filterTasks}.
  */
 
+import { t } from "@/lib/i18n";
 import { adoptLegacyKey } from "@/lib/legacy-storage";
 import type { Priority, TaskDTO, TaskStatus } from "@/lib/api/types";
 import { statusOf } from "@/lib/board/status";
@@ -35,7 +36,7 @@ export interface FilterContext {
 }
 
 /** The unfiltered baseline; always first in the bar and never removable. */
-export const ALL_VIEW: BoardView = { id: "all", label: "All work" };
+export const ALL_VIEW: BoardView = { id: "all", get label() { return t("All work"); } };
 
 /**
  * Built-in views. Deliberately few and workflow-true: the states an engineer
@@ -43,15 +44,15 @@ export const ALL_VIEW: BoardView = { id: "all", label: "All work" };
  */
 export const PRESET_VIEWS: BoardView[] = [
   ALL_VIEW,
-  { id: "mine", label: "My tasks", assignee: "me" },
+  { id: "mine", get label() { return t("My tasks"); }, assignee: "me" },
   {
     id: "active",
-    label: "Active",
+    get label() { return t("Active"); },
     statuses: ["in_progress", "in_review"],
   },
-  { id: "blocked", label: "Blocked", statuses: ["blocked"] },
-  { id: "hot", label: "High priority", priorities: ["high", "urgent"] },
-  { id: "unassigned", label: "Unassigned", assignee: "unassigned" },
+  { id: "blocked", get label() { return t("Blocked"); }, statuses: ["blocked"] },
+  { id: "hot", get label() { return t("High priority"); }, priorities: ["high", "urgent"] },
+  { id: "unassigned", get label() { return t("Unassigned"); }, assignee: "unassigned" },
 ];
 
 /** True when `task` satisfies every axis set on `view`. Empty axes match all. */

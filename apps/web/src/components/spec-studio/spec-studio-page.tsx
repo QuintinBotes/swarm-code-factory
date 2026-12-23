@@ -7,6 +7,8 @@ import { LifecycleStepper } from "@/components/spec/lifecycle-stepper";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useSpecStudioManifest } from "@/lib/api/spec-studio";
 
+import { t } from "@/lib/i18n";
+
 import { SpecStudio } from "./spec-studio";
 
 export interface SpecStudioPageProps {
@@ -33,10 +35,10 @@ export function SpecStudioPage({ specId, client = apiClient }: SpecStudioPagePro
           className="inline-flex w-fit items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
-          Back to spec validation
+          {t("Back to spec validation")}
         </Link>
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          {name ?? "Spec"}
+          {name ?? t("Spec")}
         </h1>
       </div>
       {manifestQuery.data ? (

@@ -1137,6 +1137,8 @@ def remove_fact(
     for key in sorted(gone):
         relation: RelationDef | None = world.get_relation(workspace_id, key)
         world._close_after(workspace_id, relation, now=now)
+    if reason_kind == "added_by_mistake":
+        world._taken_back(workspace_id, [fact.proposal_id for fact in plan.facts])
     return request_id, plan
 
 

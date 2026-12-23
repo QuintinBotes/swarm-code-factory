@@ -18,6 +18,7 @@ import { DocumentActions } from "@/components/world/document-actions";
 import { documentName, errorDetail } from "@/components/world/world-format";
 import type { ScfApiClient } from "@/lib/api/client";
 import type { KnowledgeReading, KnowledgeSourceSummary } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 const SUGGESTED_PAGES = 100;
 const MAX_PAGES = 10_000;
@@ -93,7 +94,7 @@ export function SourceReading({
           className="flex flex-col gap-2"
         >
           <SsoSwitch
-            label={`Read ${source.name} for facts`}
+            label={t("Read {name} for facts", { name: source.name })}
             checked={on}
             disabled={save.isPending || (!on && !valid)}
             onCheckedChange={(next) => save.mutate(next ? pages : 0)}
@@ -111,7 +112,7 @@ export function SourceReading({
               className={NUMBER}
             />
             <label htmlFor={limitId}>
-              pages a day <span className="sr-only">for {source.name}</span>
+              {t("pages a day")}{" "}<span className="sr-only">{t("for {name}", { name: source.name })}</span>
             </label>
           </div>
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -126,18 +127,18 @@ export function SourceReading({
               className={NUMBER}
             />
             <label htmlFor={versionsId}>
-              versions kept <span className="sr-only">of each document of {source.name}</span>
+              {t("versions kept")}{" "}<span className="sr-only">{t("of each document of {name}", { name: source.name })}</span>
             </label>
             {(on && pages !== saved) || versions !== kept ? (
               <Button type="submit" size="sm" variant="outline" disabled={!valid || save.isPending}>
-                Save
+                {t("Save")}
               </Button>
             ) : null}
           </div>
           {on ? (
             <SsoSwitch
-              label={`Read scans and pictures of ${source.name}`}
-              description="Their text is read on your own server, and each page counts as one of the day. This needs the file reader with Tesseract."
+              label={t("Read scans and pictures of {name}", { name: source.name })}
+              description={t("Their text is read on your own server, and each page counts as one of the day. This needs the file reader with Tesseract.")}
               checked={reading.data.read_scans}
               disabled={scans.isPending || save.isPending}
               onCheckedChange={(next) => scans.mutate({ read_scans: next })}
@@ -146,8 +147,8 @@ export function SourceReading({
           ) : null}
           {on && source.uri === "scf:added" ? (
             <SsoSwitch
-              label={`Write out recordings of ${source.name}`}
-              description="What is said, when, and by which speaker, on your own server. Ten minutes count as one page. This needs the file reader with the speech models."
+              label={t("Write out recordings of {name}", { name: source.name })}
+              description={t("What is said, when, and by which speaker, on your own server. Ten minutes count as one page. This needs the file reader with the speech models.")}
               checked={reading.data.read_recordings}
               disabled={scans.isPending || save.isPending}
               onCheckedChange={(next) => scans.mutate({ read_recordings: next })}
@@ -177,21 +178,21 @@ function Progress({ reading }: { reading: KnowledgeReading }) {
   return (
     <div className="text-xs text-muted-foreground">
       {limit === 0 ? (
-        <p>Not read for facts</p>
+        <p>{t("Not read for facts")}</p>
       ) : (
         <>
           <p>
-            {used} of {limit} pages read today
+            {t("{used} of {limit} pages read today", { used, limit })}
           </p>
-          {left > 0 ? <p>Documents left to read: {left}</p> : null}
+          {left > 0 ? <p>{t("Documents left to read: {left}", { left })}</p> : null}
           {!reading.model_configured ? (
-            <p className="text-warning">No model is configured, so nothing is read.</p>
+            <p className="text-warning">{t("No model is configured, so nothing is read.")}</p>
           ) : stopped ? (
-            <p className="text-warning">The daily limit is reached. Reading goes on tomorrow (UTC).</p>
+            <p className="text-warning">{t("The daily limit is reached. Reading goes on tomorrow (UTC).")}</p>
           ) : null}
         </>
       )}
-      {reading.cost_usd > 0 ? <p>${reading.cost_usd.toFixed(4)} so far</p> : null}
+      {reading.cost_usd > 0 ? <p>{t("${cost_usd} so far", { cost_usd: reading.cost_usd.toFixed(4) })}</p> : null}
     </div>
   );
 }
@@ -216,7 +217,7 @@ function Failures({
   if (count === 0) return null;
   return (
     <details className="text-xs" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-danger">{count} could not be read</summary>
+      <summary className="cursor-pointer text-danger">{t("{count} could not be read", { count })}</summary>
       {failed.isError ? <p role="alert">{errorDetail(failed.error)}</p> : null}
       <ul className="mt-1 flex flex-col gap-1 text-muted-foreground">
         {failed.data?.items.map((document) => (
@@ -250,7 +251,7 @@ function Documents({
   if (Object.keys(reading.documents).length === 0) return null;
   return (
     <details className="text-xs" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="cursor-pointer text-foreground">Documents</summary>
+      <summary className="cursor-pointer text-foreground">{t("Documents")}</summary>
       {documents.isError ? <p role="alert">{errorDetail(documents.error)}</p> : null}
       <ul className="mt-1 flex max-h-64 flex-col gap-2 overflow-y-auto">
         {documents.data?.items.map((document) => (
@@ -266,7 +267,7 @@ function Documents({
         ))}
       </ul>
       {documents.data?.items.length === LISTED ? (
-        <p className="mt-1 text-muted-foreground">The newest {LISTED} are listed.</p>
+        <p className="mt-1 text-muted-foreground">{t("The newest {listed} are listed.", { listed: LISTED })}</p>
       ) : null}
     </details>
   );

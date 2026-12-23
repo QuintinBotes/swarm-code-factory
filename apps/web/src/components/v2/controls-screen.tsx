@@ -20,24 +20,26 @@ import type {
   RepositoryConnection,
 } from "@/lib/api/types";
 
+import { locale, rich, t } from "@/lib/i18n";
+
 import { FactoryStatus } from "./factory-status";
 import { Panel } from "./panel";
 
 /** The levels, lowest first. */
 const LEVELS: { level: AutonomyLevel; label: string }[] = [
-  { level: "supervised", label: "Supervised" },
-  { level: "exception_only", label: "Exceptions only" },
-  { level: "dark", label: "Dark" },
+  { level: "supervised", get label() { return t("Supervised"); } },
+  { level: "exception_only", get label() { return t("Exceptions only"); } },
+  { level: "dark", get label() { return t("Dark||autonomy level"); } },
 ];
 
 /** Every route of the current app; `controls-screen.test.tsx` compares it with the pages. */
 const ADVANCED = [
   ...NAV_SECTIONS,
   {
-    label: "More",
+    get label() { return t("More"); },
     items: [
-      { label: "New spec", href: "/specs/new", icon: FilePlus2 },
-      { label: "Background work", href: "/knowledge/jobs", icon: ListChecks },
+      { get label() { return t("New spec"); }, href: "/specs/new", icon: FilePlus2 },
+      { get label() { return t("Background work"); }, href: "/knowledge/jobs", icon: ListChecks },
       ...NAV_FOOTER,
     ],
   },
@@ -56,18 +58,18 @@ export function ControlsScreen({ client = apiClient }: { client?: ScfApiClient }
   });
   return (
     <div className="flex flex-col gap-6">
-      <h1 className="text-xl font-semibold">Controls</h1>
-      <Panel title="Pause" query={factory}>
+      <h1 className="text-xl font-semibold">{t("Controls")}</h1>
+      <Panel title={t("Pause")} query={factory}>
         {() => <FactoryStatus client={client} />}
       </Panel>
-      <Panel title="Autonomy and always-ask rules" query={repositories}>
+      <Panel title={t("Autonomy and always-ask rules")} query={repositories}>
         {(all) => {
           const active = all.filter((repository) => repository.is_active);
           return active.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              No repositories yet.{" "}
+              {t("No repositories yet.")}{" "}
               <Link href="/settings/repositories" className="underline">
-                Add one
+                {t("Add one")}
               </Link>
             </p>
           ) : (
@@ -79,10 +81,10 @@ export function ControlsScreen({ client = apiClient }: { client?: ScfApiClient }
           );
         }}
       </Panel>
-      <Panel title="Budgets" query={budgets}>
+      <Panel title={t("Budgets")} query={budgets}>
         {(all) =>
           all.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No budgets are set.</p>
+            <p className="text-sm text-muted-foreground">{t("No budgets are set.")}</p>
           ) : (
             <ul className="divide-y rounded-md border bg-card text-sm">
               {all.map((budget) => (
@@ -94,9 +96,9 @@ export function ControlsScreen({ client = apiClient }: { client?: ScfApiClient }
           )
         }
       </Panel>
-      <section aria-label="Advanced" className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold">Advanced</h2>
-        <p className="text-sm text-muted-foreground">Every screen of the current app.</p>
+      <section aria-label={t("Advanced")} className="flex flex-col gap-2">
+        <h2 className="text-sm font-semibold">{t("Advanced")}</h2>
+        <p className="text-sm text-muted-foreground">{t("Every screen of the current app.")}</p>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           {ADVANCED.map(({ label, items }) => (
             <div key={label}>
@@ -122,19 +124,31 @@ function BudgetLine({ budget }: { budget: BudgetStatus }) {
   const { spend_in_budget_currency: spend, amount, currency } = budget;
   return (
     <>
-      {spend === null
-        ? `${money(budget.spend_usd, "USD")} spent, with no exchange rate, of `
-        : `${money(spend, currency)} of `}
-      {money(amount, currency)}
-      {budget.pct_used === null ? null : ` (${formatPct(budget.pct_used)})`}
-      {budget.over_budget ? <strong className="text-danger"> Over budget</strong> : null}
-      {unpricedNote(budget.unpriced_calls)}
+      {spend === null ? rich(
+          "{spend_usd} spent, with no exchange rate, of {amount}{value}{strong}{unpriced_calls}",
+          {
+            spend_usd: money(budget.spend_usd, "USD"),
+            amount: money(amount, currency),
+            value: budget.pct_used === null ? null : ` (${formatPct(budget.pct_used)})`,
+            strong: budget.over_budget ? <strong className="text-danger">{" "}{t("Over budget")}</strong> : null,
+            unpriced_calls: unpricedNote(budget.unpriced_calls),
+          },
+        ) : rich(
+          "{spend} of {amount}{value}{strong}{unpriced_calls}",
+          {
+            spend: money(spend, currency),
+            amount: money(amount, currency),
+            value: budget.pct_used === null ? null : ` (${formatPct(budget.pct_used)})`,
+            strong: budget.over_budget ? <strong className="text-danger">{" "}{t("Over budget")}</strong> : null,
+            unpriced_calls: unpricedNote(budget.unpriced_calls),
+          },
+        )}
     </>
   );
 }
 
 function money(amount: string, currency: string): string {
-  return Number(amount).toLocaleString("en-US", { style: "currency", currency });
+  return Number(amount).toLocaleString(locale("en-US"), { style: "currency", currency });
 }
 
 function AutonomyCard({
@@ -170,7 +184,7 @@ function Autonomy({
   const current = LEVELS.findIndex((entry) => entry.level === level);
   return (
     <div className="flex flex-col gap-3 text-sm">
-      <div role="group" aria-label="Autonomy level" className="flex flex-wrap gap-2">
+      <div role="group" aria-label={t("Autonomy level")} className="flex flex-wrap gap-2">
         {LEVELS.map((to, index) => {
           const raise = index > current;
           return (
@@ -190,14 +204,14 @@ function Autonomy({
                 change.mutate(to.level, { onError: (error) => toast.error(errorDetail(error)) })
               }
             >
-              {raise && to.level === proposed ? `Confirm ${to.label.toLowerCase()}` : to.label}
+              {raise && to.level === proposed ? t("Confirm {label}", { label: to.label.toLowerCase() }) : to.label}
             </Button>
           );
         })}
       </div>
       {conditions.length > 0 ? (
         <div>
-          <h3 className="font-medium">For the next level</h3>
+          <h3 className="font-medium">{t("For the next level")}</h3>
           <ul className="mt-1 flex flex-col gap-1">
             {conditions.map(({ name, value, met }) => {
               const Icon = met ? CircleCheck : CircleX;
@@ -207,9 +221,9 @@ function Autonomy({
                     aria-hidden
                     className={met ? "h-4 w-4 text-success" : "h-4 w-4 text-danger"}
                   />
-                  <span className="sr-only">{met ? "Met: " : "Not met: "}</span>
+                  <span className="sr-only">{met ? t("Met: ") : t("Not met: ")}</span>
                   {name}
-                  <span className="ml-auto text-muted-foreground">{value ?? "not measured"}</span>
+                  <span className="ml-auto text-muted-foreground">{value ?? t("not measured")}</span>
                 </li>
               );
             })}
@@ -217,9 +231,9 @@ function Autonomy({
         </div>
       ) : null}
       <div>
-        <h3 className="font-medium">Always asks a person</h3>
+        <h3 className="font-medium">{t("Always asks a person")}</h3>
         {alwaysAsk.length === 0 ? (
-          <p className="text-muted-foreground">No rules.</p>
+          <p className="text-muted-foreground">{t("No rules.")}</p>
         ) : (
           <ul className="mt-1 list-disc pl-5">
             {alwaysAsk.map((rule) => (

@@ -832,6 +832,35 @@ specs are today's.
 - A passage that was replaced before it got its vector is found by its words
   only.
 
+## Letting SCF accept easy suggestions
+
+**This is off, and nothing in SCF switches it on.** Until an admin does, a person
+decides on every suggestion.
+
+**World model > Links** shows how often people decided the same way as SCF, per kind
+of suggestion. An admin who is signed in on the web can let SCF accept **facts** or
+**links** by itself there, one kind at a time, once the numbers are good enough: with
+95% certainty, people agree at least 95% of the time, over at least 50 decisions. In
+practice that takes 73 agreements in a row. Below that, the switch is refused and the
+answer gives the numbers. Look at the report, and at the reasons behind any
+disagreement, before you switch a kind on.
+
+When a kind is on:
+
+- SCF accepts only what its own opinion and its checks both call right. It never
+  rejects anything.
+- One in ten of those still waits for a person, without saying what SCF thinks. Those
+  decisions keep the numbers honest: SCF's own decisions never count.
+- A person always decides on merges, vocabulary changes, withdrawals and how a
+  database is read, and on anything that would replace or contradict a fact, that
+  repeats a known fact, or that is masked or hard to read.
+- **Accepted by SCF itself** on the same page lists what it accepted, each with a
+  button to take it back.
+
+SCF switches the kind off again when people take back two of its decisions within seven
+days, or when they no longer agree often enough. An admin's inbox then says why. It stays off
+until an admin switches it on again.
+
 ## Removing a fact for good
 
 Withdrawing a fact keeps it readable at a past moment. When its words have to

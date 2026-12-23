@@ -26,6 +26,9 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { DatabaseTable, WorldDatabaseIn, WorldDatabaseOut } from "@/lib/api/types";
 
+import { rich, t } from "@/lib/i18n";
+
+
 import { TableMeanings } from "./table-meanings";
 
 const HEADING = "databases-heading";
@@ -49,39 +52,41 @@ export function DatabasesView({ client = apiClient }: { client?: ScfApiClient })
             tabIndex={-1}
             className="font-display text-xl font-semibold tracking-tight text-foreground focus:outline-none"
           >
-            Databases
+            {t("Databases")}
           </h1>
           <p className="text-sm text-muted-foreground">
-            Your own PostgreSQL databases. Every member can ask about the tables and columns
-            chosen here, in{" "}
-            <Link href="/chat" className="text-foreground underline underline-offset-4">
-              Chat
-            </Link>
-            . SCF only reads.
+            {rich(
+              "Your own PostgreSQL databases. Every member can ask about the tables and columns chosen here, in {link}. SCF only reads.",
+              {
+                link: <Link href="/chat" className="text-foreground underline underline-offset-4">
+              {t("Chat")}
+            </Link>,
+              },
+            )}
           </p>
         </div>
         {isAdmin ? (
-          <EditDialog button="Connect a database" client={client}>
+          <EditDialog button={t("Connect a database")} client={client}>
             {(form) => <ConnectForm {...form} />}
           </EditDialog>
         ) : null}
       </div>
       {databases.isLoading ? (
-        <Loading label="Loading databases…">
+        <Loading label={t("Loading databases…")}>
           <Skeleton className="h-24 w-full" />
         </Loading>
       ) : databases.isError ? (
         <ErrorState
-          title="Databases didn't load"
+          title={t("Databases didn't load")}
           description={errorDetail(databases.error)}
           onRetry={() => void databases.refetch()}
         />
       ) : items?.length === 0 ? (
         <EmptyState
           icon={<Database aria-hidden />}
-          title="No database is connected"
+          title={t("No database is connected")}
           description={
-            isAdmin ? "Connect one with a login that can only read." : "An admin can connect one."
+            isAdmin ? t("Connect one with a login that can only read.") : t("An admin can connect one.")
           }
         />
       ) : (
@@ -111,36 +116,50 @@ function DatabaseCard({
           <h2 className="font-semibold text-foreground">{item.name}</h2>
           {isAdmin ? (
             <p className="text-muted-foreground">
-              {item.database} on {item.host}:{item.port}, as {item.username}
-              {item.tls === "disable" ? ", without encryption" : ""} · at most {item.row_limit}{" "}
-              rows
+              {item.database}{" "}{item.tls === "disable" ? rich(
+                "on {host}:{port}, as {username}, without encryption · at most {row_limit} rows",
+                {
+                  host: item.host,
+                  port: item.port,
+                  username: item.username,
+                  row_limit: item.row_limit,
+                },
+              ) : rich(
+                "on {host}:{port}, as {username} · at most {row_limit} rows",
+                {
+                  host: item.host,
+                  port: item.port,
+                  username: item.username,
+                  row_limit: item.row_limit,
+                },
+              )}
             </p>
           ) : null}
         </div>
         {isAdmin ? (
           <div className="flex flex-wrap gap-2">
             <EditDialog
-              button="Choose what may be read"
-              ariaLabel={`Choose what may be read in ${item.name}`}
+              button={t("Choose what may be read")}
+              ariaLabel={t("Choose what may be read in {name}", { name: item.name })}
               client={client}
             >
               {(form) => <TablesForm {...form} item={item} client={client} />}
             </EditDialog>
-            <EditDialog button="Change" ariaLabel={`Change ${item.name}`} client={client}>
+            <EditDialog button={t("Change")} ariaLabel={t("Change {name}", { name: item.name })} client={client}>
               {(form) => <ChangeForm {...form} item={item} />}
             </EditDialog>
             <EditDialog
-              button="Remove"
-              ariaLabel={`Remove ${item.name}`}
+              button={t("Remove")}
+              ariaLabel={t("Remove {name}", { name: item.name })}
               client={client}
               focusAfter={HEADING}
             >
               {({ onSubmit, ...form }) => (
                 <EntryForm
                   {...form}
-                  title={`Remove ${item.name}`}
-                  description="SCF forgets the connection and its password. The database itself doesn't change. Rows that saved chats show stay in those chats."
-                  submitLabel="Remove"
+                  title={t("Remove {name}", { name: item.name })}
+                  description={t("SCF forgets the connection and its password. The database itself doesn't change. Rows that saved chats show stay in those chats.")}
+                  submitLabel={t("Remove")}
                   onSubmit={() => onSubmit((api) => api.removeWorldDatabase(item.id))}
                 >
                   {null}
@@ -151,7 +170,7 @@ function DatabaseCard({
         ) : null}
       </div>
       {item.tables.length === 0 ? (
-        <p className="text-muted-foreground">Nothing in it may be read yet.</p>
+        <p className="text-muted-foreground">{t("Nothing in it may be read yet.")}</p>
       ) : (
         <TableMeanings item={item} client={client} />
       )}
@@ -174,14 +193,14 @@ function PlaceFields({
   return (
     <>
       <TextField
-        label="Host"
+        label={t("Host")}
         required
         maxLength={255}
         value={place.host}
         onChange={(host) => set({ host })}
       />
       <TextField
-        label="Port"
+        label={t("Port")}
         type="number"
         min={1}
         max={65535}
@@ -190,14 +209,14 @@ function PlaceFields({
         onChange={(port) => set({ port })}
       />
       <TextField
-        label="Database"
+        label={t("Database")}
         required
         maxLength={255}
         value={place.database}
         onChange={(database) => set({ database })}
       />
       <TextField
-        label="User"
+        label={t("User")}
         required
         maxLength={255}
         autoComplete="off"
@@ -205,7 +224,7 @@ function PlaceFields({
         onChange={(username) => set({ username })}
       />
       <TextField
-        label="Password"
+        label={t("Password")}
         type="password"
         required
         maxLength={1000}
@@ -214,11 +233,11 @@ function PlaceFields({
         onChange={(password) => set({ password })}
       />
       <SelectField
-        label="Encryption"
+        label={t("Encryption")}
         value={place.tls}
         options={[
-          ["verify-full", "On, and the certificate is checked"],
-          ["disable", "Off, only for a host the operator listed"],
+          ["verify-full", t("On, and the certificate is checked")],
+          ["disable", t("Off, only for a host the operator listed")],
         ]}
         onChange={(tls) => set({ tls: tls as Place["tls"] })}
       />
@@ -239,19 +258,19 @@ function ConnectForm({ onSubmit, ...form }: FormProps) {
   return (
     <EntryForm
       {...form}
-      title="Connect a database"
-      description="Use a login that can only read. SCF refuses a superuser."
-      submitLabel="Connect"
+      title={t("Connect a database")}
+      description={t("Use a login that can only read. SCF refuses a superuser.")}
+      submitLabel={t("Connect")}
       onSubmit={() =>
         onSubmit((client) =>
           client.connectWorldDatabase({ ...place, name, port: Number(place.port) }),
         )
       }
     >
-      <TextField label="Name" required maxLength={80} value={name} onChange={setName} />
+      <TextField label={t("Name")} required maxLength={80} value={name} onChange={setName} />
       <PlaceFields place={place} onChange={setPlace} />
       <details className="text-sm text-muted-foreground">
-        <summary className="cursor-pointer">Make such a login</summary>
+        <summary className="cursor-pointer">{t("Make such a login")}</summary>
         <pre className="mt-2 overflow-x-auto rounded-md bg-muted p-3 text-xs text-foreground">
           {`CREATE ROLE scf_reader LOGIN PASSWORD '…';
 GRANT CONNECT ON DATABASE your_database TO scf_reader;
@@ -270,9 +289,9 @@ function ChangeForm({ item, onSubmit, ...form }: FormProps & { item: WorldDataba
   return (
     <EntryForm
       {...form}
-      title={`Change ${item.name}`}
-      description="Another host, port or database starts with nothing that may be read."
-      submitLabel="Save"
+      title={t("Change {name}", { name: item.name })}
+      description={t("Another host, port or database starts with nothing that may be read.")}
+      submitLabel={t("Save")}
       onSubmit={() =>
         onSubmit((client) =>
           client.updateWorldDatabase(item.id, {
@@ -283,9 +302,9 @@ function ChangeForm({ item, onSubmit, ...form }: FormProps & { item: WorldDataba
         )
       }
     >
-      <TextField label="Name" required maxLength={80} value={name} onChange={setName} />
+      <TextField label={t("Name")} required maxLength={80} value={name} onChange={setName} />
       <TextField
-        label="Rows a question gives at most"
+        label={t("Rows a question gives at most")}
         type="number"
         min={1}
         max={1000}
@@ -312,7 +331,7 @@ function ChangeForm({ item, onSubmit, ...form }: FormProps & { item: WorldDataba
             )
           }
         />
-        Change the connection or its password
+        {t("Change the connection or its password")}
       </label>
       {place ? <PlaceFields place={place} onChange={setPlace} /> : null}
     </EntryForm>
@@ -369,20 +388,20 @@ function TablesForm({
       {...form}
       error={catalogue.isError ? errorDetail(catalogue.error) : form.error}
       isPending={form.isPending || !catalogue.data}
-      title={`What may be read in ${item.name}`}
-      description="Every member can read what you tick here. For a join, tick the columns at both its ends."
-      submitLabel="Save"
+      title={t("What may be read in {name}", { name: item.name })}
+      description={t("Every member can read what you tick here. For a join, tick the columns at both its ends.")}
+      submitLabel={t("Save")}
       onSubmit={() =>
         onSubmit((api) => api.updateWorldDatabase(item.id, { tables: chosen }))
       }
     >
-      {catalogue.isLoading ? <p className="text-sm">Reading the list of tables…</p> : null}
+      {catalogue.isLoading ? <p className="text-sm">{t("Reading the list of tables…")}</p> : null}
       {catalogue.data ? (
         <>
-          <TextField label="Find a table" value={filter} onChange={setFilter} />
+          <TextField label={t("Find a table")} value={filter} onChange={setFilter} />
           {catalogue.data.cut ? (
             <p className="text-sm text-foreground">
-              There are more tables than can be listed. Give the login fewer.
+              {t("There are more tables than can be listed. Give the login fewer.")}
             </p>
           ) : null}
           <ul className="flex flex-col gap-2">
@@ -396,10 +415,10 @@ function TablesForm({
             ))}
           </ul>
           <p className="text-sm text-muted-foreground" role="status">
-            {found.length > SHOWN
-              ? `The first ${SHOWN} of ${found.length} tables. `
-              : `${found.length} tables. `}
-            {chosen.length} may be read.
+            {found.length > SHOWN ? t(
+                "The first {shown} of {count} tables. {count2} may be read.",
+                { shown: SHOWN, count: found.length, count2: chosen.length },
+              ) : t("{count} tables. {count2} may be read.", { count: found.length, count2: chosen.length })}
           </p>
         </>
       ) : null}
@@ -422,14 +441,14 @@ function TableTicks({
         <summary className="cursor-pointer break-words text-foreground">
           {table.table}{" "}
           <span className="text-muted-foreground">
-            {ticked.length} of {table.columns.length} columns
+            {t("{count} of {count2} columns", { count: ticked.length, count2: table.columns.length })}
           </span>
         </summary>
         <fieldset className="mt-2 flex flex-col gap-1">
-          <legend className="sr-only">Columns of {table.table}</legend>
+          <legend className="sr-only">{t("Columns of {table}", { table: table.table })}</legend>
           {table.view ? (
             <p className="text-foreground">
-              This is a view. It runs whatever its owner put in it.
+              {t("This is a view. It runs whatever its owner put in it.")}
             </p>
           ) : null}
           <label className="flex items-center gap-2 font-medium text-foreground">
@@ -440,7 +459,7 @@ function TableTicks({
                 onChange(event.target.checked ? table.columns.map((c) => c.name) : [])
               }
             />
-            All columns
+            {t("All columns")}
           </label>
           {table.columns.map((column) => (
             <label key={column.name} className="flex items-center gap-2 text-foreground">

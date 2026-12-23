@@ -1,5 +1,6 @@
 "use client";
 
+import { rich, t } from "@/lib/i18n";
 import { adoptLegacyKey } from "@/lib/legacy-storage";
 import { AlertTriangle, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -72,7 +73,7 @@ export function DevBanner({ storageKey = DEV_BANNER_DISMISSED_KEY }: DevBannerPr
   return (
     <div
       role="note"
-      aria-label="Development status notice"
+      aria-label={t("Development status notice")}
       className={cn(
         "flex items-center gap-3 border-b border-warning/40 bg-warning/10 px-4 py-2 text-sm text-foreground sm:px-6",
         "motion-safe:animate-in motion-safe:fade-in motion-safe:duration-200",
@@ -80,31 +81,32 @@ export function DevBanner({ storageKey = DEV_BANNER_DISMISSED_KEY }: DevBannerPr
     >
       <AlertTriangle aria-hidden className="h-4 w-4 shrink-0 text-warning" />
       <p className="min-w-0 flex-1">
-        <strong className="font-semibold">Under active development</strong> — pre-1.0, not
-        production-ready. See the{" "}
-        <a
+        <strong className="font-semibold">{t("Under active development")}</strong>{" "}{rich(
+          "— pre-1.0, not production-ready. See the {a} and {a2} for the honest status.",
+          {
+            a: <a
           href={REPO_URL}
           target="_blank"
           rel="noreferrer"
           className="underline underline-offset-2 hover:text-foreground"
         >
-          repo
-        </a>{" "}
-        and{" "}
-        <a
+          {t("repo")}
+        </a>,
+            a2: <a
           href={RELEASE_READINESS_URL}
           target="_blank"
           rel="noreferrer"
           className="underline underline-offset-2 hover:text-foreground"
         >
-          release readiness
-        </a>{" "}
-        for the honest status.
+          {t("release readiness")}
+        </a>,
+          },
+        )}
       </p>
       <button
         type="button"
         onClick={dismiss}
-        aria-label="Dismiss development status notice"
+        aria-label={t("Dismiss development status notice")}
         className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <X aria-hidden className="h-3.5 w-3.5" />

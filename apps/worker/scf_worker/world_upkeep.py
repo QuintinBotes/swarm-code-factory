@@ -4,10 +4,10 @@ The world sweep starts each job that is due, at most once a minute: ``refresh`` 
 what follows from the facts, without a model (#768); ``link`` asks a model what the words
 that have no link mean; ``fact_check`` asks it whether the quotes of doubtful facts support
 them; ``duplicates`` asks it which things are one (#765); ``opinion`` asks it what a person
-should do with each suggestion, and does nothing with the answer (#766). What the model
-answers is only ever a suggestion (ADR-0005), it gets no tools (ADR-0014), and no call is
-made inside a database transaction. The jobs that ask a model are off until an admin sets a
-daily limit of calls.
+should do with each suggestion (#766), and accepts the easy ones only where an admin switched
+that on (#767). Otherwise what the model answers is only ever a suggestion (ADR-0005). It gets
+no tools (ADR-0014), and no call is made inside a database transaction. The jobs that ask a
+model are off until an admin sets a daily limit of calls.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
 from scf_worker.celery_app import celery_app
 from scf_worker.world_reading import MAX_TOKENS, TIME_LIMIT, Reader, default_reader, utc_now
+from scf_world.auto_accept import accept_if_easy
 from scf_world.checking import (
     FACTS_PER_CALL,
     build_check_request,
@@ -289,13 +290,9 @@ def _opinion(
                 raise
             failure = exc  # so that it doesn't hold up the others
         with factory() as session:
-            record_opinion(
-                make_world_service(session, clock=clock),
-                claim.workspace_id,
-                question,
-                opinion,
-                model=model,
-            )
+            world = make_world_service(session, clock=clock)
+            if record_opinion(world, claim.workspace_id, question, opinion, model=model):
+                accept_if_easy(world, claim.workspace_id, question)
             if failure is not None:  # the others are asked about in a run of their own
                 mark_due(session, claim.workspace_id, now=clock(), kinds=["opinion"])
             session.commit()

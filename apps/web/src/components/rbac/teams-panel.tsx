@@ -30,6 +30,7 @@ import {
   useTeams,
 } from "@/lib/api/rbac";
 import { TEAM_ROLES, type TeamRole } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -97,7 +98,7 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
         onSuccess: (team) => {
           closeCreate();
           setSelectedId(team.id);
-          toast.success(`Team ${team.name} created.`);
+          toast.success(t("Team {name} created.", { name: team.name }));
         },
         onError: (e) => setCreateError(describeRbacError(e, "create that team")),
       },
@@ -106,11 +107,11 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
 
   const listAction = creating ? (
     <Button variant="outline" size="sm" onClick={closeCreate}>
-      <X aria-hidden /> Cancel
+      <X aria-hidden />{" "}{t("Cancel")}
     </Button>
   ) : (
     <Button size="sm" onClick={() => setCreating(true)} data-testid="team-new">
-      <Plus aria-hidden /> New team
+      <Plus aria-hidden />{" "}{t("New team")}
     </Button>
   );
 
@@ -119,8 +120,8 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
       <SectionCard
         testid="teams-panel"
         icon={<Users className="h-5 w-5" aria-hidden />}
-        title="Teams"
-        description={teams.length === 1 ? "1 team" : `${teams.length} teams`}
+        title={t("Teams")}
+        description={teams.length === 1 ? t("1 team") : t("{count} teams", { count: teams.length })}
         actions={listAction}
       >
         {creating ? (
@@ -132,30 +133,30 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
             }}
             className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4"
           >
-            <Field label="Key" htmlFor="team-key" hint="short, unique">
+            <Field label={t("Key")} htmlFor="team-key" hint={t("short, unique")}>
               <input
                 id="team-key"
                 value={key}
                 onChange={(e) => setKey(e.target.value)}
-                placeholder="platform"
+                placeholder={t("platform")}
                 className={cn(FIELD_CLS, "font-mono text-xs")}
               />
             </Field>
-            <Field label="Name" htmlFor="team-name">
+            <Field label={t("Name")} htmlFor="team-name">
               <input
                 id="team-name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="Platform"
+                placeholder={t("Platform")}
                 className={FIELD_CLS}
               />
             </Field>
-            <Field label="Description" htmlFor="team-desc" hint="optional">
+            <Field label={t("Description")} htmlFor="team-desc" hint={t("optional")}>
               <input
                 id="team-desc"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Owns core infrastructure"
+                placeholder={t("Owns core infrastructure")}
                 className={FIELD_CLS}
               />
             </Field>
@@ -168,7 +169,7 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
                 data-testid="team-create-submit"
               >
                 <Plus aria-hidden />
-                {create.isPending ? "Creating…" : "Create team"}
+                {create.isPending ? t("Creating…") : t("Create team")}
               </Button>
             </div>
           </form>
@@ -180,30 +181,29 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
           <EmptyState
             testid="teams-error"
             icon={<Users className="h-5 w-5" aria-hidden />}
-            title="Couldn't load teams"
+            title={t("Couldn't load teams")}
             action={
               <Button variant="outline" size="sm" onClick={() => teamsQuery.refetch()}>
-                Retry
+                {t("Retry")}
               </Button>
             }
           >
-            The access service is unreachable. Try again in a moment.
+            {t("The access service is unreachable. Try again in a moment.")}
           </EmptyState>
         ) : teams.length === 0 ? (
           <EmptyState
             testid="teams-empty"
             icon={<Plus className="h-5 w-5" aria-hidden />}
-            title="No teams yet"
+            title={t("No teams yet")}
             action={
               !creating ? (
                 <Button size="sm" onClick={() => setCreating(true)}>
-                  <Plus aria-hidden /> Create the first team
+                  <Plus aria-hidden />{" "}{t("Create the first team")}
                 </Button>
               ) : undefined
             }
           >
-            Group members into teams to scope project access and delegate
-            membership to team leads.
+            {t("Group members into teams to scope project access and delegate membership to team leads.")}
           </EmptyState>
         ) : (
           <ul className="flex flex-col gap-1" data-testid="team-list">
@@ -242,14 +242,14 @@ export function TeamsPanel({ client }: TeamsPanelProps) {
       ) : (
         <SectionCard
           icon={<Users className="h-5 w-5" aria-hidden />}
-          title="Team members"
+          title={t("Team members")}
         >
           <EmptyState
             testid="team-none-selected"
             icon={<Users className="h-5 w-5" aria-hidden />}
-            title="Select a team"
+            title={t("Select a team")}
           >
-            Choose a team on the left to view and manage its members.
+            {t("Choose a team on the left to view and manage its members.")}
           </EmptyState>
         </SectionCard>
       )}
@@ -289,7 +289,7 @@ function TeamDetail({
           setAdding(false);
           setUserId("");
           setTeamRole("member");
-          toast.success("Member added to team.");
+          toast.success(t("Member added to team."));
         },
         onError: (e) => setAddError(describeRbacError(e, "add that member")),
       },
@@ -298,7 +298,7 @@ function TeamDetail({
 
   const addAction = adding ? (
     <Button variant="ghost" size="sm" onClick={() => setAdding(false)}>
-      <X aria-hidden /> Cancel
+      <X aria-hidden />{" "}{t("Cancel")}
     </Button>
   ) : (
     <Button
@@ -307,7 +307,7 @@ function TeamDetail({
       onClick={() => setAdding(true)}
       data-testid="team-member-add"
     >
-      <UserPlus aria-hidden /> Add member
+      <UserPlus aria-hidden />{" "}{t("Add member")}
     </Button>
   );
 
@@ -316,7 +316,7 @@ function TeamDetail({
       testid="team-detail"
       icon={<Users className="h-5 w-5" aria-hidden />}
       title={team.name}
-      description={team.description ?? `Team ${team.key}`}
+      description={team.description ?? t("Team {key}", { key: team.key })}
       actions={addAction}
     >
       {adding ? (
@@ -330,9 +330,9 @@ function TeamDetail({
         >
           <div className="flex-1">
             <Field
-              label="User ID"
+              label={t("User ID")}
               htmlFor="team-member-id"
-              hint={userId && !idValid ? "Enter a valid UUID" : "UUID"}
+              hint={userId && !idValid ? t("Enter a valid UUID") : t("UUID")}
             >
               <input
                 id="team-member-id"
@@ -345,7 +345,7 @@ function TeamDetail({
             </Field>
           </div>
           <div className="w-full sm:w-40">
-            <Field label="Team role" htmlFor="team-member-role">
+            <Field label={t("Team role")} htmlFor="team-member-role">
               <select
                 id="team-member-role"
                 value={teamRole}
@@ -368,7 +368,7 @@ function TeamDetail({
             data-testid="team-member-add-submit"
           >
             <UserPlus aria-hidden />
-            {add.isPending ? "Adding…" : "Add"}
+            {add.isPending ? t("Adding…") : t("Add")}
           </Button>
         </form>
       ) : null}
@@ -382,23 +382,22 @@ function TeamDetail({
         <EmptyState
           testid="team-members-error"
           icon={<Users className="h-5 w-5" aria-hidden />}
-          title="Couldn't load members"
+          title={t("Couldn't load members")}
           action={
             <Button variant="outline" size="sm" onClick={() => membersQuery.refetch()}>
-              Retry
+              {t("Retry")}
             </Button>
           }
         >
-          The roster is unavailable. Try again in a moment.
+          {t("The roster is unavailable. Try again in a moment.")}
         </EmptyState>
       ) : members.length === 0 ? (
         <EmptyState
           testid="team-members-empty"
           icon={<UserPlus className="h-5 w-5" aria-hidden />}
-          title="No members on this team"
+          title={t("No members on this team")}
         >
-          Add a member by their user ID to give them this team&apos;s project
-          access.
+          {t("Add a member by their user ID to give them this team's project access.")}
         </EmptyState>
       ) : (
         <ul className="flex flex-col divide-y divide-border/60" data-testid="team-member-list">
@@ -425,7 +424,7 @@ function TeamDetail({
                 {TEAM_ROLE_LABEL[m.team_role]}
               </Badge>
               <label className="sr-only" htmlFor={`team-role-${m.user_id}`}>
-                Team role for {shortId(m.user_id)}
+                {t("Team role for {user_id}", { user_id: shortId(m.user_id) })}
               </label>
               <select
                 id={`team-role-${m.user_id}`}
@@ -442,7 +441,7 @@ function TeamDetail({
                     {
                       onSuccess: () =>
                         toast.success(
-                          `Role updated to ${TEAM_ROLE_LABEL[nextRole]}.`,
+                          t("Role updated to {role}.", { role: TEAM_ROLE_LABEL[nextRole] }),
                         ),
                       onError: (err) =>
                         setRowError(describeRbacError(err, "change that role")),
@@ -461,7 +460,7 @@ function TeamDetail({
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label={`Remove ${shortId(m.user_id)} from ${team.name}`}
+                aria-label={t("Remove {user_id} from {name}", { user_id: shortId(m.user_id), name: team.name })}
                 data-testid="team-member-remove"
                 disabled={remove.isPending}
                 onClick={() => {
@@ -469,7 +468,7 @@ function TeamDetail({
                   remove.mutate(
                     { teamId: team.id, userId: m.user_id },
                     {
-                      onSuccess: () => toast.success("Member removed from team."),
+                      onSuccess: () => toast.success(t("Member removed from team.")),
                       onError: (err) =>
                         setRowError(describeRbacError(err, "remove that member")),
                     },

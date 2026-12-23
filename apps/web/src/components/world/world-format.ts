@@ -13,6 +13,8 @@ import type {
   WorldPrecision,
   WorldRemovalReason,
 } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 
 /**
  * The human-readable failure for an error: the API's `detail` string when
@@ -48,7 +50,7 @@ export function errorDetail(error: unknown): string {
   if (error instanceof Error) {
     return error.message;
   }
-  return "Something went wrong";
+  return t("Something went wrong");
 }
 
 /** Render any payload value defensively (strings pass through, rest JSON). */
@@ -132,9 +134,9 @@ export function formatValidBound(
 export function factPhrase(fact: FactOut, disputed = false): string {
   const phrase = fact.phrase || fact.predicate_key || "—";
   const marks = [
-    fact.mood,
-    fact.layer === "derived" && "worked out",
-    disputed && "disputed",
+    fact.mood && codeWords(fact.mood),
+    fact.layer === "derived" && t("worked out"),
+    disputed && t("disputed"),
   ].filter(Boolean);
   return marks.length > 0 ? `${marks.join(", ")}: ${phrase}` : phrase;
 }
@@ -175,11 +177,11 @@ export function formatValidRange(
   );
   if (!fact.valid_from && known) {
     const end = formatValidBound(fact.valid_to, fact.valid_to_precision);
-    return `known true on ${known}${end ? `, until ${end}` : ""}`;
+    return end ? t("known true on {known}, until {end}", { known, end }) : t("known true on {known}", { known });
   }
   const from =
-    formatValidBound(fact.valid_from, fact.valid_from_precision) ?? "unknown";
-  const to = formatValidBound(fact.valid_to, fact.valid_to_precision) ?? "open";
+    formatValidBound(fact.valid_from, fact.valid_from_precision) ?? t("unknown");
+  const to = formatValidBound(fact.valid_to, fact.valid_to_precision) ?? t("open||no end yet");
   return `${from} – ${to}`;
 }
 
@@ -195,22 +197,22 @@ export function toIso(value: string): string | undefined {
 /** A recorded-at / created-at instant, in the viewer's locale. */
 export function formatTimestamp(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(locale());
 }
 
 /** The kinds of reason a fact is removed for. */
 export const REMOVAL_REASONS: Record<WorldRemovalReason, string> = {
-  personal_data: "Personal data",
-  agreement_ended: "An agreement ended",
-  added_by_mistake: "Added by mistake",
-  other: "Another reason",
+  get personal_data() { return t("Personal data"); },
+  get agreement_ended() { return t("An agreement ended"); },
+  get added_by_mistake() { return t("Added by mistake"); },
+  get other() { return t("Another reason"); },
 };
 
 /** What is left to say of a fact that was removed for good. */
 export function formatRemoved(fact: FactOut): string {
   const reason = REMOVAL_REASONS[fact.removed_reason as WorldRemovalReason];
-  const on = fact.removed_at ? ` on ${formatTimestamp(fact.removed_at)}` : "";
-  return `Removed${on}${reason ? `: ${reason.toLowerCase()}` : ""}`;
+  const on = fact.removed_at ? t(" on {removed_at}", { removed_at: formatTimestamp(fact.removed_at) }) : "";
+  return reason ? t("Removed{on}: {reason}", { on, reason: reason.toLowerCase() }) : t("Removed{on}", { on });
 }
 
 /** Confidence as a whole-number percentage (`0.92` → `92%`). */
@@ -280,7 +282,7 @@ export function proposalName(proposal: ProposalOut): string {
     return proposal.about.text;
   }
   if (things && things.length > 0) {
-    return things.map((thing) => thing.label).join(" and ");
+    return things.map((thing) => thing.label).join(t(" and "));
   }
   const said = [payload.subject, payload.phrase, payload.object ?? payload.value]
     .map(formatUnknown)
@@ -294,14 +296,14 @@ export function proposedBy(proposal: ProposalOut): string {
   const name = proposal.proposer_name;
   if (proposal.proposer_kind === "agent") {
     return name
-      ? `an agent working for ${name}`
-      : `an agent (${proposal.proposer})`;
+      ? t("an agent working for {name}", { name })
+      : t("an agent ({proposer})", { proposer: proposal.proposer });
   }
   if (proposal.proposer_kind === "document") {
-    return "SCF, from a scan or a recording that is unclear";
+    return t("SCF, from a scan or a recording that is unclear");
   }
   return proposal.proposer_kind === "mcp"
-    ? `${name ?? proposal.proposer} over MCP`
+    ? t("{name} over MCP", { name: name ?? proposal.proposer })
     : (name ?? proposal.proposer);
 }
 
@@ -328,8 +330,8 @@ function clock(seconds: number): string {
 export function passagePlace(metadata: Record<string, unknown> | undefined): string | null {
   const { page, slide, sheet, cells, start, speaker } = metadata ?? {};
   if (typeof start === "number") return `${clock(start)}, ${String(speaker)}`;
-  if (typeof page === "number") return `page ${page}`;
-  if (typeof slide === "number") return `slide ${slide}`;
+  if (typeof page === "number") return t("page {page}", { page });
+  if (typeof slide === "number") return t("slide {slide}", { slide });
   return typeof sheet === "string" ? `${sheet}, ${String(cells)}` : null;
 }
 
@@ -343,7 +345,9 @@ export function readableMarks(
       /^<!-- time (\S+) \S+ (Speaker \d+) -->$/gm,
       (_, start: string, label: string) => `— ${start}, ${speakers[label] ?? label} —`,
     )
-    .replace(/^<!-- (page|slide) (\d+) -->$/gm, "— $1 $2 —")
+    .replace(/^<!-- (page|slide) (\d+) -->$/gm, (_, kind: string, number: string) =>
+      `— ${kind === "page" ? t("page {page}", { page: number }) : t("slide {slide}", { slide: number })} —`,
+    )
     .replace(/^<!-- sheet (.+) ([A-Z]+\d+:[A-Z]+\d+) -->$/gm, "— $1, $2 —");
 }
 
@@ -370,8 +374,8 @@ function findWords(text: string, quote: string): [number, number] | null {
 }
 
 const WITHDRAWN: Record<string, string> = {
-  source_deleted: "source deleted",
-  unstated: "no document states it any more",
+  get source_deleted() { return t("source deleted"); },
+  get unstated() { return t("no document states it any more"); },
 };
 
 /** Why a fact was withdrawn, in words. */

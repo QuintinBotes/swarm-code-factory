@@ -1,5 +1,7 @@
 import { CircleDot, FileText, GitFork } from "lucide-react";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { constraintKey, constraintText } from "@/lib/spec-studio/constraints";
 import { cn } from "@/lib/utils";
 import type { SpecManifest } from "@/lib/api/types";
@@ -25,8 +27,8 @@ function Mono({ value }: { value: string | null | undefined }) {
 }
 
 const EXECUTION_MODE_LABELS: Record<string, string> = {
-  single_agent: "Single agent",
-  supervised_multi_agent: "Supervised multi-agent",
+  get single_agent() { return t("Single agent"); },
+  get supervised_multi_agent() { return t("Supervised multi-agent"); },
 };
 
 /**
@@ -44,24 +46,24 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
     <div data-testid="manifest-panel" className="flex flex-col gap-6">
       <section className="rounded-lg border border-border bg-card/60 p-4">
         <dl className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-          <Fact label="Execution mode">
+          <Fact label={t("Execution mode")}>
             {spec.execution_mode
               ? EXECUTION_MODE_LABELS[spec.execution_mode] ?? spec.execution_mode
               : "—"}
           </Fact>
-          <Fact label="Skill profile">
+          <Fact label={t("Skill profile")}>
             <Mono value={spec.skill_profile} />
           </Fact>
-          <Fact label="Spec id">
+          <Fact label={t("Spec id")}>
             <Mono value={spec.id} />
           </Fact>
-          <Fact label="Plan">
+          <Fact label={t("Plan")}>
             <Mono value={spec.plan_ref} />
           </Fact>
-          <Fact label="Tasks">
+          <Fact label={t("Tasks")}>
             <Mono value={spec.tasks_ref} />
           </Fact>
-          <Fact label="Validation">
+          <Fact label={t("Validation")}>
             <Mono value={spec.validation_ref} />
           </Fact>
         </dl>
@@ -70,7 +72,7 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
       <section className="flex flex-col gap-2">
         <h3 className="flex items-center gap-2 font-display text-sm font-semibold tracking-tight text-foreground">
           <GitFork className="h-4 w-4 text-primary" aria-hidden />
-          Repositories
+          {t("Repositories")}
         </h3>
         {repos.length > 0 ? (
           <div className="flex flex-wrap gap-1.5">
@@ -84,14 +86,14 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
             ))}
           </div>
         ) : (
-          <p className="text-xs text-muted-foreground">No repositories targeted.</p>
+          <p className="text-xs text-muted-foreground">{t("No repositories targeted.")}</p>
         )}
       </section>
 
       {constraints.length > 0 ? (
         <section className="flex flex-col gap-2">
           <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">
-            Constraints
+            {t("Constraints")}
           </h3>
           <ul className="flex flex-col gap-1.5">
             {constraints.map((constraint, index) => (
@@ -113,7 +115,7 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
       <section className="flex flex-col gap-2">
         <h3 className="flex items-center gap-2 font-display text-sm font-semibold tracking-tight text-foreground">
           <CircleDot className="h-4 w-4 text-primary" aria-hidden />
-          Open questions
+          {t("Open questions")}
         </h3>
         {openQuestions.length > 0 ? (
           <ul className="flex flex-col gap-2">
@@ -141,7 +143,7 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
                           : "bg-warning/20 text-warning",
                       )}
                     >
-                      {resolved ? "Resolved" : "Open"}
+                      {resolved ? t("Resolved") : t("Open||not closed")}
                     </span>
                   </div>
                   <p className="text-sm text-foreground">{question.text}</p>
@@ -156,7 +158,7 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
           </ul>
         ) : (
           <p className="text-xs text-muted-foreground">
-            All questions resolved — nothing blocking clarification.
+            {t("All questions resolved — nothing blocking clarification.")}
           </p>
         )}
       </section>
@@ -165,7 +167,7 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
         <section className="flex flex-col gap-2">
           <h3 className="flex items-center gap-2 font-display text-sm font-semibold tracking-tight text-foreground">
             <FileText className="h-4 w-4 text-primary" aria-hidden />
-            Architecture decisions
+            {t("Architecture decisions")}
           </h3>
           <div className="flex flex-col gap-2">
             {decisions.map((adr) => (
@@ -182,7 +184,7 @@ export function ManifestPanel({ spec }: ManifestPanelProps) {
                   </h4>
                   {adr.status ? (
                     <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                      {adr.status}
+                      {codeWords(adr.status)}
                     </span>
                   ) : null}
                 </div>

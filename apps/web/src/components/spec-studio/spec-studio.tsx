@@ -17,6 +17,7 @@ import {
 } from "@/lib/api/spec-studio";
 import type { SpecManifest } from "@/lib/api/types";
 import { isApprovable } from "@/components/spec/spec-meta";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { CollabMarkdownMode, CollabYamlMode, type SpecCollabConfig } from "./collab-editors";
@@ -37,33 +38,43 @@ const MODES: {
 }[] = [
   {
     id: "guided",
-    label: "Guided",
+    get label() { return t("Guided"); },
     icon: ListTree,
-    description: "A structured form — the friendliest way to write requirements and acceptance criteria.",
+    get description() {
+      return t("A structured form — the friendliest way to write requirements and acceptance criteria.");
+    },
   },
   {
     id: "markdown",
-    label: "Markdown",
+    get label() { return t("Markdown"); },
     icon: FileText,
-    description: "spec.md prose — the default surface humans and agents read and write.",
+    get description() {
+      return t("spec.md prose — the default surface humans and agents read and write.");
+    },
   },
   {
     id: "yaml",
-    label: "YAML",
+    get label() { return t("YAML"); },
     icon: FileCode2,
-    description: "manifest.yaml — the precise machine/CI surface, schema-validated as you type.",
+    get description() {
+      return t("manifest.yaml — the precise machine/CI surface, schema-validated as you type.");
+    },
   },
   {
     id: "read",
-    label: "Read",
+    get label() { return t("Read||view a spec"); },
     icon: Eye,
-    description: "The rendered, read-only spec — review it here and approve at the human gate.",
+    get description() {
+      return t("The rendered, read-only spec — review it here and approve at the human gate.");
+    },
   },
   {
     id: "history",
-    label: "History",
+    get label() { return t("History"); },
     icon: History,
-    description: "Every save recorded as an immutable version — compare any two.",
+    get description() {
+      return t("Every save recorded as an immutable version — compare any two.");
+    },
   },
 ];
 
@@ -82,7 +93,7 @@ export interface SpecStudioProps {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
-  return "Something went wrong";
+  return t("Something went wrong");
 }
 
 /**
@@ -176,7 +187,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
     <div className="flex flex-col gap-4" data-testid="spec-studio">
       <div
         role="tablist"
-        aria-label="Spec Studio mode"
+        aria-label={t("Spec Studio mode")}
         className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
       >
         {MODES.map((m) => {
@@ -214,7 +225,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
 
       {manifestQuery.isLoading || !manifest ? (
         <p className="text-sm text-muted-foreground" data-testid="studio-loading">
-          Loading spec…
+          {t("Loading spec…")}
         </p>
       ) : (
         <>
@@ -231,7 +242,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                   saveGuided.mutate(guidedOverride, {
                     onSuccess: () => {
                       setGuidedOverride(null);
-                      toast.success("Saved");
+                      toast.success(t("Saved"));
                     },
                   });
                 }
@@ -244,7 +255,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
           {mode === "markdown" ? (
             markdownQuery.isLoading || markdownValue === null ? (
               <p className="text-sm text-muted-foreground" data-testid="markdown-loading">
-                Loading spec.md…
+                {t("Loading spec.md…")}
               </p>
             ) : collabEnabled && collab ? (
               <CollabMarkdownMode
@@ -264,7 +275,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                     saveMarkdown.mutate(markdownOverride, {
                       onSuccess: () => {
                         setMarkdownOverride(null);
-                        toast.success("Saved spec.md");
+                        toast.success(t("Saved spec.md"));
                       },
                     });
                   }
@@ -278,7 +289,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
           {mode === "yaml" ? (
             yamlQuery.isLoading || yamlValue === null ? (
               <p className="text-sm text-muted-foreground" data-testid="yaml-loading">
-                Loading manifest.yaml…
+                {t("Loading manifest.yaml…")}
               </p>
             ) : collabEnabled && collab ? (
               <CollabYamlMode
@@ -298,7 +309,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                     saveYaml.mutate(yamlOverride, {
                       onSuccess: () => {
                         setYamlOverride(null);
-                        toast.success("Saved manifest.yaml");
+                        toast.success(t("Saved manifest.yaml"));
                       },
                     });
                   }
@@ -323,7 +334,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                 const shown = facts && !facts.unavailable && !facts.recorded;
                 approveSpec.mutate(
                   { specId, ...(shown ? { factIds: facts.facts.map((fact) => fact.id) } : {}) },
-                  { onSuccess: () => toast.success("Spec approved") },
+                  { onSuccess: () => toast.success(t("Spec approved")) },
                 );
               }}
               onReject={(note) => {
@@ -331,7 +342,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                 requestChanges.reset();
                 rejectSpec.mutate(
                   { specId, note },
-                  { onSuccess: () => toast.success("Spec rejected") },
+                  { onSuccess: () => toast.success(t("Spec rejected")) },
                 );
               }}
               onRequestChanges={(note) => {
@@ -339,7 +350,7 @@ export function SpecStudio({ specId, client = apiClient, collab }: SpecStudioPro
                 rejectSpec.reset();
                 requestChanges.mutate(
                   { specId, note },
-                  { onSuccess: () => toast.success("Changes requested") },
+                  { onSuccess: () => toast.success(t("Changes requested")) },
                 );
               }}
               pending={reviewPending}

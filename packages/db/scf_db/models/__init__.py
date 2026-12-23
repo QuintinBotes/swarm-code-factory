@@ -218,6 +218,7 @@ from scf_db.models.workspace_retention import WorkspaceRetention
 from scf_db.models.world import (
     KnowledgeUpload,
     WorldAllowance,
+    WorldAutoAccept,
     WorldCheck,
     WorldClass,
     WorldConversation,
@@ -457,6 +458,7 @@ __all__ = [
     "Workspace",
     "WorkspaceRetention",
     "WorldAllowance",
+    "WorldAutoAccept",
     "WorldCheck",
     "WorldClass",
     "WorldConversation",

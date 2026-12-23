@@ -240,13 +240,16 @@ def undo_link(
     world: WorldModelService, workspace_id: uuid.UUID, link_id: uuid.UUID, *, actor: str
 ) -> tuple[WorldPhraseLink, LinksRefreshed]:
     """Take a link back, with the facts and kinds it gave. SCF doesn't make it again."""
+    world.repository.lock_names(workspace_id)
     link = world.session.get(WorldPhraseLink, link_id)
     if link is None or link.workspace_id != workspace_id:
         raise NotFoundError(f"no link {link_id}")
     _remember(world, workspace_id, link.kind, link.phrase_norm, verdict="undone", decided_by=actor)
     world.session.delete(link)
     world.session.flush()
-    return link, refresh_links(world, workspace_id)
+    refreshed = refresh_links(world, workspace_id)
+    world._taken_back(workspace_id, [link.proposal_id])
+    return link, refreshed
 
 
 def retarget(
@@ -850,14 +853,15 @@ def withdraw_words_of(
     *,
     reason: InvalidatedReason,
     now: datetime,
-) -> None:
+) -> list[FactData]:
     """A person withdrew or corrected a fact: the words it came from go with it, or the next
-    refresh would give it again."""
+    refresh would give it again. Which those were."""
     links = world.repository.fact_links_of(workspace_id, [fact_id])
     words = world.repository.facts_by_ids(workspace_id, [link.open_fact_id for link in links])
-    for fact in words.values():
-        if fact.is_live:
-            world.repository.invalidate_fact(workspace_id, fact.id, reason=reason, now=now)
+    live = [fact for fact in words.values() if fact.is_live]
+    for fact in live:
+        world.repository.invalidate_fact(workspace_id, fact.id, reason=reason, now=now)
+    return live
 
 
 def _said(statement: Statement) -> str:

@@ -17,21 +17,22 @@ import type {
   WorkspaceRole,
 } from "@/lib/api/types";
 import { WORKSPACE_ROLES } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** Human labels for the four workspace roles (note the `agent-runner` value). */
 export const ROLE_LABEL: Record<WorkspaceRole, string> = {
-  admin: "Admin",
-  member: "Member",
-  viewer: "Viewer",
-  "agent-runner": "Agent runner",
+  get admin() { return t("Admin||role"); },
+  get member() { return t("Member"); },
+  get viewer() { return t("Viewer"); },
+  get "agent-runner"() { return t("Agent runner"); },
 };
 
 /** One-line "what this role can do" copy, for the assign form + legend. */
 export const ROLE_BLURB: Record<WorkspaceRole, string> = {
-  admin: "Full control, including access and billing.",
-  member: "Create and drive work across the workspace.",
-  viewer: "Read-only access to boards and runs.",
-  "agent-runner": "Machine identity that executes agent runs.",
+  get admin() { return t("Full control, including access and billing."); },
+  get member() { return t("Create and drive work across the workspace."); },
+  get viewer() { return t("Read-only access to boards and runs."); },
+  get "agent-runner"() { return t("Machine identity that executes agent runs."); },
 };
 
 /** Token-only tone for a role badge. Ember tint = elevated power; amber = machine. */
@@ -43,8 +44,8 @@ export const ROLE_TONE: Record<WorkspaceRole, string> = {
 };
 
 export const TEAM_ROLE_LABEL: Record<TeamRole, string> = {
-  lead: "Lead",
-  member: "Member",
+  get lead() { return t("Lead"); },
+  get member() { return t("Member"); },
 };
 
 export const TEAM_ROLE_TONE: Record<TeamRole, string> = {
@@ -53,9 +54,9 @@ export const TEAM_ROLE_TONE: Record<TeamRole, string> = {
 };
 
 export const ACCESS_LABEL: Record<AccessLevel, string> = {
-  read: "Read",
-  write: "Write",
-  admin: "Admin",
+  get read() { return t("Read"); },
+  get write() { return t("Write"); },
+  get admin() { return t("Admin||role"); },
 };
 
 /** Monochrome intensity ramp: quiet read -> steel write -> ember admin. */
@@ -66,9 +67,9 @@ export const ACCESS_TONE: Record<AccessLevel, string> = {
 };
 
 export const PRINCIPAL_LABEL: Record<PrincipalType, string> = {
-  user: "User",
-  api_key: "API key",
-  service: "Service",
+  get user() { return t("User"); },
+  get api_key() { return t("API key"); },
+  get service() { return t("Service"); },
 };
 
 /** Descending-capability rank; admin (0) is the most powerful. */
@@ -149,11 +150,11 @@ export function roleCensus(
  * interface's voice. Names the two invariants the server guards — permission
  * (403) and the last-admin lockout / conflicts (409) — and stays specific.
  */
-export function describeRbacError(error: unknown, action = "save that change"): string {
+export function describeRbacError(error: unknown, action = t("save that change")): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to change access here.";
-    if (error.status === 404) return "That no longer exists — it may have been removed.";
+      return t("You don't have permission to change access here.");
+    if (error.status === 404) return t("That no longer exists — it may have been removed.");
     if (error.status === 409) {
       const detail =
         error.body && typeof error.body === "object"
@@ -164,11 +165,11 @@ export function describeRbacError(error: unknown, action = "save that change"): 
           ? String((detail as { error?: unknown }).error)
           : "";
       if (kind.includes("admin") || kind.includes("lockout"))
-        return "That would leave the workspace without an admin. Grant admin to someone else first.";
-      return "That change conflicts with the current access.";
+        return t("That would leave the workspace without an admin. Grant admin to someone else first.");
+      return t("That change conflicts with the current access.");
     }
     if (error.status === 400 || error.status === 422)
-      return "Some details look invalid. Check the fields and try again.";
+      return t("Some details look invalid. Check the fields and try again.");
   }
-  return `Couldn't ${action}. Please try again.`;
+  return t("Couldn't {action}. Please try again.", { action });
 }

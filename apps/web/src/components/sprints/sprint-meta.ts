@@ -6,13 +6,14 @@
  * most recent). No hardcoded colour — every class resolves an SCF token.
  */
 
+import { locale, t } from "@/lib/i18n";
 import type { AllocationStatus, Sprint, SprintState } from "@/lib/api/types";
 
 export const SPRINT_STATE_LABELS: Record<SprintState, string> = {
-  planned: "Planned",
-  active: "Active",
-  completed: "Completed",
-  cancelled: "Cancelled",
+  get planned() { return t("Planned"); },
+  get active() { return t("Active||sprint"); },
+  get completed() { return t("Completed"); },
+  get cancelled() { return t("Cancelled"); },
 };
 
 /** Token-only badge classes per state (ember reserved for the running sprint). */
@@ -61,7 +62,7 @@ export function formatDateShort(iso: string | null | undefined): string {
   if (!iso) return "—";
   const d = new Date(iso.length <= 10 ? `${iso}T00:00:00Z` : iso);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleDateString("en-US", {
+  return d.toLocaleDateString(locale("en-US"), {
     month: "short",
     day: "numeric",
     timeZone: "UTC",
@@ -104,9 +105,9 @@ export function pickDefaultSprintId(sprints: Sprint[]): string | null {
 // --- F40 PM depth: per-member capacity ------------------------------------ //
 
 export const ALLOCATION_STATUS_LABELS: Record<AllocationStatus, string> = {
-  under: "Under-allocated",
-  balanced: "Balanced",
-  over: "Over-allocated",
+  get under() { return t("Under-allocated"); },
+  get balanced() { return t("Balanced"); },
+  get over() { return t("Over-allocated"); },
 };
 
 /** Token-only badge classes per allocation status (ember reserved for "over"). */

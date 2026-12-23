@@ -1,19 +1,39 @@
-"""The shadow governance gate: what automation *would* decide.
+"""The governance gate: what automation would decide, and how often people agree with it.
 
 Pure module — no I/O. The gate never applies anything; its verdict is stored
-on each proposal so its agreement with human decisions can be measured
-before any enforcement is considered. Only human decisions count as
-precedent.
+on each proposal so its agreement with human decisions can be measured. Only an
+admin, and only above that bar, lets SCF act on it (``scf_world.auto_accept``).
+Only human decisions count as precedent.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from math import sqrt
 from typing import Literal
 
 Verdict = Literal["accept", "reject", "unsure"]
 GateOutcome = Literal["auto", "hold"]
+
+#: How the name of a decider that is no person starts (ADR-0021).
+POLICY = "policy:"
+#: The bar of ADR-0021: agreement over this many decisions, with this lower bound.
+MIN_DECISIONS = 50
+MIN_BOUND = 0.95
+_Z = 1.96
+
+
+def by_policy(decided_by: str | None) -> bool:
+    """Whether SCF decided by itself, which is never a person's decision."""
+    return decided_by is not None and decided_by.startswith(POLICY)
+
+
+def agreement_lower_bound(agreed: int, decisions: int) -> float:
+    """The lower end of the 95% Wilson interval of ``agreed`` out of ``decisions``."""
+    rate, spread = agreed / decisions, _Z**2 / decisions
+    margin = _Z * sqrt(rate * (1 - rate) / decisions + spread / (4 * decisions))
+    return max(0.0, (rate + spread / 2 - margin) / (1 + spread))
 
 
 @dataclass(frozen=True)
@@ -81,4 +101,15 @@ def gate(
     return GateDecision("auto", threshold, tuple(reasons))
 
 
-__all__ = ["GateDecision", "GateOutcome", "Precedent", "Verdict", "gate"]
+__all__ = [
+    "MIN_BOUND",
+    "MIN_DECISIONS",
+    "POLICY",
+    "GateDecision",
+    "GateOutcome",
+    "Precedent",
+    "Verdict",
+    "agreement_lower_bound",
+    "by_policy",
+    "gate",
+]

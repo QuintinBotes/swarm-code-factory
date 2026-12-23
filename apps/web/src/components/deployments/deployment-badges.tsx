@@ -5,6 +5,7 @@ import type {
   GateCheckStatus,
   HealthStatus,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -69,7 +70,7 @@ export function HealthBadge({
   return (
     <span
       data-testid="health-badge"
-      title={`Health: ${meta.label}`}
+      title={t("Health: {label}", { label: meta.label })}
       className={cn(PILL, toneBadgeClass(meta.tone), className)}
     >
       <Icon aria-hidden className="h-3 w-3" />

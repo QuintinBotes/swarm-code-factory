@@ -15,6 +15,7 @@ import {
   useTasks,
 } from "@/lib/api/hooks";
 import type { TaskDTO, TaskStatus } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { BoardRealtimeStatus } from "@/lib/realtime/board-realtime-status";
 import { cn } from "@/lib/utils";
 
@@ -79,18 +80,18 @@ export function BoardView({
       <div className="flex items-center justify-between">
         <div
           role="tablist"
-          aria-label="Board view"
+          aria-label={t("Board view")}
           className="inline-flex rounded-md border border-border p-0.5"
         >
           <ViewTab
             active={view === "list"}
-            label="List"
+            label={t("List")}
             icon={<LayoutList className="h-4 w-4" />}
             onClick={() => setView("list")}
           />
           <ViewTab
             active={view === "board"}
-            label="Board"
+            label={t("Board")}
             icon={<KanbanSquare className="h-4 w-4" />}
             onClick={() => setView("board")}
           />
@@ -99,7 +100,7 @@ export function BoardView({
           <BoardRealtimeStatus enabled={enableRealtime} />
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" />
-            New task
+            {t("New task")}
           </Button>
         </div>
       </div>
@@ -109,8 +110,8 @@ export function BoardView({
           <BoardSkeleton view={view} />
         ) : tasksQuery.isError ? (
           <ErrorState
-            title="Board data is unavailable"
-            description="We couldn't load your tasks. Check your connection and try again."
+            title={t("Board data is unavailable")}
+            description={t("We couldn't load your tasks. Check your connection and try again.")}
             onRetry={() => tasksQuery.refetch()}
             className="h-full"
           />
@@ -168,7 +169,7 @@ function BoardSkeleton({ view }: { view: BoardViewMode }) {
   if (view === "board") {
     return (
       <Loading
-        label="Loading board…"
+        label={t("Loading board…")}
         data-testid="board-skeleton"
         className="flex h-full gap-3 overflow-x-auto pb-2"
       >
@@ -187,7 +188,7 @@ function BoardSkeleton({ view }: { view: BoardViewMode }) {
   }
   return (
     <Loading
-      label="Loading tasks…"
+      label={t("Loading tasks…")}
       data-testid="board-skeleton"
       className="flex flex-col gap-2 rounded-md border border-border p-3"
     >

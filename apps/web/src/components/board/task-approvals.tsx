@@ -2,6 +2,7 @@ import Link from "next/link";
 
 import { gateMeta } from "@/components/approvals/approval-meta";
 import type { ApprovalSummary, TaskDTO } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** What a task's run waits for a person to decide, each linked to its approval. */
 export function TaskApprovals({
@@ -19,8 +20,8 @@ export function TaskApprovals({
           href={`/approvals?id=${approval.id}`}
           className="rounded underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Waits for approval: {gateMeta(approval.gate_type).label}{" "}
-          <span className="sr-only">of {task.title}</span>
+          {t("Waits for approval: {label}", { label: gateMeta(approval.gate_type).label })}{" "}
+          <span className="sr-only">{t("of {title}", { title: task.title })}</span>
         </Link>
       </p>
     ));

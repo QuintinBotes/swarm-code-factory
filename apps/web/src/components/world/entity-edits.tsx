@@ -21,6 +21,10 @@ import {
   useWorldVocabulary,
 } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
+
 import {
   EditDialog,
   EntryForm,
@@ -38,11 +42,11 @@ import {
 /** The heading of a thing's page, which takes the focus when a button goes. */
 export const THING_HEADING = "world-thing";
 
-const WITHDRAW_REASONS: [WorldWithdrawReason, string][] = [
-  ["not_true", "It isn't true"],
-  ["not_in_source", "The document doesn't say it"],
-  ["repeated", "It says the same as another fact"],
-  ["other", "Something else"],
+const withdrawReasons = (): [WorldWithdrawReason, string][] => [
+  ["not_true", t("It isn't true")],
+  ["not_in_source", t("The document doesn't say it")],
+  ["repeated", t("It says the same as another fact")],
+  ["other", t("Something else")],
 ];
 
 export function EntityEdits({
@@ -54,10 +58,10 @@ export function EntityEdits({
 }) {
   return (
     <div className="flex gap-2">
-      <EditDialog button="Rename or change kind" client={client}>
+      <EditDialog button={t("Rename or change kind")} client={client}>
         {(form) => <ThingForm {...form} entity={entity} client={client} />}
       </EditDialog>
-      <EditDialog button="Merge" client={client} focusAfter={THING_HEADING}>
+      <EditDialog button={t("Merge")} client={client} focusAfter={THING_HEADING}>
         {(form) => <MergeForm {...form} entity={entity} client={client} />}
       </EditDialog>
     </div>
@@ -76,9 +80,9 @@ function ThingForm({
   return (
     <EntryForm
       {...form}
-      title={`Change ${entity.label}`}
-      description="Its old name will still find it."
-      submitLabel="Save"
+      title={t("Change {label}", { label: entity.label })}
+      description={t("Its old name will still find it.")}
+      submitLabel={t("Save")}
       onSubmit={() =>
         onSubmit((api) =>
           api.changeWorldEntity(entity.id, {
@@ -89,17 +93,17 @@ function ThingForm({
       }
     >
       <TextField
-        label="Name"
+        label={t("Name")}
         value={label}
         onChange={setLabel}
         required
         maxLength={512}
       />
       <SelectField
-        label="Kind"
+        label={t("Kind||of a thing")}
         value={kind}
         options={[
-          ...(entity.type_key ? [] : [["", "not known"] as [string, string]]),
+          ...(entity.type_key ? [] : [["", t("not known")] as [string, string]]),
           ...kinds.map(({ key, label: name }): [string, string] => [key, name]),
         ]}
         onChange={setKind}
@@ -131,9 +135,9 @@ function MergeForm({
   return (
     <EntryForm
       {...form}
-      title={`Merge ${entity.label}`}
-      description="Choose another thing that is the same one. You can undo it on the Merges tab."
-      submitLabel="Merge"
+      title={t("Merge {label}", { label: entity.label })}
+      description={t("Choose another thing that is the same one. You can undo it on the Merges tab.")}
+      submitLabel={t("Merge")}
       onSubmit={() => {
         if (goes) {
           onSubmit((api) =>
@@ -147,7 +151,7 @@ function MergeForm({
       }}
     >
       <TextField
-        label="Find the other thing"
+        label={t("Find the other thing")}
         value={search}
         onChange={(next) => {
           setSearch(next);
@@ -155,11 +159,11 @@ function MergeForm({
         }}
       />
       <SelectField
-        label="The other thing"
+        label={t("The other thing")}
         required
         value={otherId}
         options={[
-          ["", found?.length === 0 ? "nothing found" : "choose one"],
+          ["", found?.length === 0 ? t("nothing found") : t("choose one")],
           ...(found ?? []).map((one): [string, string] => [one.id, name(one)]),
         ]}
         onChange={setOtherId}
@@ -167,7 +171,7 @@ function MergeForm({
       {other && goes ? (
         <>
           <SelectField
-            label="Which one stays"
+            label={t("Which one stays")}
             value={stays.id}
             options={[
               [entity.id, name(entity)],
@@ -177,7 +181,7 @@ function MergeForm({
           />
           <MergePreview stays={stays} goes={goes} client={client} />
           <TextField
-            label="Why they are the same"
+            label={t("Why they are the same")}
             value={reason}
             onChange={setReason}
             required
@@ -207,7 +211,7 @@ function MergePreview({
     );
   }
   if (!profile.data) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
+    return <p className="text-sm text-muted-foreground">{t("Loading…")}</p>;
   }
   const { names, facts, object_of: objectOf, neighbours } = profile.data;
   const called = (id: string) => neighbours[id]?.label ?? shortId(id);
@@ -232,15 +236,17 @@ function MergePreview({
       className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3 text-sm text-foreground"
     >
       <p>
-        {goes.label} becomes part of {stays.label}, which keeps its name and
-        kind.
+        {t(
+          "{label} becomes part of {label2}, which keeps its name and kind.",
+          { label: goes.label, label2: stays.label },
+        )}
         {alsoCalled.length > 0
-          ? ` It's also found as ${alsoCalled.join(", ")}.`
+          ? t(" It's also found as {alsoCalled}.", { alsoCalled: alsoCalled.join(", ") })
           : null}
       </p>
       {moving.length > 0 ? (
         <>
-          <p>These facts move:</p>
+          <p>{t("These facts move:")}</p>
           <ul className="list-disc pl-5">
             {moving.map(({ id, text }) => (
               <li key={id}>{text}</li>
@@ -248,7 +254,7 @@ function MergePreview({
           </ul>
         </>
       ) : (
-        <p>No facts move.</p>
+        <p>{t("No facts move.")}</p>
       )}
     </div>
   );
@@ -268,8 +274,8 @@ export function FactEdits({
   return (
     <div className="flex gap-2">
       <EditDialog
-        button="Correct"
-        ariaLabel={`Correct ${text}`}
+        button={t("Correct")}
+        ariaLabel={t("Correct {text}", { text })}
         client={client}
         focusAfter={THING_HEADING}
       >
@@ -278,8 +284,8 @@ export function FactEdits({
         )}
       </EditDialog>
       <EditDialog
-        button="Withdraw"
-        ariaLabel={`Withdraw ${text}`}
+        button={t("Withdraw")}
+        ariaLabel={t("Withdraw {text}", { text })}
         client={client}
         focusAfter={THING_HEADING}
       >
@@ -329,7 +335,7 @@ export function useCorrection(
     <>
       {fact.predicate_key === null ? (
         <TextField
-          label="Relation"
+          label={t("Relation")}
           value={phrase}
           onChange={setPhrase}
           required
@@ -342,12 +348,12 @@ export function useCorrection(
         onChange={setValue}
       />
       <TextField
-        label="From (year, year-month or year-month-day)"
+        label={t("From (year, year-month or year-month-day)")}
         value={from}
         onChange={setFrom}
       />
       <TextField
-        label="Until (the last year, month or day)"
+        label={t("Until (the last year, month or day)")}
         value={to}
         onChange={setTo}
       />
@@ -380,9 +386,9 @@ function CorrectForm({
   return (
     <EntryForm
       {...form}
-      title="Correct a fact"
-      description="What it says now stays in the thing's changes."
-      submitLabel="Save"
+      title={t("Correct a fact")}
+      description={t("What it says now stays in the thing's changes.")}
+      submitLabel={t("Save")}
       onSubmit={() =>
         onSubmit((api) => api.correctWorldFact(fact.id, statement))
       }
@@ -407,7 +413,7 @@ export function ValueField({
     const choices = type === "boolean" ? ["yes", "no"] : relation.value_choices;
     return (
       <SelectField
-        label="Value"
+        label={t("Value")}
         required
         value={value}
         options={choices.map((choice): [string, string] => [choice, choice])}
@@ -417,15 +423,15 @@ export function ValueField({
   }
   const hint = {
     text: null,
-    number: "a number",
+    number: t("a number"),
     amount: relation?.value_unit
-      ? `an amount in ${relation.value_unit}, or with its unit`
-      : "an amount with its unit",
+      ? t("an amount in {value_unit}, or with its unit", { value_unit: relation.value_unit })
+      : t("an amount with its unit"),
     date: "year, year-month or year-month-day",
   }[type as "text" | "number" | "amount" | "date"];
   return (
     <TextField
-      label={hint ? `Value (${hint})` : "Value"}
+      label={hint ? t("Value ({hint})", { hint }) : t("Value")}
       value={value}
       onChange={onChange}
       required
@@ -443,9 +449,9 @@ function WithdrawForm({
   return (
     <EntryForm
       {...form}
-      title="Withdraw a fact"
-      description={`SCF won't use "${text}" any more. It stays in the thing's changes.`}
-      submitLabel="Withdraw"
+      title={t("Withdraw a fact")}
+      description={t("SCF won't use \"{text}\" any more. It stays in the thing's changes.", { text })}
+      submitLabel={t("Withdraw")}
       onSubmit={() =>
         onSubmit((api) =>
           api.withdrawWorldFact(fact.id, {
@@ -455,10 +461,10 @@ function WithdrawForm({
       }
     >
       <SelectField
-        label="Why"
+        label={t("Why")}
         required
         value={reason}
-        options={[["", "choose one"], ...WITHDRAW_REASONS]}
+        options={[["", t("choose one")], ...withdrawReasons()]}
         onChange={setReason}
       />
     </EntryForm>

@@ -30,6 +30,7 @@ import {
 import { useRegisterCommands } from "@/components/command-palette";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentPrincipal } from "@/lib/api/rbac";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { MembersPanel } from "./members-panel";
@@ -39,9 +40,9 @@ import { TeamsPanel } from "./teams-panel";
 type TabId = "members" | "teams" | "projects";
 
 const TABS: { id: TabId; label: string; icon: LucideIcon }[] = [
-  { id: "members", label: "Members", icon: Users },
-  { id: "teams", label: "Teams", icon: UsersRound },
-  { id: "projects", label: "Project access", icon: FolderLock },
+  { id: "members", get label() { return t("Members"); }, icon: Users },
+  { id: "teams", get label() { return t("Teams"); }, icon: UsersRound },
+  { id: "projects", get label() { return t("Project access"); }, icon: FolderLock },
 ];
 
 export interface RbacAdminViewProps {
@@ -65,11 +66,11 @@ export function RbacAdminView({
   }, [setActive]);
   const commands = useMemo(
     () =>
-      TABS.map((t) => ({
-        id: `rbac-tab-${t.id}`,
-        label: `Access: ${t.label}`,
-        group: "Access",
-        run: () => setActiveRef.current(t.id),
+      TABS.map((tab) => ({
+        id: `rbac-tab-${tab.id}`,
+        label: t("Access: {label}", { label: tab.label }),
+        group: t("Access"),
+        run: () => setActiveRef.current(tab.id),
       })),
     [],
   );
@@ -106,18 +107,17 @@ export function RbacAdminView({
         </span>
         <div>
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Access control
+            {t("Access control")}
           </h1>
           <p className="text-sm text-muted-foreground">
-            Manage who can do what — across the workspace, within teams, and on
-            each project.
+            {t("Manage who can do what — across the workspace, within teams, and on each project.")}
           </p>
         </div>
       </header>
 
       <div
         role="tablist"
-        aria-label="Access scope"
+        aria-label={t("Access scope")}
         onKeyDown={onTabKeyDown}
         className="inline-flex w-full max-w-md self-start rounded-lg border border-border bg-muted/40 p-1"
       >

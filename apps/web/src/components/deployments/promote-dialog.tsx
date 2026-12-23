@@ -15,6 +15,7 @@ import { toast } from "@/components/ui/toast";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useRequestDeployment } from "@/lib/api/deployments";
 import type { DeploymentRead, EnvironmentRead } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { sortEnvironmentsByRank } from "./deployment-meta";
@@ -41,9 +42,9 @@ export interface PromoteDialogProps {
 function promoteErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to promote in this workspace.";
+      return t("You don't have permission to promote in this workspace.");
     if (error.status === 422)
-      return "That commit or environment looks invalid. Check them and retry.";
+      return t("That commit or environment looks invalid. Check them and retry.");
     if (error.status === 409) {
       const detail =
         error.body && typeof error.body === "object"
@@ -52,14 +53,14 @@ function promoteErrorMessage(error: unknown): string {
       if (detail && typeof detail === "object" && "blocking_reasons" in detail) {
         const reasons = (detail as { blocking_reasons?: unknown }).blocking_reasons;
         if (Array.isArray(reasons) && reasons.length > 0) {
-          return `Gate blocked: ${reasons.join("; ")}`;
+          return t("Gate blocked: {reasons}", { reasons: reasons.join("; ") });
         }
-        return "The gate is blocking this promotion.";
+        return t("The gate is blocking this promotion.");
       }
-      return "A deployment for this commit and environment is already in flight.";
+      return t("A deployment for this commit and environment is already in flight.");
     }
   }
-  return "Couldn't start the promotion. Please try again.";
+  return t("Couldn't start the promotion. Please try again.");
 }
 
 /**
@@ -123,7 +124,10 @@ export function PromoteDialog({
       },
       {
         onSuccess: (deployment) => {
-          toast.success(`Promotion to ${deployment.environment_name} requested.`);
+          toast.success(t(
+            "Promotion to {environment_name} requested.",
+            { environment_name: deployment.environment_name },
+          ));
           onPromoted?.(deployment);
           onOpenChange(false);
         },
@@ -138,18 +142,17 @@ export function PromoteDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display">
             <Rocket aria-hidden className="h-5 w-5 text-primary" />
-            Promote a deployment
+            {t("Promote a deployment")}
           </DialogTitle>
           <DialogDescription>
-            Requests a promotion of a commit to a target environment. The gate
-            re-evaluates it before it can proceed.
+            {t("Requests a promotion of a commit to a target environment. The gate re-evaluates it before it can proceed.")}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor={envId} className="text-sm font-medium">
-              Target environment
+              {t("Target environment")}
             </label>
             <select
               id={envId}
@@ -159,8 +162,7 @@ export function PromoteDialog({
             >
               {ranked.map((env) => (
                 <option key={env.id} value={env.name}>
-                  {env.name}
-                  {env.requires_approval ? " · requires approval" : ""}
+                  {env.requires_approval ? t("{name} · requires approval", { name: env.name }) : `${env.name}`}
                 </option>
               ))}
             </select>
@@ -168,13 +170,13 @@ export function PromoteDialog({
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor={commitId} className="text-sm font-medium">
-              Commit SHA
+              {t("Commit SHA")}
             </label>
             <input
               id={commitId}
               value={commitSha}
               onChange={(e) => setCommitSha(e.target.value)}
-              placeholder="e.g. 9f3c1a2…"
+              placeholder={t("e.g. 9f3c1a2…")}
               autoFocus
               required
               className={cn(FIELD, "font-mono text-xs")}
@@ -193,11 +195,11 @@ export function PromoteDialog({
               variant="ghost"
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={!canSubmit}>
               <Rocket className="h-4 w-4" aria-hidden />
-              {promote.isPending ? "Promoting…" : "Promote"}
+              {promote.isPending ? t("Promoting…") : t("Promote")}
             </Button>
           </div>
         </form>

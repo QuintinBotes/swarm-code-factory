@@ -106,6 +106,8 @@ DEFERRED_TABLES = frozenset(
         "world_table_link",
         # #765 (FK -> world_entity) — created by 0107_world_entity_vector.
         "world_entity_vector",
+        # #767 the switch — created by 0127_world_auto_accept.
+        "world_auto_accept",
         # #766 (FK -> world_proposal) — created by 0110_world_opinion.
         "world_opinion",
         # Spec K station visits — created by 0045_workflow_lines.

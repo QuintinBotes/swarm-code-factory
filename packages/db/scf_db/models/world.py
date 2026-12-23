@@ -903,6 +903,32 @@ class WorldProposal(WorkspaceScopedModel):
         ),
         nullable=True,
     )
+    #: When a person took back what SCF accepted by itself, or decided otherwise on one it left
+    #: as a check (#767).
+    reversed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WorldAutoAccept(WorkspaceScopedModel):
+    """Whether SCF accepts one kind of suggestion by itself (#767); no row means no.
+
+    A table of its own, for what ``Workspace.settings`` holds is written as a whole: saving
+    another setting could undo that the kind was just switched off.
+    """
+
+    __tablename__ = "world_auto_accept"
+    __table_args__ = (
+        CheckConstraint("kind IN ('fact','link')", name="world_auto_accept_kind"),
+        UniqueConstraint("workspace_id", "kind", name="uq_world_auto_accept_kind"),
+    )
+
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: The admin who switched it on or off last, and when.
+    set_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: When and why it switched itself off since.
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stopped_why: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WorldOpinion(WorkspaceScopedModel):
@@ -1095,6 +1121,7 @@ __all__ = [
     "REMOVED_TEXT",
     "KnowledgeUpload",
     "WorldAllowance",
+    "WorldAutoAccept",
     "WorldCheck",
     "WorldClass",
     "WorldConversation",

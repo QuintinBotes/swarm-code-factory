@@ -183,6 +183,7 @@ import type {
   WorldClassEditIn,
   WorldActivityListOut,
   WorldAgreementOut,
+  WorldAutoAcceptOut,
   WorldClassIn,
   WorldClassOut,
   WorldDatabaseEditIn,
@@ -2552,6 +2553,18 @@ export class ScfApiClient {
   /** How often people decide suggestions as SCF would have. */
   getWorldAgreement(): Promise<{ items: WorldAgreementOut[] }> {
     return this.request("/world/agreement");
+  }
+
+  /** Whether SCF accepts easy suggestions of each kind by itself. */
+  getWorldAutoAccept(): Promise<{ items: WorldAutoAcceptOut[] }> {
+    return this.request("/world/settings/auto-accept");
+  }
+
+  setWorldAutoAccept(kind: string, enabled: boolean): Promise<unknown> {
+    return this.request("/world/settings/auto-accept", {
+      method: "PUT",
+      body: { kind, enabled },
+    });
   }
 
   /** Accept or reject a proposal (people decide; never its proposer). */

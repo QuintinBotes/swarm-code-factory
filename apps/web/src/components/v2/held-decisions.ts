@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 
 import { toast } from "@/components/ui/toast";
+import { t } from "@/lib/i18n";
 
 /** How long a decision waits for an Undo before it is sent. */
 export const UNDO_MS = 10_000;
@@ -41,7 +42,7 @@ export function holdDecision(itemId: string, message: string, send: () => Promis
   setHeld(itemId, true);
   // Before the timer below, so the Undo is gone by the time the decision is sent.
   toast(message, "info", UNDO_MS, {
-    label: "Undo",
+    label: t("Undo"),
     onClick: () => {
       window.clearTimeout(timer);
       setHeld(itemId, false);

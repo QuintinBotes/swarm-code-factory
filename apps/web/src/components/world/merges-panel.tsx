@@ -16,6 +16,9 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { WorldMergeOut } from "@/lib/api/types";
 import { useCanEditWorld, useWorldMerges } from "@/lib/api/world";
 
+import { rich, t } from "@/lib/i18n";
+
+
 import { EditDialog, EntryForm, TextField, type FormProps } from "./world-form";
 import { errorDetail, formatTimestamp } from "./world-format";
 
@@ -25,7 +28,7 @@ export function MergesPanel({ client = apiClient }: { client?: ScfApiClient }) {
 
   if (merges.isLoading) {
     return (
-      <Loading label="Loading merges…">
+      <Loading label={t("Loading merges…")}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
@@ -36,7 +39,7 @@ export function MergesPanel({ client = apiClient }: { client?: ScfApiClient }) {
   if (!merges.data) {
     return (
       <ErrorState
-        title="Merges didn't load"
+        title={t("Merges didn't load")}
         description={errorDetail(merges.error)}
         onRetry={() => void merges.refetch()}
       />
@@ -47,8 +50,8 @@ export function MergesPanel({ client = apiClient }: { client?: ScfApiClient }) {
     return (
       <EmptyState
         icon={<Combine aria-hidden />}
-        title="No merges"
-        description="When two things are the same, merge them on either one's page."
+        title={t("No merges")}
+        description={t("When two things are the same, merge them on either one's page.")}
       />
     );
   }
@@ -62,7 +65,10 @@ export function MergesPanel({ client = apiClient }: { client?: ScfApiClient }) {
           >
             <div className="flex min-w-0 flex-col gap-1">
               <p className="font-medium text-foreground">
-                {merge.merged_label} became part of {merge.survivor_label}
+                {t(
+                  "{merged_label} became part of {survivor_label}",
+                  { merged_label: merge.merged_label, survivor_label: merge.survivor_label },
+                )}
               </p>
               <p className="text-muted-foreground">
                 {merge.actor_name ?? merge.actor} ·{" "}
@@ -71,16 +77,24 @@ export function MergesPanel({ client = apiClient }: { client?: ScfApiClient }) {
               </p>
               {merge.reverted_at ? (
                 <p className="text-muted-foreground">
-                  Undone by {merge.reverted_by_name ?? merge.reverted_by} ·{" "}
-                  {formatTimestamp(merge.reverted_at)}
+                  {rich(
+                    "Undone by {reverted_by_name} · {reverted_at}",
+                    {
+                      reverted_by_name: merge.reverted_by_name ?? merge.reverted_by,
+                      reverted_at: formatTimestamp(merge.reverted_at),
+                    },
+                  )}
                   {merge.revert_reason ? ` · ${merge.revert_reason}` : null}
                 </p>
               ) : null}
             </div>
             {canEdit && !merge.reverted_at ? (
               <EditDialog
-                button="Undo"
-                ariaLabel={`Undo: ${merge.merged_label} became part of ${merge.survivor_label}`}
+                button={t("Undo")}
+                ariaLabel={t(
+                  "Undo: {merged_label} became part of {survivor_label}",
+                  { merged_label: merge.merged_label, survivor_label: merge.survivor_label },
+                )}
                 client={client}
                 focusAfter="world-tab-merges"
               >
@@ -98,7 +112,7 @@ export function MergesPanel({ client = apiClient }: { client?: ScfApiClient }) {
           onClick={() => void merges.fetchNextPage()}
           disabled={merges.isFetchingNextPage}
         >
-          {merges.isFetchingNextPage ? "Loading…" : "Load more"}
+          {merges.isFetchingNextPage ? t("Loading…") : t("Load more")}
         </Button>
       ) : null}
     </div>
@@ -114,16 +128,19 @@ function UndoForm({
   return (
     <EntryForm
       {...form}
-      title="Undo a merge"
-      description={`${merge.merged_label} and ${merge.survivor_label} become two things again, each with its own facts.`}
-      submitLabel="Undo"
+      title={t("Undo a merge")}
+      description={t(
+        "{merged_label} and {survivor_label} become two things again, each with its own facts.",
+        { merged_label: merge.merged_label, survivor_label: merge.survivor_label },
+      )}
+      submitLabel={t("Undo")}
       onSubmit={() =>
         onSubmit((api) =>
           api.undoWorldMerge(merge.id, { reason: reason || null }),
         )
       }
     >
-      <TextField label="Why (optional)" value={reason} onChange={setReason} />
+      <TextField label={t("Why (optional)")} value={reason} onChange={setReason} />
     </EntryForm>
   );
 }

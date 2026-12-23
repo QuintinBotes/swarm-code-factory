@@ -439,6 +439,8 @@ class ProposalData:
     decision_reason: str | None
     fact_id: uuid.UUID | None
     created_at: datetime
+    #: When a person took back what SCF accepted itself, or decided a check otherwise.
+    reversed_at: datetime | None
 
 
 @dataclass(frozen=True)

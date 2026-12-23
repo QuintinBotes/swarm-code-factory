@@ -17,6 +17,7 @@ import type {
   DeploymentDetail,
   GateCheckResult,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { CheckStatusIcon, HealthBadge, StateBadge, TonePill } from "./deployment-badges";
@@ -74,11 +75,11 @@ export function GatePanel({
       <PanelState
         testId="gate-error"
         icon={<ShieldAlert className="h-8 w-8 text-muted-foreground" aria-hidden />}
-        title="Gate unavailable"
-        body="The deployment's gate could not be loaded."
+        title={t("Gate unavailable")}
+        body={t("The deployment's gate could not be loaded.")}
         action={
           <Button variant="outline" size="sm" onClick={onRetry}>
-            Retry
+            {t("Retry")}
           </Button>
         }
       />
@@ -89,8 +90,8 @@ export function GatePanel({
       <PanelState
         testId="gate-none"
         icon={<ShieldCheck className="h-8 w-8 text-muted-foreground" aria-hidden />}
-        title="No deployment selected"
-        body="Pick a deployment from the pipeline or the list to review its gate."
+        title={t("No deployment selected")}
+        body={t("Pick a deployment from the pipeline or the list to review its gate.")}
       />
     );
   }
@@ -115,19 +116,19 @@ export function GatePanel({
           <HealthBadge status={detail.health_status} />
         </div>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-4">
-          <Meta label="Commit">
+          <Meta label={t("Commit")}>
             <span className="inline-flex items-center gap-1 font-mono text-foreground">
               <GitCommitHorizontal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
               {shortSha(detail.commit_sha)}
             </span>
           </Meta>
-          <Meta label="Repo">
+          <Meta label={t("Repo")}>
             <span className="truncate font-mono text-foreground">{detail.repo_id}</span>
           </Meta>
-          <Meta label="Requested by">
+          <Meta label={t("Requested by")}>
             <span className="truncate text-foreground">{actorLabel(detail.initiated_by)}</span>
           </Meta>
-          <Meta label="When">
+          <Meta label={t("When")}>
             <span className="text-foreground">{formatRelativeTime(detail.requested_at, now)}</span>
           </Meta>
         </dl>
@@ -140,7 +141,7 @@ export function GatePanel({
         {/* Checks */}
         <section className="flex flex-col gap-2">
           <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Gate checks
+            {t("Gate checks")}
           </h3>
           {checks.length > 0 ? (
             <ul data-testid="gate-checks" className="flex flex-col divide-y divide-border rounded-md border border-border">
@@ -150,7 +151,7 @@ export function GatePanel({
             </ul>
           ) : (
             <p className="rounded-md border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
-              No gate checks were recorded for this deployment.
+              {t("No gate checks were recorded for this deployment.")}
             </p>
           )}
         </section>
@@ -159,7 +160,7 @@ export function GatePanel({
         {detail.transitions.length > 0 ? (
           <section className="flex flex-col gap-2">
             <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              History
+              {t("History")}
             </h3>
             <ol data-testid="gate-transitions" className="flex flex-col gap-1.5">
               {detail.transitions.map((t) => (
@@ -187,14 +188,14 @@ export function GatePanel({
         {showDecision ? (
           <div className="flex flex-col gap-1.5">
             <label htmlFor={noteId} className="text-xs font-medium text-muted-foreground">
-              Decision note <span className="font-normal">(optional)</span>
+              {t("Decision note")}{" "}<span className="font-normal">{t("(optional)")}</span>
             </label>
             <textarea
               id={noteId}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               rows={2}
-              placeholder="Context for approving, rejecting or requesting changes…"
+              placeholder={t("Context for approving, rejecting or requesting changes…")}
               className="w-full resize-none rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
@@ -215,7 +216,7 @@ export function GatePanel({
                 disabled={actions.pending}
                 onClick={() => actions.onDecision("approve", note.trim() || undefined)}
                 icon={<Check className="h-4 w-4" aria-hidden />}
-                label="Approve"
+                label={t("Approve")}
               />
               <ActionButton
                 testId="reject-action"
@@ -223,7 +224,7 @@ export function GatePanel({
                 disabled={actions.pending}
                 onClick={() => actions.onDecision("reject", note.trim() || undefined)}
                 icon={<X className="h-4 w-4" aria-hidden />}
-                label="Reject"
+                label={t("Reject")}
               />
               <ActionButton
                 testId="changes-action"
@@ -232,7 +233,7 @@ export function GatePanel({
                 onClick={() =>
                   actions.onDecision("changes_requested", note.trim() || undefined)
                 }
-                label="Request changes"
+                label={t("Request changes")}
               />
             </>
           ) : null}
@@ -244,7 +245,7 @@ export function GatePanel({
               disabled={actions.pending}
               onClick={actions.onRollback}
               icon={<Undo2 className="h-4 w-4" aria-hidden />}
-              label="Roll back"
+              label={t("Roll back")}
             />
           ) : null}
 
@@ -255,14 +256,14 @@ export function GatePanel({
               disabled={actions.pending}
               onClick={actions.onCancel}
               icon={<Ban className="h-4 w-4" aria-hidden />}
-              label="Cancel"
+              label={t("Cancel")}
               className="ml-auto"
             />
           ) : null}
 
           {!showDecision && !canRollback(detail.state) && !canCancel(detail.state) ? (
             <p className="text-xs text-muted-foreground">
-              This deployment has reached a terminal state — no actions remain.
+              {t("This deployment has reached a terminal state — no actions remain.")}
             </p>
           ) : null}
         </div>
@@ -282,10 +283,10 @@ function GateVerdict({
   const tone = blocked ? "danger" : gate.requires_human_approval ? "warning" : "success";
   const Icon = blocked ? ShieldAlert : gate.requires_human_approval ? ShieldAlert : ShieldCheck;
   const headline = blocked
-    ? "Gate blocked"
+    ? t("Gate blocked")
     : gate.requires_human_approval
-      ? "Awaiting human approval"
-      : "Gate clear";
+      ? t("Awaiting human approval")
+      : t("Gate clear");
   return (
     <section
       data-testid="gate-verdict"
@@ -308,7 +309,7 @@ function GateVerdict({
         />
         <span className="text-sm font-semibold text-foreground">{headline}</span>
         <TonePill tone={tone} className="ml-auto">
-          {gate.can_proceed ? "can proceed" : "blocked"}
+          {gate.can_proceed ? t("can proceed") : t("blocked")}
         </TonePill>
       </div>
       {blocked ? (
@@ -322,8 +323,8 @@ function GateVerdict({
       ) : (
         <p className="pl-6 text-xs text-muted-foreground">
           {gate.requires_human_approval
-            ? "All automated checks pass; a reviewer must approve this promotion."
-            : "All required checks pass and no approval is required."}
+            ? t("All automated checks pass; a reviewer must approve this promotion.")
+            : t("All required checks pass and no approval is required.")}
         </p>
       )}
     </section>

@@ -42,6 +42,7 @@ import {
   useVelocityDashboard,
 } from "@/lib/api/sprints";
 import type { Sprint, TaskDTO, TaskStatus } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -138,7 +139,7 @@ export function SprintsView({
       { taskId, status: next },
       {
         onError: () => {
-          const message = "Could not move the task — the change was rolled back.";
+          const message = t("Could not move the task — the change was rolled back.");
           setStatus(message);
           toast.error(message);
         },
@@ -150,12 +151,12 @@ export function SprintsView({
     if (!sprint || sprint.state !== "planned") return;
     startSprint.mutate(sprint.id, {
       onSuccess: () => {
-        const message = `Started ${sprint.name}.`;
+        const message = t("Started {name}.", { name: sprint.name });
         setStatus(message);
         toast.success(message);
       },
       onError: () => {
-        const message = "Could not start the sprint.";
+        const message = t("Could not start the sprint.");
         setStatus(message);
         toast.error(message);
       },
@@ -168,12 +169,12 @@ export function SprintsView({
       { sprintId: sprint.id, body: { carryover: "backlog" } },
       {
         onSuccess: () => {
-          const message = `Completed ${sprint.name}. Carryover returned to the backlog.`;
+          const message = t("Completed {name}. Carryover returned to the backlog.", { name: sprint.name });
           setStatus(message);
           toast.success(message);
         },
         onError: () => {
-          const message = "Could not complete the sprint.";
+          const message = t("Could not complete the sprint.");
           setStatus(message);
           toast.error(message);
         },
@@ -192,15 +193,15 @@ export function SprintsView({
     () => [
       {
         id: "sprint-start",
-        label: "Start sprint",
-        group: "Sprints",
+        label: t("Start sprint"),
+        group: t("Sprints"),
         icon: <Play />,
         run: () => startRef.current(),
       },
       {
         id: "sprint-complete",
-        label: "Complete sprint",
-        group: "Sprints",
+        label: t("Complete sprint"),
+        group: t("Sprints"),
         icon: <Flag />,
         run: () => completeRef.current(),
       },
@@ -216,7 +217,7 @@ export function SprintsView({
     <div
       data-testid="sprints"
       role="region"
-      aria-label="Sprints and velocity"
+      aria-label={t("Sprints and velocity")}
       className="flex h-full flex-col gap-5"
     >
       <header className="flex flex-wrap items-start justify-between gap-4">
@@ -226,10 +227,10 @@ export function SprintsView({
           </span>
           <div>
             <h1 className="font-display text-xl font-semibold tracking-tight">
-              Sprints &amp; velocity
+              {t("Sprints & velocity")}
             </h1>
             <p className="text-sm text-muted-foreground">
-              Move work across the board, then watch it land in velocity and burndown.
+              {t("Move work across the board, then watch it land in velocity and burndown.")}
             </p>
           </div>
         </div>
@@ -237,7 +238,7 @@ export function SprintsView({
         {sprint ? (
           <div className="flex items-center gap-2">
             <label className="sr-only" htmlFor="sprint-picker">
-              Focused sprint
+              {t("Focused sprint")}
             </label>
             <select
               id="sprint-picker"
@@ -283,21 +284,28 @@ export function SprintsView({
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
             <StatTile
               testId="kpi-committed"
-              label="Committed"
-              value={`${formatPoints(sprint.committed_points)} pts`}
+              label={t("Committed")}
+              value={t("{committed_points} pts", { committed_points: formatPoints(sprint.committed_points) })}
               icon={<Target className="h-3.5 w-3.5" aria-hidden />}
-              sub={`${formatPoints(sprint.committed_task_count)} ${sprint.committed_task_count === 1 ? "task" : "tasks"}`}
+              sub={
+                sprint.committed_task_count === 1
+                  ? t("{count} task", { count: 1 })
+                  : t("{count} tasks", { count: formatPoints(sprint.committed_task_count) })
+              }
             />
             <StatTile
               testId="kpi-completed"
-              label="Completed"
-              value={`${formatPoints(sprint.completed_points)} pts`}
+              label={t("Completed")}
+              value={t("{completed_points} pts", { completed_points: formatPoints(sprint.completed_points) })}
               icon={<KanbanSquare className="h-3.5 w-3.5" aria-hidden />}
-              sub={`${formatPoints(sprint.remaining_points)} remaining`}
+              sub={t(
+                "{remaining_points} remaining",
+                { remaining_points: formatPoints(sprint.remaining_points) },
+              )}
             />
             <StatTile
               testId="kpi-predictability"
-              label="Predictability"
+              label={t("Predictability")}
               value={formatPct(sprint.predictability)}
               accent
               icon={<Gauge className="h-3.5 w-3.5" aria-hidden />}
@@ -305,31 +313,43 @@ export function SprintsView({
             />
             <StatTile
               testId="kpi-scope"
-              label="Scope change"
+              label={t("Scope change")}
               value={formatPct(sprint.scope_change_ratio)}
               icon={<TrendingUp className="h-3.5 w-3.5" aria-hidden />}
-              sub={`+${formatPoints(sprint.added_points)} · −${formatPoints(sprint.removed_points)} pts`}
+              sub={t(
+                "+{added_points} · −{removed_points} pts",
+                {
+                  added_points: formatPoints(sprint.added_points),
+                  removed_points: formatPoints(sprint.removed_points),
+                },
+              )}
             />
             <StatTile
               testId="kpi-forecast"
-              label="Forecast"
-              value={velocity ? `${formatDecimal(velocity.summary.forecast_avg)} pts` : "—"}
+              label={t("Forecast")}
+              value={velocity ? t("{forecast_avg} pts", { forecast_avg: formatDecimal(velocity.summary.forecast_avg) }) : "—"}
               icon={<LineChart className="h-3.5 w-3.5" aria-hidden />}
               sub={
                 velocity
-                  ? `${formatDecimal(velocity.summary.forecast_low)}–${formatDecimal(velocity.summary.forecast_high)} range`
-                  : "needs history"
+                  ? t(
+                    "{forecast_low}–{forecast_high} range",
+                    {
+                      forecast_low: formatDecimal(velocity.summary.forecast_low),
+                      forecast_high: formatDecimal(velocity.summary.forecast_high),
+                    },
+                  )
+                  : t("needs history")
               }
             />
           </div>
 
           {/* Sprint board — move tasks across the workflow */}
           <Panel
-            title="Sprint board"
+            title={t("Sprint board")}
             icon={<KanbanSquare className="h-4 w-4" aria-hidden />}
             action={
               <span className="text-xs text-muted-foreground">
-                Move a card with its ‹ › controls
+                {t("Move a card with its ‹ › controls")}
               </span>
             }
           >
@@ -344,17 +364,17 @@ export function SprintsView({
           {/* Velocity + burndown */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel
-              title="Velocity"
+              title={t("Velocity")}
               icon={<TrendingUp className="h-4 w-4" aria-hidden />}
               action={
-                <span className="text-xs text-muted-foreground">last {VELOCITY_WINDOW} sprints</span>
+                <span className="text-xs text-muted-foreground">{t("last {count} sprints", { count: VELOCITY_WINDOW })}</span>
               }
             >
               {velocityQuery.isLoading ? (
                 <ChartSkeleton testId="velocity-skeleton" />
               ) : velocityQuery.isError ? (
                 <PanelNote testId="velocity-error">
-                  Velocity is unavailable right now.
+                  {t("Velocity is unavailable right now.")}
                 </PanelNote>
               ) : velocity && velocity.sprints.length > 0 ? (
                 <VelocityChart
@@ -369,14 +389,14 @@ export function SprintsView({
                 <EmptyState
                   testId="empty-velocity"
                   icon={<TrendingUp className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                  title="No velocity yet"
-                  body="Complete a sprint to chart committed against completed points."
+                  title={t("No velocity yet")}
+                  body={t("Complete a sprint to chart committed against completed points.")}
                 />
               )}
             </Panel>
 
             <Panel
-              title="Burndown"
+              title={t("Burndown")}
               icon={<LineChart className="h-4 w-4" aria-hidden />}
               action={
                 <span className="text-xs text-muted-foreground">{sprint.name}</span>
@@ -386,7 +406,7 @@ export function SprintsView({
                 <ChartSkeleton testId="burndown-skeleton" />
               ) : burndownQuery.isError ? (
                 <PanelNote testId="burndown-error">
-                  Burndown is unavailable right now.
+                  {t("Burndown is unavailable right now.")}
                 </PanelNote>
               ) : burndownQuery.data && burndownQuery.data.points.length > 1 ? (
                 <BurndownChart testId="burndown-chart" points={burndownQuery.data.points} />
@@ -394,11 +414,11 @@ export function SprintsView({
                 <EmptyState
                   testId="empty-burndown"
                   icon={<LineChart className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                  title="No burndown yet"
+                  title={t("No burndown yet")}
                   body={
                     sprint.state === "planned"
-                      ? "Start the sprint to begin snapshotting remaining work each day."
-                      : "Daily snapshots will chart here as work burns down."
+                      ? t("Start the sprint to begin snapshotting remaining work each day.")
+                      : t("Daily snapshots will chart here as work burns down.")
                   }
                 />
               )}
@@ -408,40 +428,40 @@ export function SprintsView({
           {/* Per-member capacity + sprint-goal alignment (F40 PM depth) */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel
-              title="Capacity"
+              title={t("Capacity")}
               icon={<Users className="h-4 w-4" aria-hidden />}
               action={
-                <span className="text-xs text-muted-foreground">assigned vs. declared</span>
+                <span className="text-xs text-muted-foreground">{t("assigned vs. declared")}</span>
               }
             >
               {capacityQuery.isLoading ? (
                 <ChartSkeleton testId="capacity-skeleton" />
               ) : capacityQuery.isError ? (
-                <PanelNote testId="capacity-error">Capacity is unavailable right now.</PanelNote>
+                <PanelNote testId="capacity-error">{t("Capacity is unavailable right now.")}</PanelNote>
               ) : capacityQuery.data && capacityQuery.data.members.length > 0 ? (
                 <CapacityBars testId="capacity-bars" members={capacityQuery.data.members} />
               ) : (
                 <EmptyState
                   testId="empty-capacity"
                   icon={<Users className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                  title="No capacity declared"
-                  body="Declare each member's capacity for this sprint to see over/under-allocation."
+                  title={t("No capacity declared")}
+                  body={t("Declare each member's capacity for this sprint to see over/under-allocation.")}
                 />
               )}
             </Panel>
 
             <Panel
-              title="Goal alignment"
+              title={t("Goal alignment")}
               icon={<Target className="h-4 w-4" aria-hidden />}
               action={
-                <span className="text-xs text-muted-foreground">goal vs. committed tasks</span>
+                <span className="text-xs text-muted-foreground">{t("goal vs. committed tasks")}</span>
               }
             >
               {goalAlignmentQuery.isLoading ? (
                 <ChartSkeleton testId="goal-alignment-skeleton" />
               ) : goalAlignmentQuery.isError ? (
                 <PanelNote testId="goal-alignment-error">
-                  Goal alignment is unavailable right now.
+                  {t("Goal alignment is unavailable right now.")}
                 </PanelNote>
               ) : goalAlignmentQuery.data && goalAlignmentQuery.data.total_count > 0 ? (
                 <GoalAlignmentMeter
@@ -452,8 +472,8 @@ export function SprintsView({
                 <EmptyState
                   testId="empty-goal-alignment"
                   icon={<Target className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                  title="No goal to score"
-                  body="Set a sprint goal and commit tasks to see how well they line up."
+                  title={t("No goal to score")}
+                  body={t("Set a sprint goal and commit tasks to see how well they line up.")}
                 />
               )}
             </Panel>
@@ -461,7 +481,7 @@ export function SprintsView({
 
           {/* Portfolio: Cumulative Flow Diagram + cycle/lead time (F40 PM depth) */}
           <Panel
-            title="Cumulative flow"
+            title={t("Cumulative flow")}
             icon={<Layers className="h-4 w-4" aria-hidden />}
             action={
               <span className="text-xs text-muted-foreground">
@@ -472,30 +492,43 @@ export function SprintsView({
             <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
               <StatTile
                 testId="kpi-lead-time"
-                label="Avg lead time"
+                label={t("Avg lead time")}
                 value={
                   cycleLeadTimeQuery.data
-                    ? `${formatDecimal(cycleLeadTimeQuery.data.average_lead_time_days)}d`
+                    ? t(
+                      "{average_lead_time_days}d",
+                      {
+                        average_lead_time_days: formatDecimal(cycleLeadTimeQuery.data.average_lead_time_days),
+                      },
+                    )
                     : "—"
                 }
                 icon={<Timer className="h-3.5 w-3.5" aria-hidden />}
               />
               <StatTile
                 testId="kpi-cycle-time"
-                label="Avg cycle time"
+                label={t("Avg cycle time")}
                 value={
                   cycleLeadTimeQuery.data
-                    ? `${formatDecimal(cycleLeadTimeQuery.data.average_cycle_time_days)}d`
+                    ? t(
+                      "{average_cycle_time_days}d",
+                      {
+                        average_cycle_time_days: formatDecimal(cycleLeadTimeQuery.data.average_cycle_time_days),
+                      },
+                    )
                     : "—"
                 }
                 icon={<Timer className="h-3.5 w-3.5" aria-hidden />}
               />
               <StatTile
                 testId="kpi-portfolio-forecast"
-                label="Portfolio forecast"
+                label={t("Portfolio forecast")}
                 value={
                   portfolioQuery.data
-                    ? `${formatDecimal(portfolioQuery.data.total_forecast_avg)} pts`
+                    ? t(
+                      "{total_forecast_avg} pts",
+                      { total_forecast_avg: formatDecimal(portfolioQuery.data.total_forecast_avg) },
+                    )
                     : "—"
                 }
                 icon={<Boxes className="h-3.5 w-3.5" aria-hidden />}
@@ -504,15 +537,15 @@ export function SprintsView({
             {cfdQuery.isLoading ? (
               <ChartSkeleton testId="cfd-skeleton" />
             ) : cfdQuery.isError ? (
-              <PanelNote testId="cfd-error">Cumulative flow is unavailable right now.</PanelNote>
+              <PanelNote testId="cfd-error">{t("Cumulative flow is unavailable right now.")}</PanelNote>
             ) : cfdQuery.data && cfdQuery.data.points.length > 1 ? (
               <CFDChart testId="cfd-chart" points={cfdQuery.data.points} />
             ) : (
               <EmptyState
                 testId="empty-cfd"
                 icon={<Layers className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                title="No flow data yet"
-                body="Status changes will chart here as tasks move across the workflow."
+                title={t("No flow data yet")}
+                body={t("Status changes will chart here as tasks move across the workflow.")}
               />
             )}
           </Panel>
@@ -539,7 +572,7 @@ function LifecycleAction({
     return (
       <Button data-testid="lifecycle-action" onClick={onStart} disabled={busy}>
         <Play className="h-4 w-4" aria-hidden />
-        Start sprint
+        {t("Start sprint")}
       </Button>
     );
   }
@@ -547,7 +580,7 @@ function LifecycleAction({
     return (
       <Button data-testid="lifecycle-action" onClick={onComplete} disabled={busy}>
         <Flag className="h-4 w-4" aria-hidden />
-        Complete sprint
+        {t("Complete sprint")}
       </Button>
     );
   }
@@ -598,7 +631,7 @@ function SprintSummary({ sprint }: { sprint: Sprint }) {
 }
 
 function ToneNote({ tone }: { tone: Tone }) {
-  const label = tone === "success" ? "On target" : tone === "warning" ? "Drifting" : "Off pace";
+  const label = tone === "success" ? t("On target") : tone === "warning" ? t("Drifting") : t("Off pace");
   return (
     <span className="inline-flex items-center gap-1.5">
       <span
@@ -634,15 +667,15 @@ function SprintBoard({
     );
   }
   if (isError) {
-    return <PanelNote testId="board-error">The sprint board could not load.</PanelNote>;
+    return <PanelNote testId="board-error">{t("The sprint board could not load.")}</PanelNote>;
   }
   if (tasks.length === 0) {
     return (
       <EmptyState
         testId="empty-board"
         icon={<KanbanSquare className="h-7 w-7 text-muted-foreground" aria-hidden />}
-        title="No tasks in this sprint"
-        body="Assign tasks to this sprint from the board to plan the work."
+        title={t("No tasks in this sprint")}
+        body={t("Assign tasks to this sprint from the board to plan the work.")}
       />
     );
   }
@@ -746,10 +779,9 @@ function ScreenError() {
       className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-6 py-16 text-center"
     >
       <TrendingUp className="h-8 w-8 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">Sprints unavailable</p>
+      <p className="text-sm font-medium text-foreground">{t("Sprints unavailable")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        The sprint service is unreachable — the board and velocity will return
-        once it is back.
+        {t("The sprint service is unreachable — the board and velocity will return once it is back.")}
       </p>
     </div>
   );
@@ -762,10 +794,9 @@ function NoSprints() {
       className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-6 py-16 text-center"
     >
       <CalendarRange className="h-8 w-8 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">No sprints yet</p>
+      <p className="text-sm font-medium text-foreground">{t("No sprints yet")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        Plan a sprint for this project to start tracking its board, velocity and
-        burndown. New sprints appear here the moment they are created.
+        {t("Plan a sprint for this project to start tracking its board, velocity and burndown. New sprints appear here the moment they are created.")}
       </p>
     </div>
   );

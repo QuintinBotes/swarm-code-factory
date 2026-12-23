@@ -13,6 +13,8 @@ import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { WorldDocumentPageOut } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
 import { FIELD } from "./world-form";
 import { errorDetail } from "./world-format";
 
@@ -29,7 +31,7 @@ export function Speakers({
   const mayName = role === "admin" || role === "member";
   return (
     <section className="flex flex-col gap-2">
-      <h2 className="text-sm font-semibold text-foreground">Speakers</h2>
+      <h2 className="text-sm font-semibold text-foreground">{t("Speakers")}</h2>
       <ul className="flex flex-col gap-2 text-sm">
         {speakers.map(([label, name]) => (
           <li key={label}>
@@ -43,7 +45,7 @@ export function Speakers({
       </ul>
       {mayName ? (
         <p className="text-xs text-muted-foreground">
-          A name counts for this recording only. Voices aren&apos;t recognised.
+          {t("A name counts for this recording only. Voices aren't recognised.")}
         </p>
       ) : null}
     </section>
@@ -93,7 +95,7 @@ function NameSpeaker({
           size="sm"
           disabled={save.isPending || typed.trim() === (name ?? "")}
         >
-          Save <span className="sr-only">the name of {label}</span>
+          {t("Save")}{" "}<span className="sr-only">{t("the name of {label}", { label })}</span>
         </Button>
       </div>
       <div aria-live="polite">

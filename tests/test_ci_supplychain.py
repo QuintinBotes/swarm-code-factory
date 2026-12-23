@@ -8,8 +8,12 @@ provenance steps that make a release verifiable.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import tomllib
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -53,6 +57,80 @@ def test_release_workflow_has_oidc_permissions_and_signing() -> None:
     assert "continue-on-error" not in text
     assert "|| echo" not in text
     assert "push-to-registry: true" in text, "provenance must be pushed next to the image"
+
+
+def _gate_job(workflow: str, job: str) -> dict[str, Any]:
+    text = (REPO_ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+    return yaml.safe_load(text)["jobs"][job]
+
+
+def _release_step(name: str) -> str:
+    return next(
+        s["run"]
+        for s in _gate_job("release.yml", "release")["steps"]
+        if s.get("name", "").startswith(name)
+    )
+
+
+def test_the_release_gate_has_the_services_ci_tests_with() -> None:
+    """#938: the suite needs what CI gives it, and pnpm refuses a second version."""
+    gate, tests = _gate_job("release.yml", "release"), _gate_job("ci.yml", "python-tests")
+    assert gate["services"] == tests["services"]
+    assert gate["env"] == tests["env"]
+    [pnpm] = [s for s in gate["steps"] if "pnpm/action-setup" in s.get("uses", "")]
+    assert "with" not in pnpm
+
+
+def test_the_release_notes_are_this_versions_changelog_section(tmp_path: Path) -> None:
+    """#938: the workflow's own step, on the real CHANGELOG and on one without the section."""
+    version = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())["project"]["version"]
+    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+
+    def notes(text: str) -> tuple[int, str]:
+        (tmp_path / "CHANGELOG.md").write_text(text, encoding="utf-8")
+        done = subprocess.run(
+            ["bash", "-e", "-c", _release_step("Release notes")],
+            cwd=tmp_path,
+            env={**os.environ, "GITHUB_REF_NAME": f"v{version}"},
+            check=False,
+        )
+        return done.returncode, (tmp_path / "RELEASE_NOTES.md").read_text(encoding="utf-8")
+
+    older = "\n## v0.0.1\n\nolder\n"
+    code, body = notes(changelog + older)
+    assert code == 0 and body.strip() and "older" not in body and "\n## " not in body
+    assert notes("# Changelog\n" + older)[0] == 1
+
+
+@pytest.mark.parametrize(
+    ("ref_type", "given", "published"),
+    [
+        ("tag", "", "0.1.0"),
+        ("branch", "0.2.0-rc.1", "0.2.0-rc.1"),
+        ("branch", "", None),
+        ("branch", "0.1.0", None),
+    ],
+)
+def test_a_released_version_is_published_only_from_its_tag(
+    tmp_path: Path, ref_type: str, given: str, published: str | None
+) -> None:
+    uv = tmp_path / "uv"
+    uv.write_text("#!/bin/sh\necho 0.1.0\n")
+    uv.chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    done = subprocess.run(
+        ["bash", "-e", "-c", _release_step("Release version")],
+        env={
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_REF_TYPE": ref_type,
+            "INPUT_VERSION": given,
+        },
+        check=False,
+    )
+    assert (done.returncode == 0) == (published is not None)
+    assert output.read_text() == (f"version={published}\n" if published else "")
 
 
 def test_ci_workflow_lints_commits_and_runs_readiness() -> None:

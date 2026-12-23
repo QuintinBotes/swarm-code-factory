@@ -44,6 +44,8 @@ import type {
   Listing,
   ListingDetail,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import {
@@ -61,9 +63,9 @@ type TabId = "browse" | "installed";
 type KindFilter = ArtifactKind | "all";
 
 const KIND_FILTERS: { id: KindFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "skill_profile", label: "Skill profiles" },
-  { id: "mcp_connector", label: "MCP connectors" },
+  { id: "all", get label() { return t("All"); } },
+  { id: "skill_profile", get label() { return t("Skill profiles"); } },
+  { id: "mcp_connector", get label() { return t("MCP connectors"); } },
 ];
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -176,16 +178,16 @@ export function MarketplaceView({ client = apiClient }: MarketplaceViewProps) {
     () => [
       {
         id: "marketplace-search",
-        label: "Search marketplace",
-        group: "Marketplace",
+        label: t("Search marketplace"),
+        group: t("Marketplace"),
         icon: <Search />,
         shortcut: "/",
         run: () => focusSearchRef.current(),
       },
       {
         id: "marketplace-installed",
-        label: "View installed packages",
-        group: "Marketplace",
+        label: t("View installed packages"),
+        group: t("Marketplace"),
         icon: <Boxes />,
         run: () => setTab("installed"),
       },
@@ -206,7 +208,7 @@ export function MarketplaceView({ client = apiClient }: MarketplaceViewProps) {
     <div
       data-testid="marketplace"
       role="region"
-      aria-label="Marketplace"
+      aria-label={t("Marketplace")}
       onKeyDown={onKeyDown}
       className="flex h-full flex-col gap-4 outline-none"
     >
@@ -214,17 +216,17 @@ export function MarketplaceView({ client = apiClient }: MarketplaceViewProps) {
         <div className="flex items-center gap-3">
           <Store className="h-5 w-5 text-primary" aria-hidden />
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Marketplace
+            {t("Marketplace")}
           </h1>
           <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-            {listings.length} {listings.length === 1 ? "package" : "packages"}
+            {listings.length === 1 ? t("{count} package", { count: listings.length }) : t("{count} packages", { count: listings.length })}
           </span>
         </div>
 
         <div className="flex items-center gap-3">
           <div
             role="tablist"
-            aria-label="Marketplace views"
+            aria-label={t("Marketplace views")}
             onKeyDown={onTabKeyDown}
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
           >
@@ -246,7 +248,7 @@ export function MarketplaceView({ client = apiClient }: MarketplaceViewProps) {
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {id}
+                  {codeWords(id)}
                 </button>
               );
             })}
@@ -258,7 +260,7 @@ export function MarketplaceView({ client = apiClient }: MarketplaceViewProps) {
             onClick={() => setPublishOpen(true)}
           >
             <Upload className="h-4 w-4" aria-hidden />
-            Publish
+            {t("Publish")}
           </Button>
         </div>
       </header>
@@ -342,7 +344,7 @@ function BrowsePanel({
   return (
     <div
       role="tabpanel"
-      aria-label="Browse packages"
+      aria-label={t("Browse packages")}
       className="flex min-h-0 flex-1 flex-col gap-4"
     >
       {/* Toolbar */}
@@ -357,8 +359,8 @@ function BrowsePanel({
             type="search"
             value={query}
             onChange={(e) => onQuery(e.target.value)}
-            placeholder="Search packages, tags, registries…  ( / )"
-            aria-label="Search packages"
+            placeholder={t("Search packages, tags, registries…  ( / )")}
+            aria-label={t("Search packages")}
             className={cn(
               "h-10 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm",
               "placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -367,7 +369,7 @@ function BrowsePanel({
         </div>
         <div
           role="group"
-          aria-label="Filter by kind"
+          aria-label={t("Filter by kind")}
           className="inline-flex items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
         >
           {KIND_FILTERS.map((f) => {
@@ -406,7 +408,7 @@ function BrowsePanel({
             <EmptySearch query={query} />
           ) : (
             <ul
-              aria-label="Packages"
+              aria-label={t("Packages")}
               className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
             >
               {filtered.map((listing) => (
@@ -493,7 +495,7 @@ function PackageCard({
           {listing.registry_slug}
         </span>
         <span className="shrink-0 rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
-          v{listing.latest_version}
+          {t("v{latest_version}", { latest_version: listing.latest_version })}
         </span>
       </div>
     </button>
@@ -548,27 +550,27 @@ function PackageDetail({
           className="w-full"
         >
           <Download className="h-4 w-4" aria-hidden />
-          Install · v{listing.latest_version}
+          {t("Install · v{latest_version}", { latest_version: listing.latest_version })}
         </Button>
       </div>
 
       {/* Manifest facts */}
       <dl className="grid grid-cols-1 gap-px border-b border-border bg-border">
-        <MetaRow icon={<Boxes className="h-3.5 w-3.5" />} label="Registry">
+        <MetaRow icon={<Boxes className="h-3.5 w-3.5" />} label={t("Registry")}>
           <span className="font-mono text-xs">{listing.registry_slug}</span>
         </MetaRow>
-        <MetaRow icon={<Scale className="h-3.5 w-3.5" />} label="License">
+        <MetaRow icon={<Scale className="h-3.5 w-3.5" />} label={t("License")}>
           {listing.license}
         </MetaRow>
         {listing.homepage ? (
-          <MetaRow icon={<Globe className="h-3.5 w-3.5" />} label="Homepage">
+          <MetaRow icon={<Globe className="h-3.5 w-3.5" />} label={t("Homepage")}>
             <ExternalLinkText href={listing.homepage} />
           </MetaRow>
         ) : null}
         {listing.repository ? (
           <MetaRow
             icon={<GitBranch className="h-3.5 w-3.5" />}
-            label="Repository"
+            label={t("Repository")}
           >
             <ExternalLinkText href={listing.repository} />
           </MetaRow>
@@ -592,7 +594,7 @@ function PackageDetail({
       <div className="flex flex-col gap-2 px-5 py-4">
         <div className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
           <History className="h-3.5 w-3.5" aria-hidden />
-          Versions
+          {t("Versions")}
         </div>
         {loading && versions.length === 0 ? (
           <div
@@ -609,10 +611,10 @@ function PackageDetail({
           </div>
         ) : versions.length === 0 ? (
           <p className="text-xs text-muted-foreground">
-            No published versions yet.
+            {t("No published versions yet.")}
           </p>
         ) : (
-          <ul className="flex flex-col gap-2" aria-label="Versions">
+          <ul className="flex flex-col gap-2" aria-label={t("Versions")}>
             {versions.map((v) => (
               <li
                 key={v.version}
@@ -620,7 +622,7 @@ function PackageDetail({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs font-semibold text-foreground">
-                    v{v.version}
+                    {t("v{version}", { version: v.version })}
                   </span>
                   <span className="text-[11px] text-muted-foreground">
                     {formatDate(v.published_at)}
@@ -636,7 +638,7 @@ function PackageDetail({
                       data-testid={`yanked-${v.version}`}
                       className="rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger"
                     >
-                      Yanked
+                      {t("Yanked")}
                     </span>
                   ) : null}
                 </div>
@@ -693,7 +695,7 @@ function InstalledPanel({ client }: { client: ScfApiClient }) {
   return (
     <div
       role="tabpanel"
-      aria-label="Installed packages"
+      aria-label={t("Installed packages")}
       className="flex min-h-0 flex-1 flex-col"
     >
       {installationsQuery.isLoading ? (
@@ -701,14 +703,14 @@ function InstalledPanel({ client }: { client: ScfApiClient }) {
       ) : installationsQuery.isError ? (
         <ErrorState
           data-testid="installed-error"
-          title="Installed packages are unavailable"
-          description="The marketplace service may be offline. Check your connection and try again."
+          title={t("Installed packages are unavailable")}
+          description={t("The marketplace service may be offline. Check your connection and try again.")}
           onRetry={() => installationsQuery.refetch()}
         />
       ) : installations.length === 0 ? (
         <EmptyInstalled />
       ) : (
-        <ul aria-label="Installed packages" className="flex flex-col gap-2">
+        <ul aria-label={t("Installed packages")} className="flex flex-col gap-2">
           {installations.map((inst) => (
             <InstalledRow
               key={inst.id}
@@ -722,9 +724,10 @@ function InstalledPanel({ client }: { client: ScfApiClient }) {
                   {
                     onSuccess: () =>
                       toast.success(
-                        `Updated ${inst.listing_slug}${
-                          inst.available_version ? ` to v${inst.available_version}` : ""
-                        }`,
+                        inst.available_version ? t(
+                          "Updated {listing_slug} to v{available_version}",
+                          { listing_slug: inst.listing_slug, available_version: inst.available_version },
+                        ) : t("Updated {listing_slug}", { listing_slug: inst.listing_slug }),
                       ),
                   },
                 )
@@ -768,10 +771,13 @@ function InstalledRow({
           <StatusBadge status={installation.status} />
           <VerificationBadge status={installation.verification_status} />
           <span className="font-mono text-[11px] text-muted-foreground">
-            v{installation.installed_version}
-            {hasUpdate && installation.available_version
-              ? ` → v${installation.available_version}`
-              : ""}
+            {hasUpdate && installation.available_version ? t(
+              "v{installed_version} → v{available_version}",
+              {
+                installed_version: installation.installed_version,
+                available_version: installation.available_version,
+              },
+            ) : t("v{installed_version}", { installed_version: installation.installed_version })}
           </span>
         </div>
       </div>
@@ -789,11 +795,14 @@ function InstalledRow({
             <ArrowUpCircle className="h-4 w-4" aria-hidden />
           )}
           {updating
-            ? "Updating…"
-            : `Update to v${installation.available_version}`}
+            ? t("Updating…")
+            : t(
+              "Update to v{available_version}",
+              { available_version: String(installation.available_version) },
+            )}
         </Button>
       ) : (
-        <span className="text-[11px] text-muted-foreground">Up to date</span>
+        <span className="text-[11px] text-muted-foreground">{t("Up to date")}</span>
       )}
     </li>
   );
@@ -805,7 +814,7 @@ function CatalogSkeleton() {
   return (
     <Loading
       data-testid="catalog-skeleton"
-      label="Loading packages…"
+      label={t("Loading packages…")}
       className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3"
     >
       {[0, 1, 2, 3, 4, 5].map((i) => (
@@ -825,7 +834,7 @@ function CatalogSkeleton() {
 
 function InstalledSkeleton() {
   return (
-    <Loading data-testid="installed-skeleton" label="Loading installed packages…" className="flex flex-col gap-2">
+    <Loading data-testid="installed-skeleton" label={t("Loading installed packages…")} className="flex flex-col gap-2">
       {[0, 1, 2].map((i) => (
         <Skeleton key={i} className="h-16 rounded-lg" />
       ))}
@@ -838,8 +847,8 @@ function EmptyCatalog() {
     <EmptyState
       data-testid="empty-catalog"
       icon={<PackageOpen />}
-      title="No packages yet"
-      description="Add and sync a registry to populate the catalog with community skill profiles and MCP connectors."
+      title={t("No packages yet")}
+      description={t("Add and sync a registry to populate the catalog with community skill profiles and MCP connectors.")}
     />
   );
 }
@@ -849,8 +858,8 @@ function EmptySearch({ query }: { query: string }) {
     <EmptyState
       data-testid="empty-search"
       icon={<Search />}
-      title="No packages match"
-      description={`Nothing matches "${query}". Try a different term or clear the search.`}
+      title={t("No packages match")}
+      description={t("Nothing matches \"{query}\". Try a different term or clear the search.", { query })}
     />
   );
 }
@@ -860,8 +869,8 @@ function EmptyInstalled() {
     <EmptyState
       data-testid="empty-installed"
       icon={<Boxes />}
-      title="Nothing installed yet"
-      description="Browse the catalog and install a package to see it here."
+      title={t("Nothing installed yet")}
+      description={t("Browse the catalog and install a package to see it here.")}
     />
   );
 }
@@ -870,8 +879,8 @@ function CatalogError({ onRetry }: { onRetry?: () => void }) {
   return (
     <ErrorState
       data-testid="catalog-error"
-      title="Catalog unavailable"
-      description="The marketplace registry is unreachable — check back shortly."
+      title={t("Catalog unavailable")}
+      description={t("The marketplace registry is unreachable — check back shortly.")}
       onRetry={onRetry}
     />
   );
@@ -881,8 +890,8 @@ function NoDetail({ loading }: { loading: boolean }) {
   return (
     <EmptyState
       icon={<PackageOpen />}
-      title={loading ? "Loading the catalog…" : "Select a package"}
-      description={loading ? undefined : "Inspect its manifest and verification, then install it."}
+      title={loading ? t("Loading the catalog…") : t("Select a package")}
+      description={loading ? undefined : t("Inspect its manifest and verification, then install it.")}
       className="h-full border-none bg-transparent"
     />
   );

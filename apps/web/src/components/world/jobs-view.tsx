@@ -15,19 +15,22 @@ import { useCurrentUser } from "@/lib/api/hooks";
 import type { WorldJobOut } from "@/lib/api/types";
 import { useWorldEdit, useWorldJobs } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
 import { Paged } from "./paged";
 import { errorDetail, formatTimestamp } from "./world-format";
 
 const KINDS: Record<WorldJobOut["kind"], string> = {
-  document: "Reading",
-  upkeep: "Upkeep",
-  sync: "Sync",
+  get document() { return t("Reading"); },
+  get upkeep() { return t("Upkeep"); },
+  get sync() { return t("Sync"); },
 };
 const STATES: Record<WorldJobOut["state"], string> = {
-  running: "Running",
-  failed: "Failed",
-  waiting: "Waiting",
-  cancelled: "Cancelled",
+  get running() { return t("Running"); },
+  get failed() { return t("Failed"); },
+  get waiting() { return t("Waiting"); },
+  get cancelled() { return t("Cancelled"); },
 };
 
 /** Retry or cancel, for an admin only. */
@@ -54,11 +57,11 @@ export function ChangeJob({
           disabled={edit.isPending}
           onClick={send}
         >
-          Retry <span className="sr-only">{job.name}</span>
+          {t("Retry")}{" "}<span className="sr-only">{job.name}</span>
         </Button>
       ) : (
         <ConfirmButton
-          label="Cancel job"
+          label={t("Cancel job")}
           name={job.name}
           pending={edit.isPending}
           onConfirm={send}
@@ -79,26 +82,25 @@ export function JobsView({ client = apiClient }: { client?: ScfApiClient }) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          Knowledge jobs
+          {t("Knowledge jobs")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          What SCF is reading and keeping up in the background. A cancelled
-          reading leaves nothing behind.
+          {t("What SCF is reading and keeping up in the background. A cancelled reading leaves nothing behind.")}
         </p>
       </div>
       <Paged
         query={jobs}
-        name="Jobs"
+        name={t("Jobs")}
         icon={<ListChecks aria-hidden />}
-        emptyTitle="No background work"
-        emptyText="Nothing runs, waits or failed."
+        emptyTitle={t("No background work")}
+        emptyText={t("Nothing runs, waits or failed.")}
       >
         {(items: WorldJobOut[]) => (
           <div className="overflow-x-auto rounded-lg border border-border bg-card">
             <table className="w-full text-left text-sm">
               <thead className="text-muted-foreground">
                 <tr>
-                  {["Job", "State", "Reason", "Cost", "Since", "Actions"].map(
+                  {[t("Job"), t("State"), t("Reason"), t("Cost"), t("Since"), t("Actions")].map(
                     (title) => (
                       <th key={title} scope="col" className="px-4 py-2 font-medium">
                         {title}
@@ -118,16 +120,16 @@ export function JobsView({ client = apiClient }: { client?: ScfApiClient }) {
                     </th>
                     <td className="px-4 py-2">{STATES[job.state]}</td>
                     <td className="px-4 py-2 text-muted-foreground">
-                      {job.reason ?? "None"}
+                      {job.reason ?? t("None")}
                       {job.next_attempt_at ? (
                         <span className="block">
-                          Next try {formatTimestamp(job.next_attempt_at)}
+                          {t("Next try {next_attempt_at}", { next_attempt_at: formatTimestamp(job.next_attempt_at) })}
                         </span>
                       ) : null}
                     </td>
                     <td className="px-4 py-2">
                       {job.cost_usd === null
-                        ? "Not measured"
+                        ? t("Not measured")
                         : `$${job.cost_usd.toFixed(4)}`}
                     </td>
                     <td className="px-4 py-2">{formatTimestamp(job.since)}</td>

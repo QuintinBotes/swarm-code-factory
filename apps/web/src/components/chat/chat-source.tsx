@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { sourceName } from "@/components/world/world-format";
 import type { ChatSource } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 const LINK = "text-foreground underline underline-offset-4";
 
@@ -14,15 +15,18 @@ export function ChatSourcePanel({ source, onClose }: { source: ChatSource; onClo
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => heading.current?.focus(), [source]);
 
-  const lines = source.start_line ? `, lines ${source.start_line} to ${source.end_line}` : "";
+  const lines = source.start_line ? t(
+    ", lines {start_line} to {end_line}",
+    { start_line: source.start_line, end_line: String(source.end_line) },
+  ) : "";
   const dates = [
-    source.valid_from && `from ${source.valid_from}`,
-    source.valid_to && `until ${source.valid_to}`,
+    source.valid_from && t("from {valid_from}", { valid_from: source.valid_from }),
+    source.valid_to && t("until {valid_to}", { valid_to: source.valid_to }),
   ].filter(Boolean);
 
   return (
     <aside
-      aria-label="Source"
+      aria-label={t("Source")}
       onKeyDown={(event) => {
         if (event.key === "Escape") onClose();
       }}
@@ -30,10 +34,10 @@ export function ChatSourcePanel({ source, onClose }: { source: ChatSource; onClo
     >
       <div className="flex items-center justify-between gap-2">
         <h2 ref={heading} tabIndex={-1} className="font-semibold text-foreground outline-none">
-          Source {source.number}
+          {t("Source {number}", { number: source.number })}
         </h2>
         <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-          Close
+          {t("Close")}
         </Button>
       </div>
       <p className="break-all text-muted-foreground">
@@ -43,7 +47,7 @@ export function ChatSourcePanel({ source, onClose }: { source: ChatSource; onClo
       {source.kind === "fact" ? (
         <>
           <p className="break-words text-foreground">{source.text}</p>
-          {dates.length > 0 ? <p className="text-muted-foreground">True {dates.join(" ")}</p> : null}
+          {dates.length > 0 ? <p className="text-muted-foreground">{t("True {dates}", { dates: dates.join(" ") })}</p> : null}
           {source.quote ? (
             <blockquote className="border-l-2 border-border pl-3">
               <mark>{source.quote}</mark>
@@ -54,12 +58,12 @@ export function ChatSourcePanel({ source, onClose }: { source: ChatSource; onClo
               href={`/world/documents/${source.document_id}#${new URLSearchParams({ quote: source.quote ?? "" })}`}
               className={LINK}
             >
-              Open the document
+              {t("Open the document")}
             </Link>
           ) : null}
           {source.subject_id ? (
             <Link href={`/world?entity=${encodeURIComponent(source.subject_id)}`} className={LINK}>
-              Open in the knowledge graph
+              {t("Open in the knowledge graph")}
             </Link>
           ) : null}
         </>
@@ -79,7 +83,7 @@ function DatabaseRows({ source }: { source: ChatSource }) {
   return (
     <>
       <details>
-        <summary className="cursor-pointer text-foreground">The query</summary>
+        <summary className="cursor-pointer text-foreground">{t("The query")}</summary>
         <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs">{source.sql}</pre>
         {parameters.length > 0 ? (
           <ol className="mt-2 text-xs text-muted-foreground">
@@ -94,7 +98,7 @@ function DatabaseRows({ source }: { source: ChatSource }) {
       <div
         className="max-h-96 overflow-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         role="region"
-        aria-label="Rows"
+        aria-label={t("Rows")}
         tabIndex={0}
       >
         <table className="w-full border-collapse text-left text-xs">
@@ -113,7 +117,7 @@ function DatabaseRows({ source }: { source: ChatSource }) {
               <tr key={index}>
                 {row.map((value, column) => (
                   <td key={column} className="border-b border-border px-2 py-1 align-top">
-                    {value ?? <span className="text-muted-foreground">empty</span>}
+                    {value ?? <span className="text-muted-foreground">{t("empty")}</span>}
                   </td>
                 ))}
               </tr>

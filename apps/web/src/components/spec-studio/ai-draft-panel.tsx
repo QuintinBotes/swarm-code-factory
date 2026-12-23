@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useDraftSpec } from "@/lib/api/spec-studio";
 import type { SpecDraft } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export interface AiDraftPanelProps {
   epicId?: string;
@@ -27,7 +28,7 @@ export interface AiDraftPanelProps {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
-  return "Something went wrong";
+  return t("Something went wrong");
 }
 
 /**
@@ -113,19 +114,18 @@ export function AiDraftPanel({
     >
       <div className="flex items-center gap-2">
         <Sparkles className="h-4 w-4 text-primary" aria-hidden />
-        <h3 className="font-display text-sm font-semibold text-foreground">Draft with AI</h3>
+        <h3 className="font-display text-sm font-semibold text-foreground">{t("Draft with AI")}</h3>
       </div>
       <p className="text-xs text-muted-foreground">
-        Describe the goal in one line — a draft spec.md streams in below. It&rsquo;s a starting
-        point: review and refine before saving.
+        {t("Describe the goal in one line — a draft spec.md streams in below. It’s a starting point: review and refine before saving.")}
       </p>
       <div className="flex gap-2">
         <input
           data-testid="ai-draft-goal"
-          aria-label="One-line goal"
+          aria-label={t("One-line goal")}
           value={goal}
           onChange={(event) => setGoal(event.target.value)}
-          placeholder="e.g. Let customers search orders by name"
+          placeholder={t("e.g. Let customers search orders by name")}
           disabled={draftSpec.isPending}
           className="flex-1 rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
@@ -135,7 +135,7 @@ export function AiDraftPanel({
           disabled={!goal.trim() || draftSpec.isPending}
           data-testid="ai-draft-submit"
         >
-          {draftSpec.isPending ? "Drafting…" : "Draft with AI"}
+          {draftSpec.isPending ? t("Drafting…") : t("Draft with AI")}
         </Button>
       </div>
 
@@ -152,13 +152,13 @@ export function AiDraftPanel({
               className="inline-flex items-center rounded-full border border-warning/30 bg-warning/5 px-2 py-0.5 font-medium text-warning"
               data-testid="ai-draft-badge"
             >
-              Draft — review before saving
+              {t("Draft — review before saving")}
             </span>
             <span
               className="rounded-full border border-border bg-muted/40 px-2 py-0.5 font-mono"
               data-testid="ai-draft-model"
             >
-              {draftSpec.data.model} · senior tier
+              {t("{model} · senior tier", { model: draftSpec.data.model })}
             </span>
             {typeof usage?.cost_usd === "number" ? (
               <span
@@ -168,7 +168,7 @@ export function AiDraftPanel({
                 ${usage.cost_usd.toFixed(4)}
               </span>
             ) : null}
-            {streaming ? <span data-testid="ai-draft-streaming">Streaming…</span> : null}
+            {streaming ? <span data-testid="ai-draft-streaming">{t("Streaming…")}</span> : null}
           </div>
           <pre
             data-testid="ai-draft-stream"
@@ -178,8 +178,10 @@ export function AiDraftPanel({
           </pre>
           {draftSpec.data.parse_error ? (
             <p className="text-xs text-danger" data-testid="ai-draft-parse-error">
-              Draft didn&rsquo;t fully parse: {draftSpec.data.parse_error}. You can still edit it
-              as Markdown.
+              {t(
+                "Draft didn’t fully parse: {parse_error}. You can still edit it as Markdown.",
+                { parse_error: draftSpec.data.parse_error },
+              )}
             </p>
           ) : null}
         </div>

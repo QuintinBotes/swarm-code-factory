@@ -4,6 +4,7 @@ import { Bookmark, Check, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
 import type { BoardView } from "@/lib/board/filters";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface SavedFiltersBarProps {
@@ -49,7 +50,7 @@ export function SavedFiltersBar({
   return (
     <div
       role="toolbar"
-      aria-label="Saved filters"
+      aria-label={t("Saved filters")}
       className="flex items-center gap-2 overflow-x-auto pb-1"
     >
       {views.map((view) => {
@@ -76,7 +77,7 @@ export function SavedFiltersBar({
             {removable ? (
               <button
                 type="button"
-                aria-label={`Delete ${view.label} view`}
+                aria-label={t("Delete {label} view", { label: view.label })}
                 onClick={() => onDelete(view.id)}
                 className="mr-1 rounded-full p-0.5 text-muted-foreground hover:text-danger"
               >
@@ -94,8 +95,8 @@ export function SavedFiltersBar({
               autoFocus
               value={label}
               onChange={(event) => setLabel(event.target.value)}
-              placeholder="View name"
-              aria-label="View name"
+              placeholder={t("View name")}
+              aria-label={t("View name")}
               className="h-7 w-32 rounded-md border border-input bg-background px-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <button
@@ -104,7 +105,7 @@ export function SavedFiltersBar({
               className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-xs font-medium hover:bg-accent hover:text-accent-foreground disabled:opacity-50"
             >
               <Check className="h-3 w-3" />
-              Save
+              {t("Save")}
             </button>
           </form>
         ) : (
@@ -120,7 +121,7 @@ export function SavedFiltersBar({
             )}
           >
             <Bookmark className="h-3 w-3" />
-            Save view
+            {t("Save view")}
           </button>
         )}
       </div>

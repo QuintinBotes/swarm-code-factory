@@ -15,6 +15,7 @@ import { toast } from "@/components/ui/toast";
 import { ApiError, type ScfApiClient } from "@/lib/api/client";
 import { usePublishListing, useRegistries } from "@/lib/api/marketplace";
 import type { ArtifactKind, ListingPublishRequest } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { kindLabel } from "./marketplace-meta";
@@ -46,7 +47,7 @@ function errorMessageFrom(error: unknown): string {
     if (typeof body?.detail === "string") return body.detail;
   }
   if (error instanceof Error) return error.message;
-  return "Publish failed.";
+  return t("Publish failed.");
 }
 
 /**
@@ -127,7 +128,10 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
 
     publish.mutate(request, {
       onSuccess: (listing) => {
-        toast.success(`Published ${listing.name} · v${listing.latest_version}`);
+        toast.success(t(
+          "Published {name} · v{latest_version}",
+          { name: listing.name, latest_version: listing.latest_version },
+        ));
         reset();
         onOpenChange(false);
       },
@@ -156,10 +160,9 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
         aria-describedby="publish-dialog-desc"
       >
         <DialogHeader>
-          <DialogTitle className="font-display">Publish a package</DialogTitle>
+          <DialogTitle className="font-display">{t("Publish a package")}</DialogTitle>
           <DialogDescription id="publish-dialog-desc">
-            Author a skill profile or MCP connector straight into a registry your
-            workspace owns — the offline CLI publishing step, in-app.
+            {t("Author a skill profile or MCP connector straight into a registry your workspace owns — the offline CLI publishing step, in-app.")}
           </DialogDescription>
         </DialogHeader>
 
@@ -171,19 +174,18 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
               className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/5 px-3 py-2.5 text-xs text-foreground"
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" aria-hidden />
-              No registry available to publish into yet. Add a registry first (the
-              read-only official registry cannot accept publishes).
+              {t("No registry available to publish into yet. Add a registry first (the read-only official registry cannot accept publishes).")}
             </div>
           ) : null}
 
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1 text-sm">
-              <span className="font-medium">Registry</span>
+              <span className="font-medium">{t("Registry")}</span>
               <select
                 value={effectiveRegistryId}
                 onChange={(e) => setRegistryId(e.target.value)}
                 disabled={registries.length === 0}
-                aria-label="Registry"
+                aria-label={t("Registry")}
                 className={inputClass}
               >
                 {registries.map((r) => (
@@ -194,11 +196,11 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
               </select>
             </label>
             <label className="flex flex-col gap-1 text-sm">
-              <span className="font-medium">Kind</span>
+              <span className="font-medium">{t("Kind")}</span>
               <select
                 value={kind}
                 onChange={(e) => onKindChange(e.target.value as ArtifactKind)}
-                aria-label="Kind"
+                aria-label={t("Kind")}
                 className={inputClass}
               >
                 {PUBLISHABLE_KINDS.map((k) => (
@@ -212,67 +214,67 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
 
           <div className="grid grid-cols-2 gap-3">
             <label className="flex flex-col gap-1 text-sm">
-              <span className="font-medium">Slug</span>
+              <span className="font-medium">{t("Slug")}</span>
               <input
                 value={slug}
                 onChange={(e) => setSlug(e.target.value)}
-                placeholder="my-connector"
-                aria-label="Slug"
+                placeholder={t("my-connector")}
+                aria-label={t("Slug")}
                 className={inputClass}
               />
             </label>
             <label className="flex flex-col gap-1 text-sm">
-              <span className="font-medium">Version</span>
+              <span className="font-medium">{t("Version")}</span>
               <input
                 value={version}
                 onChange={(e) => setVersion(e.target.value)}
                 placeholder="1.0.0"
-                aria-label="Version"
+                aria-label={t("Version")}
                 className={cn(inputClass, "font-mono")}
               />
             </label>
           </div>
 
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">Name</span>
+            <span className="font-medium">{t("Name")}</span>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="My Connector"
-              aria-label="Name"
+              placeholder={t("My Connector")}
+              aria-label={t("Name")}
               className={inputClass}
             />
           </label>
 
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">Summary</span>
+            <span className="font-medium">{t("Summary")}</span>
             <input
               value={summary}
               onChange={(e) => setSummary(e.target.value)}
-              placeholder="One line describing what it does"
-              aria-label="Summary"
+              placeholder={t("One line describing what it does")}
+              aria-label={t("Summary")}
               className={inputClass}
             />
           </label>
 
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">Tags (comma-separated)</span>
+            <span className="font-medium">{t("Tags (comma-separated)")}</span>
             <input
               value={tags}
               onChange={(e) => setTags(e.target.value)}
-              placeholder="python, backend"
-              aria-label="Tags"
+              placeholder={t("python, backend")}
+              aria-label={t("Tags")}
               className={inputClass}
             />
           </label>
 
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">Artifact (JSON)</span>
+            <span className="font-medium">{t("Artifact (JSON)")}</span>
             <textarea
               value={artifactText}
               onChange={(e) => setArtifactText(e.target.value)}
               rows={6}
-              aria-label="Artifact JSON"
+              aria-label={t("Artifact JSON")}
               spellCheck={false}
               className={cn(
                 "w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs outline-none",
@@ -300,7 +302,7 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
               onClick={() => onOpenChange(false)}
               disabled={publish.isPending}
             >
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button
               type="submit"
@@ -309,7 +311,7 @@ export function PublishDialog({ open, onOpenChange, client }: PublishDialogProps
               disabled={!canSubmit}
             >
               <Upload className="h-4 w-4" aria-hidden />
-              {publish.isPending ? "Publishing…" : "Publish"}
+              {publish.isPending ? t("Publishing…") : t("Publish")}
             </Button>
           </div>
         </form>

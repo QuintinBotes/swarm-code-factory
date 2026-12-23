@@ -12,6 +12,7 @@ import type {
 } from "@/lib/api/types";
 import { STATUS_LABELS } from "@/lib/board/status";
 import { buildRoadmap, NO_EPIC_ID, type RoadmapColumn } from "@/lib/board/roadmap";
+import { locale, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface DepthRoadmapProps {
@@ -45,7 +46,7 @@ function formatRange(column: RoadmapColumn): string | null {
     if (Number.isNaN(t)) {
       return "…";
     }
-    return new Date(t).toLocaleDateString(undefined, {
+    return new Date(t).toLocaleDateString(locale(), {
       month: "short",
       day: "numeric",
     });
@@ -73,9 +74,9 @@ export function DepthRoadmap({
         className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border p-12 text-center"
       >
         <Flag aria-hidden className="h-6 w-6 text-muted-foreground" />
-        <p className="text-sm font-medium">Nothing scheduled yet</p>
+        <p className="text-sm font-medium">{t("Nothing scheduled yet")}</p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          Assign tasks to a sprint and epic to see them laid out on the roadmap.
+          {t("Assign tasks to a sprint and epic to see them laid out on the roadmap.")}
         </p>
       </div>
     );
@@ -98,7 +99,7 @@ export function DepthRoadmap({
       >
         {/* Milestone track */}
         <div className="sticky left-0 z-10 border-b border-r border-border bg-card px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          Milestones
+          {t("Milestones")}
         </div>
         {roadmap.columns.map((column) => {
           const pins = roadmap.milestones.filter((m) => m.columnId === column.id);
@@ -124,7 +125,7 @@ export function DepthRoadmap({
 
         {/* Sprint header row */}
         <div className="sticky left-0 z-10 border-b border-r border-border bg-card px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Epic
+          {t("Epic")}
         </div>
         {roadmap.columns.map((column) => (
           <div
@@ -180,8 +181,8 @@ function RoadmapLaneRow({ laneId, label, columns, cells }: RoadmapLaneRowProps) 
           <Link
             href={`/specs/new?epicId=${encodeURIComponent(laneId)}`}
             data-testid={`lane-create-spec-${laneId}`}
-            title={`Create a spec for ${label}`}
-            aria-label={`Create a spec for ${label}`}
+            title={t("Create a spec for {label}", { label })}
+            aria-label={t("Create a spec for {label}", { label })}
             className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <FilePlus2 className="h-3.5 w-3.5" aria-hidden />

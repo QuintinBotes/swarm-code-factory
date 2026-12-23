@@ -12,45 +12,46 @@ import { toast } from "@/components/ui/toast";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useInbox, useSetInboxItemState } from "@/lib/api/inbox";
 import type { ExceptionReason, InboxItem } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** Each reason's heading, in the order the page groups them: the urgent first. */
 const REASON_LABELS: Record<ExceptionReason, string> = {
-  kill_switch: "Factory stopped",
-  fuse_tripped: "Autonomy withdrawn",
-  benchmark_regression: "Benchmark regressions",
-  task_failed: "Failed background tasks",
-  canary_restore_failed: "Failed canary restores",
-  security_finding: "Security findings",
-  factory_paused: "Factory paused",
-  approval: "Approvals",
-  deploy_approval: "Deployments",
-  held_action: "Held actions",
-  approval_expired: "Expired approvals",
-  changes_requested: "Changes requested",
-  spec_question: "Spec questions",
-  spec_fact_changed: "Facts changed since a spec was approved",
-  spec_facts_unrecorded: "Facts behind an approval not recorded yet",
-  needs_human_input: "Runs needing input",
-  reviewer_unavailable: "No independent reviewer",
-  red_team_not_run: "Red team not run",
-  could_not_verify: "Could not be verified",
-  tests_weakened: "Tests weakened",
-  out_of_scope: "Outside the scope",
-  no_tests_command: "No tests command",
-  unproven: "Not proven",
-  merge_conflict: "Merge conflicts",
-  policy_denied: "Denied by policy",
-  retry_limit: "Retries used up",
-  revision_limit: "Revisions used up",
-  repair_limit: "Repairs used up",
-  run_limit: "Run limits reached",
-  spend_cap: "Spend caps reached",
-  not_ready: "Not ready to run",
-  run_failed: "Failed runs",
-  incident: "Incidents",
-  autonomy_proposal: "Autonomy promotions to confirm",
-  world_review: "Knowledge to review",
-  world_alert: "Knowledge that stopped coming in",
+  get kill_switch() { return t("Factory stopped"); },
+  get fuse_tripped() { return t("Autonomy withdrawn"); },
+  get benchmark_regression() { return t("Benchmark regressions"); },
+  get task_failed() { return t("Failed background tasks"); },
+  get canary_restore_failed() { return t("Failed canary restores"); },
+  get security_finding() { return t("Security findings"); },
+  get factory_paused() { return t("Factory paused"); },
+  get approval() { return t("Approvals"); },
+  get deploy_approval() { return t("Deployments"); },
+  get held_action() { return t("Held actions"); },
+  get approval_expired() { return t("Expired approvals"); },
+  get changes_requested() { return t("Changes requested"); },
+  get spec_question() { return t("Spec questions"); },
+  get spec_fact_changed() { return t("Facts changed since a spec was approved"); },
+  get spec_facts_unrecorded() { return t("Facts behind an approval not recorded yet"); },
+  get needs_human_input() { return t("Runs needing input"); },
+  get reviewer_unavailable() { return t("No independent reviewer"); },
+  get red_team_not_run() { return t("Red team not run"); },
+  get could_not_verify() { return t("Could not be verified"); },
+  get tests_weakened() { return t("Tests weakened"); },
+  get out_of_scope() { return t("Outside the scope"); },
+  get no_tests_command() { return t("No tests command"); },
+  get unproven() { return t("Not proven"); },
+  get merge_conflict() { return t("Merge conflicts"); },
+  get policy_denied() { return t("Denied by policy"); },
+  get retry_limit() { return t("Retries used up"); },
+  get revision_limit() { return t("Revisions used up"); },
+  get repair_limit() { return t("Repairs used up"); },
+  get run_limit() { return t("Run limits reached"); },
+  get spend_cap() { return t("Spend caps reached"); },
+  get not_ready() { return t("Not ready to run"); },
+  get run_failed() { return t("Failed runs"); },
+  get incident() { return t("Incidents"); },
+  get autonomy_proposal() { return t("Autonomy promotions to confirm"); },
+  get world_review() { return t("Knowledge to review"); },
+  get world_alert() { return t("Knowledge that stopped coming in"); },
 };
 
 export const INBOX_REASONS = Object.entries(REASON_LABELS) as [
@@ -78,7 +79,7 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
   if (query.isError) {
     return (
       <ErrorState
-        title="Could not load the inbox"
+        title={t("Could not load the inbox")}
         description={query.error.message}
       />
     );
@@ -86,19 +87,19 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
   const unhide = (item: InboxItem) =>
     mark
       .mutateAsync({ itemId: item.id, state: "open" })
-      .catch(() => toast.error(`Could not put “${item.title}” back.`));
+      .catch(() => toast.error(t("Could not put “{title}” back.", { title: item.title })));
   const hide = (item: InboxItem) =>
     mark.mutateAsync({ itemId: item.id, state: "dismissed" }).then(
       () =>
         toast(
           waitsOnPerson(item)
-            ? `Hidden, not decided: “${item.title}” is still waiting.`
-            : `Hidden: “${item.title}”.`,
+            ? t("Hidden, not decided: “{title}” is still waiting.", { title: item.title })
+            : t("Hidden: “{title}”.", { title: item.title }),
           "info",
           10_000,
-          { label: "Undo", onClick: () => unhide(item) },
+          { label: t("Undo"), onClick: () => unhide(item) },
         ),
-      () => toast.error(`Could not hide “${item.title}”.`),
+      () => toast.error(t("Could not hide “{title}”.", { title: item.title })),
     );
 
   const items = query.data.filter((item) => item.state === "open");
@@ -110,8 +111,8 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
       <EmptyState
         data-testid="inbox-empty"
         icon={<Inbox aria-hidden />}
-        title="Nothing is waiting on you"
-        description="Approvals, parked or failed runs and pull requests with changes requested appear here."
+        title={t("Nothing is waiting on you")}
+        description={t("Approvals, parked or failed runs and pull requests with changes requested appear here.")}
       />
     );
   }
@@ -120,8 +121,8 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
       {items.length === 0 ? (
         <EmptyState
           icon={<Inbox aria-hidden />}
-          title="Everything still waiting on you is hidden"
-          description="Hiding an item decides nothing. What you hid is listed below."
+          title={t("Everything still waiting on you is hidden")}
+          description={t("Hiding an item decides nothing. What you hid is listed below.")}
         />
       ) : null}
       {INBOX_REASONS.map(([reason, label]) => {
@@ -144,7 +145,7 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
                 <InboxRow
                   key={item.id}
                   item={item}
-                  toggle="Hide"
+                  toggle={t("Hide")}
                   onToggle={() => void hide(item)}
                 />
               ))}
@@ -155,14 +156,14 @@ export function InboxView({ client = apiClient }: InboxViewProps) {
       {hidden.length > 0 ? (
         <details data-testid="inbox-hidden" open={items.length === 0}>
           <summary className="cursor-pointer text-sm font-semibold text-muted-foreground">
-            {hidden.length} hidden, still waiting
+            {t("{count} hidden, still waiting", { count: hidden.length })}
           </summary>
           <ul className="mt-2 flex flex-col gap-1">
             {hidden.map((item) => (
               <InboxRow
                 key={item.id}
                 item={item}
-                toggle="Show again"
+                toggle={t("Show again")}
                 onToggle={() => void unhide(item)}
               />
             ))}
@@ -185,7 +186,7 @@ function InboxRow({
 }: {
   item: InboxItem;
   /** What the row's button does to it, in the member's own inbox only. */
-  toggle: "Hide" | "Show again";
+  toggle: string;
   onToggle: () => void;
 }) {
   return (
@@ -201,16 +202,19 @@ function InboxRow({
           {item.title}
         </Link>
         <span className="truncate text-xs text-muted-foreground">
-          {item.reason} · waiting since {relativeTime(item.waiting_since)}
+          {t(
+            "{reason} · waiting since {waiting_since}",
+            { reason: item.reason, waiting_since: relativeTime(item.waiting_since) },
+          )}
         </span>
       </span>
       {item.kind === "approval" ? (
         <Button asChild size="sm">
           <Link
             href={item.link}
-            aria-label={`Review and decide: ${item.title}`}
+            aria-label={t("Review and decide: {title}", { title: item.title })}
           >
-            Review and decide
+            {t("Review and decide")}
           </Link>
         </Button>
       ) : null}

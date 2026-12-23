@@ -20,6 +20,7 @@ import { useApprovalContext, useDecideApproval } from "@/lib/api/approvals";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { inboxKeys, useInbox } from "@/lib/api/inbox";
 import type { ApprovalAction, ExceptionReason, InboxItem } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { changeHref } from "./change-drawer";
@@ -103,7 +104,7 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
   if (query.isError) {
     return (
       <ErrorState
-        title="Could not load the inbox"
+        title={t("Could not load the inbox")}
         description={query.error.message}
         onRetry={() => void query.refetch()}
       />
@@ -111,10 +112,10 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
   }
   return (
     <div className="flex flex-col gap-4">
-      <h1 className="text-xl font-semibold">Inbox</h1>
+      <h1 className="text-xl font-semibold">{t("Inbox")}</h1>
       {reasons.length > 0 ? (
-        <div role="group" aria-label="Filter by reason" className="flex flex-wrap gap-2">
-          {[{ reason: null, label: "All", count: open.length }, ...reasons].map((option) => (
+        <div role="group" aria-label={t("Filter by reason")} className="flex flex-wrap gap-2">
+          {[{ reason: null, label: t("All"), count: open.length }, ...reasons].map((option) => (
             <Button
               key={option.label}
               size="sm"
@@ -129,7 +130,7 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
       ) : null}
       {selected ? (
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(18rem,24rem)_1fr]">
-          <ul ref={list} aria-label="Waiting on you" className="flex flex-col gap-1">
+          <ul ref={list} aria-label={t("Waiting on you")} className="flex flex-col gap-1">
             {shown.map((item) => (
               <li key={item.id}>
                 <button
@@ -161,18 +162,21 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
           <section
             ref={detail}
             tabIndex={-1}
-            aria-label="Selected item"
+            aria-label={t("Selected item")}
             className="min-w-0 overflow-hidden rounded-lg border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <header className="flex items-start justify-between gap-3 border-b border-border px-6 py-4">
               <div className="min-w-0">
                 <h2 className="break-words text-lg font-semibold">{selected.title}</h2>
                 <p className="text-xs text-muted-foreground">
-                  {selected.reason} · waiting since {relativeTime(selected.waiting_since)}
+                  {t(
+                    "{reason} · waiting since {waiting_since}",
+                    { reason: selected.reason, waiting_since: relativeTime(selected.waiting_since) },
+                  )}
                 </p>
               </div>
               <Button size="sm" variant="outline" onClick={() => snooze(selected, true)}>
-                Snooze
+                {t("Snooze")}
               </Button>
             </header>
             {selected.kind === "approval" ? (
@@ -180,7 +184,7 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
             ) : (
               <div className="flex gap-2 px-6 py-5">
                 <Button asChild size="sm">
-                  <Link href={selected.link}>Open</Link>
+                  <Link href={selected.link}>{t("Open")}</Link>
                 </Button>
                 {selected.id.startsWith("run:") ? (
                   <ChangeLink runId={selected.id.split(":")[1]} />
@@ -192,13 +196,13 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
       ) : (
         <EmptyState
           icon={<Inbox aria-hidden />}
-          title={snoozed.length > 0 ? "Everything that needs you is snoozed" : "Nothing needs you"}
+          title={snoozed.length > 0 ? t("Everything that needs you is snoozed") : t("Nothing needs you")}
         />
       )}
       {snoozed.length > 0 ? (
         <details>
           <summary className="cursor-pointer text-sm font-medium text-muted-foreground">
-            {snoozed.length} snoozed
+            {t("{count} snoozed", { count: snoozed.length })}
           </summary>
           <ul className="mt-2 flex flex-col gap-1">
             {snoozed.map((item) => (
@@ -208,7 +212,7 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
               >
                 <span className="min-w-0 truncate">{item.title}</span>
                 <Button size="sm" variant="ghost" onClick={() => snooze(item, false)}>
-                  Show again <span className="sr-only">{item.title}</span>
+                  {t("Show again")}{" "}<span className="sr-only">{item.title}</span>
                 </Button>
               </li>
             ))}
@@ -217,7 +221,7 @@ export function InboxScreen({ client = apiClient }: { client?: ScfApiClient }) {
       ) : null}
       {hiddenInApp > 0 ? (
         <Link href="/inbox" className="text-sm text-muted-foreground underline">
-          {hiddenInApp} hidden in the current app, still waiting
+          {t("{hiddenInApp} hidden in the current app, still waiting", { hiddenInApp })}
         </Link>
       ) : null}
     </div>
@@ -228,7 +232,7 @@ function ChangeLink({ runId }: { runId: string }) {
   return (
     <Button asChild size="sm" variant="outline">
       <Link href={changeHref(runId)} scroll={false}>
-        Show the change
+        {t("Show the change")}
       </Link>
     </Button>
   );
@@ -253,7 +257,10 @@ function ApprovalDetail({ item, client }: { item: InboxItem; client: ScfApiClien
   const submit = (decision: ApprovalAction) =>
     holdDecision(
       item.id,
-      `${ACTION_META[decision].label}: “${item.title}”. Sent in 10 seconds.`,
+      t(
+        "{label}: “{title}”. Sent in 10 seconds.",
+        { label: ACTION_META[decision].label, title: item.title },
+      ),
       async () => {
         try {
           await decide.mutateAsync({

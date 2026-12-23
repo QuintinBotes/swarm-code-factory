@@ -42,6 +42,7 @@ import {
   type SsoConfig,
   type SsoRole,
 } from "@/lib/api/types";
+import { rich, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { CopyField } from "./copy-field";
@@ -62,10 +63,10 @@ const FIELD =
   "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const ROLE_LABELS: Record<SsoRole, string> = {
-  admin: "Admin",
-  member: "Member",
-  viewer: "Viewer",
-  "agent-runner": "Agent runner",
+  get admin() { return t("Admin||role"); },
+  get member() { return t("Member"); },
+  get viewer() { return t("Viewer"); },
+  get "agent-runner"() { return t("Agent runner"); },
 };
 
 interface SamlForm {
@@ -119,7 +120,7 @@ function configToForm(config: SsoConfig | null): SamlForm {
 function saveErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to change SSO settings.";
+      return t("You don't have permission to change SSO settings.");
     if (error.status === 409) {
       const detail =
         error.body && typeof error.body === "object"
@@ -129,17 +130,20 @@ function saveErrorMessage(error: unknown): string {
         const kind = (detail as { error?: string; domain?: string }).error;
         if (kind === "domain_conflict") {
           const domain = (detail as { domain?: string }).domain;
-          return `The domain ${domain ?? ""} is already claimed by another workspace.`.trim();
+          return t(
+            "The domain {domain} is already claimed by another workspace.",
+            { domain: domain ?? "" },
+          ).trim();
         }
         if (kind === "last_admin")
-          return "Keep at least one local admin before turning SSO off.";
+          return t("Keep at least one local admin before turning SSO off.");
       }
-      return "That change conflicts with the current configuration.";
+      return t("That change conflicts with the current configuration.");
     }
     if (error.status === 400)
-      return "Some SAML details look invalid. Check the IdP fields and try again.";
+      return t("Some SAML details look invalid. Check the IdP fields and try again.");
   }
-  return "Couldn't save the configuration. Please try again.";
+  return t("Couldn't save the configuration. Please try again.");
 }
 
 /** The SSO protocol tab currently shown in the "Identity provider" card. */
@@ -305,7 +309,7 @@ export function SsoSettingsView({
         },
       },
       {
-        onSuccess: () => toast.success("SSO configuration saved."),
+        onSuccess: () => toast.success(t("SSO configuration saved.")),
         onError: (err) => setSaveError(saveErrorMessage(err)),
       },
     );
@@ -319,7 +323,7 @@ export function SsoSettingsView({
         { workspaceId, enabled: next },
         {
           onSuccess: () =>
-            toast.success(next ? "SSO enabled." : "SSO disabled."),
+            toast.success(next ? t("SSO enabled.") : t("SSO disabled.")),
           onError: (err) => setToggleError(saveErrorMessage(err)),
         },
       );
@@ -422,7 +426,7 @@ export function SsoSettingsView({
         },
       },
       {
-        onSuccess: () => toast.success("OIDC configuration saved."),
+        onSuccess: () => toast.success(t("OIDC configuration saved.")),
         onError: (err) => setOidcSaveError(saveErrorMessage(err)),
       },
     );
@@ -463,8 +467,8 @@ export function SsoSettingsView({
     () => [
       {
         id: "sso-save",
-        label: "Save SSO configuration",
-        group: "Settings",
+        label: t("Save SSO configuration"),
+        group: t("Settings"),
         icon: <Save />,
         run: () => saveRef.current(),
       },
@@ -496,10 +500,10 @@ export function SsoSettingsView({
             </span>
             <div>
               <h1 className="font-display text-xl font-semibold tracking-tight">
-                Single sign-on
+                {t("Single sign-on")}
               </h1>
               <p className="text-sm text-muted-foreground">
-                SAML federation and SCIM provisioning for your workspace.
+                {t("SAML federation and SCIM provisioning for your workspace.")}
               </p>
             </div>
           </div>
@@ -509,11 +513,11 @@ export function SsoSettingsView({
               checked={config?.enabled ?? false}
               disabled={!config || setEnabled.isPending}
               onCheckedChange={onToggleEnabled}
-              label={config?.enabled ? "SSO enabled" : "SSO disabled"}
+              label={config?.enabled ? t("SSO enabled") : t("SSO disabled")}
               description={
                 config
-                  ? "Members sign in through your IdP"
-                  : "Save a configuration first"
+                  ? t("Members sign in through your IdP")
+                  : t("Save a configuration first")
               }
             />
             {toggleError ? (
@@ -530,11 +534,11 @@ export function SsoSettingsView({
       {/* Identity provider (SAML or OIDC) */}
       <Card
         icon={<PlugZap className="h-5 w-5" aria-hidden />}
-        title="Identity provider"
+        title={t("Identity provider")}
         description={
           protocol === "oidc"
-            ? "The OpenID Connect details SCF uses to trust and validate your IdP."
-            : "The SAML details SCF uses to trust and validate your IdP."
+            ? t("The OpenID Connect details SCF uses to trust and validate your IdP.")
+            : t("The SAML details SCF uses to trust and validate your IdP.")
         }
       >
         {protocol === "saml" && !config ? (
@@ -542,8 +546,7 @@ export function SsoSettingsView({
             data-testid="sso-onboarding"
             className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground"
           >
-            Not configured yet. Enter your IdP&apos;s SAML details and save to
-            establish the trust link — you can enable SSO once it&apos;s in place.
+            {t("Not configured yet. Enter your IdP's SAML details and save to establish the trust link — you can enable SSO once it's in place.")}
           </div>
         ) : null}
         {protocol === "oidc" && !oidcConfig ? (
@@ -551,9 +554,7 @@ export function SsoSettingsView({
             data-testid="oidc-onboarding"
             className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground"
           >
-            Not configured yet. Enter your IdP&apos;s OpenID Connect details and
-            save to establish the trust link — you can enable OIDC sign-in once
-            it&apos;s in place.
+            {t("Not configured yet. Enter your IdP's OpenID Connect details and save to establish the trust link — you can enable OIDC sign-in once it's in place.")}
           </div>
         ) : null}
 
@@ -567,32 +568,32 @@ export function SsoSettingsView({
             }}
             className="flex flex-col gap-4"
           >
-            <Field label="IdP Entity ID" required>
+            <Field label={t("IdP Entity ID")} required>
               <input
                 value={form.idpEntityId}
                 onChange={(e) => patch("idpEntityId", e.target.value)}
-                placeholder="https://idp.example.com/saml/metadata"
+                placeholder={t("https://idp.example.com/saml/metadata")}
                 className={cn(FIELD, "font-mono text-xs")}
               />
             </Field>
   
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="IdP SSO URL" required>
+              <Field label={t("IdP SSO URL")} required>
                 <input
                   value={form.idpSsoUrl}
                   onChange={(e) => patch("idpSsoUrl", e.target.value)}
-                  placeholder="https://idp.example.com/sso"
+                  placeholder={t("https://idp.example.com/sso")}
                   className={cn(FIELD, "font-mono text-xs")}
                 />
               </Field>
               <div className="flex flex-col gap-1.5">
-                <Field label="IdP SLO URL">
+                <Field label={t("IdP SLO URL")}>
                   <input
                     value={form.idpSloUrl}
                     disabled
                     aria-describedby="idp-slo-help"
                     onChange={(e) => patch("idpSloUrl", e.target.value)}
-                    placeholder="https://idp.example.com/slo"
+                    placeholder={t("https://idp.example.com/slo")}
                     className={cn(
                       FIELD,
                       "font-mono text-xs disabled:cursor-not-allowed disabled:opacity-60",
@@ -610,32 +611,31 @@ export function SsoSettingsView({
                   id="idp-slo-help"
                   className="text-xs text-muted-foreground"
                 >
-                  Single Logout is not yet supported. SCF keeps any saved
-                  value but can&apos;t yet act on it during sign-out.
+                  {t("Single Logout is not yet supported. SCF keeps any saved value but can't yet act on it during sign-out.")}
                 </p>
               </div>
             </div>
   
             <Field
-              label="IdP signing certificate"
+              label={t("IdP signing certificate")}
               required
               hint={
                 countCerts(form.idpCert) > 0
-                  ? `${countCerts(form.idpCert)} PEM block${countCerts(form.idpCert) === 1 ? "" : "s"}`
-                  : "PEM"
+                  ? countCerts(form.idpCert) === 1 ? t("{idpCert} PEM block", { idpCert: countCerts(form.idpCert) }) : t("{idpCert} PEM blocks", { idpCert: countCerts(form.idpCert) })
+                  : t("PEM")
               }
             >
               <textarea
                 value={form.idpCert}
                 onChange={(e) => patch("idpCert", e.target.value)}
-                placeholder={"-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----"}
+                placeholder={t("-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----")}
                 rows={4}
                 className={cn(FIELD, "resize-y font-mono text-[11px] leading-relaxed")}
               />
             </Field>
   
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="NameID format">
+              <Field label={t("NameID format")}>
                 <select
                   value={form.nameIdFormat}
                   onChange={(e) => patch("nameIdFormat", e.target.value)}
@@ -653,7 +653,7 @@ export function SsoSettingsView({
                   ) : null}
                 </select>
               </Field>
-              <Field label="Default role" hint="for JIT-provisioned users">
+              <Field label={t("Default role")} hint={t("for JIT-provisioned users")}>
                 <select
                   value={form.defaultRole}
                   onChange={(e) => patch("defaultRole", e.target.value as SsoRole)}
@@ -670,31 +670,31 @@ export function SsoSettingsView({
   
             <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Security
+                {t("Security")}
               </h3>
               <SsoSwitch
                 checked={form.signAuthnRequests}
                 onCheckedChange={(v) => patch("signAuthnRequests", v)}
-                label="Sign authentication requests"
-                description="SCF signs the AuthnRequest it sends to your IdP."
+                label={t("Sign authentication requests")}
+                description={t("SCF signs the AuthnRequest it sends to your IdP.")}
               />
               <SsoSwitch
                 checked={form.wantAssertionsSigned}
                 onCheckedChange={(v) => patch("wantAssertionsSigned", v)}
-                label="Require signed assertions"
-                description="Reject any SAML response whose assertion isn't signed."
+                label={t("Require signed assertions")}
+                description={t("Reject any SAML response whose assertion isn't signed.")}
               />
               <SsoSwitch
                 checked={form.allowIdpInitiated}
                 onCheckedChange={(v) => patch("allowIdpInitiated", v)}
-                label="Allow IdP-initiated login"
-                description="Accept logins started from your IdP's app dashboard."
+                label={t("Allow IdP-initiated login")}
+                description={t("Accept logins started from your IdP's app dashboard.")}
               />
               <SsoSwitch
                 checked={form.jitProvisioning}
                 onCheckedChange={(v) => patch("jitProvisioning", v)}
-                label="Just-in-time provisioning"
-                description="Create an SCF account on a user's first SSO login."
+                label={t("Just-in-time provisioning")}
+                description={t("Create an SCF account on a user's first SSO login.")}
               />
             </div>
   
@@ -712,11 +712,11 @@ export function SsoSettingsView({
                 className="text-xs text-muted-foreground"
               >
                 {put.isPending
-                  ? "Saving…"
+                  ? t("Saving…")
                   : dirty
-                    ? "Unsaved changes"
+                    ? t("Unsaved changes")
                     : config
-                      ? "All changes saved"
+                      ? t("All changes saved")
                       : ""}
               </span>
               <button
@@ -726,7 +726,7 @@ export function SsoSettingsView({
                 className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <Save className="h-4 w-4" aria-hidden />
-                {config ? "Save configuration" : "Save & establish trust"}
+                {config ? t("Save configuration") : t("Save & establish trust")}
               </button>
             </div>
           </form>
@@ -738,53 +738,53 @@ export function SsoSettingsView({
             }}
             className="flex flex-col gap-4"
           >
-            <Field label="Issuer" required hint="the OIDC issuer identifier">
+            <Field label={t("Issuer")} required hint={t("the OIDC issuer identifier")}>
               <input
                 value={oidcForm.issuer}
                 onChange={(e) => patchOidc("issuer", e.target.value)}
-                placeholder="https://idp.example.com"
+                placeholder={t("https://idp.example.com")}
                 className={cn(FIELD, "font-mono text-xs")}
               />
             </Field>
   
             <Field
-              label="Discovery URL"
-              hint="optional — defaults to {issuer}/.well-known/openid-configuration"
+              label={t("Discovery URL")}
+              hint={t("optional — defaults to {issuer}/.well-known/openid-configuration")}
             >
               <input
                 value={oidcForm.discoveryUrl}
                 onChange={(e) => patchOidc("discoveryUrl", e.target.value)}
-                placeholder="https://idp.example.com/.well-known/openid-configuration"
+                placeholder={t("https://idp.example.com/.well-known/openid-configuration")}
                 className={cn(FIELD, "font-mono text-xs")}
               />
             </Field>
   
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Client ID" required>
+              <Field label={t("Client ID")} required>
                 <input
                   value={oidcForm.clientId}
                   onChange={(e) => patchOidc("clientId", e.target.value)}
-                  placeholder="forge-oidc-client"
+                  placeholder={t("forge-oidc-client")}
                   className={cn(FIELD, "font-mono text-xs")}
                 />
               </Field>
               <Field
-                label="Client secret"
+                label={t("Client secret")}
                 required={!oidcConfig}
-                hint={oidcConfig ? "leave blank to keep the saved secret" : "write-only"}
+                hint={oidcConfig ? t("leave blank to keep the saved secret") : t("write-only")}
               >
                 <input
                   type="password"
                   autoComplete="new-password"
                   value={oidcForm.clientSecret}
                   onChange={(e) => patchOidc("clientSecret", e.target.value)}
-                  placeholder={oidcConfig ? "••••••••" : "client secret"}
+                  placeholder={oidcConfig ? "••••••••" : t("client secret")}
                   className={cn(FIELD, "font-mono text-xs")}
                 />
               </Field>
             </div>
   
-            <Field label="Scopes" hint="space or comma separated">
+            <Field label={t("Scopes")} hint={t("space or comma separated")}>
               <input
                 value={oidcForm.scopes}
                 onChange={(e) => patchOidc("scopes", e.target.value)}
@@ -794,21 +794,21 @@ export function SsoSettingsView({
             </Field>
   
             <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Email claim">
+              <Field label={t("Email claim")}>
                 <input
                   value={oidcForm.emailClaim}
                   onChange={(e) => patchOidc("emailClaim", e.target.value)}
                   className={cn(FIELD, "font-mono text-xs")}
                 />
               </Field>
-              <Field label="Name claim">
+              <Field label={t("Name claim")}>
                 <input
                   value={oidcForm.nameClaim}
                   onChange={(e) => patchOidc("nameClaim", e.target.value)}
                   className={cn(FIELD, "font-mono text-xs")}
                 />
               </Field>
-              <Field label="Groups claim">
+              <Field label={t("Groups claim")}>
                 <input
                   value={oidcForm.groupsClaim}
                   onChange={(e) => patchOidc("groupsClaim", e.target.value)}
@@ -817,7 +817,7 @@ export function SsoSettingsView({
               </Field>
             </div>
   
-            <Field label="Default role" hint="for JIT-provisioned users">
+            <Field label={t("Default role")} hint={t("for JIT-provisioned users")}>
               <select
                 value={oidcForm.defaultRole}
                 onChange={(e) => patchOidc("defaultRole", e.target.value as SsoRole)}
@@ -833,26 +833,26 @@ export function SsoSettingsView({
   
             <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                Access
+                {t("Access")}
               </h3>
               <SsoSwitch
                 checked={oidcForm.enabled}
                 onCheckedChange={(v) => patchOidc("enabled", v)}
-                label="Enable OIDC sign-in"
-                description="Allow members to sign in through this identity provider."
+                label={t("Enable OIDC sign-in")}
+                description={t("Allow members to sign in through this identity provider.")}
               />
               <SsoSwitch
                 checked={oidcForm.jitProvisioning}
                 onCheckedChange={(v) => patchOidc("jitProvisioning", v)}
-                label="Just-in-time provisioning"
-                description="Create an SCF account on a user's first OIDC login."
+                label={t("Just-in-time provisioning")}
+                description={t("Create an SCF account on a user's first OIDC login.")}
               />
             </div>
   
             <div className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  Role mapping
+                  {t("Role mapping")}
                 </h3>
                 <button
                   type="button"
@@ -860,26 +860,25 @@ export function SsoSettingsView({
                   onClick={addGroupRoleMapping}
                   className="inline-flex h-7 items-center rounded-md border border-border px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  Add mapping
+                  {t("Add mapping")}
                 </button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Grant a role automatically when the groups claim contains a
-                matching IdP group. Unmapped users get the default role above.
+                {t("Grant a role automatically when the groups claim contains a matching IdP group. Unmapped users get the default role above.")}
               </p>
               {oidcForm.groupRoleMap.length === 0 ? (
                 <p
                   data-testid="role-map-empty"
                   className="text-xs text-muted-foreground"
                 >
-                  No group mappings yet.
+                  {t("No group mappings yet.")}
                 </p>
               ) : (
                 <ul data-testid="role-map-list" className="flex flex-col gap-2">
                   {oidcForm.groupRoleMap.map((entry, index) => (
                     <li key={index} className="flex items-center gap-2">
                       <label className="sr-only" htmlFor={`role-map-group-${index}`}>
-                        Group name
+                        {t("Group name")}
                       </label>
                       <input
                         id={`role-map-group-${index}`}
@@ -887,11 +886,11 @@ export function SsoSettingsView({
                         onChange={(e) =>
                           updateGroupRoleMapping(index, { group: e.target.value })
                         }
-                        placeholder="forge-admins"
+                        placeholder={t("forge-admins")}
                         className={cn(FIELD, "font-mono text-xs")}
                       />
                       <select
-                        aria-label={`Role for mapping ${index + 1}`}
+                        aria-label={t("Role for mapping {index}", { index: index + 1 })}
                         value={entry.role}
                         onChange={(e) =>
                           updateGroupRoleMapping(index, {
@@ -908,7 +907,7 @@ export function SsoSettingsView({
                       </select>
                       <button
                         type="button"
-                        aria-label={`Remove mapping ${index + 1}`}
+                        aria-label={t("Remove mapping {index}", { index: index + 1 })}
                         onClick={() => removeGroupRoleMapping(index)}
                         className="rounded-full text-muted-foreground transition-colors hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
@@ -934,11 +933,11 @@ export function SsoSettingsView({
                 className="text-xs text-muted-foreground"
               >
                 {putOidc.isPending
-                  ? "Saving…"
+                  ? t("Saving…")
                   : oidcDirty
-                    ? "Unsaved changes"
+                    ? t("Unsaved changes")
                     : oidcConfig
-                      ? "All changes saved"
+                      ? t("All changes saved")
                       : ""}
               </span>
               <button
@@ -948,7 +947,7 @@ export function SsoSettingsView({
                 className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <Save className="h-4 w-4" aria-hidden />
-                {oidcConfig ? "Save configuration" : "Save & establish trust"}
+                {oidcConfig ? t("Save configuration") : t("Save & establish trust")}
               </button>
             </div>
           </form>
@@ -958,35 +957,34 @@ export function SsoSettingsView({
       {/* Service provider (SCF) — what the admin pastes back into the IdP */}
       <Card
         icon={<ServerCog className="h-5 w-5" aria-hidden />}
-        title="Service provider"
+        title={t("Service provider")}
         description={
           protocol === "oidc"
-            ? "SCF's OIDC details. Hand these back to your IdP to complete the trust."
-            : "SCF's SAML details. Hand these back to your IdP to complete the trust."
+            ? t("SCF's OIDC details. Hand these back to your IdP to complete the trust.")
+            : t("SCF's SAML details. Hand these back to your IdP to complete the trust.")
         }
       >
         {protocol === "oidc" ? (
           oidcConfig ? (
             <div className="flex flex-col gap-4">
-              <CopyField label="Redirect URI" value={oidcConfig.redirect_uri} />
-              <CopyField label="Login URL" value={oidcConfig.login_url} />
+              <CopyField label={t("Redirect URI")} value={oidcConfig.redirect_uri} />
+              <CopyField label={t("Login URL")} value={oidcConfig.login_url} />
             </div>
           ) : (
             <p
               data-testid="oidc-sp-pending"
               className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-6 text-center text-sm text-muted-foreground"
             >
-              SCF generates its redirect URI once you save your first OIDC
-              configuration.
+              {t("SCF generates its redirect URI once you save your first OIDC configuration.")}
             </p>
           )
         ) : config ? (
           <div className="flex flex-col gap-4">
-            <CopyField label="SP Entity ID" value={config.sp_entity_id} />
-            <CopyField label="ACS URL" value={config.sp_acs_url} />
-            <CopyField label="Metadata URL" value={config.sp_metadata_url} />
+            <CopyField label={t("SP Entity ID")} value={config.sp_entity_id} />
+            <CopyField label={t("ACS URL")} value={config.sp_acs_url} />
+            <CopyField label={t("Metadata URL")} value={config.sp_metadata_url} />
             <CopyField
-              label="SP certificate"
+              label={t("SP certificate")}
               value={config.sp_cert_pem}
               multiline
             />
@@ -996,8 +994,7 @@ export function SsoSettingsView({
             data-testid="sp-pending"
             className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-6 text-center text-sm text-muted-foreground"
           >
-            SCF generates its SP entity ID, ACS URL and signing certificate when
-            you save your first configuration.
+            {t("SCF generates its SP entity ID, ACS URL and signing certificate when you save your first configuration.")}
           </p>
         )}
       </Card>
@@ -1005,8 +1002,8 @@ export function SsoSettingsView({
       {/* Domains + home-realm discovery */}
       <Card
         icon={<Globe className="h-5 w-5" aria-hidden />}
-        title="Verified domains"
-        description="Email domains that route to this workspace's SSO on sign-in."
+        title={t("Verified domains")}
+        description={t("Email domains that route to this workspace's SSO on sign-in.")}
       >
         <div className="flex flex-col gap-3">
           {form.domains.length === 0 ? (
@@ -1014,8 +1011,10 @@ export function SsoSettingsView({
               data-testid="domains-empty"
               className="text-sm text-muted-foreground"
             >
-              No domains yet. Add the email domains your team signs in with (e.g.{" "}
-              <span className="font-mono text-xs">acme.com</span>).
+              {rich(
+                "No domains yet. Add the email domains your team signs in with (e.g. {span}).",
+                { span: <span className="font-mono text-xs">{t("acme.com")}</span> },
+              )}
             </p>
           ) : (
             <ul className="flex flex-wrap gap-2" data-testid="domain-list">
@@ -1031,7 +1030,7 @@ export function SsoSettingsView({
                   <span className="font-mono text-xs">{domain}</span>
                   <button
                     type="button"
-                    aria-label={`Remove ${domain}`}
+                    aria-label={t("Remove {domain}", { domain })}
                     onClick={() => removeDomain(domain)}
                     className="rounded-full text-muted-foreground transition-colors hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
@@ -1044,7 +1043,7 @@ export function SsoSettingsView({
 
           <div className="flex items-center gap-2">
             <label htmlFor="sso-add-domain" className="sr-only">
-              Add domain
+              {t("Add domain")}
             </label>
             <input
               id="sso-add-domain"
@@ -1056,7 +1055,7 @@ export function SsoSettingsView({
                   addDomain();
                 }
               }}
-              placeholder="acme.com"
+              placeholder={t("acme.com")}
               className={cn(FIELD, "max-w-xs font-mono text-xs")}
             />
             <button
@@ -1065,12 +1064,11 @@ export function SsoSettingsView({
               disabled={!isValidDomain(domainDraft)}
               className="inline-flex h-9 shrink-0 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
             >
-              Add domain
+              {t("Add domain")}
             </button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Domains take effect on save. Each is admin-verified and must be unique
-            across workspaces.
+            {t("Domains take effect on save. Each is admin-verified and must be unique across workspaces.")}
           </p>
 
           <HrdProbe client={client} />
@@ -1106,15 +1104,15 @@ function HrdProbe({ client }: { client: ScfApiClient }) {
       <div className="flex items-center gap-2">
         <Link2 className="h-4 w-4 text-muted-foreground" aria-hidden />
         <h3 className="text-sm font-medium text-foreground">
-          Test home-realm discovery
+          {t("Test home-realm discovery")}
         </h3>
       </div>
       <p className="text-xs text-muted-foreground">
-        Check where a sign-in email routes — SSO or password login.
+        {t("Check where a sign-in email routes — SSO or password login.")}
       </p>
       <div className="flex items-center gap-2">
         <label htmlFor="hrd-email" className="sr-only">
-          Test login email
+          {t("Test login email")}
         </label>
         <input
           id="hrd-email"
@@ -1127,7 +1125,7 @@ function HrdProbe({ client }: { client: ScfApiClient }) {
               onTest();
             }
           }}
-          placeholder="user@acme.com"
+          placeholder={t("user@acme.com")}
           className={cn(FIELD, "max-w-xs")}
         />
         <button
@@ -1137,12 +1135,12 @@ function HrdProbe({ client }: { client: ScfApiClient }) {
           disabled={!email.trim() || discover.isPending}
           className="inline-flex h-9 shrink-0 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
-          {discover.isPending ? "Checking…" : "Test"}
+          {discover.isPending ? t("Checking…") : t("Test")}
         </button>
       </div>
       {discover.isError ? (
         <p role="alert" className="text-xs text-danger">
-          Couldn&apos;t check that email. Please try again.
+          {t("Couldn't check that email. Please try again.")}
         </p>
       ) : result ? (
         <div
@@ -1161,8 +1159,8 @@ function HrdProbe({ client }: { client: ScfApiClient }) {
           )}
           <span>
             {result.sso
-              ? "Routes to SSO. This email signs in through your identity provider."
-              : "No SSO for this domain. This email uses password login."}
+              ? t("Routes to SSO. This email signs in through your identity provider.")
+              : t("No SSO for this domain. This email uses password login.")}
           </span>
         </div>
       ) : null}
@@ -1179,7 +1177,7 @@ interface TrustLinkProps {
 }
 
 function TrustLink({ state, config, idpEntityId }: TrustLinkProps) {
-  const idpLabel = hostLabel(idpEntityId) || "Identity provider";
+  const idpLabel = hostLabel(idpEntityId) || t("Identity provider");
   const spLabel = config ? hostLabel(config.sp_entity_id) : "SCF";
   const linked = state !== "unlinked";
 
@@ -1191,10 +1189,10 @@ function TrustLink({ state, config, idpEntityId }: TrustLinkProps) {
         : "border-dashed border-border bg-muted text-muted-foreground";
   const stateLabel =
     state === "established"
-      ? "Trust established"
+      ? t("Trust established")
       : state === "paused"
-        ? "Trust paused"
-        : "Not linked";
+        ? t("Trust paused")
+        : t("Not linked");
   const lineStyle =
     state === "established"
       ? "bg-success/50"
@@ -1211,7 +1209,7 @@ function TrustLink({ state, config, idpEntityId }: TrustLinkProps) {
         testid="trust-idp"
         icon={<Building2 className="h-4 w-4" aria-hidden />}
         title={idpLabel}
-        subtitle="Your identity provider"
+        subtitle={t("Your identity provider")}
         muted={!idpEntityId}
       />
       <div className="flex items-center justify-center gap-2">
@@ -1242,7 +1240,7 @@ function TrustLink({ state, config, idpEntityId }: TrustLinkProps) {
         testid="trust-sp"
         icon={<ShieldCheck className="h-4 w-4" aria-hidden />}
         title={spLabel}
-        subtitle="SCF (service provider)"
+        subtitle={t("SCF (service provider)")}
         muted={!config}
       />
     </div>
@@ -1354,7 +1352,7 @@ function ProtocolPicker({
     <div
       className="inline-flex items-center gap-1 self-start rounded-md border border-border bg-muted/40 p-0.5 text-sm"
       role="group"
-      aria-label="SSO protocol"
+      aria-label={t("SSO protocol")}
     >
       <button
         type="button"
@@ -1369,7 +1367,7 @@ function ProtocolPicker({
         )}
       >
         <KeyRound className="h-3.5 w-3.5 text-primary" aria-hidden />
-        SAML 2.0
+        {t("SAML 2.0")}
       </button>
       <button
         type="button"
@@ -1384,7 +1382,7 @@ function ProtocolPicker({
         )}
       >
         <Globe className="h-3.5 w-3.5 text-primary" aria-hidden />
-        OIDC
+        {t("OIDC")}
       </button>
     </div>
   );
@@ -1416,11 +1414,10 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
       <ServerCog className="h-8 w-8 text-muted-foreground" aria-hidden />
       <div className="flex flex-col gap-1">
         <p className="text-sm font-medium text-foreground">
-          SSO settings unavailable
+          {t("SSO settings unavailable")}
         </p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          The identity service is unreachable. Your configuration is safe — try
-          again in a moment.
+          {t("The identity service is unreachable. Your configuration is safe — try again in a moment.")}
         </p>
       </div>
       <button
@@ -1428,7 +1425,7 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
         onClick={onRetry}
         className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        Retry
+        {t("Retry")}
       </button>
     </div>
   );

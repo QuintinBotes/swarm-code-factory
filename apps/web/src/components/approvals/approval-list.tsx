@@ -1,6 +1,7 @@
 "use client";
 
 import type { ApprovalSummary } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -28,7 +29,7 @@ export function ApprovalList({ items, selectedId, onSelect }: ApprovalListProps)
   return (
     <ul
       role="listbox"
-      aria-label="Pending approvals"
+      aria-label={t("Pending approvals")}
       data-testid="approval-list"
       className="flex flex-col gap-1"
     >
@@ -91,7 +92,7 @@ export function ApprovalList({ items, selectedId, onSelect }: ApprovalListProps)
                   </span>
                 </span>
                 {item.cannot_decide ? (
-                  <span className="text-xs text-muted-foreground">You can&apos;t decide this</span>
+                  <span className="text-xs text-muted-foreground">{t("You can't decide this")}</span>
                 ) : null}
               </span>
             </button>

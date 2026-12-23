@@ -29,6 +29,8 @@ import {
 } from "lucide-react";
 
 import type { AuditActorType } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 
 // --- Secret redaction ----------------------------------------------------- //
 
@@ -97,22 +99,22 @@ export interface OutcomeMeta {
 
 const OUTCOME_META: Record<string, OutcomeMeta> = {
   success: {
-    label: "Success",
+    get label() { return t("Success"); },
     badgeClass: "border-success/40 bg-success/10 text-success",
     icon: CircleCheck,
   },
   denied: {
-    label: "Denied",
+    get label() { return t("Denied"); },
     badgeClass: "border-warning/40 bg-warning/10 text-warning",
     icon: Ban,
   },
   error: {
-    label: "Error",
+    get label() { return t("Error"); },
     badgeClass: "border-danger/40 bg-danger/10 text-danger",
     icon: CircleX,
   },
   blocked: {
-    label: "Blocked",
+    get label() { return t("Blocked"); },
     badgeClass: "border-danger/40 bg-danger/10 text-danger",
     icon: ShieldX,
   },
@@ -140,25 +142,25 @@ export interface SeverityMeta {
 
 const SEVERITY_META: Record<string, SeverityMeta> = {
   info: {
-    label: "Info",
+    get label() { return t("Info"); },
     badgeClass: "border-border bg-muted text-muted-foreground",
     dotClass: "bg-muted-foreground/50",
     weight: 1,
   },
   notice: {
-    label: "Notice",
+    get label() { return t("Notice"); },
     badgeClass: "border-primary/30 bg-primary/5 text-primary",
     dotClass: "bg-primary/60",
     weight: 2,
   },
   warning: {
-    label: "Warning",
+    get label() { return t("Warning"); },
     badgeClass: "border-warning/40 bg-warning/10 text-warning",
     dotClass: "bg-warning",
     weight: 3,
   },
   critical: {
-    label: "Critical",
+    get label() { return t("Critical"); },
     badgeClass: "border-transparent bg-danger text-danger-foreground",
     dotClass: "bg-danger",
     weight: 4,
@@ -177,11 +179,11 @@ export interface ActorTypeMeta {
 }
 
 const ACTOR_TYPE_META: Record<AuditActorType, ActorTypeMeta> = {
-  user: { label: "User", icon: User },
-  agent_runner: { label: "Agent", icon: Bot },
-  system: { label: "System", icon: Server },
-  integration: { label: "Integration", icon: Puzzle },
-  api_key: { label: "API key", icon: KeyRound },
+  user: { get label() { return t("User"); }, icon: User },
+  agent_runner: { get label() { return t("Agent"); }, icon: Bot },
+  system: { get label() { return t("System"); }, icon: Server },
+  integration: { get label() { return t("Integration"); }, icon: Puzzle },
+  api_key: { get label() { return t("API key"); }, icon: KeyRound },
 };
 
 export function actorTypeMeta(actorType: string): ActorTypeMeta {
@@ -285,7 +287,7 @@ export function shortId(id: string): string {
 
 /** Title-case a snake/kebab/dotted token. */
 export function humanize(token: string): string {
-  const spaced = token.replace(/[._-]+/g, " ").trim();
+  const spaced = codeWords(token.replace(/[._-]+/g, " ").trim());
   if (!spaced) return token;
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 }
@@ -299,16 +301,16 @@ export function relativeTime(
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return "—";
   const seconds = Math.round((now - then) / 1000);
-  if (seconds < 45) return "just now";
+  if (seconds < 45) return t("just now");
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m ago`;
+  if (minutes < 60) return t("{count}m ago", { count: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return t("{count}h ago", { count: hours });
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days}d ago`;
+  if (days < 30) return t("{count}d ago", { count: days });
   const months = Math.round(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  return `${Math.round(months / 12)}y ago`;
+  if (months < 12) return t("{count}mo ago", { count: months });
+  return t("{count}y ago", { count: Math.round(months / 12) });
 }
 
 /** Absolute, locale-stable timestamp for titles/detail ("2026-07-05 11:00:03 UTC"). */
@@ -334,11 +336,11 @@ export interface TimePreset {
 }
 
 export const TIME_PRESETS: readonly TimePreset[] = [
-  { value: "all", label: "All time", ms: null },
-  { value: "1h", label: "Last hour", ms: 60 * 60 * 1000 },
-  { value: "24h", label: "Last 24 hours", ms: 24 * 60 * 60 * 1000 },
-  { value: "7d", label: "Last 7 days", ms: 7 * 24 * 60 * 60 * 1000 },
-  { value: "30d", label: "Last 30 days", ms: 30 * 24 * 60 * 60 * 1000 },
+  { value: "all", get label() { return t("All time"); }, ms: null },
+  { value: "1h", get label() { return t("Last hour"); }, ms: 60 * 60 * 1000 },
+  { value: "24h", get label() { return t("Last 24 hours"); }, ms: 24 * 60 * 60 * 1000 },
+  { value: "7d", get label() { return t("Last 7 days"); }, ms: 7 * 24 * 60 * 60 * 1000 },
+  { value: "30d", get label() { return t("Last 30 days"); }, ms: 30 * 24 * 60 * 60 * 1000 },
 ] as const;
 
 /** Resolve a preset value to an ISO lower bound (or undefined for "all"). */

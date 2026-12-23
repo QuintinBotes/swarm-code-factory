@@ -19,6 +19,7 @@ import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { WorkspaceRetention } from "@/lib/api/types";
 import { downloadBlob } from "@/lib/download";
+import { rich, t } from "@/lib/i18n";
 
 const RETENTION_KEY = ["workspace", "retention"] as const;
 
@@ -31,28 +32,27 @@ export function WorkspaceDataView({ client = apiClient }: { client?: ScfApiClien
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          Workspace data
+          {t("Workspace data")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Export what this workspace holds, set how long run details are kept, or delete the
-          workspace.
+          {t("Export what this workspace holds, set how long run details are kept, or delete the workspace.")}
         </p>
       </div>
       {me.isLoading ? (
-        <Loading label="Loading your access…">
+        <Loading label={t("Loading your access…")}>
           <Skeleton className="h-12 w-full" />
         </Loading>
       ) : me.isError || !me.data ? (
         <ErrorState
-          title="Your access didn't load"
+          title={t("Your access didn't load")}
           description={errorDetail(me.error)}
           onRetry={() => void me.refetch()}
         />
       ) : me.data.role !== "admin" ? (
         <EmptyState
           icon={<Lock aria-hidden />}
-          title="An admin does this"
-          description="Only an admin can export or delete this workspace, or set how long its run details are kept. Ask one of yours."
+          title={t("An admin does this")}
+          description={t("Only an admin can export or delete this workspace, or set how long its run details are kept. Ask one of yours.")}
         />
       ) : (
         <>
@@ -115,27 +115,24 @@ function ExportSection({ client }: { client: ScfApiClient }) {
     },
   });
   return (
-    <Section id="export-heading" title="Export">
+    <Section id="export-heading" title={t("Export")}>
       <p>
-        Downloads one file with this workspace&apos;s records and spec files, one JSON object per
-        line. It is for reading or moving data: SCF can&apos;t restore a workspace from it. The
-        audit log records each export.
+        {t("Downloads one file with this workspace's records and spec files, one JSON object per line. It is for reading or moving data: SCF can't restore a workspace from it. The audit log records each export.")}
       </p>
       <p>
-        Left out: chats with the world model and the questions people asked a connected database,
-        stored secrets and keys, the search index, and repository checkouts.
+        {t("Left out: chats with the world model and the questions people asked a connected database, stored secrets and keys, the search index, and repository checkouts.")}
       </p>
       <Button type="button" disabled={run.isPending} onClick={() => run.mutate()}>
-        {run.isPending ? "Exporting…" : "Export workspace"}
+        {run.isPending ? t("Exporting…") : t("Export workspace")}
       </Button>
       <p role="status">
         {run.isPending
-          ? "Preparing the file. Keep this tab open; a large workspace takes a while."
+          ? t("Preparing the file. Keep this tab open; a large workspace takes a while.")
           : run.isSuccess
-            ? "Export finished: workspace-export.ndjson is in your downloads."
+            ? t("Export finished: workspace-export.ndjson is in your downloads.")
             : null}
       </p>
-      {run.error ? <Refusal>The export failed. {errorDetail(run.error)}</Refusal> : null}
+      {run.error ? <Refusal>{t("The export failed. {error}", { error: errorDetail(run.error) })}</Refusal> : null}
     </Section>
   );
 }
@@ -149,22 +146,20 @@ const useRetention = (client: ScfApiClient) =>
 function RetentionSection({ client }: { client: ScfApiClient }) {
   const setting = useRetention(client);
   return (
-    <Section id="retention-heading" title="How long run details are kept">
+    <Section id="retention-heading" title={t("How long run details are kept")}>
       <p>
-        Deletes the events, recordings and steps of a run this many days after it finished. The
-        run, its decisions and its evidence always stay, but its steps are no longer shown and it
-        can&apos;t be replayed.
+        {t("Deletes the events, recordings and steps of a run this many days after it finished. The run, its decisions and its evidence always stay, but its steps are no longer shown and it can't be replayed.")}
       </p>
       <p>
-        The worker deletes once a day, at 03:30 UTC. What it deletes can&apos;t be brought back.
+        {t("The worker deletes once a day, at 03:30 UTC. What it deletes can't be brought back.")}
       </p>
       {setting.isLoading ? (
-        <Loading label="Loading the setting…" className="w-full">
+        <Loading label={t("Loading the setting…")} className="w-full">
           <Skeleton className="h-12 w-full" />
         </Loading>
       ) : !setting.data ? (
         <ErrorState
-          title="The setting didn't load"
+          title={t("The setting didn't load")}
           description={errorDetail(setting.error)}
           onRetry={() => void setting.refetch()}
           className="w-full"
@@ -201,12 +196,12 @@ function RetentionForm({ setting, client }: { setting: WorkspaceRetention; clien
     >
       <p className="text-foreground">
         {kept === null
-          ? "Now: kept until you set a number of days."
-          : `Now: deleted ${kept} ${kept === 1 ? "day" : "days"} after a run finished.`}
+          ? t("Now: kept until you set a number of days.")
+          : kept === 1 ? t("Now: deleted {kept} day after a run finished.", { kept }) : t("Now: deleted {kept} days after a run finished.", { kept })}
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-xs">
-          Days to keep them
+          {t("Days to keep them")}
           <input
             type="number"
             min={1}
@@ -222,22 +217,24 @@ function RetentionForm({ setting, client }: { setting: WorkspaceRetention; clien
           />
         </label>
         <Button type="submit" variant="outline" disabled={save.isPending}>
-          {save.isPending ? "Saving…" : "Save"}
+          {save.isPending ? t("Saving…") : t("Save")}
         </Button>
       </div>
       <p id="retention-hint" className="text-xs">
-        1 to 3650. Leave it empty to keep them.
+        {t("1 to 3650. Leave it empty to keep them.")}
       </p>
       {setting.index_days !== null ? (
         <p className="text-xs">
-          The search content of a source that no longer syncs is also deleted, after{" "}
-          {setting.index_days} days. That is set through the API, and saving here keeps it.
+          {t(
+            "The search content of a source that no longer syncs is also deleted, after {index_days} days. That is set through the API, and saving here keeps it.",
+            { index_days: setting.index_days },
+          )}
         </p>
       ) : null}
       <p role="status">
-        {save.isSuccess ? "Saved." : null}
+        {save.isSuccess ? t("Saved.") : null}
       </p>
-      {save.error ? <Refusal>Not saved. {errorDetail(save.error)}</Refusal> : null}
+      {save.error ? <Refusal>{t("Not saved. {error}", { error: errorDetail(save.error) })}</Refusal> : null}
     </form>
   );
 }
@@ -245,18 +242,18 @@ function RetentionForm({ setting, client }: { setting: WorkspaceRetention; clien
 // --- Deletion --------------------------------------------------------------- //
 
 const UNFINISHED: Record<string, string> = {
-  workflow_runs: "Workflow runs",
-  agent_runs: "Agent runs",
-  knowledge_syncs: "Knowledge syncs",
-  deployments: "Deployments",
+  get workflow_runs() { return t("Workflow runs"); },
+  get agent_runs() { return t("Agent runs"); },
+  get knowledge_syncs() { return t("Knowledge syncs"); },
+  get deployments() { return t("Deployments"); },
 };
 
 function DeletionRefusal({ error }: { error: unknown }) {
   const status = error instanceof ApiError ? error.status : null;
-  if (status === 422) return <Refusal>That is not this workspace&apos;s exact name.</Refusal>;
+  if (status === 422) return <Refusal>{t("That is not this workspace's exact name.")}</Refusal>;
   if (status === 503) {
     return (
-      <Refusal>The worker can&apos;t be reached, so nothing was deleted. Try again later.</Refusal>
+      <Refusal>{t("The worker can't be reached, so nothing was deleted. Try again later.")}</Refusal>
     );
   }
   const body = error instanceof ApiError ? (error.body as { detail?: unknown } | null) : null;
@@ -265,7 +262,7 @@ function DeletionRefusal({ error }: { error: unknown }) {
   );
   return (
     <Refusal>
-      <p>Nothing was deleted. {errorDetail(error)}</p>
+      <p>{t("Nothing was deleted. {error}", { error: errorDetail(error) })}</p>
       {work.length > 0 ? (
         <ul className="list-disc pl-5">
           {work.map(([kind, count]) => (
@@ -288,19 +285,15 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
     remove.mutate();
   };
   return (
-    <Section id="deletion-heading" title="Delete this workspace">
+    <Section id="deletion-heading" title={t("Delete this workspace")}>
       <p>
-        <strong className="text-foreground">This can&apos;t be undone.</strong> It deletes every
-        record of this workspace, with its users, stored secrets, chats, spec files and search
-        index. Export it first if you may need the data.
+        <strong className="text-foreground">{t("This can't be undone.")}</strong>{" "}{t("It deletes every record of this workspace, with its users, stored secrets, chats, spec files and search index. Export it first if you may need the data.")}
       </p>
       <p>
-        The audit log stays. So does what is outside SCF, such as branches, pull requests and
-        backups.
+        {t("The audit log stays. So does what is outside SCF, such as branches, pull requests and backups.")}
       </p>
       <p>
-        It is refused while a run, a knowledge sync or a deployment is unfinished: pause the factory
-        and cancel that work first.
+        {t("It is refused while a run, a knowledge sync or a deployment is unfinished: pause the factory and cancel that work first.")}
       </p>
       {remove.isSuccess ? (
         // Focused, because the form that had the focus is gone.
@@ -310,17 +303,15 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
           ref={(node) => node?.focus()}
           className="text-foreground outline-none"
         >
-          The deletion was requested, and the worker does it now. When it ends, nobody can sign in
-          to this workspace any more. If it fails, the workspace stays and the audit log says why:
-          then ask again.
+          {t("The deletion was requested, and the worker does it now. When it ends, nobody can sign in to this workspace any more. If it fails, the workspace stays and the audit log says why: then ask again.")}
         </p>
       ) : workspace.isLoading ? (
-        <Loading label="Loading the workspace's name…" className="w-full">
+        <Loading label={t("Loading the workspace's name…")} className="w-full">
           <Skeleton className="h-12 w-full" />
         </Loading>
       ) : !workspace.data ? (
         <ErrorState
-          title="The workspace's name didn't load"
+          title={t("The workspace's name didn't load")}
           description={errorDetail(workspace.error)}
           onRetry={() => void workspace.refetch()}
           className="w-full"
@@ -334,11 +325,14 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1 text-xs">
               <span>
-                Type{" "}
-                <strong className="whitespace-pre-wrap text-foreground">
+                {rich(
+                  "Type {workspace_name} to delete it",
+                  {
+                    workspace_name: <strong className="whitespace-pre-wrap text-foreground">
                   {workspace.data.workspace_name}
-                </strong>{" "}
-                to delete it
+                </strong>,
+                  },
+                )}
               </span>
               <input
                 required
@@ -359,11 +353,11 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
               className="border-danger"
               disabled={!name || remove.isPending}
             >
-              {remove.isPending ? "Requesting…" : "Delete workspace"}
+              {remove.isPending ? t("Requesting…") : t("Delete workspace")}
             </Button>
           </div>
           <p id="deletion-hint" className="text-xs">
-            Exactly as written, capitals included.
+            {t("Exactly as written, capitals included.")}
           </p>
           {remove.error ? <DeletionRefusal error={remove.error} /> : null}
         </form>

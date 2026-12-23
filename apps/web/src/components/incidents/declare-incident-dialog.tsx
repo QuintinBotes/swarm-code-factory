@@ -14,6 +14,8 @@ import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useDeclareIncident } from "@/lib/api/incidents";
 import { toast } from "@/components/ui/toast";
 import { INCIDENT_SEVERITIES, type IncidentSeverity, type IncidentView } from "@/lib/api/types";
+import { rich, t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 const FIELD =
@@ -22,11 +24,11 @@ const FIELD =
 function declareErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to declare incidents.";
+      return t("You don't have permission to declare incidents.");
     if (error.status === 422)
-      return "That project id doesn't look valid. Check it and try again.";
+      return t("That project id doesn't look valid. Check it and try again.");
   }
-  return "Couldn't declare the incident. Please try again.";
+  return t("Couldn't declare the incident. Please try again.");
 }
 
 export interface DeclareIncidentDialogProps {
@@ -94,7 +96,7 @@ export function DeclareIncidentDialog({
       },
       {
         onSuccess: (incident) => {
-          toast.success(`Declared ${incident.key ?? "incident"}`);
+          toast.success(t("Declared {key}", { key: incident.key ?? t("incident") }));
           onDeclared?.(incident);
           onOpenChange(false);
         },
@@ -109,24 +111,26 @@ export function DeclareIncidentDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display">
             <Siren aria-hidden className="h-5 w-5 text-primary" />
-            Declare incident
+            {t("Declare incident")}
           </DialogTitle>
           <DialogDescription>
-            Opens a new incident at the <span className="font-mono">incident_created</span>{" "}
-            state and starts the response timeline.
+            {rich(
+              "Opens a new incident at the {span} state and starts the response timeline.",
+              { span: <span className="font-mono">{t("incident_created")}</span> },
+            )}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor={titleId} className="text-sm font-medium">
-              Title
+              {t("Title")}
             </label>
             <input
               id={titleId}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Checkout latency spike in eu-west"
+              placeholder={t("Checkout latency spike in eu-west")}
               autoFocus
               required
               className={FIELD}
@@ -136,7 +140,7 @@ export function DeclareIncidentDialog({
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="flex flex-col gap-1.5">
               <label htmlFor={severityId} className="text-sm font-medium">
-                Severity
+                {t("Severity")}
               </label>
               <select
                 id={severityId}
@@ -146,20 +150,20 @@ export function DeclareIncidentDialog({
               >
                 {INCIDENT_SEVERITIES.map((s) => (
                   <option key={s} value={s} className="capitalize">
-                    {s}
+                    {codeWords(s)}
                   </option>
                 ))}
               </select>
             </div>
             <div className="flex flex-col gap-1.5">
               <label htmlFor={projectId} className="text-sm font-medium">
-                Project
+                {t("Project")}
               </label>
               <input
                 id={projectId}
                 value={project}
                 onChange={(e) => setProject(e.target.value)}
-                placeholder="project id"
+                placeholder={t("project id")}
                 required
                 className={cn(FIELD, "font-mono text-xs")}
               />
@@ -168,15 +172,15 @@ export function DeclareIncidentDialog({
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor={descriptionId} className="text-sm font-medium">
-              What&apos;s happening?{" "}
-              <span className="font-normal text-muted-foreground">(optional)</span>
+              {t("What's happening?")}{" "}
+              <span className="font-normal text-muted-foreground">{t("(optional)")}</span>
             </label>
             <textarea
               id={descriptionId}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               rows={3}
-              placeholder="Symptoms, affected surface, anything responders should know."
+              placeholder={t("Symptoms, affected surface, anything responders should know.")}
               className={cn(FIELD, "resize-none")}
             />
           </div>
@@ -193,14 +197,14 @@ export function DeclareIncidentDialog({
               onClick={() => onOpenChange(false)}
               className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Cancel
+              {t("Cancel")}
             </button>
             <button
               type="submit"
               disabled={!canSubmit}
               className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
             >
-              {declare.isPending ? "Declaring…" : "Declare incident"}
+              {declare.isPending ? t("Declaring…") : t("Declare incident")}
             </button>
           </div>
         </form>

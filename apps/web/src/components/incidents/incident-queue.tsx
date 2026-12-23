@@ -1,4 +1,5 @@
 import type { IncidentView } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { LifecycleBadge, SeverityBadge } from "./incident-badges";
@@ -16,7 +17,7 @@ export interface IncidentQueueProps {
  */
 export function IncidentQueue({ items, selectedId, onSelect }: IncidentQueueProps) {
   return (
-    <ul role="listbox" aria-label="Incidents" className="flex flex-col gap-1">
+    <ul role="listbox" aria-label={t("Incidents")} className="flex flex-col gap-1">
       {items.map((incident) => {
         const selected = incident.id === selectedId;
         const sev = severityMeta(incident.severity);

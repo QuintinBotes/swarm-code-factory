@@ -22,6 +22,7 @@ import type {
   GateType,
   RiskLevel,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export interface GateMeta {
   label: string;
@@ -29,13 +30,13 @@ export interface GateMeta {
 }
 
 export const GATE_META: Record<GateType, GateMeta> = {
-  spec: { label: "Spec", icon: FileText },
-  plan: { label: "Plan", icon: ListChecks },
-  pr: { label: "Pull request", icon: GitPullRequest },
-  deploy: { label: "Deploy", icon: Rocket },
-  incident_remediation: { label: "Incident remediation", icon: Siren },
-  policy_override: { label: "Policy override", icon: ShieldAlert },
-  automation_action: { label: "Automatic action", icon: Zap },
+  spec: { get label() { return t("Spec"); }, icon: FileText },
+  plan: { get label() { return t("Plan"); }, icon: ListChecks },
+  pr: { get label() { return t("Pull request"); }, icon: GitPullRequest },
+  deploy: { get label() { return t("Deploy"); }, icon: Rocket },
+  incident_remediation: { get label() { return t("Incident remediation"); }, icon: Siren },
+  policy_override: { get label() { return t("Policy override"); }, icon: ShieldAlert },
+  automation_action: { get label() { return t("Automatic action"); }, icon: Zap },
 };
 
 export function gateMeta(gate: GateType): GateMeta {
@@ -43,11 +44,11 @@ export function gateMeta(gate: GateType): GateMeta {
 }
 
 export const STATUS_LABELS: Record<GateStatus, string> = {
-  pending: "Pending",
-  approved: "Approved",
-  rejected: "Rejected",
-  changes_requested: "Changes requested",
-  expired: "Expired",
+  get pending() { return t("Pending"); },
+  get approved() { return t("Approved"); },
+  get rejected() { return t("Rejected"); },
+  get changes_requested() { return t("Changes requested"); },
+  get expired() { return t("Expired"); },
 };
 
 /** Token-only badge classes per gate status. */
@@ -67,9 +68,9 @@ export function statusBadgeClass(status: GateStatus): string {
 }
 
 export const RISK_LABELS: Record<RiskLevel, string> = {
-  info: "Info",
-  warning: "Warning",
-  critical: "Critical",
+  get info() { return t("Info"); },
+  get warning() { return t("Warning"); },
+  get critical() { return t("Critical"); },
 };
 
 export function riskLabel(level: string): string {
@@ -117,15 +118,15 @@ export interface ActionMeta {
  *   a → approve · x → reject · r → request changes · e → escalate
  */
 export const ACTION_META: Record<ApprovalAction, ActionMeta> = {
-  approve: { action: "approve", label: "Approve", shortcut: "a", requiresNote: false },
-  reject: { action: "reject", label: "Reject", shortcut: "x", requiresNote: true },
+  approve: { action: "approve", get label() { return t("Approve"); }, shortcut: "a", requiresNote: false },
+  reject: { action: "reject", get label() { return t("Reject"); }, shortcut: "x", requiresNote: true },
   request_changes: {
     action: "request_changes",
-    label: "Request changes",
+    get label() { return t("Request changes"); },
     shortcut: "r",
     requiresNote: true,
   },
-  escalate: { action: "escalate", label: "Escalate", shortcut: "e", requiresNote: false },
+  escalate: { action: "escalate", get label() { return t("Escalate"); }, shortcut: "e", requiresNote: false },
 };
 
 /** Resolve the action bound to a pressed key, or null. */

@@ -12,12 +12,13 @@ import type {
   TrustLevel,
   VerificationStatus,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export const KIND_LABELS: Record<ArtifactKind, string> = {
-  mcp_connector: "MCP connector",
-  skill_profile: "Skill profile",
-  workflow_template: "Workflow template",
-  policy_template: "Policy template",
+  get mcp_connector() { return t("MCP connector"); },
+  get skill_profile() { return t("Skill profile"); },
+  get workflow_template() { return t("Workflow template"); },
+  get policy_template() { return t("Policy template"); },
 };
 
 export function kindLabel(kind: ArtifactKind | string): string {
@@ -35,23 +36,23 @@ export function trustBadge(level: TrustLevel): BadgeSpec {
   switch (level) {
     case "official":
       return {
-        label: "Official",
+        label: t("Official"),
         className: "border-success/30 bg-success/10 text-success",
       };
     case "trusted":
       return {
-        label: "Trusted",
+        label: t("Trusted"),
         className: "border-primary/30 bg-primary/10 text-primary",
       };
     case "community":
       return {
-        label: "Community",
+        label: t("Community"),
         className: "border-border bg-muted text-muted-foreground",
       };
     case "unverified":
     default:
       return {
-        label: "Unverified",
+        label: t("Unverified"),
         className: "border-warning/40 bg-warning/10 text-warning",
       };
   }
@@ -62,28 +63,28 @@ export function verificationBadge(status: VerificationStatus): BadgeSpec {
   switch (status) {
     case "verified":
       return {
-        label: "Verified signature",
+        label: t("Verified signature"),
         className: "border-success/30 bg-success/10 text-success",
       };
     case "unsigned":
       return {
-        label: "Unsigned",
+        label: t("Unsigned"),
         className: "border-warning/40 bg-warning/10 text-warning",
       };
     case "untrusted_registry":
       return {
-        label: "Untrusted registry",
+        label: t("Untrusted registry"),
         className: "border-warning/40 bg-warning/10 text-warning",
       };
     case "signature_invalid":
       return {
-        label: "Signature invalid",
+        label: t("Signature invalid"),
         className: "border-danger/40 bg-danger/10 text-danger",
       };
     case "hash_mismatch":
     default:
       return {
-        label: "Hash mismatch",
+        label: t("Hash mismatch"),
         className: "border-danger/40 bg-danger/10 text-danger",
       };
   }
@@ -94,28 +95,28 @@ export function installStatusBadge(status: InstallStatus): BadgeSpec {
   switch (status) {
     case "installed":
       return {
-        label: "Installed",
+        label: t("Installed"),
         className: "border-success/30 bg-success/10 text-success",
       };
     case "update_available":
       return {
-        label: "Update available",
+        label: t("Update available"),
         className: "border-primary/30 bg-primary/10 text-primary",
       };
     case "failed":
       return {
-        label: "Failed",
+        label: t("Failed"),
         className: "border-danger/40 bg-danger/10 text-danger",
       };
     case "pending":
       return {
-        label: "Pending",
+        label: t("Pending"),
         className: "border-warning/40 bg-warning/10 text-warning",
       };
     case "uninstalled":
     default:
       return {
-        label: "Uninstalled",
+        label: t("Uninstalled"),
         className: "border-border bg-muted text-muted-foreground",
       };
   }

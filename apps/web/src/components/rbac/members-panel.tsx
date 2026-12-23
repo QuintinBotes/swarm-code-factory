@@ -34,6 +34,7 @@ import {
   type PrincipalType,
   type WorkspaceRole,
 } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -121,7 +122,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
       },
       {
         onSuccess: () => {
-          toast.success("Member added.");
+          toast.success(t("Member added."));
           closeForm();
         },
         onError: (e) => setFormError(describeRbacError(e, "add that member")),
@@ -135,7 +136,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
     setRole.mutate(
       { grant: member.grant, role },
       {
-        onSuccess: () => toast.success(`Role updated to ${ROLE_LABEL[role]}.`),
+        onSuccess: () => toast.success(t("Role updated to {role}.", { role: ROLE_LABEL[role] })),
         onError: (e) => setRowError(describeRbacError(e, "change that role")),
       },
     );
@@ -146,7 +147,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
     revoke.mutate(member.grant.id, {
       onSuccess: () => {
         setConfirming(null);
-        toast.success("Member revoked.");
+        toast.success(t("Member revoked."));
       },
       onError: (e) => {
         setRowError(describeRbacError(e, "revoke that member"));
@@ -157,11 +158,11 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
 
   const addAction = adding ? (
     <Button variant="outline" size="sm" onClick={closeForm}>
-      <X aria-hidden /> Cancel
+      <X aria-hidden />{" "}{t("Cancel")}
     </Button>
   ) : (
     <Button size="sm" onClick={() => setAdding(true)} data-testid="members-add">
-      <UserPlus aria-hidden /> Add member
+      <UserPlus aria-hidden />{" "}{t("Add member")}
     </Button>
   );
 
@@ -169,8 +170,8 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
     return (
       <SectionCard
         icon={<Users className="h-5 w-5" aria-hidden />}
-        title="Members"
-        description="People and machine identities in this workspace."
+        title={t("Members")}
+        description={t("People and machine identities in this workspace.")}
       >
         <SkeletonRows rows={4} testid="members-skeleton" />
       </SectionCard>
@@ -181,24 +182,23 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
     return (
       <SectionCard
         icon={<Users className="h-5 w-5" aria-hidden />}
-        title="Members"
+        title={t("Members")}
       >
         <EmptyState
           testid="members-error"
           icon={<Users className="h-5 w-5" aria-hidden />}
-          title="Couldn't load members"
+          title={t("Couldn't load members")}
           action={
             <Button
               variant="outline"
               size="sm"
               onClick={() => grantsQuery.refetch()}
             >
-              Retry
+              {t("Retry")}
             </Button>
           }
         >
-          The access service is unreachable. Your grants are safe — try again in
-          a moment.
+          {t("The access service is unreachable. Your grants are safe — try again in a moment.")}
         </EmptyState>
       </SectionCard>
     );
@@ -208,9 +208,9 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
     <SectionCard
       testid="members-panel"
       icon={<Users className="h-5 w-5" aria-hidden />}
-      title="Members"
+      title={t("Members")}
       description={
-        total === 1 ? "1 member with a workspace role." : `${total} members with a workspace role.`
+        total === 1 ? t("1 member with a workspace role.") : t("{total} members with a workspace role.", { total })
       }
       actions={addAction}
     >
@@ -227,7 +227,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
           className="flex flex-col gap-4 rounded-lg border border-border bg-muted/30 p-4"
         >
           <div className="grid gap-4 sm:grid-cols-[10rem_1fr_12rem]">
-            <Field label="Identity" htmlFor="member-type">
+            <Field label={t("Identity")} htmlFor="member-type">
               <select
                 id="member-type"
                 value={formType}
@@ -242,9 +242,9 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
               </select>
             </Field>
             <Field
-              label="Principal ID"
+              label={t("Principal ID")}
               htmlFor="member-id"
-              hint={formId && !idValid ? "Enter a valid UUID" : "UUID"}
+              hint={formId && !idValid ? t("Enter a valid UUID") : t("UUID")}
             >
               <input
                 id="member-id"
@@ -255,7 +255,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
                 aria-invalid={Boolean(formId) && !idValid}
               />
             </Field>
-            <Field label="Role" htmlFor="member-role">
+            <Field label={t("Role")} htmlFor="member-role">
               <select
                 id="member-role"
                 value={formRole}
@@ -280,7 +280,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
               data-testid="members-add-submit"
             >
               <UserPlus aria-hidden />
-              {create.isPending ? "Adding…" : "Add member"}
+              {create.isPending ? t("Adding…") : t("Add member")}
             </Button>
           </div>
         </form>
@@ -292,28 +292,27 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
         <EmptyState
           testid="members-empty"
           icon={<UserPlus className="h-5 w-5" aria-hidden />}
-          title="No members yet"
+          title={t("No members yet")}
           action={
             !adding ? (
               <Button size="sm" onClick={() => setAdding(true)}>
-                <UserPlus aria-hidden /> Add the first member
+                <UserPlus aria-hidden />{" "}{t("Add the first member")}
               </Button>
             ) : undefined
           }
         >
-          Grant someone a workspace role to get started. Roles range from
-          full-control admin to read-only viewer.
+          {t("Grant someone a workspace role to get started. Roles range from full-control admin to read-only viewer.")}
         </EmptyState>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-sm">
             <thead>
               <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                <th className="py-2 pr-4 font-medium">Principal</th>
-                <th className="py-2 pr-4 font-medium">Role</th>
-                <th className="py-2 pr-4 font-medium">Expires</th>
+                <th className="py-2 pr-4 font-medium">{t("Principal")}</th>
+                <th className="py-2 pr-4 font-medium">{t("Role")}</th>
+                <th className="py-2 pr-4 font-medium">{t("Expires")}</th>
                 <th className="py-2 pl-4 text-right font-medium">
-                  <span className="sr-only">Actions</span>
+                  <span className="sr-only">{t("Actions")}</span>
                 </th>
               </tr>
             </thead>
@@ -350,7 +349,7 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
                         className="sr-only"
                         htmlFor={`role-${m.grant.id}`}
                       >
-                        Role for {shortId(m.principal.id)}
+                        {t("Role for {id}", { id: shortId(m.principal.id) })}
                       </label>
                       <select
                         id={`role-${m.grant.id}`}
@@ -373,8 +372,8 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
                     </td>
                     <td className="py-3 pr-4 text-xs text-muted-foreground">
                       {m.grant.expires_at
-                        ? new Date(m.grant.expires_at).toLocaleDateString()
-                        : "Never"}
+                        ? new Date(m.grant.expires_at).toLocaleDateString(locale())
+                        : t("Never")}
                     </td>
                     <td className="py-3 pl-4">
                       <div className="flex items-center justify-end gap-2">
@@ -387,14 +386,14 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
                               disabled={revoke.isPending}
                               data-testid="member-revoke-confirm"
                             >
-                              {revoke.isPending ? "Revoking…" : "Confirm"}
+                              {revoke.isPending ? t("Revoking…") : t("Confirm")}
                             </Button>
                             <Button
                               variant="ghost"
                               size="sm"
                               onClick={() => setConfirming(null)}
                             >
-                              Cancel
+                              {t("Cancel")}
                             </Button>
                           </>
                         ) : (
@@ -402,10 +401,10 @@ export function MembersPanel({ workspaceId, client }: MembersPanelProps) {
                             variant="ghost"
                             size="sm"
                             onClick={() => setConfirming(m.grant.id)}
-                            aria-label={`Revoke ${shortId(m.principal.id)}`}
+                            aria-label={t("Revoke {id}", { id: shortId(m.principal.id) })}
                             data-testid="member-revoke"
                           >
-                            <Trash2 aria-hidden /> Revoke
+                            <Trash2 aria-hidden />{" "}{t("Revoke")}
                           </Button>
                         )}
                       </div>

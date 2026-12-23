@@ -31,6 +31,7 @@ import type {
   KnowledgeSearchResponse,
   KnowledgeSourceSummary,
 } from "@/lib/api/types";
+import { locale, rich, t } from "@/lib/i18n";
 
 /** Source kinds `scope.source_types` filters on. */
 const SOURCE_KINDS = ["repo", "url", "document", "mcp"] as const;
@@ -45,16 +46,16 @@ export function externalContent(passage: KnowledgePassage): string | null {
   const kind = passage.metadata?.source_kind;
   const path = passage.path ?? "";
   if (kind === "mcp") {
-    return "MCP resource";
+    return t("MCP resource");
   }
   if (kind === "url" && TRACKER_ITEM.test(path)) {
-    return "tracker item";
+    return t("tracker item");
   }
   if (kind === "url" && WEB_ADDRESS.test(path)) {
-    return "web page";
+    return t("web page");
   }
   if (kind === "repo" && COMMIT.test(path)) {
-    return "commit message";
+    return t("commit message");
   }
   return null;
 }
@@ -66,7 +67,7 @@ function ExternalBadge({ passage }: { passage: KnowledgePassage }) {
   }
   return (
     <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
-      External content ({external})
+      {t("External content ({external})", { external })}
     </span>
   );
 }
@@ -103,7 +104,7 @@ function NextPage({
         aria-busy={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}
       >
-        {query.isFetchingNextPage ? "Loading…" : label}
+        {query.isFetchingNextPage ? t("Loading…") : label}
       </Button>
       {query.isFetchNextPageError ? (
         <span role="alert" className="text-xs text-danger">
@@ -117,15 +118,43 @@ function NextPage({
 function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
   return (
     <p data-testid="knowledge-legs" className="text-sm text-muted-foreground">
-      Legs that ran:{" "}
-      <span className="font-medium text-foreground">
-        {data.legs.length > 0 ? data.legs.join(" + ") : "none"}
-      </span>{" "}
-      · vector leg:{" "}
-      <span className="font-medium text-foreground">{data.vector_leg}</span>
-      {data.vector_leg === "unconfigured" ? " (no embedder: keyword search only)" : ""}{" "}
-      · reranker: <span className="font-medium text-foreground">{data.rerank}</span>
-      {data.rerank === "fallback" ? " (the reranker failed on this call: fused order shown)" : ""}
+      {data.vector_leg === "unconfigured" ? data.rerank === "fallback" ? rich(
+        "Legs that ran: {legs} · vector leg: {vector_leg} (no embedder: keyword search only) · reranker: {rerank} (the reranker failed on this call: fused order shown)",
+        {
+          legs: <span className="font-medium text-foreground">
+        {data.legs.length > 0 ? data.legs.join(" + ") : t("none")}
+      </span>,
+          vector_leg: <span className="font-medium text-foreground">{data.vector_leg}</span>,
+          rerank: <span className="font-medium text-foreground">{data.rerank}</span>,
+        },
+      ) : rich(
+        "Legs that ran: {legs} · vector leg: {vector_leg} (no embedder: keyword search only) · reranker: {rerank}",
+        {
+          legs: <span className="font-medium text-foreground">
+        {data.legs.length > 0 ? data.legs.join(" + ") : t("none")}
+      </span>,
+          vector_leg: <span className="font-medium text-foreground">{data.vector_leg}</span>,
+          rerank: <span className="font-medium text-foreground">{data.rerank}</span>,
+        },
+      ) : data.rerank === "fallback" ? rich(
+        "Legs that ran: {legs} · vector leg: {vector_leg} · reranker: {rerank} (the reranker failed on this call: fused order shown)",
+        {
+          legs: <span className="font-medium text-foreground">
+        {data.legs.length > 0 ? data.legs.join(" + ") : t("none")}
+      </span>,
+          vector_leg: <span className="font-medium text-foreground">{data.vector_leg}</span>,
+          rerank: <span className="font-medium text-foreground">{data.rerank}</span>,
+        },
+      ) : rich(
+        "Legs that ran: {legs} · vector leg: {vector_leg} · reranker: {rerank}",
+        {
+          legs: <span className="font-medium text-foreground">
+        {data.legs.length > 0 ? data.legs.join(" + ") : t("none")}
+      </span>,
+          vector_leg: <span className="font-medium text-foreground">{data.vector_leg}</span>,
+          rerank: <span className="font-medium text-foreground">{data.rerank}</span>,
+        },
+      )}
     </p>
   );
 }
@@ -136,7 +165,7 @@ function endOf(day: string): string {
 }
 
 function formatDay(iso: string): string {
-  return new Date(iso).toLocaleDateString(undefined, { dateStyle: "long" });
+  return new Date(iso).toLocaleDateString(locale(), { dateStyle: "long" });
 }
 
 /** Stays above the results while a date is set, so that old text is never taken for today's. */
@@ -147,12 +176,17 @@ function PastNotice({ at, data }: { at: string; data: KnowledgeSearchResponse })
       className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
     >
       <p>
-        This is what the documents said at the end of {formatDay(at)}, not what they say now. Code
-        that changed since is not found: git has it.
+        {t(
+          "This is what the documents said at the end of {at}, not what they say now. Code that changed since is not found: git has it.",
+          { at: formatDay(at) },
+        )}
       </p>
       {(data.history_starts ?? []).map((source) => (
         <p key={source.source_id}>
-          History for {source.name} starts on {formatDay(source.starts_at)}.
+          {t(
+            "History for {name} starts on {starts_at}.",
+            { name: source.name, starts_at: formatDay(source.starts_at) },
+          )}
         </p>
       ))}
     </div>
@@ -208,7 +242,7 @@ function OriginalLink({ passage }: { passage: KnowledgePassage }) {
       rel="noopener noreferrer"
       className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
-      Open original <span className="sr-only">{passage.path}</span>
+      {t("Open original")}{" "}<span className="sr-only">{passage.path}</span>
     </a>
   );
 }
@@ -290,12 +324,12 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   if (submitted === null) {
     results = (
       <p className="text-sm text-muted-foreground">
-        Search the indexed sources: files, specs, tracker items and commits.
+        {t("Search the indexed sources: files, specs, tracker items and commits.")}
       </p>
     );
   } else if (search.isLoading) {
     results = (
-      <Loading label="Searching…">
+      <Loading label={t("Searching…")}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-24 w-full" />
@@ -305,7 +339,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   } else if (search.isError && !search.data) {
     results = (
       <ErrorState
-        title="Search failed"
+        title={t("Search failed")}
         description={errorDetail(search.error)}
         onRetry={() => void search.refetch()}
       />
@@ -318,11 +352,11 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
         {found.length === 0 ? (
           <EmptyState
             icon={<SearchX aria-hidden />}
-            title="No passages match"
-            description="Try other words, or fewer filters."
+            title={t("No passages match")}
+            description={t("Try other words, or fewer filters.")}
           />
         ) : (
-          <ol className="flex flex-col gap-3" aria-label="Search results">
+          <ol className="flex flex-col gap-3" aria-label={t("Search results")}>
             {found.map((passage, index) => (
               <li
                 key={passage.id ?? `${passage.source}:${index}`}
@@ -342,16 +376,16 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                     </button>
                   ) : (
                     <span className="break-all text-sm font-medium text-foreground">
-                      {passage.path ?? "(no path)"}
+                      {passage.path ?? t("(no path)")}
                     </span>
                   )}
                   <Place passage={passage} />
                   <OriginalLink passage={passage} />
                   <span>{sourceName(passage)}</span>
-                  <span>{passage.chunk_type ?? "chunk"}</span>
-                  <span>score {passage.score.toFixed(3)}</span>
+                  <span>{passage.chunk_type ?? t("chunk")}</span>
+                  <span>{t("score {score}", { score: passage.score.toFixed(3) })}</span>
                   {passage.rerank_score != null ? (
-                    <span>rerank {passage.rerank_score.toFixed(3)}</span>
+                    <span>{t("rerank {rerank_score}", { rerank_score: passage.rerank_score.toFixed(3) })}</span>
                   ) : null}
                   <ExternalBadge passage={passage} />
                   {passage.url ? (
@@ -361,7 +395,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                       rel="noreferrer"
                       className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      Open on GitHub <span className="sr-only">{passage.path}</span>
+                      {t("Open on GitHub")}{" "}<span className="sr-only">{passage.path}</span>
                     </a>
                   ) : null}
                 </div>
@@ -370,7 +404,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             ))}
           </ol>
         )}
-        <NextPage query={search} label="Show more results" />
+        <NextPage query={search} label={t("Show more results")} />
       </div>
     );
   }
@@ -378,7 +412,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   return (
     <section aria-labelledby="knowledge-search" className="flex flex-col gap-3">
       <h2 id="knowledge-search" className="text-sm font-semibold text-foreground">
-        Search
+        {t("Search")}
       </h2>
       <form
         role="search"
@@ -387,20 +421,20 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
       >
         <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
           <label htmlFor="knowledge-query" className="text-sm font-medium text-foreground">
-            Search knowledge
+            {t("Search knowledge")}
           </label>
           <input
             id="knowledge-query"
             type="search"
             value={text}
             onChange={(event) => setText(event.target.value)}
-            placeholder="e.g. token rotation policy"
+            placeholder={t("e.g. token rotation policy")}
             className={FIELD}
           />
         </div>
         <div className="flex flex-col gap-1">
           <label htmlFor="knowledge-kind" className="text-sm font-medium text-foreground">
-            Source kind
+            {t("Source kind")}
           </label>
           <select
             id="knowledge-kind"
@@ -408,7 +442,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             onChange={(event) => setFilters({ ...filters, kind: event.target.value })}
             className={FIELD}
           >
-            <option value="">All kinds</option>
+            <option value="">{t("All kinds")}</option>
             {SOURCE_KINDS.map((value) => (
               <option key={value} value={value}>
                 {value}
@@ -418,7 +452,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
         </div>
         <div className="flex min-w-0 flex-col gap-1">
           <label htmlFor="knowledge-source" className="text-sm font-medium text-foreground">
-            Source
+            {t("Source")}
           </label>
           <select
             id="knowledge-source"
@@ -426,7 +460,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             onChange={(event) => setFilters({ ...filters, source: event.target.value })}
             className={FIELD}
           >
-            <option value="">All sources</option>
+            <option value="">{t("All sources")}</option>
             {(sources ?? []).map((source) => (
               <option key={source.id} value={source.id}>
                 {source.name}
@@ -436,13 +470,13 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
         </div>
         <div className="flex min-w-0 basis-40 flex-col gap-1">
           <label htmlFor="knowledge-path" className="text-sm font-medium text-foreground">
-            File path
+            {t("File path")}
           </label>
           <input
             id="knowledge-path"
             value={filters.path}
             onChange={(event) => setFilters({ ...filters, path: event.target.value })}
-            placeholder="e.g. docs/ or *.py"
+            placeholder={t("e.g. docs/ or *.py")}
             className={FIELD}
           />
         </div>
@@ -452,7 +486,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
               htmlFor={`knowledge-indexed-${end}`}
               className="text-sm font-medium text-foreground"
             >
-              {end === "from" ? "Indexed from" : "Indexed until"}
+              {end === "from" ? t("Indexed from") : t("Indexed until")}
             </label>
             <input
               id={`knowledge-indexed-${end}`}
@@ -465,7 +499,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
         ))}
         <div className="flex flex-col gap-1">
           <label htmlFor="knowledge-day" className="text-sm font-medium text-foreground">
-            On a past date (optional)
+            {t("On a past date (optional)")}
           </label>
           <input
             id="knowledge-day"
@@ -475,7 +509,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             className={FIELD}
           />
         </div>
-        <Button type="submit">Search</Button>
+        <Button type="submit">{t("Search")}</Button>
       </form>
       {results}
 
@@ -492,17 +526,17 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             <DialogTitle className="break-all pr-6">{open ? nameOf(open) : null}</DialogTitle>
             <DialogDescription className="break-all">
               {open ? `${sourceName(open)} · ${open.source}` : null}
-              {submitted?.at ? ` · as it was at the end of ${formatDay(submitted.at)}` : null}
+              {submitted?.at ? t(" · as it was at the end of {at}", { at: formatDay(submitted.at) }) : null}
             </DialogDescription>
           </DialogHeader>
           {open ? <ExternalBadge passage={open} /> : null}
           {doc.isLoading ? (
-            <Loading label="Loading document…">
+            <Loading label={t("Loading document…")}>
               <Skeleton className="h-40 w-full" />
             </Loading>
           ) : doc.isError && !doc.data ? (
             <ErrorState
-              title="Document didn't load"
+              title={t("Document didn't load")}
               description={errorDetail(doc.error)}
               onRetry={() => void doc.refetch()}
             />
@@ -510,7 +544,10 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             <div className="flex min-w-0 flex-col gap-2">
               {lastPart.truncated ? (
                 <p className="text-sm text-warning">
-                  Showing {read.length} of {lastPart.total_chunks} chunks.
+                  {t(
+                    "Showing {count} of {total_chunks} chunks.",
+                    { count: read.length, total_chunks: lastPart.total_chunks },
+                  )}
                 </p>
               ) : null}
               {read.map((passage, index) => (
@@ -523,7 +560,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                   <PlainText text={passage.content} />
                 </div>
               ))}
-              <NextPage query={doc} label="Read on" />
+              <NextPage query={doc} label={t("Read on")} />
             </div>
           ) : null}
         </DialogContent>

@@ -87,11 +87,11 @@ The production file follows the spec's "Production Docker Compose Requirements":
 
 The stack pulls `ghcr.io/quintinbotes/swarm-code-factory/<image>:${SCF_VERSION}`
 for the API, worker, web, MCP gateway and sandbox images (`linux/amd64` and
-`linux/arm64`). Set the version in `.env`, then pull instead of building:
+`linux/arm64`). Set the version in `deploy/.env`, then pull instead of building:
 
 ```bash
-# in .env
-SCF_VERSION=0.2.0
+# in deploy/.env
+SCF_VERSION=0.1.0
 
 docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d --remove-orphans
@@ -317,9 +317,6 @@ launch whose record was never stored.
 
 ## Known follow-ups
 
-- **Image digests:** images are pinned to version tags, not immutable
-  `@sha256` digests. Resolving digests needs registry network access; pin by
-  digest before a production rollout.
 - **Building images:** `docker compose -f deploy/docker-compose.yml build`
   builds the four application images from the `deploy/docker/` Dockerfiles. Run
   it on a host with network access to fetch base images.

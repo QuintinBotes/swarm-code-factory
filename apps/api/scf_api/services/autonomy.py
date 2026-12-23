@@ -50,6 +50,7 @@ from scf_db.models.change_audit import ChangeAudit
 from scf_db.models.enums import ApprovalGate
 from scf_db.paging import raise_page
 from scf_obs.analytics.factory import SqlFactoryMetricsReader
+from scf_world.governance import MIN_BOUND, MIN_DECISIONS
 
 __all__ = [
     "DARK",
@@ -96,8 +97,8 @@ QUIET_AFTER_FUSE = timedelta(days=14)
 TRIP_SHOWN_FOR = timedelta(days=1)
 #: The gates policy may approve (ADR-0021).
 POLICY_GATES = ("spec", "plan", "pr")
-MIN_GATE_DECISIONS = 50
-MIN_GATE_BOUND = 0.95
+MIN_GATE_DECISIONS = MIN_DECISIONS
+MIN_GATE_BOUND = MIN_BOUND
 
 
 class AutonomyRefused(ValueError):

@@ -26,6 +26,10 @@ import {
   useWorldVocabularyPacks,
 } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
+
 import { EditDialog, EntryForm, SelectField } from "./world-form";
 import { errorDetail, formatUnknown } from "./world-format";
 
@@ -47,20 +51,20 @@ const FORMATS = {
 const FIELDS: Partial<
   Record<keyof WorldClassOut | keyof WorldRelationOut, string>
 > = {
-  label: "name",
-  parent_keys: "a kind of",
-  disjoint_with: "never also",
-  kind: "it is",
-  domain_class: "from",
-  range_class: "to",
-  functional: "one value at a time",
-  inverse_functional: "one thing at a time per value",
-  transitive: "carries on",
-  symmetric: "works both ways",
-  asymmetric: "never both ways",
-  irreflexive: "never to itself",
-  inverse_of: "the inverse of",
-  sub_property_of: "implies",
+  get label() { return t("name"); },
+  get parent_keys() { return t("a kind of"); },
+  get disjoint_with() { return t("never also"); },
+  get kind() { return t("it is"); },
+  get domain_class() { return t("from||where a relation starts"); },
+  get range_class() { return t("to||where a relation ends"); },
+  get functional() { return t("one value at a time"); },
+  get inverse_functional() { return t("one thing at a time per value"); },
+  get transitive() { return t("carries on"); },
+  get symmetric() { return t("works both ways"); },
+  get asymmetric() { return t("never both ways"); },
+  get irreflexive() { return t("never to itself"); },
+  get inverse_of() { return t("the inverse of"); },
+  get sub_property_of() { return t("implies"); },
   iri: "IRI",
 };
 
@@ -86,7 +90,7 @@ export function VocabularyImports({
           tabIndex={-1}
           className="text-sm font-semibold text-foreground focus:outline-none"
         >
-          Imports
+          {t("Imports")}
         </h2>
         {canEdit && imports.data ? (
           <ImportDialog client={client} files={imports.data.files} />
@@ -94,14 +98,14 @@ export function VocabularyImports({
       </div>
       {imports.isError ? (
         <ErrorState
-          title="Imports didn't load"
+          title={t("Imports didn't load")}
           description={errorDetail(imports.error)}
           onRetry={() => void imports.refetch()}
         />
       ) : null}
       {imports.data && items.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No vocabulary was imported.
+          {t("No vocabulary was imported.")}
         </p>
       ) : null}
       {items.length > 0 ? (
@@ -116,24 +120,24 @@ export function VocabularyImports({
                 <p className="text-muted-foreground">
                   {[
                     `${item.entries} ${item.entries === 1 ? "entry" : "entries"}`,
-                    `imported ${item.created_at.slice(0, 10)}`,
+                    t("imported {created_at}", { created_at: item.created_at.slice(0, 10) }),
                     ...origin(item),
                   ].join(" · ")}
                 </p>
               </div>
               {canEdit ? (
                 <EditDialog
-                  button="Take out"
-                  ariaLabel={`Take out ${item.name}`}
+                  button={t("Take out")}
+                  ariaLabel={t("Take out {name}", { name: item.name })}
                   client={client}
                   focusAfter={HEADING}
                 >
                   {({ onSubmit, ...form }) => (
                     <EntryForm
                       {...form}
-                      title={`Take out ${item.name}`}
-                      description="This removes the kinds and relations it added. If any of them is used, nothing is removed."
-                      submitLabel="Take out"
+                      title={t("Take out {name}", { name: item.name })}
+                      description={t("This removes the kinds and relations it added. If any of them is used, nothing is removed.")}
+                      submitLabel={t("Take out")}
                       onSubmit={() =>
                         onSubmit((api) => api.takeOutWorldVocabulary(item.id))
                       }
@@ -153,8 +157,8 @@ export function VocabularyImports({
 
 function origin(from: { source: string | null; licence: string | null }) {
   return [
-    from.source ? `source: ${from.source}` : "no source named",
-    from.licence ? `licence: ${from.licence}` : "no licence named",
+    from.source ? t("source: {source}", { source: from.source }) : t("no source named"),
+    from.licence ? t("licence: {licence}", { licence: from.licence }) : t("no licence named"),
   ];
 }
 
@@ -170,7 +174,7 @@ function ImportDialog({
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button type="button" size="sm">
-          Import
+          {t("Import")}
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[90vh] overflow-y-auto">
@@ -220,9 +224,9 @@ function ImportSteps({
   const failed = preview.error ?? packs.error;
   return (
     <EntryForm
-      title="Import a vocabulary"
-      description="You see what it would change before anything changes."
-      submitLabel="Preview"
+      title={t("Import a vocabulary")}
+      description={t("You see what it would change before anything changes.")}
+      submitLabel={t("Preview")}
       error={failed ? errorDetail(failed) : null}
       isPending={preview.isPending || from === null}
       onSubmit={() => {
@@ -232,24 +236,31 @@ function ImportSteps({
       }}
     >
       <SelectField
-        label="Vocabulary"
+        label={t("Vocabulary")}
         value={key}
         options={[
           ...items.map((item): [string, string] => [item.key, item.name]),
           ...(files
-            ? [[OWN_FILE, "A file of your own"] as [string, string]]
+            ? [[OWN_FILE, t("A file of your own")] as [string, string]]
             : []),
         ]}
         onChange={setChosen}
       />
       {pack ? (
         <p className="text-sm text-muted-foreground">
-          {pack.kinds.length} kinds ({pack.kinds.join(", ")}) and{" "}
-          {pack.relations.length} relations · {origin(pack).join(" · ")}
+          {t(
+            "{count} kinds ({kinds}) and {count2} relations · {pack}",
+            {
+              count: pack.kinds.length,
+              kinds: pack.kinds.join(", "),
+              count2: pack.relations.length,
+              pack: origin(pack).join(" · "),
+            },
+          )}
         </p>
       ) : files ? (
         <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
-          File (Turtle, RDF/XML or JSON-LD, at most 5 MB)
+          {t("File (Turtle, RDF/XML or JSON-LD, at most 5 MB)")}
           <input
             type="file"
             accept={Object.keys(FORMATS)
@@ -299,9 +310,9 @@ function PreviewStep({
   const nothing = found.new.length === 0 && found.different.length === 0;
   return (
     <EntryForm
-      title={`Import ${found.name}`}
+      title={t("Import {name}", { name: found.name })}
       description={origin(found).join(" · ")}
-      submitLabel="Apply"
+      submitLabel={t("Apply")}
       error={edit.isError ? errorDetail(edit.error) : null}
       isPending={edit.isPending || nothing}
       onSubmit={() =>
@@ -325,13 +336,13 @@ function PreviewStep({
       >
         {found.already_imported
           ? nothing
-            ? "This was imported already."
-            : "This was imported before. What is missing or different now is listed below."
+            ? t("This was imported already.")
+            : t("This was imported before. What is missing or different now is listed below.")
           : nothing
-            ? "There is nothing to import."
-            : "Nothing has changed yet."}
+            ? t("There is nothing to import.")
+            : t("Nothing has changed yet.")}
       </p>
-      <PreviewList title={`New (${found.new.length})`}>
+      <PreviewList title={t("New ({count})", { count: found.new.length })}>
         {found.new.map((item) => (
           <li key={entryId(item)}>
             {item.theirs.label}{" "}
@@ -339,7 +350,7 @@ function PreviewStep({
           </li>
         ))}
       </PreviewList>
-      <PreviewList title={`Different (${found.different.length})`}>
+      <PreviewList title={t("Different ({count})", { count: found.different.length })}>
         {found.different.map((item) => {
           const id = entryId(item);
           return (
@@ -347,7 +358,7 @@ function PreviewStep({
               <ul className="text-muted-foreground">
                 {differences(item).map(([name, mine, other]) => (
                   <li key={name}>
-                    {name}: {mine || "nothing"} → {other || "nothing"}
+                    {name}: {mine || t("nothing")} → {other || t("nothing")}
                   </li>
                 ))}
               </ul>
@@ -355,8 +366,8 @@ function PreviewStep({
                 label={`${item.mine.label} (${sort(item)})`}
                 value={theirs.has(id) ? "theirs" : "mine"}
                 options={[
-                  ["mine", "Keep mine"],
-                  ["theirs", "Use theirs"],
+                  ["mine", t("Keep mine")],
+                  ["theirs", t("Use theirs")],
                 ]}
                 onChange={(choice) => {
                   const next = new Set(theirs);
@@ -372,7 +383,7 @@ function PreviewStep({
           );
         })}
       </PreviewList>
-      <PreviewList title={`Can't be used (${found.unused.length})`}>
+      <PreviewList title={t("Can't be used ({count})", { count: found.unused.length })}>
         {found.unused.map((item) => (
           <li key={item.what}>
             {item.what}: {item.count}
@@ -380,7 +391,7 @@ function PreviewStep({
         ))}
       </PreviewList>
       <PreviewList
-        title={`Other files it builds on, not fetched (${found.imports.length})`}
+        title={t("Other files it builds on, not fetched ({count})", { count: found.imports.length })}
       >
         {found.imports.map((address) => (
           <li key={address}>{address}</li>
@@ -393,7 +404,7 @@ function PreviewStep({
         className="self-start"
         onClick={onBack}
       >
-        Choose another, or preview again
+        {t("Choose another, or preview again")}
       </Button>
     </EntryForm>
   );
@@ -427,7 +438,7 @@ function entryId({
 }
 
 function sort({ entry }: { entry: "class" | "relation" }) {
-  return entry === "class" ? "kind" : "relation";
+  return entry === "class" ? t("kind") : t("relation");
 }
 
 function differences({
@@ -439,8 +450,8 @@ function differences({
       ? value.join(", ")
       : typeof value === "boolean"
         ? value
-          ? "yes"
-          : "no"
+          ? t("yes")
+          : t("no")
         : formatUnknown(value);
   const before = mine as unknown as Record<string, unknown>;
   const after = theirs as unknown as Record<string, unknown>;

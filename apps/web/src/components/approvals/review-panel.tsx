@@ -26,6 +26,7 @@ import type {
   ApprovalSummary,
   RiskFlag,
 } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { ACTION_META, riskBadgeClass, riskLabel } from "./approval-meta";
@@ -87,8 +88,8 @@ export function ReviewPanel({
       <ErrorState
         data-testid="review-error"
         className="m-4"
-        title="Couldn't load the review context"
-        description="The gate exists but its context provider is unavailable right now."
+        title={t("Couldn't load the review context")}
+        description={t("The gate exists but its context provider is unavailable right now.")}
         onRetry={onRetry}
       />
     );
@@ -119,9 +120,9 @@ export function ReviewPanel({
           <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p>
             <strong className="font-semibold">
-              Approving this starts no agent yet.
+              {t("Approving this starts no agent yet.")}
             </strong>{" "}
-            When this gate opened: {context.run_held}
+            {t("When this gate opened: {run_held}", { run_held: context.run_held })}
           </p>
         </div>
       ) : null}
@@ -133,16 +134,16 @@ export function ReviewPanel({
         >
           <TriangleAlert aria-hidden className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
           <p>
-            <strong className="font-semibold">Not enough here to decide on.</strong>{" "}
+            <strong className="font-semibold">{t("Not enough here to decide on.")}</strong>{" "}
             {context.details_missing}
           </p>
         </div>
       ) : null}
 
       {/* 1 — Goal & requirements (always shown) */}
-      <Section n={1} title="Goal & requirements" icon={Target}>
+      <Section n={1} title={t("Goal & requirements")} icon={Target}>
         <p className="text-sm leading-relaxed text-foreground">
-          {goal || "No goal recorded for this gate."}
+          {goal || t("No goal recorded for this gate.")}
         </p>
         {requirements.length > 0 ? (
           <Requirements rows={requirements} />
@@ -151,21 +152,21 @@ export function ReviewPanel({
 
       {/* 2 — Diff preview */}
       {diff ? (
-        <Section n={2} title="Diff preview" icon={FileDiff}>
+        <Section n={2} title={t("Diff preview")} icon={FileDiff}>
           <DiffPreview diff={diff} />
         </Section>
       ) : null}
 
       {/* 3 — Verification results */}
       {verification ? (
-        <Section n={3} title="Verification results" icon={CheckCircle2}>
+        <Section n={3} title={t("Verification results")} icon={CheckCircle2}>
           <VerificationGrid verification={verification} />
         </Section>
       ) : null}
 
       {/* 4 — Spec traceability */}
       {traceability.length > 0 ? (
-        <Section n={4} title="Spec traceability" icon={GitBranch}>
+        <Section n={4} title={t("Spec traceability")} icon={GitBranch}>
           <ul className="flex flex-col divide-y divide-border overflow-hidden rounded-md border border-border">
             {traceability.map((row, i) => (
               <TraceabilityRow key={i} value={row} />
@@ -178,7 +179,7 @@ export function ReviewPanel({
       {knowledge.length > 0 || factsOfSpec ? (
         <Section
           n={5}
-          title={factsOfSpec ? "Facts this rests on" : "Knowledge provenance"}
+          title={factsOfSpec ? t("Facts this rests on") : t("Knowledge provenance")}
           icon={BookOpen}
         >
           {knowledge.length > 0 ? (
@@ -189,7 +190,7 @@ export function ReviewPanel({
             </ul>
           ) : (
             <p className="text-sm text-foreground">
-              The world model has no facts about what this spec names.
+              {t("The world model has no facts about what this spec names.")}
             </p>
           )}
         </Section>
@@ -197,13 +198,13 @@ export function ReviewPanel({
 
       {/* 6 — Confidence */}
       {confidence ? (
-        <Section n={6} title="Confidence" icon={ShieldQuestion}>
+        <Section n={6} title={t("Confidence")} icon={ShieldQuestion}>
           <ConfidenceMeter confidence={confidence} />
         </Section>
       ) : null}
 
       {/* 7 — Risks flagged (always shown) */}
-      <Section n={7} title="Risks flagged" icon={XCircle}>
+      <Section n={7} title={t("Risks flagged")} icon={XCircle}>
         {risks.length > 0 ? (
           <ul className="flex flex-col gap-2" data-testid="risk-flags">
             {risks.map((flag, i) => (
@@ -211,20 +212,20 @@ export function ReviewPanel({
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-muted-foreground">No risks flagged.</p>
+          <p className="text-sm text-muted-foreground">{t("No risks flagged.")}</p>
         )}
       </Section>
 
       {/* A held action's earlier decisions: they inform this one, never make it (FR-029/030). */}
       {context.precedents ? (
-        <Section title="Earlier decisions on this kind of action" icon={History}>
+        <Section title={t("Earlier decisions on this kind of action")} icon={History}>
           <Precedents precedents={context.precedents} />
         </Section>
       ) : null}
 
       {/* 8 — Run trace */}
       {runTrace ? (
-        <Section n={8} title="Run trace" icon={GitBranch}>
+        <Section n={8} title={t("Run trace")} icon={GitBranch}>
           <RunTrace runTrace={runTrace} approvalId={summary.id} client={client} />
         </Section>
       ) : null}
@@ -327,7 +328,7 @@ function DiffPreview({ diff }: { diff: Record<string, unknown> }) {
     <div className="overflow-hidden rounded-md border border-border">
       <div className="flex items-center justify-between gap-3 border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
         <span>
-          {filesChanged} file{filesChanged === 1 ? "" : "s"} changed
+          {filesChanged}{" "}{filesChanged === 1 ? t("file changed||counted") : t("files changed||counted")}
         </span>
         <span className="flex items-center gap-2 font-mono">
           {additions !== null ? (
@@ -354,7 +355,7 @@ function DiffPreview({ diff }: { diff: Record<string, unknown> }) {
 
 function DiffFileRow({ value }: { value: unknown }) {
   const rec = asRecord(value);
-  const path = asString(rec?.path) ?? scalar(value) ?? "unknown file";
+  const path = asString(rec?.path) ?? scalar(value) ?? t("unknown file");
   const add = asNumber(rec?.additions);
   const del = asNumber(rec?.deletions);
   const status = asString(rec?.status);
@@ -430,7 +431,7 @@ function VerificationGrid({
 }) {
   const entries = Object.entries(verification);
   if (entries.length === 0) {
-    return <p className="text-sm text-muted-foreground">No checks reported.</p>;
+    return <p className="text-sm text-muted-foreground">{t("No checks reported.")}</p>;
   }
   return (
     <div
@@ -473,7 +474,7 @@ function TraceabilityRow({ value }: { value: unknown }) {
     asString(rec.text) ??
     asString(rec.title) ??
     scalar(value) ??
-    "Requirement";
+    t("Requirement");
   const ref = asString(rec.spec_ref) ?? asString(rec.ref) ?? asString(rec.id);
   const status = asString(rec.status);
   const covered =
@@ -501,7 +502,7 @@ function TraceabilityRow({ value }: { value: unknown }) {
               : "border-danger/40 bg-danger/10 text-danger",
           )}
         >
-          {covered ? "Covered" : "Missing"}
+          {covered ? t("Covered") : t("Missing")}
         </span>
       ) : status ? (
         <span className="shrink-0 text-xs text-muted-foreground">{humanizeKey(status)}</span>
@@ -519,7 +520,7 @@ function KnowledgeRow({ value }: { value: unknown }) {
     asString(rec.source) ??
     asString(rec.path) ??
     scalar(value) ??
-    "Reference";
+    t("Reference");
   const path = asString(rec.path);
   const score = asNumber(rec.score);
   return (
@@ -574,7 +575,7 @@ function ConfidenceMeter({
             aria-valuenow={pct}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label="Confidence score"
+            aria-label={t("Confidence score")}
             className="h-2 flex-1 overflow-hidden rounded-full bg-muted"
           >
             <div className={cn("h-full rounded-full", tone)} style={{ width: `${pct}%` }} />
@@ -622,7 +623,7 @@ function Precedents({ precedents }: { precedents: ApprovalPrecedent[] }) {
   if (precedents.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        No one has decided this kind of action here before.
+        {t("No one has decided this kind of action here before.")}
       </p>
     );
   }
@@ -638,17 +639,17 @@ function Precedents({ precedents }: { precedents: ApprovalPrecedent[] }) {
               {ACTION_META[p.decision].label}
             </span>
             <span>
-              by <span title={p.decider_id}>{actorLabel(`user:${p.decider_id}`)}</span>
+              {t("by")}{" "}<span title={p.decider_id}>{actorLabel(`user:${p.decider_id}`)}</span>
             </span>
             {p.decided_at ? (
               <time dateTime={p.decided_at}>
-                {new Date(p.decided_at).toLocaleDateString()}
+                {new Date(p.decided_at).toLocaleDateString(locale())}
               </time>
             ) : null}
           </span>
           <span className="text-sm text-foreground">
             {p.reason ?? (
-              <span className="text-muted-foreground">No reason given.</span>
+              <span className="text-muted-foreground">{t("No reason given.")}</span>
             )}
           </span>
         </li>
@@ -671,7 +672,7 @@ function RunTrace({
   const entries = Object.entries(runTrace).filter(([, v]) => scalar(v) !== null);
   const workflowRunId = asString(runTrace.workflow_run_id);
   if (entries.length === 0) {
-    return <p className="text-sm text-muted-foreground">No run linked.</p>;
+    return <p className="text-sm text-muted-foreground">{t("No run linked.")}</p>;
   }
   return (
     <div className="flex flex-col gap-3">
@@ -690,7 +691,7 @@ function RunTrace({
             <dd className="truncate font-mono text-xs text-foreground">
               {key === "agent_run_id" && typeof value === "string" ? (
                 <Link className="underline" href={`/runs/${encodeURIComponent(value)}`}>
-                  Open the trace
+                  {t("Open the trace")}
                 </Link>
               ) : key.endsWith("_id") && typeof value === "string" ? (
                 <span title={value}>{value.slice(0, 8)}</span>
@@ -710,7 +711,7 @@ function RunTrace({
 function KeyValueGrid({ record }: { record: Record<string, unknown> }) {
   const entries = Object.entries(record).filter(([, v]) => scalar(v) !== null);
   if (entries.length === 0) {
-    return <p className="text-sm text-muted-foreground">No details.</p>;
+    return <p className="text-sm text-muted-foreground">{t("No details.")}</p>;
   }
   return (
     <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5">
@@ -729,7 +730,7 @@ function KeyValueGrid({ record }: { record: Record<string, unknown> }) {
 function ReviewSkeleton() {
   return (
     <Loading
-      label="Loading review context…"
+      label={t("Loading review context…")}
       data-testid="review-skeleton"
       className="flex flex-col gap-5 px-6 py-5"
     >

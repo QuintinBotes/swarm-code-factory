@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { RunEvidence, StationVisit } from "@/lib/api/types";
 import { useRunEvidence, useRunStations } from "@/lib/api/workflow-runs";
+import { t } from "@/lib/i18n";
 
 /** Opens a run's change on the /v2 screen the link is on. */
 export function changeHref(workflowRunId: string): string {
@@ -51,14 +52,14 @@ function Change({ runId, client }: { runId: string; client: ScfApiClient }) {
   return (
     <>
       <div className="pr-6">
-        <DialogTitle className="break-words">{data?.title ?? "Change"}</DialogTitle>
+        <DialogTitle className="break-words">{data?.title ?? t("Change")}</DialogTitle>
         <DialogDescription className="mt-1">
           {data?.head_commit ? (
             <>
-              Commit <code>{data.head_commit.slice(0, 8)}</code>
+              {t("Commit")}{" "}<code>{data.head_commit.slice(0, 8)}</code>
             </>
           ) : (
-            "No commit yet"
+            t("No commit yet")
           )}
         </DialogDescription>
       </div>
@@ -66,22 +67,22 @@ function Change({ runId, client }: { runId: string; client: ScfApiClient }) {
         <Skeleton className="h-40 w-full" />
       ) : evidence.isError ? (
         <ErrorState
-          title="Could not load this change"
+          title={t("Could not load this change")}
           description={evidence.error.message}
           onRetry={() => void evidence.refetch()}
         />
       ) : (
         <Marks evidence={evidence.data} />
       )}
-      <section aria-label="Timeline" className="flex flex-col gap-2">
-        <h3 className="text-sm font-semibold">Timeline</h3>
+      <section aria-label={t("Timeline")} className="flex flex-col gap-2">
+        <h3 className="text-sm font-semibold">{t("Timeline")}</h3>
         {stations.isPending ? (
           <Skeleton className="h-16 w-full" />
         ) : stations.isError ? (
-          <p className="text-sm text-muted-foreground">Could not load the timeline.</p>
+          <p className="text-sm text-muted-foreground">{t("Could not load the timeline.")}</p>
         ) : stations.data.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            This run recorded no station visits.
+            {t("This run recorded no station visits.")}
           </p>
         ) : (
           <ol className="flex flex-col gap-2 border-l border-border pl-4">
@@ -93,7 +94,7 @@ function Change({ runId, client }: { runId: string; client: ScfApiClient }) {
       </section>
       {data?.agent_run_id ? (
         <Button asChild variant="outline" className="self-start">
-          <Link href={`/runs/${encodeURIComponent(data.agent_run_id)}`}>Open the trace</Link>
+          <Link href={`/runs/${encodeURIComponent(data.agent_run_id)}`}>{t("Open the trace")}</Link>
         </Button>
       ) : null}
     </>
@@ -109,49 +110,61 @@ function Marks({ evidence }: { evidence: RunEvidence }) {
   return (
     <div>
       <Mark
-        name="Criteria"
+        name={t("Criteria")}
         verdict={criteria.verdict}
         summary={
-          criteria.proven === null ? undefined : `${criteria.proven} of ${criteria.total} proven`
+          criteria.proven === null ? undefined : t(
+            "{proven} of {total} proven",
+            { proven: criteria.proven, total: String(criteria.total) },
+          )
         }
       >
         {criteria.proven === null
-          ? `${criteria.total ?? 0} declared. No proof is recorded for this commit.`
-          : `Tests prove ${criteria.proven} of ${criteria.total} criteria on this commit.`}
+          ? t(
+            "{total} declared. No proof is recorded for this commit.",
+            { total: criteria.total ?? 0 },
+          )
+          : t(
+            "Tests prove {proven} of {total} criteria on this commit.",
+            { proven: criteria.proven, total: String(criteria.total) },
+          )}
       </Mark>
       <Mark
-        name="Checks"
+        name={t("Checks")}
         verdict={checks.verdict}
         summary={
-          checks.passed === null ? undefined : `${checks.passed} of ${checks.total} passed`
+          checks.passed === null ? undefined : t("{passed} of {total} passed", { passed: checks.passed, total: String(checks.total) })
         }
       >
         <ul>
           {checks.checks.map((check) => (
             <li key={check.name}>
-              {check.name}: {check.passed ? "passed" : "failed"}
+              {check.passed ? t("{name}: passed", { name: check.name }) : t("{name}: failed", { name: check.name })}
             </li>
           ))}
-          <li>Continuous integration: {humanizeKey(checks.ci).toLowerCase()}</li>
+          <li>{t("Continuous integration: {ci}", { ci: humanizeKey(checks.ci).toLowerCase() })}</li>
         </ul>
       </Mark>
-      <Mark name="Review" verdict={review.verdict}>
-        Built by model family {review.builder_family}, reviewed by {review.reviewer_family}.
-        {review.reason ? ` Reason: ${review.reason}.` : null}
+      <Mark name={t("Review")} verdict={review.verdict}>
+        {t(
+          "Built by model family {builder_family}, reviewed by {reviewer_family}.",
+          { builder_family: review.builder_family, reviewer_family: review.reviewer_family },
+        )}
+        {review.reason ? t(" Reason: {reason}.", { reason: review.reason }) : null}
       </Mark>
-      <Mark name="Adversary" verdict={redTeam.verdict}>
-        {redTeam.reason ?? "No reason recorded."}
+      <Mark name={t("Adversary")} verdict={redTeam.verdict}>
+        {redTeam.reason ?? t("No reason recorded.")}
       </Mark>
-      <Mark name="Risk" verdict={risk.risk_class}>
-        {risk.reasons.length > 0 ? risk.reasons.join(", ") : "No reason recorded."}
+      <Mark name={t("Risk")} verdict={risk.risk_class}>
+        {risk.reasons.length > 0 ? risk.reasons.join(", ") : t("No reason recorded.")}
       </Mark>
       <p className="mt-3 break-words text-xs text-muted-foreground">
         {evidence.attestation_id ? (
           <>
-            Attestation <code>{evidence.attestation_id}</code>
+            {t("Attestation")}{" "}<code>{evidence.attestation_id}</code>
           </>
         ) : (
-          "Not attested"
+          t("Not attested")
         )}
       </p>
     </div>
@@ -193,11 +206,11 @@ function Visit({ visit }: { visit: StationVisit }) {
   return (
     <li className="text-sm">
       <span className="font-medium">{humanizeKey(visit.state)}</span>
-      {visit.visit > 1 ? ` (visit ${visit.visit})` : null}:{" "}
+      {visit.visit > 1 ? t(" (visit {visit})", { visit: visit.visit }) : null}:{" "}
       {humanizeKey(visit.outcome ?? visit.status).toLowerCase()}
       <span className="block text-xs text-muted-foreground">
         <time dateTime={visit.started_at}>{relativeTime(visit.started_at)}</time>
-        {seconds === null ? null : `, took ${formatDuration(seconds)}`}
+        {seconds === null ? null : t(", took {seconds}", { seconds: formatDuration(seconds) })}
       </span>
       {visit.error_message ? (
         <span className="block break-words text-xs text-danger">{visit.error_message}</span>

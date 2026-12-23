@@ -28,6 +28,10 @@ import {
   type WorldEdit,
 } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
+
 import { VocabularyImports } from "./vocabulary-import";
 import { VocabularyMap } from "./vocabulary-map";
 import {
@@ -46,19 +50,19 @@ const SYSTEM = ["known_as", "label"];
 /** A relation's other end when that is a plain value, not a thing. */
 const VALUE = "value";
 
-const RELATION_KINDS: [WorldRelationIn["kind"], string][] = [
-  ["state", "a state, with a start and an end"],
-  ["event", "an event, at one time"],
-  ["eternal", "always true"],
+const relationKinds = (): [WorldRelationIn["kind"], string][] => [
+  ["state", t("a state, with a start and an end")],
+  ["event", t("an event, at one time")],
+  ["eternal", t("always true")],
 ];
 
-const VALUE_TYPES: [WorldRelationIn["value_type"], string][] = [
-  ["text", "text"],
-  ["number", "a number"],
-  ["amount", "an amount with a unit"],
-  ["date", "a date"],
-  ["boolean", "yes or no"],
-  ["choice", "one of a list"],
+const valueTypes = (): [WorldRelationIn["value_type"], string][] => [
+  ["text", t("text||a kind of value")],
+  ["number", t("a number")],
+  ["amount", t("an amount with a unit")],
+  ["date", t("a date")],
+  ["boolean", t("yes or no")],
+  ["choice", t("one of a list")],
 ];
 
 /** What values a relation takes that says nothing of them. */
@@ -68,13 +72,14 @@ const ANY_TEXT = {
   value_choices: [],
 } satisfies Partial<WorldRelationIn>;
 
-const RELATION_RULES = [
-  ["functional", "One value at a time"],
-  ["inverse_functional", "One thing at a time per value"],
-  ["transitive", "Carries on: A to B and B to C gives A to C"],
-  ["symmetric", "Works both ways"],
-  ["asymmetric", "Never both ways"],
-  ["irreflexive", "Never to itself"],
+const relationRules = () =>
+  [
+  ["functional", t("One value at a time")],
+  ["inverse_functional", t("One thing at a time per value")],
+  ["transitive", t("Carries on: A to B and B to C gives A to C")],
+  ["symmetric", t("Works both ways")],
+  ["asymmetric", t("Never both ways")],
+  ["irreflexive", t("Never to itself")],
 ] as const;
 
 type Editing =
@@ -100,7 +105,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
 
   if (vocabulary.isLoading) {
     return (
-      <Loading label="Loading vocabulary…">
+      <Loading label={t("Loading vocabulary…")}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-24 w-full" />
@@ -111,7 +116,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
   if (!vocabulary.data) {
     return (
       <ErrorState
-        title="Vocabulary didn't load"
+        title={t("Vocabulary didn't load")}
         description={errorDetail(vocabulary.error)}
         onRetry={() => void vocabulary.refetch()}
       />
@@ -123,7 +128,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
   const relationLabels = new Map(relations.map((rel) => [rel.key, rel.label]));
   const kindName = (key: string) => classLabels.get(key) ?? key;
   const endName = (key: string | null) =>
-    key === null ? "anything" : key === VALUE ? "a value" : kindName(key);
+    key === null ? t("anything") : key === VALUE ? t("a value") : kindName(key);
   const relationName = (key: string) => relationLabels.get(key) ?? key;
 
   const open = (target: HTMLElement, next: Editing) => {
@@ -147,21 +152,21 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
           type="button"
           variant="outline"
           size="sm"
-          aria-label={`Change ${entry.item.label}`}
+          aria-label={t("Change {label}", { label: entry.item.label })}
           onClick={(event) => open(event.currentTarget, entry)}
         >
-          Change
+          {t("Change")}
         </Button>
         <Button
           type="button"
           variant="outline"
           size="sm"
-          aria-label={`Remove ${entry.item.label}`}
+          aria-label={t("Remove {label}", { label: entry.item.label })}
           onClick={(event) =>
             open(event.currentTarget, { ...entry, action: "remove" })
           }
         >
-          Remove
+          {t("Remove")}
         </Button>
       </div>
     ) : null;
@@ -171,16 +176,16 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
 
   return (
     <div className="flex flex-col gap-8">
-      <section aria-label="Check" className="flex flex-col gap-2">
+      <section aria-label={t("Check")} className="flex flex-col gap-2">
         <h2
           ref={heading}
           tabIndex={-1}
           className="text-sm font-semibold text-foreground focus:outline-none"
         >
-          Check
+          {t("Check")}
         </h2>
         {problems.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Nothing is wrong.</p>
+          <p className="text-sm text-muted-foreground">{t("Nothing is wrong.")}</p>
         ) : (
           <ul className="flex flex-col gap-1 text-sm">
             {problems.map((item, index) => (
@@ -191,8 +196,7 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
                     : relationName(item.key)}
                 </span>{" "}
                 <span className="text-muted-foreground">
-                  ({item.entry === "class" ? "kind" : "relation"},{" "}
-                  {item.problem})
+                  {item.entry === "class" ? t("(kind, {problem})", { problem: item.problem }) : t("(relation, {problem})", { problem: item.problem })}
                 </span>
                 : {item.detail}
               </li>
@@ -204,15 +208,15 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
       <VocabularyImports client={client} canEdit={canEdit} />
 
       <EntryList
-        title="Kinds of things"
-        empty="No kinds yet."
+        title={t("Kinds of things")}
+        empty={t("No kinds yet.")}
         onAdd={
           canEdit
             ? (target) =>
                 open(target, { entry: "class", action: "save", item: null })
             : undefined
         }
-        addLabel="Add a kind"
+        addLabel={t("Add a kind")}
       >
         {classes.map((item) => (
           <EntryRow
@@ -222,24 +226,30 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
             controls={controls({ entry: "class", action: "save", item })}
             notes={[
               item.parent_keys.length > 0 &&
-                `a kind of ${item.parent_keys.map(kindName).join(" and ")}`,
+                t(
+                  "a kind of {parent_keys}",
+                  { parent_keys: item.parent_keys.map(kindName).join(t(" and ")) },
+                ),
               item.disjoint_with.length > 0 &&
-                `never also ${item.disjoint_with.map(kindName).join(" or ")}`,
+                t(
+                  "never also {disjoint_with}",
+                  { disjoint_with: item.disjoint_with.map(kindName).join(t(" or ")) },
+                ),
             ]}
           />
         ))}
       </EntryList>
 
       <EntryList
-        title="Relations"
-        empty="No relations yet."
+        title={t("Relations")}
+        empty={t("No relations yet.")}
         onAdd={
           canEdit
             ? (target) =>
                 open(target, { entry: "relation", action: "save", item: null })
             : undefined
         }
-        addLabel="Add a relation"
+        addLabel={t("Add a relation")}
       >
         {relations.map((item) => (
           <EntryRow
@@ -252,19 +262,22 @@ export function VocabularyPanel({ client = apiClient }: VocabularyPanelProps) {
                 : controls({ entry: "relation", action: "save", item })
             }
             notes={[
-              `from ${endName(item.domain_class)} to ${endName(item.range_class)}`,
-              RELATION_KINDS.find(([kind]) => kind === item.kind)?.[1],
-              ...RELATION_RULES.map(([rule, name]) => item[rule] && name),
-              item.inverse_of && `the inverse of ${relationName(item.inverse_of)}`,
+              t(
+                "from {domain_class} to {range_class}",
+                { domain_class: endName(item.domain_class), range_class: endName(item.range_class) },
+              ),
+              relationKinds().find(([kind]) => kind === item.kind)?.[1],
+              ...relationRules().map(([rule, name]) => item[rule] && name),
+              item.inverse_of && t("the inverse of {inverse_of}", { inverse_of: relationName(item.inverse_of) }),
               item.sub_property_of &&
-                `implies ${relationName(item.sub_property_of)}`,
+                t("implies {sub_property_of}", { sub_property_of: relationName(item.sub_property_of) }),
             ]}
           />
         ))}
       </EntryList>
 
-      <section aria-label="Map" className="flex flex-col gap-2">
-        <h2 className="text-sm font-semibold text-foreground">Map</h2>
+      <section aria-label={t("Map")} className="flex flex-col gap-2">
+        <h2 className="text-sm font-semibold text-foreground">{t("Map")}</h2>
         <VocabularyMap classes={classes} relations={relations} />
       </section>
 
@@ -381,10 +394,10 @@ function KeyField(props: { value: string; onChange: (value: string) => void }) {
   return (
     <TextField
       {...props}
-      label="Key"
+      label={t("Key")}
       required
       pattern="[a-z0-9_]{1,40}"
-      title="Up to 40 small letters, digits and underscores"
+      title={t("Up to 40 small letters, digits and underscores")}
     />
   );
 }
@@ -444,9 +457,9 @@ function ClassForm({
   return (
     <EntryForm
       {...rest}
-      title={item ? `Change ${item.label}` : "Add a kind"}
-      description="A kind of thing, such as a person or a team."
-      submitLabel="Save"
+      title={item ? t("Change {label}", { label: item.label }) : t("Add a kind")}
+      description={t("A kind of thing, such as a person or a team.")}
+      submitLabel={t("Save")}
       onSubmit={() => {
         const { key, ...body } = draft;
         onSubmit((client) =>
@@ -460,26 +473,26 @@ function ClassForm({
         <KeyField value={draft.key} onChange={(key) => set({ key })} />
       )}
       <TextField
-        label="Name"
+        label={t("Name")}
         required
         maxLength={255}
         value={draft.label}
         onChange={(label) => set({ label })}
       />
       <KindsField
-        legend="It is a kind of"
+        legend={t("It is a kind of")}
         chosen={draft.parent_keys}
         classes={others}
         onChange={(parent_keys) => set({ parent_keys })}
       />
       <KindsField
-        legend="It is never also"
+        legend={t("It is never also")}
         chosen={draft.disjoint_with}
         classes={others}
         onChange={(disjoint_with) => set({ disjoint_with })}
       />
       <TextField
-        label="IRI (optional)"
+        label={t("IRI (optional)")}
         maxLength={512}
         value={draft.iri ?? ""}
         onChange={(iri) => set({ iri: iri || null })}
@@ -527,9 +540,9 @@ function RelationForm({
   return (
     <EntryForm
       {...rest}
-      title={item ? `Change ${item.label}` : "Add a relation"}
-      description="What one thing can be to another, such as works for."
-      submitLabel="Save"
+      title={item ? t("Change {label}", { label: item.label }) : t("Add a relation")}
+      description={t("What one thing can be to another, such as works for.")}
+      submitLabel={t("Save")}
       onSubmit={() => {
         const { key, ...body } = {
           ...draft,
@@ -546,28 +559,28 @@ function RelationForm({
         <KeyField value={draft.key} onChange={(key) => set({ key })} />
       )}
       <TextField
-        label="Name"
+        label={t("Name")}
         required
         maxLength={255}
         value={draft.label}
         onChange={(label) => set({ label })}
       />
       <SelectField
-        label="It is"
+        label={t("It is||kind of relation")}
         value={draft.kind}
-        options={RELATION_KINDS}
+        options={relationKinds()}
         onChange={(kind) => set({ kind: kind as WorldRelationIn["kind"] })}
       />
       <SelectField
-        label="From"
+        label={t("From")}
         value={draft.domain_class}
-        options={[["", "anything"], ...kinds]}
+        options={[["", t("anything")], ...kinds]}
         onChange={(key) => set({ domain_class: key || null })}
       />
       <SelectField
-        label="To"
+        label={t("To")}
         value={draft.range_class}
-        options={[["", "anything"], [VALUE, "a value"], ...kinds]}
+        options={[["", t("anything")], [VALUE, t("a value")], ...kinds]}
         onChange={(key) =>
           set({
             range_class: key || null,
@@ -578,9 +591,9 @@ function RelationForm({
       />
       {draft.range_class === null || draft.range_class === VALUE ? (
         <SelectField
-          label="Its values are"
+          label={t("Its values are")}
           value={draft.value_type}
-          options={VALUE_TYPES}
+          options={valueTypes()}
           onChange={(type) =>
             set({
               ...ANY_TEXT,
@@ -591,7 +604,7 @@ function RelationForm({
       ) : null}
       {draft.value_type === "amount" ? (
         <TextField
-          label="Unit, such as kg or EUR (optional)"
+          label={t("Unit, such as kg or EUR (optional)")}
           maxLength={40}
           value={draft.value_unit ?? ""}
           onChange={(unit) => set({ value_unit: unit || null })}
@@ -599,7 +612,7 @@ function RelationForm({
       ) : null}
       {draft.value_type === "choice" ? (
         <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
-          Choices, one on each line
+          {t("Choices, one on each line")}
           <textarea
             required
             rows={4}
@@ -613,9 +626,9 @@ function RelationForm({
       ) : null}
       <fieldset className="flex flex-col gap-1">
         <legend className="mb-1 text-sm font-medium text-foreground">
-          Rules
+          {t("Rules")}
         </legend>
-        {RELATION_RULES.map(([rule, name]) => (
+        {relationRules().map(([rule, name]) => (
           <CheckField
             key={rule}
             label={name}
@@ -625,19 +638,19 @@ function RelationForm({
         ))}
       </fieldset>
       <SelectField
-        label="The inverse of"
+        label={t("The inverse of")}
         value={draft.inverse_of}
         options={[["", "none"], ...others]}
         onChange={(key) => set({ inverse_of: key || null })}
       />
       <SelectField
-        label="Implies"
+        label={t("Implies")}
         value={draft.sub_property_of}
         options={[["", "none"], ...others]}
         onChange={(key) => set({ sub_property_of: key || null })}
       />
       <TextField
-        label="IRI (optional)"
+        label={t("IRI (optional)")}
         maxLength={512}
         value={draft.iri ?? ""}
         onChange={(iri) => set({ iri: iri || null })}
@@ -660,9 +673,9 @@ function RemoveForm({
   return (
     <EntryForm
       {...rest}
-      title={`Remove ${editing.item?.label}`}
-      description="One in use is removed only when another takes its place."
-      submitLabel="Remove"
+      title={t("Remove {label}", { label: String(editing.item?.label) })}
+      description={t("One in use is removed only when another takes its place.")}
+      submitLabel={t("Remove")}
       onSubmit={() =>
         onSubmit((client) =>
           editing.entry === "class"
@@ -672,7 +685,7 @@ function RemoveForm({
       }
     >
       <SelectField
-        label="Put in its place"
+        label={t("Put in its place")}
         value={replacement}
         options={[
           ["", "nothing"],

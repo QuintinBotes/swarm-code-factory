@@ -8,6 +8,7 @@
  */
 
 import type { OnboardingStepKey } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export interface TourStep {
   /** Stable id (also the analytics/step key). */
@@ -31,44 +32,54 @@ export const TOUR_STEPS: readonly TourStep[] = [
   {
     id: "welcome",
     target: "loop",
-    title: "The SCF loop",
-    body: "Every change flows through one loop: draft a spec, let an agent build it, review the pull request, then merge. This tour walks you through each stop — you can leave any time and pick up where you left off.",
+    get title() { return t("The SCF loop"); },
+    get body() {
+      return t("Every change flows through one loop: draft a spec, let an agent build it, review the pull request, then merge. This tour walks you through each stop — you can leave any time and pick up where you left off.");
+    },
   },
   {
     id: "spec",
     target: "stop-spec",
-    title: "1 · Create a spec",
-    body: "Start by capturing intent as a spec: requirements, acceptance criteria and open questions. The spec is the contract an agent builds against and the human gate that approves the work.",
+    get title() { return t("1 · Create a spec"); },
+    get body() {
+      return t("Start by capturing intent as a spec: requirements, acceptance criteria and open questions. The spec is the contract an agent builds against and the human gate that approves the work.");
+    },
     progressKey: "spec",
     href: "/specs",
-    cta: "Open Specs",
+    get cta() { return t("Open Specs"); },
   },
   {
     id: "run",
     target: "stop-run",
-    title: "2 · Run an agent",
-    body: "Once a spec is approved, dispatch an agent. It plans, writes code and opens a pull request — every step recorded as a replayable run trace you can inspect.",
+    get title() { return t("2 · Run an agent"); },
+    get body() {
+      return t("Once a spec is approved, dispatch an agent. It plans, writes code and opens a pull request — every step recorded as a replayable run trace you can inspect.");
+    },
     progressKey: "run",
     href: "/runs",
-    cta: "Open Runs",
+    get cta() { return t("Open Runs"); },
   },
   {
     id: "review",
     target: "stop-review",
-    title: "3 · Review the PR",
-    body: "The agent's pull request lands as an approval gate. Review the diff, checks and traceability, then approve, request changes, or escalate — the human stays in the loop.",
+    get title() { return t("3 · Review the PR"); },
+    get body() {
+      return t("The agent's pull request lands as an approval gate. Review the diff, checks and traceability, then approve, request changes, or escalate — the human stays in the loop.");
+    },
     progressKey: "review",
     href: "/approvals",
-    cta: "Open Approvals",
+    get cta() { return t("Open Approvals"); },
   },
   {
     id: "merge",
     target: "stop-merge",
-    title: "4 · Merge & ship",
-    body: "Approve the gate to merge and promote the change through your deployment pipeline. That closes the loop — and you're ready to draft the next spec.",
+    get title() { return t("4 · Merge & ship"); },
+    get body() {
+      return t("Approve the gate to merge and promote the change through your deployment pipeline. That closes the loop — and you're ready to draft the next spec.");
+    },
     progressKey: "merge",
     href: "/deployments",
-    cta: "Open Deployments",
+    get cta() { return t("Open Deployments"); },
   },
 ];
 

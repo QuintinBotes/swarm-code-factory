@@ -12,6 +12,7 @@ import type {
   PmSyncDirection,
   PmSyncState,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** Semantic tone keys; the view maps these to token-based classes. */
 export type Tone = "success" | "warning" | "danger" | "info" | "muted";
@@ -21,12 +22,12 @@ const PROVIDER_LABELS: Record<PmProvider, string> = {
   linear: "Linear",
   asana: "Asana",
   monday: "monday.com",
-  github_projects: "GitHub Projects",
-  github_issues: "GitHub Issues",
+  get github_projects() { return t("GitHub Projects"); },
+  get github_issues() { return t("GitHub Issues"); },
   clickup: "ClickUp",
   trello: "Trello",
   gitlab: "GitLab",
-  generic: "Custom (generic)",
+  get generic() { return t("Custom (generic)"); },
 };
 
 export function providerLabel(provider: PmProvider): string {
@@ -34,9 +35,9 @@ export function providerLabel(provider: PmProvider): string {
 }
 
 const SYNC_DIRECTION_LABELS: Record<PmSyncDirection, string> = {
-  bidirectional: "Bidirectional",
-  inbound_only: "Inbound only",
-  outbound_only: "Outbound only",
+  get bidirectional() { return t("Bidirectional"); },
+  get inbound_only() { return t("Inbound only"); },
+  get outbound_only() { return t("Outbound only"); },
 };
 
 export function syncDirectionLabel(direction: PmSyncDirection): string {
@@ -44,9 +45,11 @@ export function syncDirectionLabel(direction: PmSyncDirection): string {
 }
 
 const SYNC_DIRECTION_HINTS: Record<PmSyncDirection, string> = {
-  bidirectional: "Changes flow both ways between SCF and the provider.",
-  inbound_only: "Provider changes update SCF; SCF edits stay local.",
-  outbound_only: "SCF changes push out; provider edits are ignored.",
+  get bidirectional() {
+    return t("Changes flow both ways between SCF and the provider.");
+  },
+  get inbound_only() { return t("Provider changes update SCF; SCF edits stay local."); },
+  get outbound_only() { return t("SCF changes push out; provider edits are ignored."); },
 };
 
 export function syncDirectionHint(direction: PmSyncDirection): string {
@@ -54,10 +57,10 @@ export function syncDirectionHint(direction: PmSyncDirection): string {
 }
 
 const CONFLICT_POLICY_LABELS: Record<PmConflictPolicy, string> = {
-  forge_wins: "SCF wins",
-  external_wins: "Provider wins",
-  newest_wins: "Newest wins",
-  manual: "Resolve manually",
+  get forge_wins() { return t("SCF wins"); },
+  get external_wins() { return t("Provider wins"); },
+  get newest_wins() { return t("Newest wins"); },
+  get manual() { return t("Resolve manually"); },
 };
 
 export function conflictPolicyLabel(policy: PmConflictPolicy): string {
@@ -65,10 +68,10 @@ export function conflictPolicyLabel(policy: PmConflictPolicy): string {
 }
 
 const CONFLICT_POLICY_HINTS: Record<PmConflictPolicy, string> = {
-  forge_wins: "SCF's value overwrites the provider on a clash.",
-  external_wins: "The provider's value overwrites SCF on a clash.",
-  newest_wins: "The most recently edited side wins automatically.",
-  manual: "Clashes pause in the conflict inbox for a human call.",
+  get forge_wins() { return t("SCF's value overwrites the provider on a clash."); },
+  get external_wins() { return t("The provider's value overwrites SCF on a clash."); },
+  get newest_wins() { return t("The most recently edited side wins automatically."); },
+  get manual() { return t("Clashes pause in the conflict inbox for a human call."); },
 };
 
 export function conflictPolicyHint(policy: PmConflictPolicy): string {
@@ -76,11 +79,11 @@ export function conflictPolicyHint(policy: PmConflictPolicy): string {
 }
 
 const STATUS_CATEGORY_LABELS: Record<PmStatusCategory, string> = {
-  backlog: "Backlog",
-  unstarted: "Todo",
-  started: "In progress",
-  completed: "Done",
-  canceled: "Canceled",
+  get backlog() { return t("Backlog"); },
+  get unstarted() { return t("Todo"); },
+  get started() { return t("In progress"); },
+  get completed() { return t("Done"); },
+  get canceled() { return t("Canceled"); },
 };
 
 export function statusCategoryLabel(category: PmStatusCategory): string {
@@ -93,10 +96,10 @@ interface StatusMeta {
 }
 
 const CONNECTION_STATUS_META: Record<PmConnectionStatus, StatusMeta> = {
-  connected: { label: "Connected", tone: "success" },
-  pending: { label: "Pending", tone: "warning" },
-  error: { label: "Error", tone: "danger" },
-  disabled: { label: "Disabled", tone: "muted" },
+  connected: { get label() { return t("Connected"); }, tone: "success" },
+  pending: { get label() { return t("Pending"); }, tone: "warning" },
+  error: { get label() { return t("Error"); }, tone: "danger" },
+  disabled: { get label() { return t("Disabled"); }, tone: "muted" },
 };
 
 export function connectionStatusMeta(status: PmConnectionStatus): StatusMeta {
@@ -104,11 +107,11 @@ export function connectionStatusMeta(status: PmConnectionStatus): StatusMeta {
 }
 
 const SYNC_STATE_META: Record<PmSyncState, StatusMeta> = {
-  synced: { label: "Synced", tone: "success" },
-  pending_out: { label: "Pending out", tone: "info" },
-  pending_in: { label: "Pending in", tone: "info" },
-  conflict: { label: "Conflict", tone: "warning" },
-  error: { label: "Error", tone: "danger" },
+  synced: { get label() { return t("Synced"); }, tone: "success" },
+  pending_out: { get label() { return t("Pending out"); }, tone: "info" },
+  pending_in: { get label() { return t("Pending in"); }, tone: "info" },
+  conflict: { get label() { return t("Conflict"); }, tone: "warning" },
+  error: { get label() { return t("Error"); }, tone: "danger" },
 };
 
 export function syncStateMeta(state: PmSyncState): StatusMeta {
@@ -195,23 +198,23 @@ export function relativeTime(
   }
   const seconds = Math.round((now - then) / 1000);
   if (seconds < 45) {
-    return "just now";
+    return t("just now");
   }
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) {
-    return `${minutes}m ago`;
+    return t("{count}m ago", { count: minutes });
   }
   const hours = Math.round(minutes / 60);
   if (hours < 24) {
-    return `${hours}h ago`;
+    return t("{count}h ago", { count: hours });
   }
   const days = Math.round(hours / 24);
   if (days < 30) {
-    return `${days}d ago`;
+    return t("{count}d ago", { count: days });
   }
   const months = Math.round(days / 30);
   if (months < 12) {
-    return `${months}mo ago`;
+    return t("{count}mo ago", { count: months });
   }
-  return `${Math.round(months / 12)}y ago`;
+  return t("{count}y ago", { count: Math.round(months / 12) });
 }

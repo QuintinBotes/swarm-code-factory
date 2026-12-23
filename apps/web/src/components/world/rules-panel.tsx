@@ -32,6 +32,10 @@ import {
   type WorldVocabulary,
 } from "@/lib/api/world";
 
+import { rich, t } from "@/lib/i18n";
+
+
+
 import {
   CheckField,
   EditDialog,
@@ -46,42 +50,42 @@ const VALUE = "value";
 const LABEL = "label";
 const KNOWN_AS = "known_as";
 
-const MATCH: [string, string][] = [
-  ["all", "all of these are so"],
-  ["any", "any of these is so"],
-  ["none", "none of these is so"],
+const matches = (): [string, string][] => [
+  ["all", t("all of these are so")],
+  ["any", t("any of these is so")],
+  ["none", t("none of these is so")],
 ];
 
 const HAS_NONE = "is_null";
 const HAS_ANY = "is_not_null";
-const OPS: [string, string][] = [
-  [HAS_ANY, "is known"],
-  [HAS_NONE, "is not known"],
-  ["eq", "is"],
-  ["ne", "is not"],
+const anyOps = (): [string, string][] => [
+  [HAS_ANY, t("is known")],
+  [HAS_NONE, t("is not known")],
+  ["eq", t("is||compares a value")],
+  ["ne", t("is not")],
 ];
-const ORDER_OPS: [string, string][] = [
-  ["gt", "is more than"],
-  ["gte", "is at least"],
-  ["lt", "is less than"],
-  ["lte", "is at most"],
+const orderOps = (): [string, string][] => [
+  ["gt", t("is more than")],
+  ["gte", t("is at least")],
+  ["lt", t("is less than")],
+  ["lte", t("is at most")],
 ];
-const TEXT_OPS: [string, string][] = [
-  ["contains", "contains"],
-  ["not_contains", "doesn't contain"],
+const textOps = (): [string, string][] => [
+  ["contains", t("contains")],
+  ["not_contains", t("doesn't contain")],
 ];
 
 type Kind = WorldRelationOut["value_type"] | "thing";
 
-const PARTS: [string, string][] = [
-  ["", "a value"],
-  ["count", "the number of values"],
-  ["first", "the first value"],
-  ["last", "the last value"],
+const anyParts = (): [string, string][] => [
+  ["", t("a value")],
+  ["count", t("the number of values")],
+  ["first", t("the first value")],
+  ["last", t("the last value")],
 ];
-const ORDER_PARTS: [string, string][] = [
-  ["min", "the lowest value"],
-  ["max", "the highest value"],
+const orderParts = (): [string, string][] => [
+  ["min", t("the lowest value")],
+  ["max", t("the highest value")],
 ];
 
 const ORDERED: Kind[] = ["number", "amount", "date"];
@@ -93,19 +97,19 @@ function kindOf(relation: WorldRelationOut | undefined): Kind {
 
 function partsOf(kind: Kind): [string, string][] {
   return [
-    ...PARTS,
-    ...(ORDERED.includes(kind) ? ORDER_PARTS : []),
+    ...anyParts(),
+    ...(ORDERED.includes(kind) ? orderParts() : []),
     ...(kind === "number" || kind === "amount"
-      ? [["sum", "the sum of the values"] as [string, string]]
+      ? [["sum", t("the sum of the values")] as [string, string]]
       : []),
   ];
 }
 
 function opsOf(kind: Kind): [string, string][] {
   return [
-    ...OPS,
-    ...(ORDERED.includes(kind) ? ORDER_OPS : []),
-    ...(kind === "text" ? TEXT_OPS : []),
+    ...anyOps(),
+    ...(ORDERED.includes(kind) ? orderOps() : []),
+    ...(kind === "text" ? textOps() : []),
   ];
 }
 
@@ -124,7 +128,7 @@ export function RulesPanel({
 
   if (rules.isLoading || vocabulary.isLoading) {
     return (
-      <Loading label="Loading rules…">
+      <Loading label={t("Loading rules…")}>
         <Skeleton className="h-24 w-full" />
       </Loading>
     );
@@ -132,7 +136,7 @@ export function RulesPanel({
   if (!rules.data || !vocabulary.data) {
     return (
       <ErrorState
-        title="Rules didn't load"
+        title={t("Rules didn't load")}
         description={errorDetail(rules.error ?? vocabulary.error)}
         onRetry={() => {
           void rules.refetch();
@@ -150,10 +154,10 @@ export function RulesPanel({
           tabIndex={-1}
           className="text-sm font-semibold text-foreground focus:outline-none"
         >
-          Rules
+          {t("Rules")}
         </h2>
         {canEdit ? (
-          <EditDialog button="Add a rule" client={client}>
+          <EditDialog button={t("Add a rule")} client={client}>
             {(form) => (
               <RuleForm
                 {...form}
@@ -168,8 +172,8 @@ export function RulesPanel({
       {rules.data.items.length === 0 ? (
         <EmptyState
           icon={<ListChecks aria-hidden />}
-          title="No rules yet"
-          description="A rule gives a label or a fact to the things of a kind that meet its conditions, such as a supplier that has no contract."
+          title={t("No rules yet")}
+          description={t("A rule gives a label or a fact to the things of a kind that meet its conditions, such as a supplier that has no contract.")}
         />
       ) : (
         <ul className="flex flex-col gap-2">
@@ -187,12 +191,17 @@ export function RulesPanel({
                     </span>
                   </p>
                   <p className="text-muted-foreground">
-                    {rule.enabled ? "On" : "Off"} · gives “
-                    {rule.definition.then.label ?? rule.definition.then.value}”
+                    {rule.enabled ? rich(
+                      "On · gives “{label}”",
+                      { label: rule.definition.then.label ?? rule.definition.then.value },
+                    ) : rich(
+                      "Off · gives “{label}”",
+                      { label: rule.definition.then.label ?? rule.definition.then.value },
+                    )}
                   </p>
                   {rule.problem ? (
                     <p className="text-destructive">
-                      It gave nothing new last time: {rule.problem}
+                      {t("It gave nothing new last time: {problem}", { problem: rule.problem })}
                     </p>
                   ) : null}
                 </div>
@@ -202,18 +211,18 @@ export function RulesPanel({
                     variant="outline"
                     size="sm"
                     aria-expanded={shown === rule.key}
-                    aria-label={`Matches of ${rule.name}`}
+                    aria-label={t("Matches of {name}", { name: rule.name })}
                     onClick={() =>
                       setShown(shown === rule.key ? null : rule.key)
                     }
                   >
-                    Matches
+                    {t("Matches")}
                   </Button>
                   {canEdit ? (
                     <>
                       <EditDialog
-                        button="Change"
-                        ariaLabel={`Change ${rule.name}`}
+                        button={t("Change")}
+                        ariaLabel={t("Change {name}", { name: rule.name })}
                         client={client}
                       >
                         {(form) => (
@@ -226,17 +235,17 @@ export function RulesPanel({
                         )}
                       </EditDialog>
                       <EditDialog
-                        button="Remove"
-                        ariaLabel={`Remove ${rule.name}`}
+                        button={t("Remove")}
+                        ariaLabel={t("Remove {name}", { name: rule.name })}
                         client={client}
                         focusAfter="world-rules"
                       >
                         {({ onSubmit, ...form }) => (
                           <EntryForm
                             {...form}
-                            title={`Remove ${rule.name}`}
-                            description="What it gave goes too, within a few minutes."
-                            submitLabel="Remove"
+                            title={t("Remove {name}", { name: rule.name })}
+                            description={t("What it gave goes too, within a few minutes.")}
+                            submitLabel={t("Remove")}
                             onSubmit={() =>
                               onSubmit((api) => api.deleteWorldRule(rule.key))
                             }
@@ -280,7 +289,7 @@ function SavedMatches({
   return matches.data ? (
     <Matches found={matches.data} />
   ) : (
-    <Loading label="Loading matches…">
+    <Loading label={t("Loading matches…")}>
       <Skeleton className="h-8 w-full" />
     </Loading>
   );
@@ -292,11 +301,11 @@ function Matches({ found }: { found: WorldRuleMatchesOut }) {
     <div className="flex flex-col gap-2 text-sm">
       <p role="status" className="text-foreground">
         {problem
-          ? `No matches: ${problem}`
-          : `${total} ${total === 1 ? "match" : "matches"}`}
-        {items.length < total ? `, the first ${items.length} below` : null}
+          ? t("No matches: {problem}", { problem })
+          : `${total} ${total === 1 ? t("match") : t("matches")}`}
+        {items.length < total ? t(", the first {count} below", { count: items.length }) : null}
         {unclear > 0
-          ? ` · of ${unclear} more, the facts can't tell`
+          ? t(" · of {unclear} more, the facts can't tell", { unclear })
           : null}
       </p>
       {items.length > 0 ? (
@@ -307,7 +316,7 @@ function Matches({ found }: { found: WorldRuleMatchesOut }) {
               <p className="text-muted-foreground">
                 {match.facts.length > 0
                   ? match.facts.map((fact) => fact.text).join(" · ")
-                  : "Because of what is not known of it"}
+                  : t("Because of what is not known of it")}
               </p>
             </li>
           ))}
@@ -364,9 +373,9 @@ function RuleForm({
   return (
     <EntryForm
       {...rest}
-      title={rule ? `Change ${rule.name}` : "Add a rule"}
-      description="What follows for things of a kind when conditions hold."
-      submitLabel="Save"
+      title={rule ? t("Change {name}", { name: rule.name }) : t("Add a rule")}
+      description={t("What follows for things of a kind when conditions hold.")}
+      submitLabel={t("Save")}
       onSubmit={() =>
         onSubmit((api) =>
           rule
@@ -377,32 +386,32 @@ function RuleForm({
     >
       {rule ? null : (
         <TextField
-          label="Key"
+          label={t("Key")}
           required
           pattern="[a-z0-9_]{1,40}"
-          title="Up to 40 small letters, digits and underscores"
+          title={t("Up to 40 small letters, digits and underscores")}
           value={key}
           onChange={setKey}
         />
       )}
       <TextField
-        label="Name"
+        label={t("Name")}
         required
         maxLength={255}
         value={name}
         onChange={setName}
       />
       <SelectField
-        label="For each"
+        label={t("For each")}
         required
         value={definition.class}
         options={vocabulary.classes.map((kind) => [kind.key, kind.label])}
         onChange={(kind) => change({ class: kind })}
       />
       <SelectField
-        label="When"
+        label={t("When||conditions hold")}
         value={when.match}
-        options={MATCH}
+        options={matches()}
         onChange={(match) =>
           change({
             when: { ...when, match: match as typeof when.match },
@@ -431,8 +440,13 @@ function RuleForm({
       </ol>
       {groups > 0 ? (
         <p className="text-sm text-muted-foreground">
-          This rule also has {groups} {groups === 1 ? "group" : "groups"} of
-          conditions that this form keeps as they are.
+          {groups === 1 ? t(
+            "This rule also has {groups} group of conditions that this form keeps as they are.",
+            { groups },
+          ) : t(
+            "This rule also has {groups} groups of conditions that this form keeps as they are.",
+            { groups },
+          )}
         </p>
       ) : null}
       <Button
@@ -442,12 +456,12 @@ function RuleForm({
         className="self-start"
         onClick={() => setRows([...when.conditions, NEW_ROW])}
       >
-        Add a condition
+        {t("Add a condition")}
       </Button>
       <SelectField
-        label="Then it gets"
+        label={t("Then it gets")}
         value={then.relation ?? ""}
-        options={[["", "a label"], ...given.map(named)]}
+        options={[["", t("a label")], ...given.map(named)]}
         onChange={(relation) =>
           change({
             then: relation ? { relation, value: "" } : { label: "" },
@@ -455,7 +469,7 @@ function RuleForm({
         }
       />
       <TextField
-        label={then.relation ? "Value" : "Label"}
+        label={then.relation ? t("Value") : t("Label")}
         required
         maxLength={then.relation ? 500 : 100}
         value={then.value ?? then.label ?? ""}
@@ -468,7 +482,7 @@ function RuleForm({
         }
       />
       <CheckField
-        label="Plans count too"
+        label={t("Plans count too")}
         checked={definition.include_plans ?? false}
         onChange={(include_plans) => change({ include_plans })}
       />
@@ -486,7 +500,7 @@ function RuleForm({
             )
           }
         >
-          Preview
+          {t("Preview")}
         </Button>
         {preview.isError ? (
           <p role="alert" className="text-sm text-destructive">
@@ -497,10 +511,10 @@ function RuleForm({
         ) : null}
       </div>
       <fieldset disabled={!isSeen}>
-        <CheckField label="On" checked={enabled} onChange={setEnabled} />
+        <CheckField label={t("On")} checked={enabled} onChange={setEnabled} />
         {isSeen ? null : (
           <p className="text-sm text-muted-foreground">
-            Preview what it matches before you switch it on.
+            {t("Preview what it matches before you switch it on.")}
           </p>
         )}
       </fieldset>
@@ -541,23 +555,23 @@ function ConditionRow({
   return (
     <fieldset className="flex flex-col gap-2 rounded-md border border-border p-3">
       <legend className="px-1 text-sm font-medium text-foreground">
-        Condition {number}
+        {t("Condition {number}", { number })}
       </legend>
       <SelectField
-        label="Relation"
+        label={t("Relation")}
         required
         value={key ?? ""}
-        options={[["", "Choose one"], ...relations.map(named)]}
+        options={[["", t("Choose one")], ...relations.map(named)]}
         onChange={(next) => setField(next, "")}
       />
       <SelectField
-        label="Look at"
+        label={t("Look at")}
         value={part}
         options={partsOf(kindOf(relation))}
         onChange={(next) => setField(key ?? "", next)}
       />
       <SelectField
-        label="Which"
+        label={t("Which")}
         value={row.op}
         options={opsOf(kind)}
         onChange={(op) =>
@@ -577,7 +591,7 @@ function ConditionRow({
         />
       ) : (
         <TextField
-          label="Compared with"
+          label={t("Compared with")}
           required
           maxLength={500}
           value={
@@ -603,10 +617,10 @@ function ConditionRow({
           variant="outline"
           size="sm"
           className="self-start"
-          aria-label={`Remove condition ${number}`}
+          aria-label={t("Remove condition {number}", { number })}
           onClick={onRemove}
         >
-          Remove
+          {t("Remove")}
         </Button>
       ) : null}
     </fieldset>
@@ -628,11 +642,11 @@ function ThingField({
   const things = useWorldEntities({ type, limit: 500 }, client);
   return (
     <SelectField
-      label="Compared with"
+      label={t("Compared with")}
       required
       value={value}
       options={[
-        ["", "Choose one"],
+        ["", t("Choose one")],
         ...(things.data?.items ?? []).map(({ id, label }): [string, string] => [
           id,
           label,

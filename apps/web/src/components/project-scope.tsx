@@ -8,6 +8,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentProject } from "@/lib/api/projects";
+import { t } from "@/lib/i18n";
 
 /** Renders a project's screen, with a picker when the workspace has several projects. */
 export function ProjectScope({
@@ -21,7 +22,7 @@ export function ProjectScope({
 
   if (query.isLoading) {
     return (
-      <Loading label="Loading project…">
+      <Loading label={t("Loading project…")}>
         <Skeleton className="h-12 w-full" />
       </Loading>
     );
@@ -29,8 +30,8 @@ export function ProjectScope({
   if (!project && query.isError) {
     return (
       <ErrorState
-        title="Your projects didn't load"
-        description="Check your connection and try again."
+        title={t("Your projects didn't load")}
+        description={t("Check your connection and try again.")}
         onRetry={() => void query.refetch()}
       />
     );
@@ -39,8 +40,8 @@ export function ProjectScope({
     return (
       <EmptyState
         icon={<FolderKanban aria-hidden />}
-        title="No project yet"
-        description="This screen shows one project's work, and this workspace has no project you can see."
+        title={t("No project yet")}
+        description={t("This screen shows one project's work, and this workspace has no project you can see.")}
       />
     );
   }
@@ -50,7 +51,7 @@ export function ProjectScope({
     <div className="flex h-full flex-col gap-4">
       {projects.length > 1 ? (
         <label className="flex w-fit items-center gap-2 text-sm text-muted-foreground">
-          Project
+          {t("Project")}
           <select
             value={project.id}
             onChange={(e) => choose(e.target.value)}

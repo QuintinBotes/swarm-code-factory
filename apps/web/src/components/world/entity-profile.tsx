@@ -24,6 +24,11 @@ import type {
   WorldFactText,
 } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
+
+
+
 import { EntityEdits, FactEdits, THING_HEADING } from "./entity-edits";
 import { WhatIf, type WhatIfProps } from "./what-if";
 import {
@@ -43,16 +48,16 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Why a fact follows from others, by the rule that says so. */
 const RULES: Record<string, string> = {
-  symmetric: "the relation works both ways",
-  inverse: "one relation is the inverse of the other",
-  sub_property: "one relation implies the other",
-  transitive: "the relation carries on from thing to thing",
+  get symmetric() { return t("the relation works both ways"); },
+  get inverse() { return t("one relation is the inverse of the other"); },
+  get sub_property() { return t("one relation implies the other"); },
+  get transitive() { return t("the relation carries on from thing to thing"); },
 };
 
 /** A rule that a person wrote is named by its key. */
 export function whyOf(rule: string): string {
   return rule.startsWith("rule:")
-    ? `the rule “${rule.slice(5)}” says so`
+    ? t("the rule “{rule}” says so", { rule: rule.slice(5) })
     : (RULES[rule] ?? rule);
 }
 
@@ -93,7 +98,7 @@ function FactValue({
       <button
         type="button"
         onClick={() => onFocusEntity(linkEntityId)}
-        aria-label={`Focus ${label}`}
+        aria-label={t("Focus {label}", { label })}
         className="rounded-sm text-left text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {label}
@@ -117,7 +122,7 @@ function PlainValue({ fact }: { fact: FactOut }) {
     <span>
       {fact.value ?? "—"}
       {fact.value_norm?.type === "unread" ? (
-        <span className="text-xs text-muted-foreground"> (kept as text)</span>
+        <span className="text-xs text-muted-foreground">{" "}{t("(kept as text)")}</span>
       ) : null}
     </span>
   );
@@ -175,7 +180,7 @@ function FactsTable({
   const hasEdits = Boolean(editor ?? whatIf);
   if (facts.length === 0) {
     return (
-      <p className="text-sm text-muted-foreground">No facts at this time.</p>
+      <p className="text-sm text-muted-foreground">{t("No facts at this time.")}</p>
     );
   }
   return (
@@ -184,34 +189,34 @@ function FactsTable({
         <thead>
           <tr className="border-b border-border text-muted-foreground">
             <th scope="col" className="py-2 pr-3 font-medium">
-              Relation
+              {t("Relation")}
             </th>
             <th scope="col" className="py-2 pr-3 font-medium">
-              Value
+              {t("Value")}
             </th>
             <th scope="col" className="py-2 pr-3 font-medium">
-              Valid time
+              {t("Valid time")}
             </th>
             <th scope="col" className="py-2 pr-3 font-medium">
-              Recorded
+              {t("Recorded")}
             </th>
             <th scope="col" className="py-2 pr-3 font-medium">
-              Confidence
+              {t("Confidence")}
             </th>
             <th scope="col" className="py-2 pr-3 font-medium">
-              Source
+              {t("Source")}
             </th>
             <th scope="col" className="py-2 pr-3 font-medium">
-              Evidence
+              {t("Evidence")}
             </th>
             {hasEdits ? (
               <th scope="col" className="py-2 font-medium">
-                {editor ? "Put right" : "What if"}
+                {editor ? t("Put right") : t("What if")}
               </th>
             ) : null}
             {onRemove ? (
               <th scope="col" className="py-2 pl-3">
-                <span className="sr-only">Remove</span>
+                <span className="sr-only">{t("Remove")}</span>
               </th>
             ) : null}
           </tr>
@@ -270,7 +275,7 @@ function FactsTable({
                       ))}
                       {disputes.get(fact.id)?.map((other) => (
                         <p key={other.fact_id}>
-                          Disagrees with{" "}
+                          {t("Disagrees with")}{" "}
                           <FactLink
                             fact={other}
                             onFocusEntity={onFocusEntity}
@@ -289,12 +294,12 @@ function FactsTable({
                     {now}
                     {now === stored ? null : (
                       <span className="block text-xs text-muted-foreground">
-                        {stored} when recorded
+                        {t("{stored} when recorded", { stored })}
                       </span>
                     )}
                   </td>
                   <td className="py-2 pr-3" title={fact.actor}>
-                    {fact.source_kind} ·{" "}
+                    {codeWords(fact.source_kind)} ·{" "}
                     {UUID.test(fact.actor) ? shortId(fact.actor) : fact.actor}
                   </td>
                   <td className="py-2">
@@ -306,8 +311,8 @@ function FactsTable({
                       aria-expanded={isExpanded}
                       aria-label={
                         fact.why
-                          ? `Why ${relation}`
-                          : `Evidence for ${relation}: ${fact.evidence.length}`
+                          ? t("Why {relation}", { relation })
+                          : t("Evidence for {relation}: {count}", { relation, count: fact.evidence.length })
                       }
                       onClick={() => onToggleEvidence(fact.id)}
                     >
@@ -316,7 +321,7 @@ function FactsTable({
                       ) : (
                         <ChevronRight aria-hidden />
                       )}
-                      {fact.why ? "Why" : fact.evidence.length}
+                      {fact.why ? t("Why") : fact.evidence.length}
                     </Button>
                   </td>
                   {hasEdits ? (
@@ -346,7 +351,7 @@ function FactsTable({
                         size="sm"
                         onClick={() => onRemove(fact)}
                       >
-                        Remove for good
+                        {t("Remove for good")}
                         <span className="sr-only">: {relation}</span>
                       </Button>
                     </td>
@@ -364,9 +369,7 @@ function FactsTable({
                       {fact.why ? (
                         <div className="flex flex-col gap-1">
                           <p className="text-sm text-foreground">
-                            SCF worked this out, because{" "}
-                            {whyOf(fact.why.rule ?? "")}
-                            {fact.why.premises.length > 0 ? ", from:" : "."}
+                            {fact.why.premises.length > 0 ? t("SCF worked this out, because {reason}, from:", { reason: whyOf(fact.why.rule ?? "") }) : t("SCF worked this out, because {reason}.", { reason: whyOf(fact.why.rule ?? "") })}
                           </p>
                           <ul className="flex flex-col gap-1">
                             {fact.why.premises.map((premise) => (
@@ -469,17 +472,17 @@ export function EntityProfile({
         ) : null}
         {otherNames.length > 0 ? (
           <p className="text-sm text-muted-foreground">
-            Also known as: {otherNames.join(", ")}
+            {t("Also known as: {otherNames}", { otherNames: otherNames.join(", ") })}
           </p>
         ) : null}
         {profile.resolved_id !== entity.id ? (
           <p className="text-sm text-muted-foreground">
-            Resolved to this entity through a merge.
+            {t("Resolved to this entity through a merge.")}
           </p>
         ) : null}
       </div>
 
-      <Section title="Facts">
+      <Section title={t("Facts")}>
         <FactsTable
           facts={facts}
           disputes={disputes}
@@ -495,7 +498,7 @@ export function EntityProfile({
       </Section>
 
       {objectOf.length > 0 ? (
-        <Section title="Referenced by">
+        <Section title={t("Referenced by")}>
           <FactsTable
             facts={objectOf}
             disputes={disputes}
@@ -512,10 +515,9 @@ export function EntityProfile({
       ) : null}
 
       {profile.unknown.length > 0 ? (
-        <Section title="Not known for this time">
+        <Section title={t("Not known for this time")}>
           <p className="text-sm text-muted-foreground">
-            Known true only on a later day. SCF doesn&apos;t know if they were
-            true at this time.
+            {t("Known true only on a later day. SCF doesn't know if they were true at this time.")}
           </p>
           <ul className="flex flex-col gap-1 text-sm">
             {profile.unknown.map((fact) => (
@@ -533,9 +535,9 @@ export function EntityProfile({
         </Section>
       ) : null}
 
-      <Section title="Changes">
+      <Section title={t("Changes")}>
         {changesIsLoading ? (
-          <Loading label="Loading changes…">
+          <Loading label={t("Loading changes…")}>
             <div className="flex flex-col gap-2">
               <Skeleton className="h-4 w-2/3" />
               <Skeleton className="h-4 w-1/2" />
@@ -543,12 +545,12 @@ export function EntityProfile({
           </Loading>
         ) : changesError ? (
           <ErrorState
-            title="Changes didn't load"
+            title={t("Changes didn't load")}
             description={errorDetail(changesError)}
             onRetry={onRetryChanges}
           />
         ) : !changes || changes.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No changes recorded.</p>
+          <p className="text-sm text-muted-foreground">{t("No changes recorded.")}</p>
         ) : (
           <ol className="flex flex-col gap-2">
             {changes.map((change) => (
@@ -557,7 +559,7 @@ export function EntityProfile({
                 className="text-sm"
               >
                 <span className="font-medium text-foreground">
-                  {change.kind}
+                  {codeWords(change.kind)}
                 </span>{" "}
                 <span className="text-muted-foreground">
                   {formatTimestamp(change.occurred_at)}

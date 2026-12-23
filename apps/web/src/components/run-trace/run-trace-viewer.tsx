@@ -34,6 +34,7 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useAgentRun, useRunTrace } from "@/lib/api/observability";
 import type { RunTrace, StepKind } from "@/lib/api/types";
+import { rich, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -201,22 +202,22 @@ export function RunTraceViewer({
     () => [
       {
         id: "run-trace-replay",
-        label: "Replay run trace",
-        group: "Run trace",
+        label: t("Replay run trace"),
+        group: t("Run trace"),
         icon: <Play />,
         shortcut: "R",
         run: () => actionsRef.current.startReplay(),
       },
       {
         id: "run-trace-play-pause",
-        label: "Play / pause run trace",
-        group: "Run trace",
+        label: t("Play / pause run trace"),
+        group: t("Run trace"),
         run: () => actionsRef.current.togglePlay(),
       },
       {
         id: "run-trace-copy-id",
-        label: "Copy run id",
-        group: "Run trace",
+        label: t("Copy run id"),
+        group: t("Run trace"),
         icon: <Copy />,
         run: () => actionsRef.current.copyRunId(),
       },
@@ -305,7 +306,7 @@ export function RunTraceViewer({
     <div
       data-testid="run-trace-viewer"
       role="application"
-      aria-label="Run trace"
+      aria-label={t("Run trace")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full min-h-0 flex-col gap-5 outline-none"
@@ -395,7 +396,7 @@ function TraceHeader({
       <div className="flex min-w-0 flex-col gap-1.5">
         <div className="flex items-center gap-2">
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Run trace
+            {t("Run trace")}
           </h1>
           <span
             className={cn(
@@ -408,19 +409,19 @@ function TraceHeader({
           {trace.has_subagents ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
               <Layers aria-hidden className="h-3 w-3" />
-              multi-agent
+              {t("multi-agent")}
             </span>
           ) : null}
         </div>
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span>run</span>
+          <span>{t("run")}</span>
           <code className="max-w-[22rem] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
             {runId}
           </code>
           <button
             type="button"
             onClick={onCopyRunId}
-            aria-label="Copy run id"
+            aria-label={t("Copy run id")}
             className="rounded p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Copy className="h-3.5 w-3.5" />
@@ -436,7 +437,7 @@ function TraceHeader({
           type="button"
           onClick={onRestart}
           disabled={!canReplay}
-          aria-label="Restart replay"
+          aria-label={t("Restart replay")}
           className="inline-flex h-10 w-10 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
           <RotateCcw className="h-4 w-4" />
@@ -453,12 +454,12 @@ function TraceHeader({
           {isPlaying ? (
             <>
               <Pause className="h-4 w-4" />
-              Pause
+              {t("Pause")}
             </>
           ) : (
             <>
               <Play className="h-4 w-4" />
-              Replay
+              {t("Replay")}
             </>
           )}
         </Button>
@@ -480,27 +481,27 @@ function StatRow({
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       <StatTile
         icon={ListTree}
-        label="Steps"
+        label={t("Steps")}
         value={String(trace.total_steps)}
       />
       <StatTile
         icon={Clock}
-        label="Duration"
+        label={t("Duration")}
         value={formatDuration(trace.total_duration_ms)}
       />
       <StatTile
         icon={Hash}
-        label="Tokens"
+        label={t("Tokens")}
         value={totals.hasTokens ? formatTokens(totals.tokens) : "—"}
       />
       <StatTile
         icon={Coins}
-        label="Cost"
+        label={t("Cost")}
         value={totals.hasCost ? formatCost(totals.costUsd) : "—"}
       />
       <StatTile
         icon={Activity}
-        label="Confidence"
+        label={t("Confidence")}
         value={
           trace.confidence != null
             ? `${Math.round(trace.confidence * 100)}%`
@@ -556,7 +557,7 @@ function ReplayControls({
         aria-hidden
       />
       <label className="sr-only" htmlFor="replay-scrubber">
-        Timeline position
+        {t("Timeline position")}
       </label>
       <input
         id="replay-scrubber"
@@ -565,7 +566,7 @@ function ReplayControls({
         max={Math.max(total - 1, 0)}
         value={position}
         onChange={(e) => onScrub(Number(e.target.value))}
-        aria-valuetext={`Step ${position + 1} of ${total}`}
+        aria-valuetext={t("Step {position} of {total}", { position: position + 1, total })}
         className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-border accent-primary"
       />
       <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
@@ -592,11 +593,10 @@ function EntryScreen({ onOpenRun }: { onOpenRun: (id: string) => void }) {
           <ListTree aria-hidden className="h-5 w-5 text-muted-foreground" />
         </div>
         <h1 className="font-display text-lg font-semibold tracking-tight">
-          Inspect a run
+          {t("Inspect a run")}
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Paste an agent run id to open its step-level trace — every tool call,
-          decision and output, with tokens and cost.
+          {t("Paste an agent run id to open its step-level trace — every tool call, decision and output, with tokens and cost.")}
         </p>
         <div className="mt-5 flex items-center gap-2">
           <div className="relative flex-1">
@@ -608,13 +608,13 @@ function EntryScreen({ onOpenRun }: { onOpenRun: (id: string) => void }) {
               autoFocus
               value={value}
               onChange={(e) => setValue(e.target.value)}
-              placeholder="Run id (UUID)"
-              aria-label="Run id"
+              placeholder={t("Run id (UUID)")}
+              aria-label={t("Run id")}
               className="h-10 w-full rounded-md border border-input bg-background pl-9 pr-3 font-mono text-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
           <Button type="submit" disabled={!value.trim()}>
-            Open trace
+            {t("Open trace")}
           </Button>
         </div>
       </form>
@@ -627,8 +627,8 @@ function EmptyTimeline() {
     <EmptyState
       data-testid="empty-timeline"
       icon={<ListTree />}
-      title="No steps recorded"
-      description="This run finished without emitting any trace steps."
+      title={t("No steps recorded")}
+      description={t("This run finished without emitting any trace steps.")}
       className="flex-1"
     />
   );
@@ -665,7 +665,7 @@ function NoTraceState({
         data-testid="run-not-started"
         className="w-full max-w-md"
         icon={held ? <TriangleAlert aria-hidden /> : <Clock aria-hidden />}
-        title={held ? "This run is on hold" : "No agent has started yet"}
+        title={held ? t("This run is on hold") : t("No agent has started yet")}
         description={run.data.summary}
         action={
           <Button
@@ -677,7 +677,7 @@ function NoTraceState({
             }}
           >
             <RotateCcw aria-hidden className="h-4 w-4" />
-            Check again
+            {t("Check again")}
           </Button>
         }
       />
@@ -703,23 +703,25 @@ function TraceErrorState({
     >
       <ErrorState
         className="w-full max-w-md"
-        title={notFound ? "Run not found" : "Couldn't load the trace"}
+        title={notFound ? t("Run not found") : t("Couldn't load the trace")}
         description={
           notFound ? (
             <>
-              No trace was recorded for run{" "}
-              <code className="font-mono text-foreground">{runId}</code>.
+              {rich(
+                "No trace was recorded for run {runId}.",
+                { runId: <code className="font-mono text-foreground">{runId}</code> },
+              )}
             </>
           ) : (
-            "The run trace is temporarily unavailable. Please try again."
+            t("The run trace is temporarily unavailable. Please try again.")
           )
         }
         onRetry={notFound ? undefined : onRetry}
-        retryLabel="Retry"
+        retryLabel={t("Retry")}
         action={
           notFound ? (
             <Button type="button" variant="outline" onClick={() => onOpenRun("")}>
-              Try another run
+              {t("Try another run")}
             </Button>
           ) : undefined
         }
@@ -731,7 +733,7 @@ function TraceErrorState({
 function TraceSkeleton(): ReactNode {
   return (
     <Loading
-      label="Loading run trace…"
+      label={t("Loading run trace…")}
       data-testid="trace-skeleton"
       className="flex h-full flex-col gap-5"
     >

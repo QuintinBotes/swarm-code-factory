@@ -3,6 +3,7 @@
 import { useId, type KeyboardEvent } from "react";
 
 import type { WorkflowGraph } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -64,10 +65,9 @@ export function WorkflowCanvas({
         data-testid="canvas-empty"
         className="flex h-full flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-card/40 p-10 text-center"
       >
-        <p className="text-sm font-medium text-foreground">No states yet</p>
+        <p className="text-sm font-medium text-foreground">{t("No states yet")}</p>
         <p className="max-w-xs text-xs text-muted-foreground">
-          Add your first state to start mapping the workflow, then connect states
-          with transitions.
+          {t("Add your first state to start mapping the workflow, then connect states with transitions.")}
         </p>
       </div>
     );
@@ -78,7 +78,7 @@ export function WorkflowCanvas({
       <svg
         data-testid="workflow-canvas"
         role="group"
-        aria-label="Workflow state graph"
+        aria-label={t("Workflow state graph")}
         viewBox={`${bounds.minX} ${bounds.minY} ${bounds.width} ${bounds.height}`}
         className="h-full w-full min-h-[24rem] min-w-[36rem]"
         preserveAspectRatio="xMidYMid meet"
@@ -166,7 +166,10 @@ export function WorkflowCanvas({
                 data-testid={`wf-edge-${edge.id}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`Transition ${edge.from_state} to ${edge.to_state} on ${label}`}
+                aria-label={t(
+                  "Transition {from_state} to {to_state} on {label}",
+                  { from_state: edge.from_state, to_state: edge.to_state, label },
+                )}
                 aria-pressed={isSelected}
                 className="cursor-pointer outline-none"
                 onClick={() => onSelectEdge(edge.id)}
@@ -242,7 +245,7 @@ export function WorkflowCanvas({
                 data-testid={`wf-node-${node.id}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`State ${node.id} (${kind.label})`}
+                aria-label={t("State {id} ({label})", { id: node.id, label: kind.label })}
                 aria-pressed={isSelected}
                 transform={`translate(${node.layout.x} ${node.layout.y})`}
                 className="cursor-pointer outline-none [&:focus-visible_.wf-box]:stroke-spark [&:focus-visible_.wf-box]:stroke-2"

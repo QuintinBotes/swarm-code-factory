@@ -26,6 +26,7 @@ import type {
   WorldDatabaseOut,
 } from "@/lib/api/types";
 import { useCanEditWorld, useWorldEdit, useWorldVocabulary } from "@/lib/api/world";
+import { t } from "@/lib/i18n";
 
 type Names = Record<"kinds" | "relations", Map<string, string>>;
 
@@ -51,13 +52,13 @@ export function TableMeanings({
     <>
       {links.isError ? (
         <p role="alert" className="text-destructive">
-          What the tables mean didn&apos;t load: {errorDetail(links.error)}
+          {t("What the tables mean didn't load: {error}", { error: errorDetail(links.error) })}
         </p>
       ) : null}
       <ul
         id={listId}
         tabIndex={-1}
-        aria-label={`Tables of ${item.name}`}
+        aria-label={t("Tables of {name}", { name: item.name })}
         className="flex flex-col gap-3 focus:outline-none"
       >
         {item.tables.map((table) => {
@@ -77,8 +78,8 @@ export function TableMeanings({
                 {canEdit && links.data && names.kinds.size > 0 ? (
                   <div className="flex flex-wrap gap-2">
                     <EditDialog
-                      button={link ? "Change meaning" : "Say what it means"}
-                      ariaLabel={`${link ? "Change" : "Say"} what ${table.table} means`}
+                      button={link ? t("Change meaning") : t("Say what it means")}
+                      ariaLabel={link ? t("Change what {table} means", { table: table.table }) : t("Say what {table} means", { table: table.table })}
                       client={client}
                     >
                       {(form) => (
@@ -93,17 +94,17 @@ export function TableMeanings({
                     </EditDialog>
                     {link ? (
                       <EditDialog
-                        button="Unlink"
-                        ariaLabel={`Unlink ${table.table}`}
+                        button={t("Unlink")}
+                        ariaLabel={t("Unlink {table}", { table: table.table })}
                         client={client}
                         focusAfter={listId}
                       >
                         {({ onSubmit, ...form }) => (
                           <EntryForm
                             {...form}
-                            title={`Unlink ${table.table}`}
-                            description="Its rows no longer show beside the facts. SCF won't suggest the link again."
-                            submitLabel="Unlink"
+                            title={t("Unlink {table}", { table: table.table })}
+                            description={t("Its rows no longer show beside the facts. SCF won't suggest the link again.")}
+                            submitLabel={t("Unlink")}
                             onSubmit={() =>
                               onSubmit((api) => api.unlinkWorldDatabaseTable(item.id, link.id))
                             }
@@ -139,9 +140,12 @@ export function TableMeanings({
 function meaning(link: DatabaseTableLinkOut, names: Names): string {
   const kind = names.kinds.get(link.type_key) ?? link.type_key;
   const columns = Object.entries(link.columns).map(
-    ([column, key]) => `${column} is “${names.relations.get(key) ?? key}”`,
+    ([column, key]) => t("{column} is “{key}”", { column, key: names.relations.get(key) ?? key }),
   );
-  return `Kind: ${kind}, by the name in ${[link.key_column, ...columns].join("; ")}`;
+  return t(
+    "Kind: {kind}, by the name in {value}",
+    { kind, value: [link.key_column, ...columns].join("; ") },
+  );
 }
 
 function Suggestion({
@@ -166,8 +170,11 @@ function Suggestion({
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border px-3 py-2">
       <p className="min-w-0 text-foreground">
         {item.column
-          ? `Suggested: ${item.column} is “${target}”.`
-          : `Suggested: each row is one ${target}, by the name in ${item.key_column}.`}{" "}
+          ? t("Suggested: {column} is “{target}”.", { column: item.column, target })
+          : t(
+            "Suggested: each row is one {target}, by the name in {key_column}.",
+            { target, key_column: String(item.key_column) },
+          )}{" "}
         <span className="text-muted-foreground">{item.why}</span>
       </p>
       {canEdit ? (
@@ -175,7 +182,7 @@ function Suggestion({
           <Button
             type="button"
             size="sm"
-            aria-label={`Accept the suggestion for ${what}`}
+            aria-label={t("Accept the suggestion for {what}", { what })}
             disabled={accept.isPending}
             onClick={() =>
               accept.mutate(
@@ -184,11 +191,11 @@ function Suggestion({
               )
             }
           >
-            Accept
+            {t("Accept")}
           </Button>
           <EditDialog
-            button="Reject"
-            ariaLabel={`Reject the suggestion for ${what}`}
+            button={t("Reject")}
+            ariaLabel={t("Reject the suggestion for {what}", { what })}
             client={client}
             focusAfter={listId}
           >
@@ -215,14 +222,14 @@ function RejectForm({
   return (
     <EntryForm
       {...form}
-      title={`Reject the suggestion for ${what}`}
-      description="SCF won't suggest it again. You can still link it yourself."
-      submitLabel="Reject"
+      title={t("Reject the suggestion for {what}", { what })}
+      description={t("SCF won't suggest it again. You can still link it yourself.")}
+      submitLabel={t("Reject")}
       onSubmit={() =>
         onSubmit((api) => api.decideWorldProposal(proposalId, { accept: false, reason }))
       }
     >
-      <TextField label="Reason" required value={reason} onChange={setReason} />
+      <TextField label={t("Reason")} required value={reason} onChange={setReason} />
     </EntryForm>
   );
 }
@@ -247,9 +254,9 @@ function MeaningForm({
   return (
     <EntryForm
       {...form}
-      title={`What ${table.table} means`}
-      description="In chat, a row shows beside the facts about the thing with the same name."
-      submitLabel="Save"
+      title={t("What {table} means", { table: table.table })}
+      description={t("In chat, a row shows beside the facts about the thing with the same name.")}
+      submitLabel={t("Save")}
       onSubmit={() =>
         onSubmit((api) =>
           api.linkWorldDatabaseTable(databaseId, {
@@ -267,17 +274,17 @@ function MeaningForm({
       }
     >
       <SelectField
-        label="Each row is one"
+        label={t("Each row is one")}
         required
         value={kind}
-        options={[["", "Choose a kind"], ...names.kinds]}
+        options={[["", t("Choose a kind")], ...names.kinds]}
         onChange={setKind}
       />
       <SelectField
-        label="Its name is in"
+        label={t("Its name is in")}
         required
         value={key}
-        options={[["", "Choose a column"], ...columns.map((name): [string, string] => [name, name])]}
+        options={[["", t("Choose a column")], ...columns.map((name): [string, string] => [name, name])]}
         onChange={setKey}
       />
       {columns
@@ -285,9 +292,9 @@ function MeaningForm({
         .map((name) => (
           <SelectField
             key={name}
-            label={`${name} gives`}
+            label={t("{name} gives", { name })}
             value={relations[name] ?? ""}
-            options={[["", "Nothing"], ...names.relations]}
+            options={[["", t("Nothing")], ...names.relations]}
             onChange={(relation) => setRelations({ ...relations, [name]: relation })}
           />
         ))}

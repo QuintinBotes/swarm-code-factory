@@ -11,7 +11,6 @@ from __future__ import annotations
 import uuid
 from collections import defaultdict
 from datetime import datetime
-from math import sqrt
 from typing import Any
 
 from pydantic import BaseModel, computed_field
@@ -24,6 +23,7 @@ from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import ApprovalRequest, ApprovalStatus
 from scf_db.models.audit import AuditLog
 from scf_db.models.enums import ApprovalGate
+from scf_world.governance import agreement_lower_bound
 
 __all__ = [
     "GATE_OPINION",
@@ -40,8 +40,6 @@ __all__ = [
 GATE_OPINION = "autonomy.gate_opinion"
 #: The statuses that are a decision: an expired gate was not decided.
 _DECIDED = (ApprovalStatus.APPROVED, ApprovalStatus.REJECTED, ApprovalStatus.CHANGES_REQUESTED)
-#: The normal quantile of a 95% interval.
-_Z = 1.96
 
 
 class GateOpinion(BaseModel):
@@ -133,13 +131,6 @@ def pre_build_estimate(
     )
     opinions = (GateOpinion.model_validate(details) for details in entries)
     return next((o.estimated_class for o in opinions if o.estimated_class is not None), None)
-
-
-def agreement_lower_bound(agreed: int, decisions: int) -> float:
-    """The lower end of the 95% Wilson interval of ``agreed`` out of ``decisions``."""
-    rate, spread = agreed / decisions, _Z**2 / decisions
-    margin = _Z * sqrt(rate * (1 - rate) / decisions + spread / (4 * decisions))
-    return max(0.0, (rate + spread / 2 - margin) / (1 + spread))
 
 
 def agreement(

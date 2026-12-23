@@ -17,6 +17,7 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { errorDetail } from "@/components/world/world-format";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
+import { rich, t } from "@/lib/i18n";
 
 const LINK =
   "text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -49,13 +50,16 @@ function HelpSearch({ client }: { client: ScfApiClient }) {
   return (
     <>
       <div className="flex flex-col gap-1">
-        <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">Help</h1>
+        <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">{t("Help")}</h1>
         <p className="text-sm text-muted-foreground">
-          Search the guides that come with this version of SCF, or{" "}
-          <Link href="/walkthrough" className={LINK}>
-            take the walkthrough
-          </Link>
-          .
+          {rich(
+            "Search the guides that come with this version of SCF, or {link}.",
+            {
+              link: <Link href="/walkthrough" className={LINK}>
+            {t("take the walkthrough")}
+          </Link>,
+            },
+          )}
         </p>
       </div>
       <form
@@ -68,7 +72,7 @@ function HelpSearch({ client }: { client: ScfApiClient }) {
       >
         <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
           <label htmlFor="help-query" className="text-sm font-medium text-foreground">
-            Search the guides
+            {t("Search the guides")}
           </label>
           <input
             id="help-query"
@@ -76,30 +80,30 @@ function HelpSearch({ client }: { client: ScfApiClient }) {
             maxLength={500}
             value={text}
             onChange={(event) => setText(event.target.value)}
-            placeholder="e.g. restore a backup"
+            placeholder={t("e.g. restore a backup")}
             className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
         </div>
-        <Button type="submit">Search</Button>
+        <Button type="submit">{t("Search")}</Button>
       </form>
       {query === "" ? (
         <EmptyState
           icon={<LifeBuoy aria-hidden />}
-          title="How does SCF work?"
-          description="Look up setup, concepts, integrations, self-hosting and security."
+          title={t("How does SCF work?")}
+          description={t("Look up setup, concepts, integrations, self-hosting and security.")}
         />
       ) : search.isLoading ? (
-        <Loading label="Searching…">
+        <Loading label={t("Searching…")}>
           <Skeleton className="h-24 w-full" />
         </Loading>
       ) : search.isError ? (
         <ErrorState
-          title="Search failed"
+          title={t("Search failed")}
           description={errorDetail(search.error)}
           onRetry={() => void search.refetch()}
         />
       ) : search.data && search.data.results.length > 0 ? (
-        <ol className="flex flex-col gap-3" aria-label="Help results">
+        <ol className="flex flex-col gap-3" aria-label={t("Help results")}>
           {search.data.results.map((hit) => (
             <li
               key={`${hit.page}:${hit.line}`}
@@ -119,8 +123,8 @@ function HelpSearch({ client }: { client: ScfApiClient }) {
       ) : (
         <EmptyState
           icon={<SearchX aria-hidden />}
-          title="No guide mentions this"
-          description="Try other words."
+          title={t("No guide mentions this")}
+          description={t("Try other words.")}
         />
       )}
     </>
@@ -136,11 +140,11 @@ function Guide({ page, client }: { page: string; client: ScfApiClient }) {
   return (
     <>
       <Link href="/help" className={`text-sm ${LINK}`}>
-        Search the guides
+        {t("Search the guides")}
       </Link>
       {guide.isError ? (
         <ErrorState
-          title="Guide didn't load"
+          title={t("Guide didn't load")}
           description={errorDetail(guide.error)}
           onRetry={() => void guide.refetch()}
         />
@@ -150,12 +154,12 @@ function Guide({ page, client }: { page: string; client: ScfApiClient }) {
             {guide.data.title}
           </h1>
           <p className="text-xs text-muted-foreground">
-            {guide.data.page} · SCF {guide.data.version}
+            {t("{page} · SCF {version}", { page: guide.data.page, version: guide.data.version })}
           </p>
           <pre className={TEXT}>{guide.data.text}</pre>
         </article>
       ) : (
-        <Loading label="Loading guide…">
+        <Loading label={t("Loading guide…")}>
           <Skeleton className="h-40 w-full" />
         </Loading>
       )}
