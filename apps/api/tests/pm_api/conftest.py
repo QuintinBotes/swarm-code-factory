@@ -8,6 +8,7 @@ sockets. The PM service + auth principal are injected via dependency overrides.
 from __future__ import annotations
 
 import json
+import socket
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -73,12 +74,14 @@ def _transport_factory(connection: PMConnection) -> FixturePMTransport:
 @pytest.fixture(autouse=True)
 def names(monkeypatch: pytest.MonkeyPatch) -> None:
     """A name that ends in ``.internal`` is on a private network, and no test needs DNS."""
-    monkeypatch.setattr(
-        "scf_api.security.ssrf.socket.getaddrinfo",
-        lambda host, *_a, **_k: [
-            (2, 1, 6, "", ("10.0.0.7" if host.endswith(".internal") else "93.184.216.34", 0))
-        ],
-    )
+    real = socket.getaddrinfo
+
+    def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host == "localhost":  # the test database
+            return real(host, *args, **kwargs)
+        return [(2, 1, 6, "", ("10.0.0.7" if host.endswith(".internal") else "93.184.216.34", 0))]
+
+    monkeypatch.setattr("scf_api.security.ssrf.socket.getaddrinfo", lookup)
 
 
 @pytest.fixture
