@@ -104,8 +104,8 @@ whose adoption signal is whether others implement against them.
 ### What is honest to say against it
 
 - One person maintains the specification, the suite and the only implementation.
-- That implementation claims only the lowest level, Traceable, on the evidence it exports today
-  (#218).
+- That implementation claims only the second of the four levels, Attested, on the evidence it
+  exports today (#218, #1068).
 - Version 0.1 is a draft for comment, with no compatibility promise.
 
 ### What would justify Growth

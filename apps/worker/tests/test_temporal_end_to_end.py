@@ -11,9 +11,12 @@ issue starts it, and reports back to that issue (#278).
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
+import hashlib
 import json
 import subprocess
+import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import contextmanager
@@ -24,7 +27,7 @@ from typing import Any
 import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -38,11 +41,13 @@ import scf_workflow.temporal.activities as activities_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
+from scf_api.cli_verify import resolve_verification_key
 from scf_api.observability.audit import AuditLog
 from scf_api.services import pm_service as pm_service_module
 from scf_api.services import workflow_engine as workflow_engine_module
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
 from scf_api.services.approval_service import build_gate_registry
+from scf_api.services.evidence_export import export_evidence
 from scf_api.services.external_runs import (
     claim_end,
     end_unawaited_runs,
@@ -63,7 +68,11 @@ from scf_approval.models import (
 from scf_approval.providers import InMemoryGrantStore
 from scf_contracts import AgentRunResult, PullRequest, PullRequestRequest
 from scf_contracts import RunStatus as ResultStatus
-from scf_contracts.attestation import decode_statement
+from scf_contracts.attestation import (
+    CHANGE_PROVENANCE_PREDICATE_TYPE,
+    CHANGESET_PROVENANCE_PREDICATE_TYPE,
+    decode_statement,
+)
 from scf_contracts.enums import Direction
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_contracts.pm import ExternalTask, StatusCategory
@@ -364,20 +373,53 @@ def _approvals(factory: sessionmaker[Session], engine: TemporalWorkflowEngine) -
     )
 
 
-def _attestations(factory: sessionmaker[Session], run_id: uuid.UUID) -> int:
+def _signed(factory: sessionmaker[Session], run_id: uuid.UUID, kind: str) -> list[Any]:
+    """The run's stored statements of predicate type ``kind``."""
     with factory() as s:
-        return len(
-            s.scalars(select(Attestation).where(Attestation.workflow_run_id == run_id)).all()
+        rows = s.scalars(
+            select(Attestation).where(
+                Attestation.workflow_run_id == run_id, Attestation.predicate_type == kind
+            )
+        ).all()
+    return [decode_statement(r.envelope["payload"]) for r in rows]
+
+
+def _attestations(factory: sessionmaker[Session], run_id: uuid.UUID) -> int:
+    return len(_signed(factory, run_id, CHANGESET_PROVENANCE_PREDICATE_TYPE))
+
+
+def _suite_report(
+    factory: sessionmaker[Session], run_id: uuid.UUID, tmp_path: Path
+) -> dict[str, Any]:
+    """The conformance suite's report on the run's exported bundle (#1068)."""
+    with factory() as s:
+        files = export_evidence(s, workspace_id=WS, run_id=run_id)
+        public = base64.b64decode(resolve_verification_key(session=s))
+    assert files is not None
+    for name, data in files.items():
+        path = tmp_path / "bundle" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    key = tmp_path / "scf.pub.pem"
+    key.write_bytes(
+        ed25519.Ed25519PublicKey.from_public_bytes(public).public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
         )
+    )
+    suite = Path(__file__).parents[3] / "conformance/software_factory/check_bundle.py"
+    done = subprocess.run(
+        [sys.executable, str(suite), str(tmp_path / "bundle"), "--key", str(key)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return dict(json.loads(done.stdout))
 
 
 def _merge_phase_ci(factory: sessionmaker[Session], run_id: uuid.UUID) -> list[str]:
     """The CI verdict of each ``merge``-phase attestation of the run (#394), sorted."""
-    with factory() as s:
-        rows = s.scalars(select(Attestation).where(Attestation.workflow_run_id == run_id)).all()
-    verifications = [
-        decode_statement(r.envelope["payload"]).predicate["verification"] for r in rows
-    ]
+    signed = _signed(factory, run_id, CHANGESET_PROVENANCE_PREDICATE_TYPE)
+    verifications = [statement.predicate["verification"] for statement in signed]
     return sorted(v["ci"] for v in verifications if v.get("phase") == "merge")
 
 
@@ -411,6 +453,7 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
     committing_agent: None,
     independent_reviewer: None,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """Criteria 2 and 3: start to ``awaiting_review`` with one pull request and one
     pending ``pr`` request; approving it attests at once, and the run is synced to
@@ -510,6 +553,13 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
 
     assert result.final_state.value == "closed"
     assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", github.created[0]["head"])
+    # #1068: one statement of the specification's own, and the suite accepts the run by it.
+    [statement] = _signed(factory, run.id, CHANGE_PROVENANCE_PREDICATE_TYPE)
+    assert statement.predicate["policy_digest"] == {
+        "sha256": hashlib.sha256(POLICY.encode()).hexdigest()
+    }
+    report = _suite_report(factory, run.id, tmp_path)
+    assert (report["claimed_level"], report["result"]) == ("attested", "pass"), report
 
 
 class FakeCodeHost:
@@ -1375,11 +1425,15 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
                 assert "governance" not in row.output["artifacts"]
                 assert "diff_gates" not in row.output["artifacts"], "the workflow ran them"
                 context = s.get(WorkflowRun, run_id).context
-                [record] = s.scalars(select(Attestation)).all()
             assert context["checks"][-1]["head_commit"] == head
             assert context["reviews"][-1]["verdict"] == "approve"
-            predicate = decode_statement(record.envelope["payload"]).predicate
-            assert predicate["external_execution"]["runner"] == f"runner:{RUNNER}"
+            [own] = _signed(factory, run_id, CHANGESET_PROVENANCE_PREDICATE_TYPE)
+            assert own.predicate["external_execution"]["runner"] == f"runner:{RUNNER}"
+            # The runner's model is its own claim, so the public statement says unknown (#1068).
+            [public] = _signed(factory, run_id, CHANGE_PROVENANCE_PREDICATE_TYPE)
+            unknown = {"identity": f"runner:{RUNNER}", "model": None}
+            assert public.predicate["builders"] == [unknown]
+            assert "isolation_tier" not in public.predicate
 
             await engine.atransition(run_id, "changes_requested", actor="github:rev", **REVIEW)
             second = await _runner_changes(

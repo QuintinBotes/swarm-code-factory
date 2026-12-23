@@ -1157,6 +1157,18 @@ Attestations are minted at two points, and no HTTP route mints one:
   carries a `workflow_run_id` records a further attestation naming the approving
   user as `human_approver`.
 
+**The specification's statement (#1068).** The first of these for a change also signs, with
+the same key, a second statement: the
+[Software Factory Specification](./software-factory-spec/v0.1/spec.md#54-attestation)'s
+change-provenance predicate, which a tool can check without knowing SCF. It names the work
+item and its revision, the base and head commits, the run, every model whose commits are in
+the change, the digest of the policy file and the isolation tier. It is a row of its own in
+`attestation`, told apart by `predicate_type`, with its own audit event. SCF's own
+statement stays as it was, and it is the one the pull request, the approval and the run's
+evidence name. A change with no recorded base commit, work item or policy file gets no
+second statement. How another tool checks it is in
+[SCF's conformance](./software-factory-spec/scf-conformance.md#check-the-statement-with-another-tool).
+
 Records are surfaced **read-only over REST**
 (`apps/api/scf_api/routers/attestations.py`), workspace-scoped with the same
 auth/tenancy contract as the approvals router (cross-workspace ids read as
