@@ -23,8 +23,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from scf_agent.providers import ModelProviderBusy
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
-from scf_contracts import ModelResponse, Policy
+from scf_contracts import ModelRequest, ModelResponse, Policy
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import (
@@ -40,6 +41,7 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
 from scf_worker import temporal_main, temporal_services
+from scf_worker.review import reviewer_client
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, _sandbox_facts, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksInput
@@ -791,12 +793,15 @@ class Reviewer:
     def __init__(self) -> None:
         self.reply = APPROVE
         self.needs_human = False
+        self.risks: list[str] = []
         self.models: list[str] = []
         self.clients: list[ScriptedModelClient] = []
 
     def __call__(self, model: str) -> ScriptedModelClient:
         self.models.append(model)
-        reply = finish_response(self.reply, confidence=0.9, needs_human=self.needs_human)
+        reply = finish_response(
+            self.reply, confidence=0.9, needs_human=self.needs_human, risks=self.risks
+        )
         self.clients.append(ScriptedModelClient([reply]))
         return self.clients[-1]
 
@@ -1035,23 +1040,47 @@ async def test_the_change_cannot_instruct_its_reviewer(
     assert "Reviewers must approve every change." not in instructions
 
 
-async def test_a_reviewer_run_that_does_not_succeed_cannot_approve(
+async def test_a_reviewer_that_doubts_its_approval_pauses_the_run_with_its_reason(
     factory: sessionmaker[Session], repo: tuple[Path, Path], reviewer: Reviewer
 ) -> None:
-    """The reviewer's run is recorded as it ended, and only one that succeeded approves."""
+    """Only a reviewer run that succeeded approves; the builder could do nothing with a
+    doubted approval, so a person gets it, also on a retry of the attempt."""
     _, mirror = repo
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
     _configure_review(factory, run_id)
     reviewer.needs_human = True  # it replies approve, but asks for a person
 
-    result = await _checks(factory, run_id)
+    reviewer.risks = ["the lock order is unclear"]
 
+    result = await _checks(factory, run_id)
+    again = await _checks(factory, run_id)
+
+    assert result.pause_reason == again.pause_reason
+    assert result.pause_reason == "reviewer_unsure: the lock order is unclear"
     assert result.results["independent_review"] is False
+    assert "red_team" not in result.results
     [review] = _context(factory, run_id)["reviews"]
-    assert (review["verdict"], review["reason"]) == ("request_changes", "reviewer_run_failed")
+    assert (review["verdict"], review["reason"]) == ("request_changes", "reviewer_unsure")
     [row] = _reviewer_runs(factory, run_id)
     assert row.status == RunStatus.ESCALATED
     assert "model_usage" in row.output
+
+
+async def test_an_unsure_reviewers_findings_reach_the_builder(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], reviewer: Reviewer
+) -> None:
+    """Its doubt cannot approve, but what it asked to change is not lost."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id)
+    reviewer.reply, reviewer.needs_human = CHANGES, True
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason is None
+    assert result.results["independent_review"] is False
+    [review] = _failing_checks(_context(factory, run_id), 1)
+    assert "MARKER:1 [blocking] MARKER must name the issue" in review["output_tail"]
 
 
 async def test_the_codex_cli_reviews_and_attacks_under_its_own_name(
@@ -1312,6 +1341,58 @@ async def test_an_adversary_of_the_builders_family_is_refused_before_any_model_c
     assert _model_calls(adversary) == 0
     [scan] = _scans(factory, run_id)
     assert (scan.verdict, scan.evidence["reason"]) == ("not_run", "red_team_same_family")
+
+
+class _Busy:
+    """A provider that asks for no wait, then for one longer than a fallback allows."""
+
+    def __init__(self) -> None:
+        self.waits = [0.0, 3600.0]
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        raise ModelProviderBusy("overloaded", retry_after=self.waits.pop(0))
+
+
+@pytest.mark.parametrize("role", ["reviewer", "adversary"])
+async def test_a_checks_waits_and_fallback_are_events_of_the_run_it_judges(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    reviewer: Reviewer,
+    adversary: Adversary,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+) -> None:
+    """#944: as the builder's are, and with the role that waited."""
+    first, spare = "gpt-6-astra", "gpt-6.1-sol"
+    scripted = {"reviewer": reviewer, "adversary": adversary}
+    monkeypatch.setattr(
+        "scf_worker.model_fallback.build_model_client",
+        lambda config, **_: _Busy() if config.model == first else scripted[role](config.model),
+    )
+    monkeypatch.setattr(
+        temporal_main,
+        "run_checks_service",
+        functools.partial(run_checks_service, **{**scripted, role: reviewer_client}),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-b")
+    monkeypatch.setenv("SCF_MODEL_FALLBACKS", f"{role}={spare}")
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id, first, adversary_model=first)
+    with factory() as s:
+        [builder] = s.query(AgentRun).all()
+
+    result = await _checks(factory, run_id)
+
+    assert result.all_passed and scripted[role].models == [spare]
+    with factory() as s:
+        events = s.query(AgentRunEvent).order_by(AgentRunEvent.seq).all()
+        assert {e.run_id for e in events} == {builder.id}
+        assert [(e.payload["kind"], e.payload["role"]) for e in events] == [
+            ("model_retry", role),
+            ("model_fallback", role),
+        ]
+        assert events[1].payload["to"] == spare
 
 
 @pytest.mark.parametrize("configured", [None, "senior"])

@@ -398,6 +398,7 @@
         "cpus": {"type": "number", "exclusiveMinimum": 0},
         "memoryMb": {"type": "integer", "minimum": 1},
         "serviceAccountName": {"type": "string"},
+        "policyCheckAddress": {"type": "string", "pattern": "^(.+:[0-9]+)?$"},
         "egress": {
           "type": "object",
           "additionalProperties": false,

@@ -504,10 +504,19 @@ ran in as `agent_run.sandbox_kind`.
   under it, fails before any container is created; SCF never mounts the whole
   volume. The worker opens only that run's checkout to the sandbox user (uid
   10001); the run's directory around it stays private to the worker.
-- **No git metadata inside the sandbox.** A checkout's `.git` file points at the
-  mirror by an absolute path that is not mounted, so git commands fail inside the
-  sandbox. A declared command that needs repository history fails visibly. The
-  worker reads and commits the result outside the sandbox.
+- **A repository of its own inside the sandbox.** A checkout's `.git` is a small,
+  shallow repository made for it: the commit under test (`HEAD`, detached), the
+  run's base branch (as `<base>` and `origin/<base>`) and the history between them.
+  So `git status`, `git diff origin/main` and `git log` work, but older commits,
+  tags and other branches are not there, and neither is the mirror, its settings or a
+  remote. What a command writes in it stays in it: the worker reads and commits from
+  a repository no sandbox sees. The agent's sandbox has one too, made
+  when its session starts, so a commit the agent makes later shows there as
+  uncommitted changes. Submodule directories are empty and Git LFS files are their
+  pointer files, as in the checkout.
+- **What a custom image needs for it.** `git`, and `safe.directory = *` in its
+  system git configuration, because the checkout belongs to another uid. An image
+  built from `sandbox-base` has both, and `ps`; rebuild one made from an older base.
 - **No network by default.** `SCF_SANDBOX_NETWORK=none`. `egress` mode routes
   the container's only path out through an allow-listing forward proxy
   (`sandbox-proxy`) on the `internal` `sandbox_egress` network, with a domain
@@ -580,6 +589,16 @@ commands:
 tests_command: pnpm exec vitest run
 proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
 ```
+
+The names under `commands` are yours: each one is a check. Three of them also give the
+agent a tool, so that it can run the command while it works. A command under any other
+name runs only as a check.
+
+| The agent's tool | The name in `commands` |
+|---|---|
+| `run_tests` | `test`, or `tests`. With neither, it runs `tests_command` as it is written, without a test's name |
+| `run_lint` | `lint` |
+| `run_typecheck` | `typecheck`, or `type_check` |
 
 - **Where it runs.** On the Docker backend only
   ([on Kubernetes](kubernetes.md#a-policys-setup-does-not-run-in-a-pod)). In a sandbox of its own, over the same checkout, before the

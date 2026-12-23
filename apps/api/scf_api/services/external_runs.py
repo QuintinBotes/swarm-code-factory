@@ -153,15 +153,17 @@ def runner_owners(
     if workflow_run_id is not None:  # compared with None it would match every ungoverned run
         change.append(AgentRun.workflow_run_id == workflow_run_id)
     rows = session.execute(
-        select(ExternalRunner.owner_user_id, AgentRun.output)
+        select(ExternalRunner.owner_user_id, ExternalRun.base_commit, AgentRun.output)
         .join(ExternalRun, ExternalRun.runner_id == ExternalRunner.id)
         .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
         .where(ExternalRun.workspace_id == workspace_id, or_(*change))
     )
     owners = set()
-    for owner, output in rows:
-        imported = (output or {}).get("artifacts") or {}
-        if imported.get("head_commit") not in (None, imported.get("base_commit")):
+    for owner, leased_at, output in rows:
+        # Not the artifacts' base: that is where the whole change starts, which for a
+        # revision is before the commit it was leased at (#1071).
+        head = ((output or {}).get("artifacts") or {}).get("head_commit")
+        if head not in (None, leased_at):
             owners.add(owner)
     return owners
 

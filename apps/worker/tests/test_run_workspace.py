@@ -97,6 +97,21 @@ def test_objective_without_a_repository_gets_no_workspace() -> None:
         assert workspace is None
 
 
+def test_an_agent_can_run_a_policys_tests_command(repo: Path) -> None:
+    """#1070: a policy whose test command has a name of its own under ``commands``."""
+    policy = "repo_id: o/r\ntests_command: cat README.md\ncommands:\n  vitest: cat README.md\n"
+    (repo / ".scf" / "policy.yaml").write_text(policy)
+    _git(repo, "commit", "-qam", "policy")
+    with prepared_workspace(
+        _objective(repo),
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=SandboxSettings(kind=SandboxKind.WORKTREE),
+    ) as workspace:
+        assert workspace is not None
+        assert "sample" in workspace.tools.dispatch("run_tests", {}).output
+
+
 def test_agent_edits_tests_and_commits_on_its_own_branch(repo: Path) -> None:
     run_id = uuid.uuid4()
     with prepared_workspace(

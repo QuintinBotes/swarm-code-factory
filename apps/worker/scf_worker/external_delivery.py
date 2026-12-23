@@ -329,14 +329,17 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
     assert row.bundle and row.branch and row.base_commit and row.repo
     base = row.base_commit
     head = import_bundle(mirror, row.bundle, branch=row.branch, base_commit=base)
+    # The policy the run was leased under, never the one its own commits carry.
+    policy_commit = objective.context[POLICY_COMMIT_KEY]
+    # A revision is leased from its pull request's head; the change starts before it.
+    start = _git(mirror, "merge-base", policy_commit, head).strip()
     result.artifacts |= {
         "branch": row.branch,
-        "base_commit": base,
+        "base_commit": start,
         "head_commit": head,
-        # The policy the run was leased under, never the one its own commits carry.
-        POLICY_COMMIT_KEY: objective.context[POLICY_COMMIT_KEY],
+        POLICY_COMMIT_KEY: policy_commit,
     }
-    if head == base:
+    if head == start:
         return
     governed = objective.context.get("workflow_run_id") is not None  # its own checks judge it
     if (
@@ -345,13 +348,13 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
         and not _passes_gates(mirror, objective, result, base=base, head=head)
     ):
         return  # its paths may hold what a gate refused
-    changed = _git(mirror, "diff", "--name-only", "-z", "--no-renames", f"{base}..{head}")
+    changed = _git(mirror, "diff", "--name-only", "-z", "--no-renames", f"{start}..{head}")
     redact = _default_redactor()
     result.repo_change_sets = [
         RepoChangeSet(
             repo=row.repo,
             branch_name=row.branch,
-            base_commit_sha=base,
+            base_commit_sha=start,
             head_commit_sha=head,
             changed_files=[redact(p) for p in changed.split("\0") if p],
             has_changes=True,

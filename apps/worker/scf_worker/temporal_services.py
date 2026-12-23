@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Sequence
@@ -46,7 +47,7 @@ from scf_api.services.projection_service import (
     spec_criteria,
 )
 from scf_api.services.repairs import proposal_for
-from scf_api.services.run_plan import PlanChanged, approved_plan
+from scf_api.services.run_plan import PlanChanged, approved_plan, plan_gate_skip
 from scf_api.services.spec_facts import changed_since_approval
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
@@ -110,6 +111,7 @@ from scf_db.models.held_out import SCENARIO_APPROVED
 from scf_db.models.runs import WorkflowStationVisit
 from scf_integrations.code_hosts import CodeHostUnsupported, GitHubAppCredentials
 from scf_policy.dependency_gate import AdvisorySource, RegistryClient
+from scf_policy.secret_gate import SECRET_SCAN_CHECK
 from scf_spec import CellStatus
 from scf_spec.gates import IMPLEMENTABLE_STATUSES
 from scf_worker.advisories import advisory_source
@@ -164,9 +166,11 @@ from scf_worker.readiness import REPOSITORY_GAPS, Gap, readiness_gaps
 from scf_worker.red_team import ADVERSARY_OFF, RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
+    REVIEWER_UNSURE,
     HomogeneousReviewerError,
     ReviewerRefused,
     builder_models,
+    doubt,
     independent_model,
     metered_check_client,
     refuse_silent_cli,
@@ -1047,8 +1051,9 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     workspace has configured one; a source whose syncs fail does not count (#830). The
     run records which of the two were not in use, which sources failed, which
     preconditions are unmet and why the policy does not load, so that whoever waits on
-    it is told (#793). Every phase keeps the plan gate. ``admission``, the
-    run's first step, reads what its repository lacks (#609).
+    it is told (#793). ``plan`` keeps the plan gate, unless there is no plan and the
+    spec's approver was told so (``plan_gate_skip``). ``admission``, the run's first
+    step, reads what its repository lacks (#609).
     """
 
     def load(req: GuardInputsRequest) -> GuardInputs:
@@ -1062,8 +1067,11 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
             return GuardInputs(gaps=_admission_gaps(factory, req))
         if req.phase != "execute":
             with factory() as session:
-                _owned_run(session, req.workflow_run_id, req.workspace_id)
-            return GuardInputs(plan_required=True)
+                run = _owned_run(session, req.workflow_run_id, req.workspace_id)
+                task = session.get(Task, run.task_id)
+                skip = plan_gate_skip(session, run, task) if task is not None else None
+                session.commit()
+            return GuardInputs(plan_required=True, plan_skip=skip)
         preconditions, recorded = _read_preconditions(
             factory, req.workflow_run_id, req.workspace_id
         )
@@ -1230,6 +1238,13 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     }
                 if several := revision_branches(workflow_run.context):
                     objective.context[REVISION_BRANCHES_KEY] = several
+            if not external and (failing or objective.context.get("held_out_failed")):
+                # The next attempt builds on the commits whose checks failed (#1071). An
+                # external runner cannot: SCF pushed them nowhere the runner can fetch.
+                built = _attempt_agent_run(
+                    session, inp.workflow_run_id, inp.workspace_id, checked[0]["attempt"]
+                )
+                _continue_attempt(objective, built, checked)
             supplied = None
             if not external:  # a lease sends the context to a machine SCF does not run
                 supplied = supply_knowledge(
@@ -1445,6 +1460,7 @@ def run_checks_service(
                 repository=target.repo,
                 role=role,
                 builders=builders,
+                agent_run_id=agent_run.id,
             )
             for make, role in (
                 (reviewer, REVIEWER),
@@ -1470,6 +1486,7 @@ def run_checks_service(
             mirror,
             str(head),
             policy,
+            base=target.base_branch,
             run_id=agent_run.id,
             workspace_id=inp.workspace_id,
             deadline=activity_deadline(),
@@ -1513,6 +1530,7 @@ def run_checks_service(
                         mirror,
                         str(head),
                         policy,
+                        base=target.base_branch,
                         run_id=agent_run.id,
                         workspace_id=inp.workspace_id,
                     )
@@ -1602,7 +1620,7 @@ def run_checks_service(
             (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
         ]
         try:
-            review = _independent_review(
+            review, pause = _independent_review(
                 factory,
                 inp,
                 mirror=mirror,
@@ -1619,7 +1637,6 @@ def run_checks_service(
             _record_review(factory, inp, {"refused": refused.reason, "detail": str(refused)})
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=refused.reason)
         runs = [*runs, review]
-        pause = None
         if review.passed:
             scan, pause = _red_team(
                 factory,
@@ -1765,6 +1782,7 @@ def _held_out(
             files=scenario.files,
             command=scenario.command,
             policy=policy,
+            base=base,
             run_id=builder.id,
             workspace_id=inp.workspace_id,
         )
@@ -1895,11 +1913,12 @@ def _independent_review(
     reviewer: Callable[[str], ModelClient],
     read_first: list[tuple[str, list[str]]],
     survivors: list[dict[str, Any]],
-) -> CheckRun:
+) -> tuple[CheckRun, str | None]:
     """Judge the change with a reviewer of another model family, as one check (#173).
 
     The reviewer's run is an ``agent_run`` with role ``reviewer`` on the workflow run,
     its verdict in ``output``; a retry of the same attempt reuses a recorded verdict.
+    Also returns the reason to pause for a person: the reviewer doubts its own approval.
     """
     review_id = uuid.uuid5(inp.workflow_run_id, f"{inp.idempotency_key}:review")
     with factory() as session:
@@ -1912,6 +1931,7 @@ def _independent_review(
     if recorded is not None:
         assert row is not None
         verdict = ReviewVerdict.model_validate(row.output)
+        why = (row.output or {}).get("unsure")
     else:
         criteria = [
             f"{c.get('id')}: {c.get('text')}"
@@ -1929,6 +1949,7 @@ def _independent_review(
             survivors=survivors,
         )
         refuse_silent_cli(model, result.status, result.error)
+        why = doubt(result) if verdict.reason == REVIEWER_UNSURE else None
         with factory() as session:
             session.merge(
                 AgentRun(
@@ -1943,13 +1964,20 @@ def _independent_review(
                         **verdict.model_dump(mode="json"),
                         "error": result.error,
                         "model_usage": result.artifacts.get("model_usage"),
+                        **({"unsure": why} if why else {}),
                     },
                     status=RunStatus(result.status.value),
                 )
             )
             session.commit()
     _record_review(
-        factory, inp, {**verdict.model_dump(mode="json"), "agent_run_id": str(review_id)}
+        factory,
+        inp,
+        {
+            **verdict.model_dump(mode="json"),
+            "agent_run_id": str(review_id),
+            **({"unsure": why} if why else {}),
+        },
     )
     approved = verdict.verdict == "approve"
     return CheckRun(
@@ -1959,7 +1987,7 @@ def _independent_review(
         started_at=started_at,
         duration_ms=int((datetime.now(UTC) - started_at).total_seconds() * 1000),
         output_tail=_findings_text(verdict),
-    )
+    ), (f"reviewer_unsure: {why}" if why else None)
 
 
 def _findings_text(verdict: ReviewVerdict) -> str:
@@ -2095,6 +2123,57 @@ def _last_attempts(context: dict[str, Any], before_attempt: int) -> list[dict[st
     attempts = [a for a in context.get(CHECKS_KEY, []) if a.get("attempt", 0) < before_attempt]
     last = max((a.get("attempt", 0) for a in attempts), default=None)
     return [a for a in attempts if a.get("attempt", 0) == last]
+
+
+def _continue_attempt(
+    objective: AgentObjective, built: AgentRun | None, checked: list[dict[str, Any]]
+) -> None:
+    """Start ``objective`` on the commits ``built`` left, as a revision does (#1071, #387).
+
+    ``checked`` is what its checks recorded. A repository whose commit is gone from the
+    mirror, no longer merges with its base, or failed the secret scan keeps the start it
+    had: the base branch, or its pull request within a revision. That scan reads every
+    commit, so none on top of a credential could pass it.
+    """
+    artifacts = ((built.output or {}).get("artifacts") or {}) if built is not None else {}
+    if built is None or built.status is not RunStatus.SUCCEEDED:
+        return
+    several = artifacts.get(REPOSITORIES_KEY)
+    credential_in = {
+        a.get("repository")
+        for a in checked
+        for c in a.get("checks", [])
+        if c["id"] == SECRET_SCAN_CHECK and not c.get("passed")
+    }
+    branches = {}
+    for target in objective.repo_targets:
+        repo = target.repo if several else None
+        if repo in credential_in:
+            continue
+        left = repository_artifacts(artifacts, repo)
+        branch, head = left.get("branch"), left.get("head_commit")
+        if not (branch and head and left.get("changed", head != left.get("base_commit"))):
+            continue
+        owner, name = split_repo_name(target.repo)
+        mirror = workspace_mirrors(built.workspace_id) / owner / name
+        if _merges(mirror, target.base_branch, str(head)):
+            branches[target.repo] = {"branch": branch, "head": head}
+    if several:
+        kept = objective.context.get(REVISION_BRANCHES_KEY) or {}
+        if branches:
+            objective.context[REVISION_BRANCHES_KEY] = {**kept, **branches}
+    elif branches:
+        [objective.context[REVISION_BRANCH_KEY]] = branches.values()
+
+
+def _merges(mirror: Path, base: str, head: str) -> bool:
+    """Whether ``head`` is in ``mirror`` and merges with ``base`` without a conflict."""
+    merge = subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
+        ["git", "-C", str(mirror), "merge-tree", "--write-tree", base, head],
+        capture_output=True,
+        timeout=60,
+    )
+    return merge.returncode == 0
 
 
 def _failing_checks(context: dict[str, Any], before_attempt: int) -> list[dict[str, Any]]:

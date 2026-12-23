@@ -206,6 +206,7 @@ def run_scenario(
     files: list[dict[str, Any]],
     command: str,
     policy: Policy | None,
+    base: str | None = None,
     run_id: uuid.UUID,
     workspace_id: uuid.UUID,
 ) -> ScenarioRun:
@@ -222,6 +223,8 @@ def run_scenario(
             with _sandbox_commands(
                 worktree,
                 policy,
+                repo=repo_path,
+                base=base,
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=None,

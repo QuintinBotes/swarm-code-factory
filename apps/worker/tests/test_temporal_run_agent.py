@@ -6,6 +6,7 @@ bare mirror, the worktree sandbox and the offline scripted model (tests only).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import json
 import subprocess
@@ -64,6 +65,7 @@ from scf_workflow.temporal.payloads import (
     NotifyInput,
     ResumeAgentInput,
     RunAgentInput,
+    RunChecksInput,
 )
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a6")
@@ -1127,3 +1129,289 @@ async def test_a_run_falls_back_to_its_second_provider_and_says_so(
         assert [e["to"] for e in events if e.get("kind") == "model_fallback"] == ["gpt-6.1-sol"]
         # The reviewer has to be independent of both.
         assert builder_models(s, row) == ["gpt-6.1-sol", "claude-opus-5-5"]
+
+
+# --- an attempt after failed checks continues on the last one's commit (#1071) --- #
+
+
+def _attempts(monkeypatch: pytest.MonkeyPatch, *files: dict[str, str] | None) -> list[Any]:
+    """Builders that commit ``files`` in turn, one mapping per attempt; ``None`` gives up."""
+    built: list[ScriptedModelClient] = []
+
+    def scripted() -> ScriptedModelClient:
+        given = files[len(built)]
+        turns = []
+        for name, content in (given or {}).items():
+            repo, _, path = name.rpartition(":")
+            own = {"repo": repo} if repo else {}
+            turns += [
+                tool_response("write_file", {**own, "path": path, "content": content}),
+                tool_response("git_commit", {**own, "message": f"Change {path}"}),
+            ]
+        done = finish_response("Done", confidence=0.9 if given is not None else 0.0)
+        built.append(ScriptedModelClient([*turns, done], default=done))
+        return built[-1]
+
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", scripted)
+    return built
+
+
+async def _attempt(
+    factory: sessionmaker[Session], run_id: uuid.UUID, task_id: uuid.UUID, attempt: int, **more: Any
+) -> dict[str, Any]:
+    """Run ``attempt``'s agent under the workflow's own key, and what it recorded."""
+    key = activity_idempotency_key(run_id, "run_agent", attempt)
+    result = await _run(factory, RunAgentInput(run_id, task_id, WS, attempt, key, **more))
+    with factory() as s:
+        row = s.get_one(AgentRun, result.agent_run_id)
+        assert row.output is not None
+        return {**row.output["artifacts"], "row": row, "sets": row.output["repo_change_sets"]}
+
+
+def _checked(factory: sessionmaker[Session], run_id: uuid.UUID, *failed: int, **more: Any) -> None:
+    """Record that the checks of each attempt in ``failed`` failed."""
+    lint = {"id": "lint", "exit_code": 1, "passed": False, "output_tail": "E501"}
+    with factory() as s:
+        run = s.get_one(WorkflowRun, run_id)
+        records = [{"attempt": n, "checks": [lint], **more} for n in failed]
+        run.context = {**run.context, "checks": records}
+        s.commit()
+
+
+@pytest.mark.parametrize("failure", [{}, {"checks": [], "held_out": {"failed": 1}}])
+async def test_an_attempt_after_failed_checks_continues_on_the_last_ones_commit(
+    factory: sessionmaker[Session],
+    mirror: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: dict[str, Any],
+) -> None:
+    """Its commit has the first one as parent, and what is recorded is the whole change."""
+    models = iter(["gpt-6.1-sol", "claude-opus-5-5"])
+    monkeypatch.setattr(temporal_services_module, "configured_model", lambda: next(models))
+    builders = _attempts(monkeypatch, {"health.py": "OK = 1\n"}, {"ready.py": "OK = 1\n"})
+    run_id, task_id = _seed(factory)
+    first = await _attempt(factory, run_id, task_id, 0)
+    _checked(factory, run_id, 0, **failure)
+
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    assert _git(mirror, "rev-parse", f"{second['head_commit']}^") == first["head_commit"]
+    assert second["base_commit"] == first["base_commit"] == _git(mirror, "rev-parse", "main")
+    assert second["first_commit_at"] == first["first_commit_at"]
+    [change] = second["sets"]
+    assert change["changed_files"] == ["health.py", "ready.py"]
+    with factory() as s:  # the reviewer has to be independent of both attempts' models
+        assert builder_models(s, second["row"]) == ["claude-opus-5-5", "gpt-6.1-sol"]
+    told = "This run has already committed work"
+    assert [told in (b.requests[0].system or "") for b in builders] == [False, True]
+
+
+async def test_an_attempt_starts_from_the_base_when_there_is_no_commit_to_continue(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last attempt committed nothing, was escalated, or its commit is gone."""
+    _attempts(monkeypatch, {}, {"a.py": "1\n"}, {"b.py": "1\n"}, {"c.py": "1\n"})
+    run_id, task_id = _seed(factory)
+    main = _git(mirror, "rev-parse", "main")
+    nothing = await _attempt(factory, run_id, task_id, 0)
+    assert nothing["head_commit"] == main
+    _checked(factory, run_id, 0)
+    escalated = await _attempt(factory, run_id, task_id, 1)
+    assert _git(mirror, "rev-parse", f"{escalated['head_commit']}^") == main
+    with factory() as s:
+        s.get_one(AgentRun, escalated["row"].id).status = RunStatus.ESCALATED
+        s.commit()
+    _checked(factory, run_id, 0, 1)
+    gone = await _attempt(factory, run_id, task_id, 2)
+    assert _git(mirror, "rev-parse", f"{gone['head_commit']}^") == main
+    with factory() as s:
+        row = s.get_one(AgentRun, gone["row"].id)
+        output = dict(row.output or {})
+        row.output = {**output, "artifacts": {**output["artifacts"], "head_commit": "f" * 40}}
+        s.commit()
+    _checked(factory, run_id, 0, 1, 2)
+
+    last = await _attempt(factory, run_id, task_id, 3)
+
+    assert _git(mirror, "rev-parse", f"{last['head_commit']}^") == main
+
+
+async def test_an_attempt_never_builds_on_a_commit_that_failed_the_secret_scan(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan reads every commit: with that one below it, no later one could pass."""
+    _attempts(monkeypatch, {"key.py": "1\n"}, {"health.py": "1\n"})
+    run_id, task_id = _seed(factory)
+    await _attempt(factory, run_id, task_id, 0)
+    found = {"id": "secret_scan", "exit_code": 1, "passed": False, "output_tail": "key.py:1"}
+    _checked(factory, run_id, 0, checks=[found])
+
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    main = _git(mirror, "rev-parse", "main")
+    assert _git(mirror, "rev-parse", f"{second['head_commit']}^") == main
+
+
+async def test_an_attempt_starts_from_the_base_when_the_last_commit_conflicts_with_it(
+    factory: sessionmaker[Session], mirror: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _attempts(monkeypatch, {"health.py": "OK = 1\n"}, {"ready.py": "OK = 1\n"})
+    run_id, task_id = _seed(factory)
+    await _attempt(factory, run_id, task_id, 0)
+    _checked(factory, run_id, 0)
+    work = tmp_path / "work"
+    (work / "health.py").write_text("someone else's\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "the base moves on")
+    _git(work, "push", "-q", str(mirror), "main")
+
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    main = _git(mirror, "rev-parse", "main")
+    assert _git(mirror, "rev-parse", f"{second['head_commit']}^") == main
+    assert second["base_commit"] == main
+
+
+async def test_a_retry_within_a_revision_continues_on_the_revision(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The revision starts at the pull request's head, its retry at the revision's."""
+    _attempts(monkeypatch, *({f"{name}.py": "1\n"} for name in "abc"))
+    run_id, task_id = _seed(factory)
+    opened = await _attempt(factory, run_id, task_id, 0)
+    with factory() as s:
+        run = s.get_one(WorkflowRun, run_id)
+        pull = {"branch": opened["branch"], "head": opened["head_commit"], "number": 1}
+        run.context = {**run.context, "pull_request": pull}
+        s.commit()
+    review = {"review_id": 1, "body": "Rename it."}
+    revision = await _attempt(factory, run_id, task_id, 1, review=review)
+    _checked(factory, run_id, 1)
+
+    retry = await _attempt(factory, run_id, task_id, 2, review=review)
+
+    log = _git(mirror, "log", "--format=%H", f"main..{retry['head_commit']}").splitlines()
+    assert log == [retry["head_commit"], revision["head_commit"], opened["head_commit"]]
+    assert retry["branch"] == opened["branch"], "the pull request's branch"
+    [change] = retry["sets"]
+    assert change["changed_files"] == ["a.py", "b.py", "c.py"]
+
+
+async def test_a_run_over_several_repositories_continues_in_each_it_changed(
+    factory: sessionmaker[Session], mirror: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    web, docs = "acme/web", "acme/docs"
+    mirrors = {REPO: mirror}
+    for repo in (web, docs):
+        mirrors[repo] = mirror.parent / repo.partition("/")[2]
+        _git(mirror, "clone", "-q", "--bare", str(mirror), str(mirrors[repo]))
+    _attempts(
+        monkeypatch,
+        {f"{REPO}:a.py": "1\n", f"{web}:a.py": "1\n"},
+        {f"{REPO}:b.py": "1\n", f"{docs}:b.py": "1\n"},
+    )
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        for repo in (web, docs):
+            s.add(
+                RepositoryConnection(
+                    workspace_id=WS, repo_id=repo, name=repo, default_branch="main"
+                )
+            )
+        s.get_one(Task, task_id).repo_targets = [
+            {"repo": REPO, "base_branch": "main", "role": "primary"},
+            {"repo": web, "base_branch": "main", "role": "secondary"},
+            {"repo": docs, "base_branch": "main", "role": "secondary"},
+        ]
+        s.commit()
+    first = await _attempt(factory, run_id, task_id, 0)
+    _checked(factory, run_id, 0, repository=web)
+
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    heads = [{e["repo"]: e["head_commit"] for e in a["repositories"]} for a in (first, second)]
+    assert _git(mirror, "rev-parse", f"{heads[1][REPO]}^") == heads[0][REPO]
+    assert heads[1][web] == heads[0][web], "kept, and still delivered"
+    assert _git(mirrors[docs], "rev-parse", f"{heads[1][docs]}^") == heads[0][docs]
+    assert [e["changed"] for e in second["repositories"]] == [True, True, True]
+    assert [c["repo"] for c in second["sets"]] == [REPO, web, docs]
+
+
+async def test_git_in_the_sandbox_of_a_retry_shows_both_attempts_commits(
+    factory: sessionmaker[Session], mirror: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1069 with #1071: its own repository has the run's commits on the base they started
+    from, also once the base moved on; so has the one its checks run in."""
+    seen = "git log --format=%s main..HEAD; git diff --name-only main...HEAD; git status --short"
+    work = tmp_path / "work"
+    (work / ".scf").mkdir()
+    (work / ".scf" / "policy.yaml").write_text(f"repo_id: app\ntests_command: {seen}\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "policy")
+    _git(work, "push", "-q", str(mirror), "main")
+    builders = _attempts(monkeypatch, {"health.py": "OK = 1\n"}, {"ready.py": "OK = 1\n"})
+    run_id, task_id = _seed(factory)
+    await _attempt(factory, run_id, task_id, 0)
+    _checked(factory, run_id, 0)
+    policy = f"repo_id: app\ntests_command: {seen}\ncommands:\n  seen: {seen}\n"
+    (work / ".scf" / "policy.yaml").write_text(policy)
+    _git(work, "commit", "-qam", "the base moves on")
+    _git(work, "push", "-q", str(mirror), "main")
+    scripted = agent_runner_module._scripted_client
+
+    def looks_first() -> ScriptedModelClient:
+        client = scripted()
+        client._responses.insert(0, tool_response("run_tests"))
+        return client
+
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", looks_first)
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    looked = next(s for s in second["row"].steps if "exit 0" in (s.get("observation") or ""))
+    assert looked["observation"].split() == ["exit", "0", "Change", "health.py", "health.py"]
+    assert len(builders) == 2
+    await asyncio.to_thread(
+        temporal_services_module.run_checks_service(factory),
+        RunChecksInput(
+            workflow_run_id=run_id, workspace_id=WS, attempt=1, idempotency_key="checks-1"
+        ),
+    )
+    with factory() as s:
+        record = s.get_one(WorkflowRun, run_id).context["checks"][-1]
+    [check] = [c for c in record["checks"] if c["id"] == "seen"]
+    shown = ["Change ready.py", "Change health.py", "health.py", "ready.py"]
+    assert check["output_tail"].splitlines() == shown
+
+
+async def test_the_checks_judge_both_attempts_commits(
+    factory: sessionmaker[Session], mirror: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first attempt's file is out of scope: a second commit does not hide it."""
+    work = tmp_path / "work"
+    (work / ".scf").mkdir()
+    (work / ".scf" / "policy.yaml").write_text('repo_id: app\ncommands:\n  tests: "true"\n')
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "policy")
+    _git(work, "push", "-q", str(mirror), "main")
+    _attempts(monkeypatch, {"deploy.sh": "true\n"}, {"src/ready.py": "OK = 1\n"})
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        s.get_one(Task, task_id).allowed_paths = ["src/**"]
+        s.commit()
+    await _attempt(factory, run_id, task_id, 0)
+    _checked(factory, run_id, 0)
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    checks = await asyncio.to_thread(
+        temporal_services_module.run_checks_service(factory),
+        RunChecksInput(
+            workflow_run_id=run_id, workspace_id=WS, attempt=1, idempotency_key="checks-1"
+        ),
+    )
+
+    assert not checks.results["scope"] and checks.results["tests"]
+    with factory() as s:
+        record = s.get_one(WorkflowRun, run_id).context["checks"][-1]
+        assert record["head_commit"] == second["head_commit"]
+        [scope] = [c for c in record["checks"] if c["id"] == "scope"]
+        assert "deploy.sh" in scope["output_tail"] and "ready.py" not in scope["output_tail"]
