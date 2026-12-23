@@ -23,8 +23,8 @@ repository.
   disk. The images built here take about 8 GB.
 - Ports 80 and 443 free on the host. Caddy publishes them.
 - A network connection. The first start downloads base images and dependencies
-  and builds four images from source, because no release images are published
-  yet.
+  and builds four images from source. To use a release's images instead, see
+  [Pull the released images](docker-compose.md#pull-the-released-images).
 
 ## Steps
 

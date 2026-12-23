@@ -29,4 +29,5 @@ a person files a signed attestation.
 The tag-triggered signing/provenance/publish half lives in
 [`.github/workflows/release.yml`](../.github/workflows/release.yml) and runs only
 on a networked CI runner using GitHub-native OIDC + `GITHUB_TOKEN` (no
-user-supplied secrets, no stored key material).
+user-supplied secrets, no stored key material). How to publish a release, step by step:
+[`docs/runbooks/release.md`](../docs/runbooks/release.md).

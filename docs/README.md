@@ -28,7 +28,7 @@ Start here and follow the path that fits you.
 | **[Deploy providers and health checks](./integrations/deploy-providers.md)** | What a project deploys with, and what decides that the deploy worked |
 | **[Ask your own database](./integrations/databases.md)** | Connect a PostgreSQL database read-only, choose what may be read, and ask about it in chat |
 | **[A2A](./integrations/a2a.md)** | The Agent Card and the interface other agent platforms use to start and follow governed runs |
-| **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack |
+| **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack; [publishing a release](./runbooks/release.md) |
 | **[Examples](../examples/README.md)** | Copy-paste, schema-validated policies, skills, workflows, MCP connectors, and specs |
 
 ## Run it yourself
