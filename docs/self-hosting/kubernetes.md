@@ -415,7 +415,7 @@ sandbox:
 
 | Service account | Release namespace | Sandbox namespace |
 |---|---|---|
-| `<release>-worker` (Celery and Temporal workers) | create, get, list, watch and delete Jobs; get and list pods; create Secrets, never read them | manage pods and exec into them |
+| `<release>-worker` (Celery and Temporal workers) | create, get, list and delete Jobs; get and list pods; create Secrets, never read them | manage pods and exec into them |
 | `<release>-run` (run pods) | nothing | manage pods and exec into them |
 
 With `serviceAccount.create: false`, create an account for run pods yourself and name it in

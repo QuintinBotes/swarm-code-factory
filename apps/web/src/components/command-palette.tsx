@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Archive,
   Activity,
   AlertTriangle,
   Cable,
@@ -248,6 +249,13 @@ export const DEFAULT_COMMANDS: CommandAction[] = [
     group: "Admin",
     icon: <RotateCcw />,
     run: (router) => router.push("/settings/failed-tasks"),
+  },
+  {
+    id: "go-workspace-data",
+    label: "Go to Workspace data",
+    group: "Admin",
+    icon: <Archive />,
+    run: (router) => router.push("/settings/workspace"),
   },
   // Help
   {

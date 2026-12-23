@@ -80,10 +80,10 @@ OFF = {"run_log_days": None, "index_days": None}
 
 def test_it_is_off_until_an_admin_sets_it(client_for: Any, factory: Any) -> None:
     client = client_for()
-    assert client.get(PATH).json() == OFF
+    assert client.get(PATH).json() == {**OFF, "workspace_name": "Acme Ltd"}
     wanted = {"run_log_days": 90, "index_days": None}
     assert client.put(PATH, json=wanted).json() == wanted
-    assert client.get(PATH).json() == wanted
+    assert client.get(PATH).json() == {**wanted, "workspace_name": "Acme Ltd"}
     assert client.put(PATH, json=OFF).json() == OFF
     with factory() as session:
         assert len(session.scalars(select(WorkspaceRetention)).all()) == 1

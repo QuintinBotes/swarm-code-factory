@@ -1,5 +1,9 @@
 # A workspace's data
 
+A workspace admin exports or deletes the workspace, and sets
+[how long run details are kept](retention.md), under **Settings → Workspace data** or
+through the API as below.
+
 ## Export
 
 A workspace admin downloads everything the workspace holds:
