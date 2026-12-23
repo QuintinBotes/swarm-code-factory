@@ -18,7 +18,7 @@ import json
 import subprocess
 import sys
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,7 +41,7 @@ import scf_workflow.temporal.activities as activities_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
-from scf_api.cli_verify import resolve_verification_key
+from scf_api.cli_verify import resolve_verification_key, verify_stored_attestation
 from scf_api.observability.audit import AuditLog
 from scf_api.services import pm_service as pm_service_module
 from scf_api.services import workflow_engine as workflow_engine_module
@@ -71,6 +71,7 @@ from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.attestation import (
     CHANGE_PROVENANCE_PREDICATE_TYPE,
     CHANGESET_PROVENANCE_PREDICATE_TYPE,
+    DsseEnvelope,
     decode_statement,
 )
 from scf_contracts.enums import Direction
@@ -328,7 +329,7 @@ def _seed_workspace(s: Session) -> Project:
     return project
 
 
-def _seed(factory: sessionmaker[Session]) -> uuid.UUID:
+def _seed(factory: sessionmaker[Session], criteria: Sequence[dict[str, str]] = ()) -> uuid.UUID:
     with factory() as s:
         project = _seed_workspace(s)
         task = Task(
@@ -337,6 +338,7 @@ def _seed(factory: sessionmaker[Session]) -> uuid.UUID:
             key="CORE-21",
             title="Add a health endpoint",
             repo_targets=[{"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
+            acceptance_criteria=list(criteria),
         )
         s.add(task)
         s.commit()
@@ -469,7 +471,7 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
         return check_runs_verdict(check_runs)
 
     monkeypatch.setattr(services, "commit_ci", read_check_runs)
-    task_id = _seed(factory)
+    task_id = _seed(factory, [{"id": "AC-1", "text": "health() returns ok"}])
     activities = tm.build_activities(factory)
     approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
     decider = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
@@ -553,6 +555,31 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
 
     assert result.final_state.value == "closed"
     assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", github.created[0]["head"])
+    # #408: the signed attestation of the merged change shows the proof of each criterion,
+    # who produced each result, and CI's verdict.
+    with factory() as s:
+        key = resolve_verification_key(session=s)
+        rows = s.scalars(
+            select(Attestation).where(
+                Attestation.workflow_run_id == run.id,
+                Attestation.predicate_type == CHANGESET_PROVENANCE_PREDICATE_TYPE,
+            )
+        ).all()
+    shown = {r.id: decode_statement(r.envelope["payload"]).predicate["verification"] for r in rows}
+    [final] = [r for r in rows if shown[r.id]["ci"] == "passed"]
+    envelope = DsseEnvelope.model_validate(final.envelope)
+    assert verify_stored_attestation(envelope, final.payload_hash, public_key_b64=key).ok
+    verification = shown[final.id]
+    assert verification["criteria"]["proven_ids"] == ["AC-1"]
+    assert verification["criteria"]["unproven_ids"] == []
+    results = {(c["id"], c["source"], c["outcome"]) for c in verification["checks"]}
+    assert {
+        ("tests", "gate", "passed"),
+        ("criterion_proof", "gate", "passed"),
+        ("red_team", "model", "passed"),
+        ("tests", "ci", "passed"),
+    } <= results
+    assert {c["source"] for c in verification["checks"]} == {"gate", "model", "ci"}
     # #1068: one statement of the specification's own, and the suite accepts the run by it.
     [statement] = _signed(factory, run.id, CHANGE_PROVENANCE_PREDICATE_TYPE)
     assert statement.predicate["policy_digest"] == {
