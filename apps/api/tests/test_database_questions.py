@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import socket
 import threading
 import time
@@ -1176,6 +1177,15 @@ def test_two_rows_with_one_name_are_shown_and_not_compared(site: Site) -> None:
 # --- what holds when things go wrong ----------------------------------------- #
 
 
+def _words(kept: Any) -> str:
+    """The text in ``kept``, without the ids and digests: those can hold any three letters a-f."""
+    return re.sub(
+        r"\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b[0-9a-f]{64}\b",
+        "",
+        json.dumps(kept).lower(),
+    )
+
+
 def _words_kept(site: Site) -> str:
     """What the audit record and the questions hold."""
     with site.factory() as session:
@@ -1184,7 +1194,7 @@ def _words_kept(site: Site) -> str:
             (row.question, row.parameters, row.error)
             for row in session.scalars(select(WorldDatabaseQuestion))
         ]
-    return json.dumps([audit, asked]).lower()
+    return _words([audit, asked])
 
 
 def _about(shop: Shop, name: str) -> dict[str, Any]:
@@ -1230,7 +1240,7 @@ def test_a_removal_for_good_reaches_what_was_asked(site: Site) -> None:
     assert member.post(f"{url}/ask", json=odd).status_code == 422
     assert member.post(f"{url}/ask", json=_about(shop, "Bob")).status_code == 200
     assert "ada" in _words_kept(site)
-    assert not any("ada" in json.dumps(d).lower() for _, d in site.audited("asked"))
+    assert not any("ada" in _words(d) for _, d in site.audited("asked"))
 
     _forget(site, fact_id)
 
