@@ -72,6 +72,7 @@ def build_sandbox_provider(
             output_cap_bytes=settings.output_cap_bytes,
             max_ttl_seconds=settings.max_ttl_seconds,
             pod_start_timeout_seconds=settings.k8s_pod_start_timeout_seconds,
+            policy_check_address=settings.k8s_policy_check_address,
             **(kubernetes_clients or {}),
         )
         if run_preflight and settings.kind in KERNEL_BOUNDARY_KINDS:

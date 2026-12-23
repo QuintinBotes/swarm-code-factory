@@ -10,7 +10,7 @@ immediately before** and a **pinned version you can roll back to**.
 2. Take a full backup and confirm it completed — see [backup.md](backup.md):
 
    ```bash
-   deploy/scripts/backup.sh ./backups
+   deploy/scripts/backup.sh ./backups      # must end with OK, and exit 0
    ```
 
 3. Record the version you are on so you can roll back to it:
@@ -262,6 +262,13 @@ a server on a private address is refused until you allow it. Follow
 store each server's token in its workspace's vault and add private host names to
 `SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
 `auth.token_ref` through the API. Registering one that authenticates needs the admin role.
+
+## Sandbox pods wait for their network policy
+
+With `SCF_SANDBOX_BACKEND=kubernetes`, a run now fails when its sandbox pod can still reach
+the network 30 seconds after it starts. Before you upgrade, check that the sandbox namespace
+has a NetworkPolicy that denies egress and that your network plugin applies it
+([security.md](security.md#kubernetes-pod-backend-233)).
 
 ## Logger names
 

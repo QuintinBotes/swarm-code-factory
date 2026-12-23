@@ -80,6 +80,7 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `networkPolicy.enabled` | `true` | Default-deny + data-tier allowlist. |
 | `migrations.enabled` | `true` | Pre-install/pre-upgrade `alembic upgrade head` hook (post-install with the bundled Postgres) (override via `migrations.command`). |
 | `createAdmin.enabled` | `false` | Opt-in post-install first-admin hook. |
+| `backup.enabled` | `false` | Scheduled backups of the database, the specs and the keys. |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator `ServiceMonitor`. |
 | `metrics.serviceMonitor.namespace` | `monitoring` | The namespace Prometheus scrapes from. |
 | `metrics.prometheusRule.enabled` | `false` | Compose's alert rules, as `PrometheusRule`s. |

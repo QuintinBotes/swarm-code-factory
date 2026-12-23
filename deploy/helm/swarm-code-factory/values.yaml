@@ -512,6 +512,38 @@ createAdmin:
   passwordKey: ADMIN_PASSWORD
 
 # --------------------------------------------------------------------------- #
+# Scheduled backups (#939): docs/self-hosting/backup.md                        #
+# --------------------------------------------------------------------------- #
+# The database, the spec store and the encryption keys, into a claim of their own.
+backup:
+  enabled: false
+  # The claim for the backups. Make it yourself, so that no release can delete it, and
+  # `helm --wait` does not wait for one that is not bound until the first backup.
+  existingClaim: ""
+  schedule: "0 2 * * *"
+  # Remove scheduled backups older than this.
+  keepDays: 14
+  # Alert (ScfBackupOverdue) when none has succeeded for this long.
+  dueHours: 26
+  # PEM certificate the keys are encrypted to. Its private key stays with you: nothing
+  # in the cluster can read the keys in a backup.
+  certificate: ""
+  # Leave the keys out, because you keep them yourself.
+  withoutKeys: false
+  image:
+    registry: docker.io
+    repository: pgvector/pgvector
+    tag: pg16
+    digest: sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+# --------------------------------------------------------------------------- #
 # Observability                                                               #
 # --------------------------------------------------------------------------- #
 metrics:
@@ -653,6 +685,22 @@ sandbox:
   microvmRuntime: kata-fc
   requireKvm: true
   jailerRoot: /var/lib/scf/jailer
+  # Run each sandbox as a pod (docs/self-hosting/kubernetes.md#sandbox-pods). Off, a
+  # container-backed run needs a Docker daemon the workers can reach.
+  kubernetes:
+    enabled: false
+    # Its own namespace, so the workers' rights over pods stop at sandbox pods.
+    namespace: scf-sandbox
+    createNamespace: true
+    # A ReadWriteMany claim, created by you under this name in the release namespace
+    # and in the namespace above, both over the same storage. Required when enabled.
+    worktreeClaim: ""
+    # NetworkPolicy peers (podSelector / namespaceSelector) that a sandbox whose
+    # network is `egress` may reach, besides cluster DNS. No ipBlock.
+    egressTo: []
+    # host:port that any pod without a network policy can reach. A sandbox gets its first
+    # command once it can no longer reach it. Empty: the API server's address.
+    policyCheckAddress: ""
   runtimeClasses:
     gvisor:
       enabled: false
