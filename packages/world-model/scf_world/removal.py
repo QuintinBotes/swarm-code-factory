@@ -1209,6 +1209,10 @@ def _forget_responses(session: Session, plan: RemovalPlan) -> None:
     judged = select(WorldOpinion.proposal_id).where(WorldOpinion.id.in_(plan.rows["world_opinion"]))
     changed = {str(row_id) for ids in plan.rows.values() for row_id in ids}
     changed |= {str(proposal_id) for proposal_id in session.scalars(judged)}
+    # An answer with a scenario's changes names the scenario, and an added fact by its words only.
+    of = WorldScenarioChange
+    tried = select(of.scenario_id).where(of.id.in_(plan.rows["world_scenario_change"]))
+    changed |= {str(scenario_id) for scenario_id in session.scalars(tried)}
     for row in session.scalars(select(IdempotencyKey)):
         body = base64.b64decode(row.response.get("body_b64", "")).decode(errors="replace")
         if plan.match.holds(body) or any(row_id in body for row_id in changed):

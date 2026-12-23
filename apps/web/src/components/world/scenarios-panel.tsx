@@ -589,9 +589,9 @@ function Consequences({
                   </li>
                 ))}
               </Part>
+              <Changed changed={result.changed} startedAt={startedAt} />
             </>
           )}
-          <Changed changed={result.changed} startedAt={startedAt} />
         </>
       )}
     </section>

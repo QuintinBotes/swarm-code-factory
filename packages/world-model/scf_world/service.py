@@ -518,6 +518,7 @@ def contradictions(
     *,
     ruled_out: Iterable[Conflict],
     violations: Iterable[Violation],
+    tick: Callable[[], object] = lambda: None,
 ) -> list[Conflict]:
     """What is ``ruled_out`` among the facts of a moment, successions without an order among
     the stated facts ``held`` at any, and what follows from those against what is stated."""
@@ -528,7 +529,8 @@ def contradictions(
         ("object", {relation.key for relation in states if relation.inverse_functional}),
     ]
     for side, keys in sides:
-        found.extend(compute_ends([f for f in held if f.predicate_key in keys], side=side)[1])
+        of_keys = [f for f in held if f.predicate_key in keys]
+        found.extend(compute_ends(of_keys, side=side, tick=tick)[1])
     typed = {fact.id for fact in held if fact.layer is Layer.TYPED}
     found.extend(
         Conflict(
@@ -1188,7 +1190,7 @@ class WorldModelService:
     def _parse_input_bound(self, text: str | None, *, is_end: bool) -> WorldBound:
         try:
             return parse_bound(text, is_end=is_end)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             raise WorldValidationError(str(exc)) from exc
 
     def _check_type(self, workspace_id: uuid.UUID, type_key: str | None) -> None:
@@ -2283,7 +2285,8 @@ class WorldModelService:
                 self._entity_or_404(workspace_id, entity_id)
         now = self._now()
         self.refuse_removed(workspace_id, inp)
-        self._proposal_type_conflict(workspace_id, inp, now=now)  # refuses an unknown relation
+        if inp.predicate_key is not None and not self.get_relation(workspace_id, inp.predicate_key):
+            raise WorldValidationError(f"unknown relation key {inp.predicate_key!r}")
         payload: dict[str, Any] = {"statement": inp.to_payload(), "identity": inp.identity()}
         if evidence is not None:
             payload["evidence"] = dict(evidence)

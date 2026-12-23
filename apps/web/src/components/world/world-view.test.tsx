@@ -3125,7 +3125,7 @@ describe("What if", () => {
       "This took longer than 30 seconds",
     );
     expect(screen.queryByRole("heading", { name: "Would be so" })).toBeNull();
-    expect(screen.getByText(/nothing → Rome/)).toBeInTheDocument();
+    expect(screen.queryByText(/What really changed/)).toBeNull();
   });
 
   it("adds a fact beside the changes that are there, and undoes one", async () => {

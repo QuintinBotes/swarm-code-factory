@@ -3643,7 +3643,7 @@ export interface WorldScenarioFactOut {
 
 /** What would follow from a scenario (GET /world/scenarios/{id}/result). */
 export interface WorldScenarioResultOut {
-  /** The limit it goes over; then all but `changed` is empty. */
+  /** The limit it goes over; then all else is empty. */
   refused: string | null;
   problems: string[];
   added: WorldScenarioFactOut[];

@@ -2613,7 +2613,46 @@ def test_a_scenario_says_which_change_is_wrong(factory, clock) -> None:
     many = {"changes": [{"action": "add", "statement": said}] * 201}
     assert client.put(f"{path}/changes", json=many).status_code == 422
     assert client.patch(path, json={"as_of": "2999-01-01T00:00:00Z"}).status_code == 422
+    # What Postgres can't store, or no clock can hold.
+    odd = [{"name": "a\x00b"}, {"name": "a\ud800"}, {"\ud800": 1}]
+    odd += [{"name": "x", key: "0001-01-01T00:00:00+05:00"} for key in ("at", "as_of")]
+    for body in odd:
+        for send, to in ((client.post, "/world/scenarios"), (client.patch, path)):
+            reply = send(to, content=json.dumps(body), headers={"content-type": "application/json"})
+            assert reply.status_code == 422, reply.text
+    for over in (
+        {"value": "a\x00b"},
+        {"value": "a\udfff"},
+        {"qualifiers": {"k\x00": ["v"]}},
+        {"qualifiers": {"k": ["\ud800"]}},
+        {"valid_from": "0001-01-01T00:00:00+05:00"},
+        {"valid_to": "9999"},
+    ):
+        change = {"action": "add", "statement": {**said, **over}}
+        reply = client.put(
+            f"{path}/changes",
+            content=json.dumps({"changes": [change]}),
+            headers={"content-type": "application/json"},
+        )
+        assert reply.status_code == 422, reply.text
     assert client.get(path).json()["changes"] == []
+
+
+def test_a_scenario_over_a_limit_shows_nothing_else(factory, clock, monkeypatch) -> None:
+    client = _client(factory, clock, _principal())
+    _declare_based_in(client)
+    berlin = _assert_based(client, "Berlin")
+    clock.tick(minutes=1)
+    scenario = _scenario(client, {"action": "withdraw", "fact_id": berlin["id"]})
+    clock.tick(minutes=1)
+    client.post("/world/facts", json={"subject": "Acme", "phrase": "sells", "value": "nails"})
+    path = f"/world/scenarios/{scenario['id']}/result"
+    assert client.get(path).json()["changed"]["items"]
+    monkeypatch.setattr("scf_world.scenarios.MAX_FACTS", 0)
+    seen = client.get(path).json()
+    assert "more than 0 facts" in seen.pop("refused")
+    assert seen.pop("changed")["items"] == []
+    assert not any(seen.values())
 
 
 def test_nothing_in_a_scenario_is_found_outside_it(factory, clock) -> None:

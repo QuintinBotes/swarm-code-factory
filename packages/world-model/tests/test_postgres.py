@@ -27,7 +27,20 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from conftest import T0, FakeClock, FakeModelClient
-from sqlalchemy import JSON, Engine, String, Text, cast, event, func, inspect, select, text, update
+from sqlalchemy import (
+    JSON,
+    Engine,
+    String,
+    Text,
+    cast,
+    delete,
+    event,
+    func,
+    inspect,
+    select,
+    text,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -55,6 +68,7 @@ from scf_db.models import (
     WorldMessage,
     WorldRemoval,
     WorldScenario,
+    WorldScenarioChange,
 )
 from scf_knowledge import KnowledgeService
 from scf_knowledge.removed import Removals
@@ -86,6 +100,7 @@ from scf_world import (
 )
 from scf_world import removal as removal_module
 from scf_world.added import add_document, index_added
+from scf_world.conflicts import functional_conflicts, structural_conflicts
 from scf_world.decisions import says
 from scf_world.documents import claim_document, document_ref, needle, prune_versions, reserve
 from scf_world.duplicates import (
@@ -109,6 +124,8 @@ from scf_world.removal import (
 )
 from scf_world.rules import RuleDefinition, RuleThen
 from scf_world.scenarios import Change
+from scf_world.service import contradictions
+from scf_world.temporal import compute_ends
 from scf_world.time import WorldBound
 from scf_world.versions import (
     delete_document,
@@ -953,6 +970,15 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             Change("add", statement=stays),
         ],
     )
+    # The stored answer to that: it names the scenario, and what is added by its words only.
+    kept = json.dumps({"id": str(plan.id), "changes": [{"text": f"Acme pays {also.value}"}]})
+    session.add(
+        IdempotencyKey(
+            key="scenario",
+            response={"body_b64": base64.b64encode(kept.encode()).decode()},
+            expires_at=clock.now + timedelta(1),
+        )
+    )
     session.commit()
     return newest.id
 
@@ -1059,7 +1085,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     problems = scenarios.work_out(world, scenario).problems
     assert [text for text in problems if "removed for good" in text] == list(problems)
     assert len(problems) == 2
-    # Nothing else was deleted but the stored answer, and the index still counts its terms right.
+    # Nothing else was deleted but the stored answers, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
     assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
@@ -2906,7 +2932,7 @@ def test_a_scenario_tells_what_really_changed_since_it_started(team: Library) ->
     world = team.world
     [debt] = [f for f in world.query_facts(WS) if f.value == "€9000"]
     scenario = _scenario(team, Change("withdraw", debt.id))
-    about = scenarios.things_of(world, WS, scenarios.changes_of(world, scenario))
+    about = scenarios.work_out(world, scenario).about
     _say(team, "owes", "€1", thing="Globex")
     assert world.changes(WS, entity_ids=about, since=scenario.started_at) == []
     new = _say(team, "contract", "C-1")
@@ -2938,6 +2964,107 @@ def test_a_scenario_over_a_limit_says_which_and_shows_nothing(
     assert outcome.problems == ("The rule 'risk' is left out: it looks at more than 1 things.",)
     assert "at risk" not in {value for _, value in _says(outcome, "gone")}
     assert ("Initech", "Ada") in _says(outcome, "added")
+
+
+def test_a_scenario_is_read_again_once_a_removal_lets_go(team: Library) -> None:
+    """It was read before the lock: what a removal blanked meanwhile must not come back."""
+    world = team.world
+    said = _claim(team, "Acme", "owes", value="€77")
+    scenario = _scenario(team, Change("add", statement=said))
+    assert scenario.name == "Plan B" and scenarios.changes_of(world, scenario)[0].payload
+    with sessionmaker(team.session.get_bind())() as other:
+        other.execute(update(WorldScenario).values(name="[removed]"))
+        other.execute(update(WorldScenarioChange).values(payload={}))
+        other.commit()
+    with pytest.raises(ConflictError, match="nothing is left"):
+        scenarios.suggest(world, scenario, proposer="user:a")
+    team.session.rollback()
+
+    scenario = _scenario(team, Change("add", statement=said))
+    assert scenario.name == "Plan B"
+    with sessionmaker(team.session.get_bind())() as other:
+        other.execute(update(WorldScenario).values(name="[removed]"))
+        other.commit()
+    [made] = scenarios.suggest(world, scenario, proposer="user:a")
+    assert made.rationale == 'From the scenario "[removed]".'
+    team.session.commit()
+
+
+@pytest.mark.parametrize("write", ["suggest", "edit", "set", "delete"])
+def test_a_scenario_that_was_thrown_away_meanwhile_is_not_found(team: Library, write: str) -> None:
+    world, scenario = team.world, _scenario(team, *_changes(team))
+    assert scenario.name == "Plan B"
+    with sessionmaker(team.session.get_bind())() as other:
+        other.execute(delete(WorldScenarioChange))
+        other.execute(delete(WorldScenario))
+        other.commit()
+    with pytest.raises(NotFoundError, match="no such scenario"):
+        if write == "suggest":
+            scenarios.suggest(world, scenario, proposer="user:a")
+        elif write == "edit":
+            scenarios.edit_scenario(world, scenario, name="Plan C")
+        elif write == "set":
+            scenarios.set_changes(world, scenario, [])
+        else:
+            scenarios.delete_scenario(world, scenario)
+
+
+def test_suggesting_does_not_read_every_thing(
+    team: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = team.world
+    world.create_relation(
+        WS, key="backs", label="backs", kind=RelationKind.STATE, domain_class="firm"
+    )
+    said = _claim(team, "Newco", "backs", object_name="Otherco")
+    scenario = _scenario(team, Change("add", statement=said))
+    monkeypatch.setattr(
+        WorldRepository, "list_entities", lambda *_a, **_k: pytest.fail("reads all")
+    )
+    [made] = scenarios.suggest(world, scenario, proposer="user:a")
+    assert made.kind == "fact"
+    with pytest.raises(WorldValidationError, match="unknown relation"):
+        world.create_proposal(
+            WS,
+            replace(said, predicate_key="nope"),
+            proposer_kind=SourceKind.PERSON,
+            proposer="user:a",
+        )
+
+
+def test_a_contradiction_is_not_new_when_only_a_date_moves(team: Library) -> None:
+    world = team.world
+    world.create_relation(
+        WS, key="led_by", label="led by", kind=RelationKind.STATE, functional=True
+    )
+    _say(team, "led_by", "Bo", valid_from_text="2024", valid_to_text="2030")
+    cy = _say(team, "led_by", "Cy", valid_from_text="2026", valid_to_text="2027")
+    dates = {"valid_from_text": "2026-02", "valid_to_text": "2027"}
+    for value, new in (("Cy", []), ("Di", [{"Bo", "Di"}])):
+        said = _claim(team, "Acme", "led_by", value=value, **dates)
+        outcome = scenarios.work_out(world, _scenario(team, Change("change", cy.id, said)))
+        assert [{fact.value for fact in facts} for _, facts in outcome.conflicts] == new
+
+
+def test_looking_for_contradictions_can_be_cut_short(team: Library) -> None:
+    world = team.world
+    world.create_relation(
+        WS, key="led_by", label="led by", kind=RelationKind.STATE, functional=True
+    )
+    facts = [_say(team, "led_by", name) for name in ("Bo", "Cy")]
+    relations = world._relations_map(WS)
+
+    def over() -> None:
+        raise TimeoutError
+
+    for look in (
+        lambda: compute_ends(facts, tick=over),
+        lambda: functional_conflicts(facts, relations, tick=over),
+        lambda: structural_conflicts(facts, relations, {}, kinds={}, said={}, tick=over),
+        lambda: contradictions(facts, relations, ruled_out=[], violations=[], tick=over),
+    ):
+        with pytest.raises(TimeoutError):
+            look()
 
 
 def test_what_can_never_be_a_fact_is_no_change(team: Library) -> None:

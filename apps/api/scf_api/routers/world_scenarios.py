@@ -200,7 +200,8 @@ def edit_scenario(
 def delete_scenario(principal: PersonDep, service: ServiceDep, scenario_id: uuid.UUID) -> None:
     """Throw it away for good (its owner, or an admin). The facts are as they were."""
     row = _own(service, principal, scenario_id)
-    scenarios.delete_scenario(service, row)
+    with _world_errors():
+        scenarios.delete_scenario(service, row)
     _kept(service, principal, "scenario_deleted", row)
 
 
@@ -227,9 +228,12 @@ def get_result(
     approvals = newest_approvals(service.session, workspace_id)
     outcome = scenarios.work_out(service, row, decisions=[decision for decision, _ in approvals])
     touched = {decision.id for decision in outcome.decisions}
-    about = scenarios.things_of(service, workspace_id, scenarios.changes_of(service, row))
-    events = service.changes(
-        workspace_id, entity_ids=about, since=row.started_at, limit=MAX_CHANGED + 1
+    events = (
+        service.changes(
+            workspace_id, entity_ids=outcome.about, since=row.started_at, limit=MAX_CHANGED + 1
+        )
+        if outcome.about
+        else []
     )
 
     def shown(items: tuple[scenarios.Consequence, ...]) -> list[ScenarioFactOut]:

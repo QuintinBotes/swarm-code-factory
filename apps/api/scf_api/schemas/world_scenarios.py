@@ -3,35 +3,59 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from scf_api.schemas.world import ChangesOut, NeighbourOut, StatementIn
 from scf_world.scenarios import MAX_CHANGES, Change
+from scf_world.time import ensure_utc
 
 MAX_NAME = 200
 
+#: One out of range is refused here, not when it is used.
+Moment = Annotated[datetime, AfterValidator(ensure_utc)]
 
-class ScenarioIn(BaseModel):
+
+def _storable(item: Any) -> None:
+    """Refuse text that Postgres can't store, wherever it is in ``item``."""
+    if isinstance(item, str):
+        if any(char == "\x00" or "\ud800" <= char <= "\udfff" for char in item):
+            raise ValueError("text can't hold a NUL character or half a surrogate pair")
+    elif isinstance(item, Mapping):
+        for pair in item.items():
+            _storable(pair)
+    elif isinstance(item, list | tuple):
+        for part in item:
+            _storable(part)
+
+
+class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _check_text(cls, data: Any) -> Any:
+        _storable(data)
+        return data
+
+
+class ScenarioIn(_Body):
     name: str = Field(min_length=1, max_length=MAX_NAME)
     #: World time: what follows is shown from this moment on. Left out, it is now.
-    at: datetime | None = None
+    at: Moment | None = None
     #: Record time: it starts from what SCF knew then. Left out, it is now.
-    as_of: datetime | None = None
+    as_of: Moment | None = None
 
 
-class ScenarioEditIn(BaseModel):
+class ScenarioEditIn(_Body):
     """What is left out stays as it is."""
 
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
     name: str | None = Field(default=None, min_length=1, max_length=MAX_NAME)
-    at: datetime | None = None
-    as_of: datetime | None = None
+    at: Moment | None = None
+    as_of: Moment | None = None
 
 
 class ScenarioChangeIn(BaseModel):
@@ -48,9 +72,7 @@ class ScenarioChangeIn(BaseModel):
         return Change(self.action, self.fact_id, said)
 
 
-class ScenarioChangesIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class ScenarioChangesIn(_Body):
     changes: list[ScenarioChangeIn] = Field(max_length=MAX_CHANGES)
 
 
@@ -117,7 +139,7 @@ class ScenarioSpecOut(BaseModel):
 class ScenarioResultOut(BaseModel):
     """What differs from the facts at the scenario's moment, worked out now."""
 
-    #: The limit it goes over; then all but ``changed`` is empty.
+    #: The limit it goes over; then all else is empty.
     refused: str | None
     #: What could not be worked out; the rest is here.
     problems: list[str]

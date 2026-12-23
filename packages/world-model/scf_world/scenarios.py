@@ -16,10 +16,17 @@ from itertools import batched, chain
 from typing import Literal
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import InvalidRequestError
 
 from scf_db.models.world import WorldFactLink, WorldScenario, WorldScenarioChange
 from scf_world import linking, rules
-from scf_world.conflicts import Conflict, functional_conflicts, structural_conflicts
+from scf_world.conflicts import (
+    Conflict,
+    functional_conflicts,
+    predicate_identity,
+    structural_conflicts,
+    value_identity,
+)
 from scf_world.decisions import says
 from scf_world.identity import normalise_name
 from scf_world.ledger import (
@@ -98,12 +105,22 @@ def get_scenario(
     return row
 
 
+def _locked(world: WorldModelService, scenario: WorldScenario) -> None:
+    """Let a removal for good (#759) end first, then read the scenario as it left it."""
+    world.repository.lock_names(scenario.workspace_id)
+    try:
+        world.session.refresh(scenario, with_for_update=True)
+    except InvalidRequestError as exc:  # thrown away meanwhile
+        raise NotFoundError("no such scenario") from exc
+
+
 def changes_of(world: WorldModelService, scenario: WorldScenario) -> list[WorldScenarioChange]:
     return list(
         world.session.scalars(
             select(WorldScenarioChange)
             .where(WorldScenarioChange.scenario_id == scenario.id)
             .order_by(WorldScenarioChange.position)
+            .execution_options(populate_existing=True)
         )
     )
 
@@ -156,7 +173,7 @@ def edit_scenario(
     at: datetime | None = None,
     as_of: datetime | None = None,
 ) -> None:
-    world.repository.lock_names(scenario.workspace_id)
+    _locked(world, scenario)
     if name is not None:
         scenario.name = _name(world, scenario.workspace_id, name)
     scenario.at = ensure_utc(at or scenario.at)
@@ -166,6 +183,7 @@ def edit_scenario(
 
 def delete_scenario(world: WorldModelService, scenario: WorldScenario) -> None:
     """Throw it away, for real: nothing of it is kept."""
+    _locked(world, scenario)
     of = WorldScenarioChange
     world.session.execute(delete(of).where(of.scenario_id == scenario.id))
     world.session.delete(scenario)
@@ -177,7 +195,7 @@ def set_changes(
 ) -> list[WorldScenarioChange]:
     """Replace the changes. What could never be a fact is refused here."""
     workspace_id = scenario.workspace_id
-    world.repository.lock_names(workspace_id)  # a removal for good (#759) ends first
+    _locked(world, scenario)
     if len(changes) > MAX_CHANGES:
         raise WorldValidationError(f"a scenario has at most {MAX_CHANGES} changes")
     named = [change.fact_id for change in changes if change.fact_id is not None]
@@ -255,6 +273,8 @@ class Outcome:
     gone: tuple[Consequence, ...] = ()
     #: Contradictions that are not there without the scenario, each with its facts.
     conflicts: tuple[tuple[Conflict, tuple[FactData, ...]], ...] = ()
+    #: The things the changes are about.
+    about: tuple[uuid.UUID, ...] = ()
     #: The decisions that rest on a fact it changes or takes away.
     decisions: tuple[DecisionData, ...] = ()
     #: What could not be worked out; the rest is shown.
@@ -285,6 +305,7 @@ class _Laid:
     stated: set[uuid.UUID] = field(default_factory=set)
     named: set[uuid.UUID] = field(default_factory=set)
     dropped: dict[uuid.UUID, FactData] = field(default_factory=dict)
+    about: set[uuid.UUID] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
 
 
@@ -331,7 +352,7 @@ def _work_out(
     every = world._merged_view(
         workspace_id, [*chain(stated.values(), laid.facts.values())], as_of=as_of
     )
-    ends = {end for fact in every for end in (fact.subject_id, fact.object_id) if end is not None}
+    ends = {end for fact in every for end in _ends(fact)}
     things: dict[uuid.UUID, EntityData] = {}
     for ids in batched(ends, _BATCH, strict=False):
         things |= repo.entities_by_ids(workspace_id, ids, as_of=as_of)
@@ -360,16 +381,30 @@ def _work_out(
     known = {
         side: {fact.id: fact for fact in run.facts} for side, run in enumerate((before, after))
     }
-    already = {conflict.key for conflict in before.conflicts}
+    # A fact that only got other dates stands for the one it was: the same contradiction isn't new.
+    left = {_claim(fact): fact.id for fact in before.facts if fact.id not in known[1]}
+
+    def was_there(conflict: Conflict) -> bool:
+        tick()
+        ids = tuple(
+            i if i in known[0] else left.get(_claim(known[1][i]), i) for i in conflict.fact_ids
+        )
+        return replace(conflict, fact_ids=ids).key in already
+
+    already = set()
+    for conflict in before.conflicts:
+        tick()
+        already.add(conflict.key)
     conflicts = [
         (conflict, tuple(known[1][fact_id] for fact_id in conflict.fact_ids))
         for conflict in after.conflicts
-        if conflict.key not in already
+        if not was_there(conflict)
     ]
     return Outcome(
         added=_consequences(added, after, known[1], at),
         gone=_consequences(gone, before, known[0], at),
         conflicts=tuple(item for item in conflicts if all(_counts(f, at) for f in item[1])),
+        about=tuple(sorted(laid.about, key=str)),
         decisions=_resting(world, workspace_id, decisions, [*gone, *dropped], as_of),
         problems=(
             *laid.problems,
@@ -382,6 +417,16 @@ def _work_out(
         ),
         things=things,
     )
+
+
+def _ends(said: FactData | Statement) -> set[uuid.UUID]:
+    """The things that ``said`` is about."""
+    return {end for end in (said.subject_id, said.object_id) if end is not None}
+
+
+def _claim(fact: FactData) -> tuple[object, ...]:
+    """What ``fact`` says, but for its dates."""
+    return fact.subject_id, predicate_identity(fact), value_identity(fact), fact.mood
 
 
 def _counts(fact: FactData, at: datetime) -> bool:
@@ -430,23 +475,24 @@ def _follow(
     derived = [*derived, *given.derived]
     every = [*held, *(rules._as_fact(item, as_of) for item in derived)]
     tick()
-    # shortcut: the clock is not looked at inside these; do so once one relation that takes a
-    # single value has thousands of facts about one thing.
     ruled_out = [
-        *functional_conflicts(every, relations),
+        *functional_conflicts(every, relations, tick=tick),
         *structural_conflicts(
             every,
             relations,
             world._classes_map(workspace_id),
             kinds={i: thing.type_key for i, thing in things.items()},
             said=linking.kinds_said(world, workspace_id, every),
+            tick=tick,
         ),
     ]
     tick()
     return _Run(
         facts=every,
         derived=derived,
-        conflicts=contradictions(held, relations, ruled_out=ruled_out, violations=violations),
+        conflicts=contradictions(
+            held, relations, ruled_out=ruled_out, violations=violations, tick=tick
+        ),
         problems={f"{rules.PREFIX}{key}": why for key, why in given.problems.items()}
         | dict.fromkeys(capped, "too much follows for it"),
     )
@@ -470,7 +516,7 @@ def _ended(
         if relation.inverse_functional:
             sides.append("object")
         tick()
-        ends |= {c.fact_id: c.new_valid_to for c in compute_ends(group, sides=sides)[0]}
+        ends |= {c.fact_id: c.new_valid_to for c in compute_ends(group, sides=sides, tick=tick)[0]}
     return [
         replace(
             fact,
@@ -530,11 +576,13 @@ def _lay_over(
             except (WorldValidationError, NotFoundError) as exc:  # the vocabulary changed since
                 laid.problems.append(f"Change {number} is left out: {exc}.")
                 continue
+            laid.about |= _ends(statement)
             fact = as_held(statement, uuid.uuid5(change.id, "fact"), now=as_of)
         if change.fact_id is not None:
             # As when it is withdrawn for real: the words that a link gave it from go too.
             words = {change.fact_id, *words_of.get(change.fact_id, ())}
             laid.named |= words
+            laid.about |= _ends(stated[change.fact_id])
             _drop(world, workspace_id, laid, words, from_words, words_of)
         if fact is not None:
             laid.facts[fact.id] = fact
@@ -655,33 +703,6 @@ def _first_versions(
         first |= before
 
 
-def things_of(
-    world: WorldModelService, workspace_id: uuid.UUID, changes: Sequence[WorldScenarioChange]
-) -> list[uuid.UUID]:
-    """The things the changes are about, but for those that only the scenario has."""
-    facts = world.repository.facts_by_ids(workspace_id, [c.fact_id for c in changes if c.fact_id])
-    found = {end for f in facts.values() for end in (f.subject_id, f.object_id) if end is not None}
-    said = [StatementInput.from_payload(change.payload) for change in changes if change.payload]
-    found |= {end for inp in said for end in (inp.subject_id, inp.object_id) if end is not None}
-    names = {
-        (name, kind)
-        for inp in said
-        for name, kind in (
-            (inp.subject_name, inp.subject_type),
-            (inp.object_name, inp.object_type),
-        )
-        if name is not None
-    }
-    if names:
-        there = world._nameable(workspace_id, now=world._now())
-        classes = world._classes_map(workspace_id)
-        for name, kind in names:
-            thing = named_among(there, name, type_key=kind, classes=classes)
-            if thing is not None:
-                found.add(thing.id)
-    return sorted(found, key=str)
-
-
 # --- for real -------------------------------------------------------------- #
 
 
@@ -694,7 +715,7 @@ def suggest(
     is not suggested again.
     """
     workspace_id = scenario.workspace_id
-    world.repository.lock_names(workspace_id)
+    _locked(world, scenario)
     waiting = world.list_proposals(
         workspace_id, status=ProposalStatus.PROPOSED, kinds=("fact", "withdraw"), limit=None
     )
@@ -753,6 +774,5 @@ __all__ = [
     "list_scenarios",
     "set_changes",
     "suggest",
-    "things_of",
     "work_out",
 ]
