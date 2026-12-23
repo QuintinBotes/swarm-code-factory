@@ -12,6 +12,7 @@ __all__ = [
     "CRITERION_PROOF_CHECK",
     "DELIVERY_KEY",
     "HELD_OUT_CHECK",
+    "HELD_OUT_DRAFTING_KEY",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
     "INSTRUCTION_FILES_KEY",
@@ -71,6 +72,9 @@ HELD_OUT_CHECK = "held_out_scenarios"
 #: held-out verdict and counts ``{"verdict", "defined", "passed", "failed"}`` (#286).
 #: Never scenario ids or titles.
 HELD_OUT_KEY = "held_out"
+#: What each drafting step of the verifier did (#258), by its idempotency key:
+#: ``{"scenario_ids", "dropped", "reason"}``, and ``unsure`` when it doubted its drafts.
+HELD_OUT_DRAFTING_KEY = "held_out_drafting"
 #: The check id each acceptance criterion's proof is reported under, as one check (#384).
 CRITERION_PROOF_CHECK = "criterion_proof"
 #: On a check attempt, each criterion's proof: ``{"id", "kind", "tests", "before",

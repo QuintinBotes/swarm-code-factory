@@ -41,6 +41,7 @@ from scf_worker.review import (
     ReviewerRefused,
     builder_models,
     independent_model,
+    only_unsure,
     refuse_silent_cli,
     reviewer_model,
 )
@@ -160,9 +161,10 @@ def _audit_one(
     except ModelClientError:
         return objective, RunStatus.FAILED, None, "verifier_run_failed"
     refuse_silent_cli(model, result.status, result.error)
-    if result.status != RunStatus.SUCCEEDED:
-        return objective, result.status, None, "verifier_run_failed"
     answer, reason = parse_audit(result.output)
+    # An unsure "no" proves nothing; an unsure "yes" still tells the builder why.
+    if result.status != RunStatus.SUCCEEDED and not (only_unsure(result) and answer == "yes"):
+        return objective, result.status, None, "verifier_run_failed"
     return objective, result.status, answer, reason
 
 

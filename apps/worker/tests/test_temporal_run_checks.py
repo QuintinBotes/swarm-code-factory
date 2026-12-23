@@ -1056,6 +1056,22 @@ async def test_a_reviewer_run_that_does_not_succeed_cannot_approve(
     assert "model_usage" in row.output
 
 
+async def test_an_unsure_reviewers_findings_reach_the_builder(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], reviewer: Reviewer
+) -> None:
+    """Its doubt cannot approve, but what it asked to change is not lost."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id)
+    reviewer.reply, reviewer.needs_human = CHANGES, True
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["independent_review"] is False
+    [review] = _failing_checks(_context(factory, run_id), 1)
+    assert "MARKER:1 [blocking] MARKER must name the issue" in review["output_tail"]
+
+
 async def test_the_codex_cli_reviews_and_attacks_under_its_own_name(
     factory: sessionmaker[Session], repo: tuple[Path, Path], adversary: Adversary
 ) -> None:

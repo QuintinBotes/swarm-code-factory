@@ -258,7 +258,9 @@ binds every activity except `scf.resume_agent`:
     request open and is named in its body. `request_changes` (also any output
     that does not parse, as `unparseable_verdict`, and a reviewer run that did
     not succeed, as `reviewer_run_failed`) fails the checks, so the
-    builder's next attempt sees the findings within the retry budget.
+    builder's next attempt sees the findings within the retry budget. A reviewer
+    that is only unsure (low confidence, or asking for a person) never approves,
+    but the changes it asks for keep their findings.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
     the reason: `reviewer_not_configured`, `reviewer_same_family`,
     `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
@@ -550,12 +552,17 @@ the builder's objective.
       key for its provider;
     - `verifier_same_family`: the reviewer model is of the builder's family;
     - `verifier_family_unknown`: the builder's family cannot be shown to differ;
-    - `verifier_run_failed`: the verifier's run failed or escalated, a provider
-      error included;
+    - `verifier_run_failed`: the verifier's run failed or stopped early (a provider
+      error, a refusal, its budget or its iteration cap);
     - `unparseable_scenarios`: its output did not parse;
     - `no_scenarios_drafted`: its output parsed, but nothing could be stored;
     - `no_spec_to_draft_from`: the spec has neither a description nor
       acceptance criteria.
+  - **When the verifier is unsure:** it sees no repository, so it may finish below
+    the confidence threshold or ask for a person. Scenarios that parse are then
+    stored as drafts like any other, and the `spec` gate carries a warning with
+    the confidence. What it says its risks are is not kept, since that text may
+    quote a scenario.
   - **What is kept out of records:** scenario content. The verifier's agent run
     keeps only ids and titles, with no steps and no events; the workflow run
     keeps only ids and counts; the audit entry keeps only counts and the model.
@@ -716,7 +723,8 @@ sees the implementation, the diff, the plan or the builder's report.
   answers `{"would_still_pass": "yes" | "no", "reason"}`. `yes`, output that does
   not parse, a failed verifier run, or test text over 60 000 characters (reason
   `truncated`, and the verifier is not asked) leaves the criterion unproven with
-  reason `audit_failed`.
+  reason `audit_failed`. So does a verifier that is only unsure (low confidence, or
+  asking for a person); the reason it gave for a `yes` is kept.
 - **The check:** `criterion_audit`, before the independent review, through the
   existing `checks_failed` route. The builder's next attempt gets each failed
   criterion id with the verifier's reason. A retry of the same attempt reuses the

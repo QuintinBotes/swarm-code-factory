@@ -273,6 +273,7 @@ def factory() -> Iterator[sessionmaker[Session]]:
 
 
 #: A verifier's answer that the audited tests check the criterion (#399).
+WEAK = '{"would_still_pass": "yes", "reason": "it checks a constant"}'
 HOLDS = '{"would_still_pass": "no", "reason": "it reads the answer"}'
 
 
@@ -281,12 +282,15 @@ class Verifier:
 
     def __init__(self) -> None:
         self.answer = HOLDS
+        self.needs_human = False
         self.models: list[str] = []
         self.requests: list[Any] = []
 
     def __call__(self, model: str) -> ScriptedModelClient:
         self.models.append(model)
-        client = ScriptedModelClient([], default=finish_response(self.answer))
+        client = ScriptedModelClient(
+            [], default=finish_response(self.answer, needs_human=self.needs_human)
+        )
         client.requests = self.requests  # every run's request, in order
         return client
 
@@ -709,10 +713,12 @@ def test_the_verifier_reads_the_criterion_and_its_tests_and_nothing_of_the_chang
 
 
 @pytest.mark.parametrize(
-    ("answer", "reason"),
+    ("answer", "unsure", "reason"),
     [
-        ('{"would_still_pass": "yes", "reason": "it checks a constant"}', "it checks a constant"),
-        ("they look fine", "unparseable"),
+        (WEAK, False, "it checks a constant"),
+        (WEAK, True, "it checks a constant"),
+        (HOLDS, True, "verifier_run_failed"),  # an unsure "no" proves nothing
+        ("they look fine", False, "unparseable"),
     ],
 )
 async def test_tests_that_would_still_pass_leave_the_criterion_unproven_and_the_builder_told(
@@ -722,12 +728,13 @@ async def test_tests_that_would_still_pass_leave_the_criterion_unproven_and_the_
     reviews: list[str],
     verifier: Verifier,
     answer: str,
+    unsure: bool,
     reason: str,
 ) -> None:
     """#399 criteria 3, 4 and 6: ``yes`` or no parse is ``audit_failed``; the check
     ``criterion_audit`` fails through checks_failed and the builder reads the id and why;
     the attestation counts the failed audits with ``source: model``."""
-    verifier.answer = answer
+    verifier.answer, verifier.needs_human = answer, unsure
     mirror = _mirror(tmp_path, monkeypatch)
     run_id, result = await _seeded_checks(factory, mirror, PROVING)
 

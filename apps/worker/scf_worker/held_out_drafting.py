@@ -26,6 +26,7 @@ from scf_api.schemas.held_out import HeldOutScenarioCreate
 from scf_api.services.held_out import store_agent_draft, withdraw_run_scenarios
 from scf_contracts import AgentObjective, ModelClient, RunStatus
 from scf_contracts.audit import AuditEvent
+from scf_contracts.run_context import HELD_OUT_DRAFTING_KEY
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import AgentRun, Task, WorkflowRun
 from scf_db.models.enums import RunStatus as DbRunStatus
@@ -42,6 +43,7 @@ from scf_worker.review import (
     builder_that_runs,
     ensure_heterogeneous,
     metered_check_client,
+    only_unsure,
     reviewer_client,
     reviewer_model,
 )
@@ -57,8 +59,6 @@ __all__ = [
 
 #: The ``agent_run.role`` of a verifier run; distinct from the builder's ``primary``.
 VERIFIER_ROLE = "verifier"
-#: The run-context key recording what the drafting step did (ids and counts only).
-DRAFTING_KEY = "held_out_drafting"
 
 _INSTRUCTIONS = (
     "You are the verifier. From the spec below, write executable acceptance "
@@ -122,7 +122,7 @@ def draft_scenarios_service(
             run = session.get(WorkflowRun, inp.workflow_run_id)
             if run is None or run.workspace_id != inp.workspace_id:
                 raise LookupError(f"workflow run {inp.workflow_run_id} not in this workspace")
-            recorded = (run.context.get(DRAFTING_KEY) or {}).get(inp.idempotency_key)
+            recorded = (run.context.get(HELD_OUT_DRAFTING_KEY) or {}).get(inp.idempotency_key)
             if recorded is not None:  # a retry of the same step returns what it did
                 return DraftScenariosResult(
                     scenario_ids=list(recorded["scenario_ids"]), reason=recorded.get("reason")
@@ -193,13 +193,20 @@ def _run_verifier(
     runner = build_agent_runner(
         model_client=client, tools=verifier_tools(), token_budget=_run_token_budget()
     )
+    answered, output, unsure = False, None, None
     try:
         result = run_objective(runner, objective)  # no step sink: its steps are never recorded
         status = result.status
-        output = result.output
+        # It sees no repository, so it may well doubt its drafts: a person reads each one.
+        doubts = only_unsure(result)
+        answered = status == RunStatus.SUCCEEDED or doubts
+        if answered:
+            output = result.output
+        if doubts:  # never its stated risks: they may quote a scenario
+            unsure = {"confidence": result.confidence, "why": str(result.stop_reason)}
     except ModelClientError:  # a provider error must not fail the run before its spec gate
-        status, output = RunStatus.FAILED, None
-    scenarios = parse_scenarios(output) if status == RunStatus.SUCCEEDED else None
+        status = RunStatus.FAILED
+    scenarios = parse_scenarios(output) if answered else None
     stored: list[dict[str, str]] = []
     dropped: list[dict[str, str]] = []
     with factory() as session:
@@ -220,7 +227,7 @@ def _run_verifier(
                 workflow_run_id=inp.workflow_run_id,
             )
             stored.append({"id": str(row.id), "title": row.title})
-        if status != RunStatus.SUCCEEDED:
+        if not answered:
             reason: str | None = "verifier_run_failed"
         elif scenarios is None:
             reason = "unparseable_scenarios"
@@ -239,7 +246,12 @@ def _run_verifier(
                 inputs={"objective": objective.objective},  # the spec stays on the run
                 steps=[],
                 # Ids and titles only: the scenarios themselves live in the #176 store.
-                output={"scenarios": stored, "dropped": dropped, "reason": reason},
+                output={
+                    "scenarios": stored,
+                    "dropped": dropped,
+                    "reason": reason,
+                    **({"unsure": unsure} if unsure else {}),
+                },
                 status=DbRunStatus(status.value),
             )
         )
@@ -263,7 +275,9 @@ def _run_verifier(
             )
         )
         session.commit()
-    return _record(factory, inp, [s["id"] for s in stored], reason, dropped=len(dropped))
+    return _record(
+        factory, inp, [s["id"] for s in stored], reason, dropped=len(dropped), unsure=unsure
+    )
 
 
 def _record(
@@ -273,18 +287,20 @@ def _record(
     reason: str | None,
     *,
     dropped: int = 0,
+    unsure: dict[str, Any] | None = None,
 ) -> DraftScenariosResult:
     """Record on the run what the step did: ids, a count of dropped drafts and why."""
     with factory() as session:
         run = session.get(WorkflowRun, inp.workflow_run_id)
         assert run is not None
-        drafting = dict(run.context.get(DRAFTING_KEY) or {})
+        drafting = dict(run.context.get(HELD_OUT_DRAFTING_KEY) or {})
         drafting[inp.idempotency_key] = {
             "scenario_ids": scenario_ids,
             "dropped": dropped,
             "reason": reason,
+            **({"unsure": unsure} if unsure else {}),
         }
-        context = {**run.context, DRAFTING_KEY: drafting}
+        context = {**run.context, HELD_OUT_DRAFTING_KEY: drafting}
         context.pop("held_out", None)  # an earlier spec's reason no longer applies
         if reason is not None and not scenario_ids:
             context["held_out"] = reason

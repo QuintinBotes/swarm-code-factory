@@ -31,6 +31,7 @@ from scf_contracts import RiskClass, SpecManifest
 from scf_contracts.run_context import (
     CHECKS_KEY,
     CRITERIA_KEY,
+    HELD_OUT_DRAFTING_KEY,
     KNOWLEDGE_FAILED_KEY,
     PLAN_KEY,
     PULL_REQUEST_KEY,
@@ -191,6 +192,32 @@ class _RunGateProvider:
 
 class SpecGateProvider(_RunGateProvider):
     gate_type: ClassVar[GateType] = GateType.SPEC
+
+    def _add(
+        self,
+        context: ApprovalContext,
+        session: Session,
+        run: WorkflowRun | None,
+        criteria: dict[str, str],
+    ) -> None:
+        """Whether the verifier doubted the held-out scenarios this gate names."""
+        named = {s["id"] for s in context.gate_payload.get("held_out_scenarios") or []}
+        steps = (run.context.get(HELD_OUT_DRAFTING_KEY) or {}) if run is not None else {}
+        for step in steps.values():
+            unsure = step.get("unsure")
+            if not unsure or not named & set(step["scenario_ids"]):
+                continue
+            confidence = unsure.get("confidence")
+            stated = "" if confidence is None else f" (confidence {confidence})"
+            context.risk_flags.append(
+                RiskFlag(
+                    severity="warning",
+                    category="held-out scenarios",
+                    message=f"The verifier was unsure of the scenarios it drafted{stated}: "
+                    "read each one closely.",
+                    source="held_out_drafting",
+                )
+            )
 
 
 class PlanGateProvider(_RunGateProvider):

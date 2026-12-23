@@ -27,7 +27,7 @@ from scf_agent.providers.family import UnknownModelFamily, provider_family, same
 from scf_agent.providers.local_cli.detect import CliName, cli_named
 from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_api.services.external_runs import RUNNER_REPORT_KEY
-from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
+from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus, RunStopReason
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
 from scf_contracts.run_context import REPOSITORIES_KEY
@@ -73,6 +73,7 @@ __all__ = [
     "ensure_heterogeneous",
     "independent_model",
     "metered_check_client",
+    "only_unsure",
     "parse_verdict",
     "refuse_silent_cli",
     "review_change",
@@ -373,6 +374,14 @@ def reviewer_tools(root: Path) -> ToolRegistry:
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)
 
 
+def only_unsure(result: AgentRunResult) -> bool:
+    """Whether the run gave its answer and stopped only because the model doubts it."""
+    return result.status == RunStatus.ESCALATED and result.stop_reason in (
+        RunStopReason.CONFIDENCE_GATE,
+        RunStopReason.MODEL_CHOICE,
+    )
+
+
 def parse_verdict(output: str | None) -> ReviewVerdict:
     """The reviewer's verdict, or ``request_changes`` when its output does not parse."""
     text = (output or "").strip()
@@ -405,7 +414,8 @@ def review_change(
     given before the rest of the diff, such as the tests the change modifies (#390).
     ``survivors`` are the mutants on added lines that no test caught (#401).
     Only a reviewer run that succeeded can approve; one that failed or escalated
-    requests changes (``reviewer_run_failed``).
+    requests changes (``reviewer_run_failed``), with its findings when it was only unsure
+    of the changes it asked for.
     """
 
     def diff_of(*pathspecs: str) -> str:
@@ -446,11 +456,12 @@ def review_change(
             token_budget=_run_token_budget(),
         )
         result = run_objective(runner, objective)
-    verdict = (
-        parse_verdict(result.output)
-        if result.status == RunStatus.SUCCEEDED
-        else ReviewVerdict(verdict="request_changes", reason="reviewer_run_failed")
+    verdict = parse_verdict(result.output)
+    unsure_changes = (
+        only_unsure(result) and verdict.verdict == "request_changes" and verdict.reason is None
     )
+    if result.status != RunStatus.SUCCEEDED and not unsure_changes:
+        verdict = ReviewVerdict(verdict="request_changes", reason="reviewer_run_failed")
     station = {
         "truncated": truncated,
         "reviewer_model": model_used(client, reviewer),
