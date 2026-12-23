@@ -127,7 +127,8 @@ grep external_runner.registered audit.ndjson | jq -c '[.action, .actor_type, .de
 
 ### 5. Start a governed run for the runner
 
-A run that changes a repository belongs to a board task and starts with a person's approval of its spec and plan:
+A run that changes a repository belongs to a board task and starts with a person's approval of its spec. This task has no spec
+document, so there is no plan to approve and no second gate:
 
 ```bash
 start() {
@@ -152,8 +153,6 @@ pending
 
 ```bash
 approve spec
-pending          # repeat until it shows the plan
-approve plan
 run "$RUN_ID" .status
 ```
 
@@ -214,11 +213,11 @@ not verified.
 
 ### 10. Close tervin after the lease
 
-Start another run, approve its spec and plan, wait until tervin has leased it, and quit tervin:
+Start another run, approve its spec, wait until tervin has leased it, and quit tervin:
 
 ```bash
 start 'Add a file SECOND.md with ten sections about this repository.'
-pending          # then: approve spec, and when the plan shows, approve plan
+pending          # then: approve spec
 run "$RUN_ID" .status      # until it says "running"; then quit tervin
 ```
 

@@ -302,6 +302,25 @@ def test_the_spec_gate_says_when_the_verifier_doubted_its_scenarios(
     assert all(text in flag for text, flag in zip(warnings, flags, strict=True))
 
 
+def test_the_spec_gate_says_that_no_plan_follows_and_the_build_starts(gates: Gates) -> None:
+    task_id = gates.task(**ASKED)
+    gate = gates.request(
+        GateType.SPEC, run_id=gates.start(task_id), gate_payload={"no_plan": "it has no spec"}
+    )
+
+    first = gates.context(gate)["requirements"][0]
+
+    assert first["section"] == "What approving starts"
+    assert "no separate plan" in first["text"]
+    assert "Approving this spec starts the build." in first["text"]
+
+    # A spec saved since then gives the run a plan, so its plan gate will open after all.
+    with gates.factory() as s:
+        s.get_one(Task, task_id).spec_id = uuid.uuid4()
+        s.commit()
+    assert _rows(gates.context(gate), "What approving starts") == []
+
+
 def test_a_task_that_is_only_a_title_says_so(gates: Gates) -> None:
     run_id = gates.start(gates.task(), *TO_SPEC)
 

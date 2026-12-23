@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from scf_api.services.projection_service import criteria_without_task
 from scf_api.services.run_hold import held_because
+from scf_api.services.run_plan import NO_PLAN_KEY, no_plan_reason
 from scf_api.services.spec_version_service import list_versions
 from scf_approval.models import (
     ApprovalAction,
@@ -200,7 +201,21 @@ class SpecGateProvider(_RunGateProvider):
         run: WorkflowRun | None,
         criteria: dict[str, str],
     ) -> None:
-        """Whether the verifier doubted the held-out scenarios this gate names."""
+        """That no plan gate follows, and whether the verifier doubted the held-out
+        scenarios this gate names."""
+        task = session.get(Task, run.task_id) if run is not None else None
+        if (
+            context.gate_payload.get(NO_PLAN_KEY)
+            and run is not None
+            and task is not None
+            and (reason := no_plan_reason(task, run)) is not None
+        ):
+            row = _row(
+                "What approving starts",
+                f"There is no separate plan to approve. {reason} Approving this spec starts "
+                "the build.",
+            )
+            context.requirements = [row, *context.requirements]
         named = {s["id"] for s in context.gate_payload.get("held_out_scenarios") or []}
         steps = (run.context.get(HELD_OUT_DRAFTING_KEY) or {}) if run is not None else {}
         for step in steps.values():

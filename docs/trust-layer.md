@@ -298,6 +298,21 @@ binds every activity except `scf.resume_agent`:
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.
+- **A run with no plan has no `plan` gate.** SCF works a plan out from a spec, so a
+  task without a spec document, such as one made from an issue, has none. Its `spec`
+  gate says so before anyone decides ("What approving starts", and
+  `gate_payload.no_plan`), and a person's approval of it starts the build.
+  - **What is recorded:** the transition `plan_gate_skipped` and the audit entry
+    `plan_gate.skipped`, both by `system`, with the reason, the spec approval's id and
+    who gave it. Nothing is recorded as an approved plan: the builder is told that
+    there is none.
+  - **When the `plan` gate opens all the same:** the task has a spec document, also one
+    that cannot be read or lists no requirements; the task or the run's objective sets
+    `requires_approval.plan`; the `spec` request did not say it, as one opened before an
+    update; or policy, not a person, approved the spec. Repository policy has no setting
+    that asks for a plan approval.
+  - **The `postgres_fsm` engine** always opens the `plan` gate: approving a
+    spec there starts nothing by itself.
 - **The gates** (`spec`, `plan`, `pr`) open approval requests, and only an
   approval moves the run past one: the transition route refuses the gate events
   (`409 gate_events_come_from_approvals`), and the web app decides them in the

@@ -46,7 +46,7 @@ from scf_api.services.projection_service import (
     spec_criteria,
 )
 from scf_api.services.repairs import proposal_for
-from scf_api.services.run_plan import PlanChanged, approved_plan
+from scf_api.services.run_plan import PlanChanged, approved_plan, plan_gate_skip
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
 from scf_approval.models import GateType
@@ -1031,8 +1031,9 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
     workspace has configured one; a source whose syncs fail does not count (#830). The
     run records which of the two were not in use, which sources failed, which
     preconditions are unmet and why the policy does not load, so that whoever waits on
-    it is told (#793). Every phase keeps the plan gate. ``admission``, the
-    run's first step, reads what its repository lacks (#609).
+    it is told (#793). ``plan`` keeps the plan gate, unless there is no plan and the
+    spec's approver was told so (``plan_gate_skip``). ``admission``, the run's first
+    step, reads what its repository lacks (#609).
     """
 
     def load(req: GuardInputsRequest) -> GuardInputs:
@@ -1046,8 +1047,11 @@ def guard_inputs_service(factory: sessionmaker[Session]) -> GuardInputsFn:
             return GuardInputs(gaps=_admission_gaps(factory, req))
         if req.phase != "execute":
             with factory() as session:
-                _owned_run(session, req.workflow_run_id, req.workspace_id)
-            return GuardInputs(plan_required=True)
+                run = _owned_run(session, req.workflow_run_id, req.workspace_id)
+                task = session.get(Task, run.task_id)
+                skip = plan_gate_skip(session, run, task) if task is not None else None
+                session.commit()
+            return GuardInputs(plan_required=True, plan_skip=skip)
         preconditions, recorded = _read_preconditions(
             factory, req.workflow_run_id, req.workspace_id
         )
