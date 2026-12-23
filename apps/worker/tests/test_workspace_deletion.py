@@ -162,7 +162,9 @@ def test_every_owned_table_is_emptied_and_the_other_workspace_is_untouched(
             assert _rows(db, table, gone) == [], table.name
         assert _rows(db, table, kept) == before[table.name], table.name
     with db.connect() as connection:
-        assert connection.scalars(select(Workspace.name)).all() == ["ws-kept"]
+        # Only these two: another test's workspace may still be in this database.
+        names = select(Workspace.name).where(Workspace.id.in_([gone, kept]))
+        assert connection.scalars(names).all() == ["ws-kept"]
 
 
 def test_the_audit_record_stays_and_its_chain_still_verifies(db: Engine, two: list[Seeded]) -> None:
