@@ -55,8 +55,10 @@ def test_a_run_resolves_to_container_or_stronger_by_default(source: str, kind: s
 
 def test_the_default_tier_contains_every_pt02_class() -> None:
     assert LEVELS.is_file(), "the isolation-levels evidence file is missing"
-    levels = yaml.safe_load(LEVELS.read_text())["tiers"][SandboxSettings().kind.value]["classes"]
-    pt02 = [c.id for c in ATTEMPT_CLASSES if c.item == "PT-02"]
+    default = SandboxSettings()
+    tier = yaml.safe_load(LEVELS.read_text())["tiers"][default.kind.value]
+    levels = tier["backends"][default.backend]["classes"]
+    pt02 = [c.id for c in ATTEMPT_CLASSES if c.item == "PT-02" and default.backend in c.backends]
     assert pt02
     not_contained = [c for c in pt02 if levels.get(c, "not_contained") == "not_contained"]
     assert not_contained == []

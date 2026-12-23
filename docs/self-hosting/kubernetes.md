@@ -385,15 +385,27 @@ What the chart adds when it is enabled:
   NetworkPolicy: a sandbox gets its first command only once its policy is in effect, and
   a run fails when that takes over 30 seconds. SCF checks it against the API server's
   address; `sandbox.kubernetes.policyCheckAddress` names another one
-  ([details](security.md#kubernetes-pod-backend-233)).
+  ([details](security.md#kubernetes-pod-backend-233)). Some plugins, kind's own among them,
+  do not filter traffic from a pod to its own node. There a sandbox can connect to what
+  listens on that node, the API server included on a single-node cluster, though it holds
+  no credential for it, and the check needs another address. Calico filters it.
 
 What it isolates, and what it does not:
 
 - A sandbox pod runs as a non-root user with a read-only root filesystem, no
   capabilities, no service account token and only its own run's checkout
   ([details](security.md#kubernetes-pod-backend-233)).
+- What the escape suite proves for each tier and backend is published in
+  [Sandbox isolation levels](../security/isolation-levels.md).
 - On the `container` tier it shares the node's kernel with the node's other pods. Use the
   `gvisor` or `microvm` tier for code you do not trust; each needs its RuntimeClass, below.
+- A command that passes the memory limit ends the whole sandbox, not only that command, so
+  the run fails. Size `SCF_SANDBOX_MEMORY_MB` for the repository's tests.
+- A pod has no process limit of its own. Set the kubelet's `podPidsLimit` on the nodes that
+  run sandboxes.
+- The worker may create, delete and exec into any pod in the sandbox namespace, other runs'
+  sandboxes included, and a pod it creates can mount any claim or secret there. Keep nothing
+  else in that namespace.
 - The chart gives the worker no right to read RuntimeClasses, so a missing class is
   reported when the API server refuses the pod, not before. No run falls back to a weaker
   tier.

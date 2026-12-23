@@ -1,0 +1,10 @@
+# The kind smoke's cluster. kind's own network plugin enforces NetworkPolicy, except on traffic
+# from a pod to its own node.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+kubeadmConfigPatches:
+  # A pod has no process limit unless the node sets one (docs/security/isolation-levels.md). Below
+  # the 256 the escape suite tries.
+  - |
+    kind: KubeletConfiguration
+    podPidsLimit: 240
