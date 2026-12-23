@@ -1,0 +1,91 @@
+# One GitHub issue to a pull request on a fresh install, on kind (#369) and on Compose
+# (#383), with a real model and a disposable test repository. Started by hand only: it has
+# the credentials and spends model tokens, so it never runs for a pull request.
+# docs/self-hosting/testing-installs.md: the secrets to set, and what a run costs.
+name: install-e2e
+
+on:
+  workflow_dispatch:
+  # After the first green run, start it every week too:
+  # schedule:
+  #   - cron: "23 4 * * 1"
+
+concurrency:
+  group: install-e2e
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  issue-to-pull-request:
+    name: issue to pull request (${{ matrix.install }})
+    if: github.repository == 'QuintinBotes/swarm-code-factory' # a fork has no secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - install: kind
+            tests: deploy/helm/tests/e2e -m install_e2e
+          - install: compose
+            tests: deploy/tests/e2e -m install_e2e_compose
+    env:
+      SCF_INSTALL_E2E: "1"
+      SCF_E2E_ARTIFACTS: install-e2e
+      SCF_E2E_TAG: scf-e2e-${{ matrix.install }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      # Only the steps that need them get them, never one that runs another project's action.
+      - name: Check the secrets
+        id: secrets
+        env: &secrets
+          FORGE_GITHUB_APP_ID: ${{ secrets.FORGE_GITHUB_APP_ID }}
+          FORGE_GITHUB_INSTALLATION_ID: ${{ secrets.FORGE_GITHUB_INSTALLATION_ID }}
+          FORGE_GITHUB_WEBHOOK_SECRET: ${{ secrets.FORGE_GITHUB_WEBHOOK_SECRET }}
+          FORGE_GITHUB_TEST_REPO: ${{ secrets.FORGE_GITHUB_TEST_REPO }}
+          FORGE_GITHUB_APP_PRIVATE_KEY: ${{ secrets.FORGE_GITHUB_APP_PRIVATE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        run: uv run python deploy/e2e/issue_to_pr.py check
+
+      - name: Set up Helm
+        if: matrix.install == 'kind'
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.17.3
+
+      - name: Install kind
+        if: matrix.install == 'kind'
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          install_only: true # the test makes its own cluster
+
+      # --tb=short: the long form prints the arguments of each function.
+      - name: Install SCF and take an issue to a pull request
+        timeout-minutes: 75
+        env: *secrets
+        run: uv run pytest ${{ matrix.tests }} -q --tb=short
+
+      - name: Clean up the test repository
+        if: always() && steps.secrets.outcome == 'success'
+        env: *secrets
+        run: uv run python deploy/e2e/issue_to_pr.py cleanup
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-e2e-${{ matrix.install }}
+          path: install-e2e/
+          if-no-files-found: ignore

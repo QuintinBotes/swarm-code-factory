@@ -1,0 +1,39 @@
+# The issue-to-pull-request test (#369), on top of values.kind.yaml. NOT for production.
+#
+# Everything a repository run needs that the smoke leaves out: the durable engine (the
+# evaluation Temporal), a Job per agent run, a pod per sandbox, and network policies.
+# This is how the chart runs by default, so the test must keep passing with sandbox pods.
+# Keys and the token budget come from a private values file the test writes.
+scf:
+  modelProvider: anthropic
+  # The driver prices this model: BUILDER_MODEL in deploy/e2e/issue_to_pr.py.
+  modelName: claude-sonnet-5-5
+
+temporal:
+  enabled: true
+  dev:
+    enabled: true
+    resources: { requests: { cpu: 50m } }
+  worker:
+    resources: { requests: { cpu: 100m } }
+
+runs:
+  executor: kubernetes
+  cpus: 0.5
+  memoryMb: 1024
+
+sandbox:
+  kubernetes:
+    enabled: true
+    namespace: scf-sandbox
+    worktreeClaim: scf-worktrees
+    # The API server is on the pods' own node, where kind's plugin applies no policy.
+    policyCheckAddress: 1.1.1.1:443
+
+networkPolicy:
+  enabled: true
+
+secrets:
+  data:
+    SCF_SANDBOX_IMAGE_PYTHON: swarm-code-factory/sandbox-python:0.1.0
+    SCF_SANDBOX_CPUS: "0.25" # fits a 2-CPU node
