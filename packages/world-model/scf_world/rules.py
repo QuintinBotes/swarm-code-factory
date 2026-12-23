@@ -927,8 +927,15 @@ def apply_rules(
     worked_out: Sequence[DerivedFact],
     *,
     now: datetime,
+    facts: Sequence[FactData] | None = None,
+    kinds: Mapping[uuid.UUID, str] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RuleRun:
-    """What the rules that are on give now. It writes nothing, and can take long."""
+    """What the rules that are on give now. It writes nothing, and can take long.
+
+    A scenario (#783) gives its own ``facts``, in the vocabulary's words and about merged
+    things as one, and the ``kinds`` of the things that have one only in it.
+    """
     every = list_rules(world, workspace_id)
     rows = [row for row in every if row.enabled]
     if not rows:
@@ -937,21 +944,26 @@ def apply_rules(
     rules, problems = _parsed(rows)
     merged = world._merge_map(workspace_id, as_of=now)
     rules = [_merged_rule(world, rule, merged) for rule in rules]
+    if facts is None:
+        stated = world.repository.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
+        facts = world._merged_view(workspace_id, stated, as_of=now)
+    classes = world._classes_map(workspace_id)
+
+    def things(rule: Rule) -> list[uuid.UUID]:
+        wanted = rule.definition.kind
+        there = [thing.id for thing in _things(world, workspace_id, wanted, as_of=now)]
+        more = [i for i, kind in (kinds or {}).items() if wanted in ancestors(kind, classes)]
+        return list(dict.fromkeys([*there, *more]))
+
     run = run_rules(
         rules,
-        world._merged_view(
-            workspace_id,
-            world.repository.group_facts(workspace_id, as_of=now, layer=Layer.TYPED),
-            as_of=now,
-        ),
+        facts,
         worked_out,
-        {
-            rule.key: [t.id for t in _things(world, workspace_id, rule.definition.kind, as_of=now)]
-            for rule in rules
-        },
+        {rule.key: things(rule) for rule in rules},
         world._relations_map(workspace_id),
-        world._classes_map(workspace_id),
+        classes,
         now=now,
+        clock=clock,
         unread={
             row.key: _gives(row)
             for row in every

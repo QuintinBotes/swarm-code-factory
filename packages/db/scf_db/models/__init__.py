@@ -244,6 +244,8 @@ from scf_db.models.world import (
     WorldRelation,
     WorldRemoval,
     WorldRule,
+    WorldScenario,
+    WorldScenarioChange,
     WorldTableLink,
     WorldVocabularyImport,
 )
@@ -480,6 +482,8 @@ __all__ = [
     "WorldRelation",
     "WorldRemoval",
     "WorldRule",
+    "WorldScenario",
+    "WorldScenarioChange",
     "WorldTableLink",
     "WorldVocabularyImport",
     "enums",

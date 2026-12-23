@@ -5,7 +5,7 @@
  * travel on both of its clocks, explore an entity's neighbourhood as a
  * graph, read its facts with their evidence, and — in the other tabs —
  * work through what waits for a person (each queue with its count), undo merges,
- * edit the vocabulary and see what changed lately and what was thrown out.
+ * edit the vocabulary, try changes on the facts and see what changed lately and what was thrown out.
  * Machines propose; people decide.
  */
 
@@ -51,6 +51,7 @@ import { LoadMore } from "./paged";
 import { ProposalQueue } from "./proposal-queue";
 import { ReadingsPanel } from "./readings-panel";
 import { RulesPanel } from "./rules-panel";
+import { ScenariosPanel } from "./scenarios-panel";
 import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
 import { WorldGraph } from "./world-graph";
@@ -73,6 +74,7 @@ type WorldTab =
   | "merges"
   | "vocabulary"
   | "rules"
+  | "scenarios"
   | "drops"
   | "activity";
 
@@ -87,6 +89,7 @@ const TABS: { id: WorldTab; label: string; queue?: keyof WorldQueueOut }[] = [
   { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
   { id: "rules", label: "Rules" },
+  { id: "scenarios", label: "What if" },
   { id: "drops", label: "Thrown out" },
   { id: "activity", label: "Recent changes" },
 ];
@@ -116,6 +119,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const [steppedOut, setSteppedOut] = useState<string[]>([]);
 
   const isAdmin = useCurrentUser(client).data?.role === "admin";
+  const [scenarioId, setScenarioId] = useState<string | null>(null);
   const [removing, setRemoving] = useState<FactOut | null>(null);
 
   // Debounce the search box so typing does not fire a query per keystroke.
@@ -280,6 +284,18 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           changesError={changesQuery.isError ? changesQuery.error : undefined}
           onRetryChanges={() => void changesQuery.refetch()}
           onRemove={isAdmin ? setRemoving : undefined}
+          whatIf={
+            canEdit
+              ? {
+                  client,
+                  time,
+                  onOpen: (id) => {
+                    setScenarioId(id);
+                    setTab("scenarios");
+                  },
+                }
+              : undefined
+          }
         />
       </div>
     );
@@ -560,6 +576,21 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           aria-labelledby="world-tab-rules"
         >
           <RulesPanel client={client} time={time} />
+        </div>
+      ) : null}
+
+      {tab === "scenarios" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-scenarios"
+          aria-labelledby="world-tab-scenarios"
+        >
+          <ScenariosPanel
+            client={client}
+            time={time}
+            shownId={scenarioId}
+            onShow={setScenarioId}
+          />
         </div>
       ) : null}
 

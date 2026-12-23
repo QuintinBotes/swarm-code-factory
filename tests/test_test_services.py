@@ -193,12 +193,12 @@ def test_unknown_command_fails_with_usage(tmp_path: Path) -> None:
 def test_script_images_match_the_ci_services() -> None:
     script = SCRIPT.read_text(encoding="utf-8")
     ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
-    services = ci["jobs"]["python"]["services"]
+    services = ci["jobs"]["python-tests"]["services"]
     for var, service in (("PG_IMAGE", "postgres"), ("REDIS_IMAGE", "redis")):
         match = re.search(rf'^{var}="([^"]+)"$', script, re.MULTILINE)
         assert match, f"{var} not found in {SCRIPT.name}"
         assert match.group(1) == services[service]["image"], (
-            f"{SCRIPT.name} {var} differs from the {service} service of the CI python job"
+            f"{SCRIPT.name} {var} differs from the {service} service of the CI python-tests job"
         )
 
 

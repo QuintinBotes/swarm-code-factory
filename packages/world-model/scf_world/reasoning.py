@@ -14,7 +14,7 @@ derived facts are rebuilt from scratch by the service each run.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -299,7 +299,11 @@ def _candidate(
 
 
 def _generate(
-    work: list[_Work], frontier: list[_Work], axioms: Axioms, max_depth: int
+    work: list[_Work],
+    frontier: list[_Work],
+    axioms: Axioms,
+    max_depth: int,
+    tick: Callable[[], object],
 ) -> list[_Candidate]:
     """Candidates with at least one premise in ``frontier``.
 
@@ -339,6 +343,7 @@ def _generate(
             candidates.append(made)
 
     for entry in frontier:
+        tick()
         relation = axioms.by_key.get(entry.predicate_key)
         if relation is None:
             continue
@@ -441,13 +446,14 @@ def derive(
     *,
     max_depth: int = MAX_DEPTH,
     max_per_predicate: int = MAX_PER_PREDICATE,
+    tick: Callable[[], object] = lambda: None,
 ) -> tuple[list[DerivedFact], list[Violation], list[str]]:
     """Forward-chain over the asserted ``facts`` to a fixed point.
 
     Returns ``(derived, violations, capped_predicates)``, derived sorted by
     depth so premises always precede their consequences. Mood and
     invalidated facts never participate; only typed (predicate-bound) facts
-    are premises.
+    are premises. ``tick`` is called over and over, and raises to end it.
     """
     axioms = Axioms.from_relations(relations)
     work: list[_Work] = [
@@ -465,7 +471,7 @@ def derive(
 
     frontier = list(work)
     while frontier:
-        candidates = _generate(work, frontier, axioms, max_depth)
+        candidates = _generate(work, frontier, axioms, max_depth, tick)
         # Drop already-known identities before sorting what remains.
         fresh: dict[
             tuple[uuid.UUID, str, tuple[str, uuid.UUID | str], datetime | None, datetime | None],
@@ -481,6 +487,7 @@ def derive(
         added = 0
         next_frontier: list[_Work] = []
         for candidate in sorted(fresh.values(), key=lambda c: c.sort_key()):
+            tick()
             blocker = _contradiction(candidate, asserted, axioms)
             if blocker is not None:
                 violation_key = (candidate.identity(), blocker.id)

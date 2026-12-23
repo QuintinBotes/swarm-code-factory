@@ -68,7 +68,12 @@ the resulting configuration so you can confirm it landed.
 `.github/workflows/ci.yml`. GitHub keys required checks on the job **name**
 (not the job id), so these strings must match exactly:
 
-- `python (lint + types + tests)`
+- `python (lint + types)`
+- `python tests (api)`
+- `python tests (worker)`
+- `python tests (world)`
+- `python tests (agent-runtime)`
+- `python tests (rest)`
 - `web (lint + build)`
 - `security (sast + deps + secrets + sbom + matrix)`
 - `secrets-config (fail-closed preflight)`

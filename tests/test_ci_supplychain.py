@@ -70,3 +70,17 @@ def test_ci_workflow_runs_the_browser_end_to_end_suite() -> None:
     assert any("test:e2e" in run for runs in e2e for run in runs), (
         "the job that installs the browser must run the web test:e2e script"
     )
+
+
+def test_the_python_test_parts_leave_no_folder_out() -> None:
+    """`rest` ignores exactly the folders that the other parts name, each a real one."""
+    jobs = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text())["jobs"]
+    runs = {
+        p["part"]: p["run"].split() for p in jobs["python-tests"]["strategy"]["matrix"]["include"]
+    }
+    rest = runs.pop("rest")
+    ignored = [arg.removeprefix("--ignore=") for arg in rest if arg.startswith("--ignore=")]
+    named = [arg for run in runs.values() for arg in run if arg.startswith(("apps/", "packages/"))]
+    assert sorted(named) == sorted(ignored)
+    assert all((REPO_ROOT / folder).is_dir() for folder in named)
+    assert [arg for arg in rest if not arg.startswith("--ignore=")] == ["uv", "run", "pytest", "-q"]

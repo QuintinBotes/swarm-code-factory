@@ -32,6 +32,7 @@ from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers import world_work
+from scf_api.routers.knowledge import get_knowledge_service
 from scf_api.routers.world import get_export_session_factory
 from scf_api.services.world_service import (
     get_world_service,
@@ -54,7 +55,9 @@ from scf_db.models import (
 )
 from scf_db.models.enums import RunStatus
 from scf_db.models.world import WorldCheck, WorldDocument, WorldJob, WorldProposal
+from scf_knowledge import KnowledgeService
 from scf_knowledge.stores import PgVectorStore
+from scf_mcp.transports.http import HttpMcpTransport
 from scf_reader.client import READER_URL_ENV
 from scf_reader.server import serve
 from scf_world import SourceKind, StatementInput, WorldModelService, WorldRepository
@@ -2477,3 +2480,261 @@ def test_only_a_person_signed_in_with_write_access_imports(factory, clock, auth,
     ):
         resp = client.request(method, path, json=body, headers=_bearer(token))
         assert resp.status_code == 403, f"{method} {path}: {resp.text}"
+
+
+# --- what if (#783) ----------------------------------------------------------- #
+
+
+def _scenario(client: TestClient, *changes: dict, headers: dict | None = None, **more) -> dict:
+    made = client.post("/world/scenarios", json={"name": "Plan B", **more}, headers=headers)
+    assert made.status_code == 201, made.text
+    path = f"/world/scenarios/{made.json()['id']}/changes"
+    kept = client.put(path, json={"changes": list(changes)}, headers=headers)
+    assert kept.status_code == 200, kept.text
+    return kept.json()
+
+
+def test_a_scenario_shows_what_would_follow_and_becomes_suggestions(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    definition = _risk(client)
+    rule = {"key": "risk", "name": "Risk", "definition": definition, "enabled": True}
+    assert client.post("/world/rules", json=rule).status_code == 201
+    _declare_based_in(client)
+    berlin = _assert_based(client, "Berlin")
+    clock.tick(minutes=1)
+    contract = {
+        "subject": "Acme",
+        "phrase": "contract",
+        "predicate_key": "contract",
+        "object": "Initech",
+    }
+    moved = {
+        "subject_id": berlin["subject_id"],
+        "phrase": "based in",
+        "predicate_key": "based_in",
+        "value": "Paris",
+        "valid_from": "2020",
+    }
+    also = {**moved, "value": "Rome"}
+    scenario = _scenario(
+        client,
+        {"action": "add", "statement": contract},
+        {"action": "change", "fact_id": berlin["id"], "statement": moved},
+        {"action": "add", "statement": also},
+    )
+    assert (scenario["owner_name"], scenario["can_edit"]) == (f"{MEMBER}@test.local", True)
+    assert [(c["fact"], c["text"]) for c in scenario["changes"]] == [
+        (None, "Acme contract Initech"),
+        ("Acme based in Berlin", "Acme based in Paris"),
+        (None, "Acme based in Rome"),
+    ]
+    assert scenario["changes"][1]["statement"]["value"] == "Paris"
+    assert client.get(f"/world/scenarios/{scenario['id']}").json() == scenario
+    # The screen sends them back as it got them, with one more or one less.
+    again = [{k: c[k] for k in ("action", "fact_id", "statement")} for c in scenario["changes"]]
+    path = f"/world/scenarios/{scenario['id']}/changes"
+    assert client.put(path, json={"changes": again}).json() == scenario
+    [listed] = client.get("/world/scenarios").json()["items"]
+    assert listed == {k: v for k, v in scenario.items() if k != "changes"}
+
+    clock.tick(minutes=1)
+    client.post("/world/facts", json={"subject": "Acme", "phrase": "sells", "value": "nails"})
+    result = client.get(f"/world/scenarios/{scenario['id']}/result")
+    assert result.status_code == 200, result.text
+    seen = result.json()
+    assert (seen["refused"], seen["problems"], seen["added"]) == (None, [], [])
+    [gone] = seen["gone"]
+    assert (gone["text"], gone["rule"], gone["because"]) == ("Acme label at risk", "rule:risk", [])
+    [conflict] = seen["conflicts"]
+    assert sorted(conflict["facts"]) == ["Acme based in Paris", "Acme based in Rome"]
+    # What really changed is told apart, and is no part of the scenario.
+    assert [item["fact"]["value"] for item in seen["changed"]["items"]] == ["nails"]
+    assert seen["changed"]["next_cursor"] is None
+
+    path = f"/world/scenarios/{scenario['id']}/suggest"
+    made = client.post(path)
+    assert (made.status_code, len(made.json()["proposal_ids"])) == (201, 4)
+    assert client.post(path).status_code == 409
+    waiting = client.get("/world/proposals").json()["items"]
+    assert {item["status"] for item in waiting} == {"proposed"}
+    assert {item["rationale"] for item in waiting} == {'From the scenario "Plan B".'}
+    [old] = [item for item in waiting if item["kind"] == "withdraw"]
+    assert old["about"]["text"] == "Acme based in Berlin"
+    decide = f"/world/proposals/{old['id']}/decision"
+    assert client.post(decide, json={"accept": True}).status_code == 403
+    other = _client(factory, clock, _principal(user_id=MEMBER2))
+    assert other.post(decide, json={"accept": True}).status_code == 200
+
+
+def test_only_its_owner_or_an_admin_changes_a_scenario(factory, clock, auth) -> None:
+    client = _client(factory, clock, None)
+    fact = {"action": "add", "statement": {"subject": "Acme", "phrase": "is", "value": "big"}}
+    scenario = _scenario(client, fact, headers=_bearer(_jwt()))
+    path = f"/world/scenarios/{scenario['id']}"
+
+    def tried(token: str) -> list[int]:
+        """Opening it, then changing it in each way."""
+        me = _bearer(token)
+        return [
+            client.get(path, headers=me).status_code,
+            client.get(f"{path}/result", headers=me).status_code,
+            client.patch(path, json={"name": "Mine"}, headers=me).status_code,
+            client.put(f"{path}/changes", json={"changes": []}, headers=me).status_code,
+            client.delete(path, headers=me).status_code,
+        ]
+
+    assert tried(_jwt(user_id=MEMBER2)) == [200, 200, 403, 403, 403]
+    assert tried(_jwt(role=UserRole.VIEWER)) == [200, 200, 403, 403, 403]
+    assert tried(_jwt(workspace_id=WS2)) == [404] * 5
+    for kind in ("agent", "person-bound"):  # no agent and no key sees one, by any way
+        assert tried(_key(auth, kind)) == [403] * 5
+        assert client.get("/world/scenarios", headers=_bearer(_key(auth, kind))).status_code == 403
+    assert client.get(path, headers=_bearer(_jwt())).json() == scenario
+    assert tried(_jwt(user_id=MEMBER2, role=UserRole.ADMIN)) == [200, 200, 200, 200, 204]
+    assert client.get(path, headers=_bearer(_jwt())).status_code == 404
+    with factory() as session:
+        rows = session.scalars(
+            select(AuditLog).where(AuditLog.target_type == "world_scenario").order_by(AuditLog.seq)
+        )
+        said = [(row.action, row.details) for row in rows]
+    assert said == [
+        ("world.scenario_created", {}),
+        ("world.scenario_updated", {}),
+        ("world.scenario_updated", {}),
+        ("world.scenario_updated", {}),
+        ("world.scenario_deleted", {}),
+    ]
+
+
+def test_a_scenario_says_which_change_is_wrong(factory, clock) -> None:
+    client = _client(factory, clock, _principal())
+    path = f"/world/scenarios/{_scenario(client)['id']}"
+    said = {"subject": "Acme", "phrase": "is", "value": "big"}
+    for change, code in (
+        ({"action": "add"}, 422),
+        ({"action": "withdraw", "fact_id": str(uuid.uuid4())}, 404),
+        ({"action": "add", "statement": {**said, "subject_id": str(uuid.uuid4())}}, 422),
+        ({"action": "add", "statement": {**said, "valid_from": "someday"}}, 422),
+        ({"action": "add", "statement": {**said, "predicate_key": "nope"}}, 422),
+    ):
+        reply = client.put(f"{path}/changes", json={"changes": [change]})
+        assert reply.status_code == code, reply.text
+    many = {"changes": [{"action": "add", "statement": said}] * 201}
+    assert client.put(f"{path}/changes", json=many).status_code == 422
+    assert client.patch(path, json={"as_of": "2999-01-01T00:00:00Z"}).status_code == 422
+    # What Postgres can't store, or no clock can hold.
+    odd = [{"name": "a\x00b"}, {"name": "a\ud800"}, {"\ud800": 1}]
+    odd += [{"name": "x", key: "0001-01-01T00:00:00+05:00"} for key in ("at", "as_of")]
+    for body in odd:
+        for send, to in ((client.post, "/world/scenarios"), (client.patch, path)):
+            reply = send(to, content=json.dumps(body), headers={"content-type": "application/json"})
+            assert reply.status_code == 422, reply.text
+    for over in (
+        {"value": "a\x00b"},
+        {"value": "a\udfff"},
+        {"qualifiers": {"k\x00": ["v"]}},
+        {"qualifiers": {"k": ["\ud800"]}},
+        {"valid_from": "0001-01-01T00:00:00+05:00"},
+        {"valid_to": "9999"},
+    ):
+        change = {"action": "add", "statement": {**said, **over}}
+        reply = client.put(
+            f"{path}/changes",
+            content=json.dumps({"changes": [change]}),
+            headers={"content-type": "application/json"},
+        )
+        assert reply.status_code == 422, reply.text
+    assert client.get(path).json()["changes"] == []
+
+
+def test_a_scenario_over_a_limit_shows_nothing_else(factory, clock, monkeypatch) -> None:
+    client = _client(factory, clock, _principal())
+    _declare_based_in(client)
+    berlin = _assert_based(client, "Berlin")
+    clock.tick(minutes=1)
+    scenario = _scenario(client, {"action": "withdraw", "fact_id": berlin["id"]})
+    clock.tick(minutes=1)
+    client.post("/world/facts", json={"subject": "Acme", "phrase": "sells", "value": "nails"})
+    path = f"/world/scenarios/{scenario['id']}/result"
+    assert client.get(path).json()["changed"]["items"]
+    monkeypatch.setattr("scf_world.scenarios.MAX_FACTS", 0)
+    seen = client.get(path).json()
+    assert "more than 0 facts" in seen.pop("refused")
+    assert seen.pop("changed")["items"] == []
+    assert not any(seen.values())
+
+
+def test_nothing_in_a_scenario_is_found_outside_it(factory, clock) -> None:
+    """A marker in its name, its things and its facts, looked for in every other way in."""
+    client = _client(factory, clock, _principal())
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.dependency_overrides[get_knowledge_service] = lambda: KnowledgeService.from_session_factory(
+        factory, None, None
+    )
+    _declare_based_in(client)
+    berlin = _assert_based(client, "Berlin")
+    globex = client.post("/world/facts", json={"subject": "Globex", "phrase": "is", "value": "big"})
+    clock.tick(minutes=1)
+    ids = {"subject_id": berlin["subject_id"], "phrase": "based in", "predicate_key": "based_in"}
+    scenario = _scenario(
+        client,
+        {"action": "add", "statement": {"subject": "Zyx Ltd", "phrase": "buys", "object": "Acme"}},
+        {
+            "action": "change",
+            "fact_id": berlin["id"],
+            "statement": {**ids, "value": "Zyx City", "valid_from": "2020"},
+        },
+        name="Acme and Zyx",
+    )
+    result = client.get(f"/world/scenarios/{scenario['id']}/result")
+    assert result.status_code == 200, result.text
+    clock.tick(minutes=1)
+    decided = client.post("/world/decisions", json={"title": "x", "fact_ids": [berlin["id"]]})
+
+    def read(path: str) -> str:
+        reply = client.get(path)
+        assert reply.status_code == 200, f"{path}: {reply.text}"
+        return reply.text
+
+    kept = {
+        path: read(path)
+        for path in (
+            "/world/entities",
+            "/world/entities?q=zyx",
+            f"/world/entities/{berlin['subject_id']}",
+            f"/world/entities/{berlin['subject_id']}/changes",
+            "/world/facts",
+            "/world/conflicts",
+            "/world/proposals",
+            "/world/links",
+            "/observability/audit",
+        )
+    }
+    for text in ("Where is Acme based?", "zyx"):
+        brief = client.post("/context/assemble", json={"task": text})
+        assert brief.status_code == 200, brief.text
+        kept[f"the brief on {text}"] = brief.text.replace(text, "")
+    acme = {"entity_id": berlin["subject_id"]}
+    asked = {
+        "world_search": {"query": "zyx"},
+        "world_entity": acme,
+        "world_facts": {},
+        "world_timeline": acme,
+        "world_changes": {},
+        "world_conflicts": {},
+        "world_decision_drift": {"decision_id": decided.json()["id"]},
+        "world_paths": {"from_id": berlin["subject_id"], "to_id": globex.json()["subject_id"]},
+        "world_rules": {},
+        "world_rule_matches": acme,
+        "knowledge_search": {"query": "zyx"},
+        "assemble_context": {"task": "Where is Acme based?"},
+    }
+    with HttpMcpTransport("http://testserver/mcp", client=client) as mcp:
+        read_only = {tool.name for tool in mcp.list_tools() if tool.read_only}
+        assert {name for name in read_only if name.startswith("world_")} <= set(asked)
+        for name, arguments in asked.items():
+            kept[name] = json.dumps(mcp.call_tool(name, arguments))
+            assert '"isError": true' not in kept[name], kept[name]
+    assert [name for name, text in kept.items() if "zyx" in text.lower()] == []
+    assert "berlin" in kept["world_facts"].lower(), "and what is a fact is found"

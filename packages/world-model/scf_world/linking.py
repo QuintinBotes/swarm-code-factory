@@ -604,8 +604,9 @@ def _quotes(
     return tuple(dict.fromkeys(q.quote for rows in quotes.values() for q in rows))[:QUOTES_SHOWN]
 
 
-def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
-    """Link the words that are a relation's or kind's own key or label; how many."""
+def _own_words(world: WorldModelService, workspace_id: uuid.UUID) -> dict[tuple[str, str], str]:
+    """The key or label of each relation and kind that still has to be linked to it, by kind
+    and phrase. Not one that two of them have, or that a person decided on."""
     linked = {(row.kind, row.phrase_norm) for row in world.repository.phrase_links(workspace_id)}
     checks = _checks(world, workspace_id)
     named: dict[tuple[str, str], set[str]] = {}
@@ -613,19 +614,46 @@ def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
         for key, target in _vocabulary(world, workspace_id, kind).items():
             for name in (key, normalise_phrase(target.label)):
                 named.setdefault((kind, name), set()).add(key)
+
+    def decided(kind: str, phrase: str) -> bool:
+        check = checks.get(_check_key(kind, phrase))
+        return check is not None and check.decided_by is not None
+
+    return {
+        word: next(iter(targets))
+        for word, targets in named.items()
+        if len(targets) == 1 and word not in linked and not decided(*word)
+    }
+
+
+def meanings(world: WorldModelService, workspace_id: uuid.UUID) -> dict[str, tuple[str, bool]]:
+    """The relation each phrase stands for, or will at the next refresh, and whether the other
+    way round."""
+    own = {
+        phrase: (key, False)
+        for (kind, phrase), key in _own_words(world, workspace_id).items()
+        if kind == "relation"
+    }
+    return own | {
+        row.phrase_norm: (row.target_key, row.inverse)
+        for row in world.repository.phrase_links(workspace_id)
+        if row.kind == "relation"
+    }
+
+
+def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
+    """Link the words that are a relation's or kind's own key or label; how many."""
+    own = _own_words(world, workspace_id)
     made = 0
     for kind, phrase in _used_words(world, workspace_id):
-        targets = named.get((kind, phrase), set())
-        check = checks.get(_check_key(kind, phrase))
-        decided = check is not None and check.decided_by is not None
-        if len(targets) != 1 or (kind, phrase) in linked or decided:
+        if (kind, phrase) not in own:
             continue
         make_link(
             world,
             workspace_id,
             kind=kind,
             phrase=phrase,
-            target_key=next(iter(targets)),
+            target_key=own[kind, phrase],
             inverse=False,
             decided_by=LINK_ACTOR,
         )

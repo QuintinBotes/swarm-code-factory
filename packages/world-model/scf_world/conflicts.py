@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from scf_world.identity import ancestors, classes_disjoint
@@ -66,11 +66,12 @@ def value_identity(fact: FactData) -> tuple[str, str]:
 
 
 def _overlapping_pairs(
-    group: list[FactData], *, differ: str, skip_unknown: bool
+    group: list[FactData], *, differ: str, skip_unknown: bool, tick: Callable[[], object]
 ) -> list[tuple[FactData, FactData]]:
     pairs: list[tuple[FactData, FactData]] = []
     ordered = sorted(group, key=lambda f: str(f.id))
     for i, a in enumerate(ordered):
+        tick()
         for b in ordered[i + 1 :]:
             if skip_unknown and (a.valid_from is None or b.valid_from is None):
                 continue  # unorderable STATE pair: temporal closing reports it
@@ -89,8 +90,13 @@ def _overlapping_pairs(
 def functional_conflicts(
     facts: Sequence[FactData],
     relations: Mapping[str, RelationDef] | Sequence[RelationDef],
+    *,
+    tick: Callable[[], object] = lambda: None,
 ) -> list[Conflict]:
-    """Overlapping distinct values of functional (inverse-) relations."""
+    """Overlapping distinct values of functional (inverse-) relations.
+
+    ``tick`` is called as it goes, so that a caller with a time limit can raise.
+    """
     by_key: Mapping[str, RelationDef] = (
         relations
         if isinstance(relations, Mapping)
@@ -123,6 +129,7 @@ def functional_conflicts(
             group,
             differ="value",
             skip_unknown=by_key[group[0].predicate_key or ""].kind is RelationKind.STATE,
+            tick=tick,
         ):
             conflicts.append(
                 Conflict(
@@ -144,6 +151,7 @@ def functional_conflicts(
             group,
             differ="subject",
             skip_unknown=by_key[group[0].predicate_key or ""].kind is RelationKind.STATE,
+            tick=tick,
         ):
             conflicts.append(
                 Conflict(
@@ -168,6 +176,7 @@ def structural_conflicts(
     *,
     kinds: Mapping[uuid.UUID, str | None],
     said: Mapping[uuid.UUID, str],
+    tick: Callable[[], object] = lambda: None,
 ) -> list[Conflict]:
     """What the vocabulary rules out among ``facts``.
 
@@ -193,6 +202,7 @@ def structural_conflicts(
 
     back: dict[tuple[str, uuid.UUID, uuid.UUID], list[FactData]] = {}
     for fact in live:
+        tick()
         relation = relations.get(fact.predicate_key or "")
         if relation is None:
             continue
@@ -221,6 +231,7 @@ def structural_conflicts(
 
     by_thing: dict[uuid.UUID, list[FactData]] = {}
     for fact in live:
+        tick()
         if fact.id not in said:
             continue
         kind, mine = kinds.get(fact.subject_id), said[fact.id]

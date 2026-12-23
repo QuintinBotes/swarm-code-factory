@@ -137,7 +137,7 @@ export function TextField({
   maxLength?: number;
   pattern?: string;
   title?: string;
-  type?: "text" | "password" | "number";
+  type?: "text" | "password" | "number" | "datetime-local";
   min?: number;
   max?: number;
   autoComplete?: string;

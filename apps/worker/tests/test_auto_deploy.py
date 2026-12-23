@@ -305,7 +305,9 @@ def test_a_change_above_low_always_waits(factory: sessionmaker[Session], risk: R
 def _later_attempt(factory: sessionmaker[Session]) -> None:
     with factory() as s:
         run = s.scalars(select(WorkflowRun.id)).one()
-        s.add(_classified(RiskClass.HIGH, None, run, created_at=NOW + timedelta(hours=1)))
+        # After the first one's, also when the suite began hours ago.
+        later = datetime.now(UTC) + timedelta(hours=1)
+        s.add(_classified(RiskClass.HIGH, None, run, created_at=later))
         s.commit()
 
 

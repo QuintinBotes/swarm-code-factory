@@ -3552,6 +3552,9 @@ export interface ChangeOut {
 /** An entity's change timeline (GET /world/entities/{id}/changes). */
 export interface ChangesOut {
   items: ChangeOut[];
+  /** The things in the facts, by the id the fact gives. */
+  things?: Record<string, { id: string; label: string }>;
+  next_cursor?: number | null;
 }
 
 /** One functional conflict / unordered succession / reasoning violation. */
@@ -3587,6 +3590,68 @@ export interface WorldStatementIn {
   object_id?: string;
   object?: string;
   value?: string;
+}
+
+/** What a scenario supposes: a fact more, another in its place, or one less. */
+export interface WorldScenarioChangeIn {
+  action: "add" | "change" | "withdraw";
+  fact_id: string | null;
+  /** One that names its thing says `subject`. */
+  statement: Partial<WorldStatementIn & { subject: string }> | null;
+}
+
+export interface WorldScenarioChangeOut extends WorldScenarioChangeIn {
+  /** The fact it changes or withdraws, in words. */
+  fact: string | null;
+  /** What it says instead, in words; null once that was removed for good. */
+  text: string | null;
+}
+
+/** What if this were so (GET /world/scenarios). Nothing in it is a fact. */
+export interface WorldScenarioOut {
+  id: string;
+  name: string;
+  at: string;
+  as_of: string;
+  started_at: string;
+  owner_name: string | null;
+  can_edit: boolean;
+}
+
+export interface WorldScenarioDetailOut extends WorldScenarioOut {
+  changes: WorldScenarioChangeOut[];
+}
+
+/** What is left out is now, or stays as it is. */
+export interface WorldScenarioIn {
+  name: string;
+  at?: string;
+  as_of?: string;
+}
+
+export interface WorldScenarioFactOut {
+  text: string;
+  subject: { id: string; label: string; type_key: string | null };
+  valid_from: string | null;
+  valid_from_precision: WorldPrecision;
+  valid_to: string | null;
+  valid_to_precision: WorldPrecision;
+  /** What works it out; null when it is stated. */
+  rule: string | null;
+  because: string[];
+}
+
+/** What would follow from a scenario (GET /world/scenarios/{id}/result). */
+export interface WorldScenarioResultOut {
+  /** The limit it goes over; then all else is empty. */
+  refused: string | null;
+  problems: string[];
+  added: WorldScenarioFactOut[];
+  gone: WorldScenarioFactOut[];
+  conflicts: { kind: string; detail: string; facts: string[] }[];
+  specs: { spec_key: string; name: string; version: number }[];
+  /** What really changed since it started; `next_cursor` is set when there is more. */
+  changed: ChangesOut;
 }
 
 /** Why a person withdraws a fact. */

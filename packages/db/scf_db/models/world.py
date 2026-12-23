@@ -668,6 +668,52 @@ class WorldMessage(WorkspaceScopedModel):
     cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 8), default=Decimal(0), nullable=False)
 
 
+class WorldScenario(WorkspaceScopedModel):
+    """A "what if" that a person tries on the facts (#783). Nothing in it is a fact.
+
+    The workspace can open it; its owner or an admin changes it.
+    """
+
+    __tablename__ = "world_scenario"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("app_user.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    #: World time: what follows is shown from this moment on.
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: Record time: it starts from the facts SCF knew then.
+    as_of: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    #: What really changed is told from this moment on.
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorldScenarioChange(WorkspaceScopedModel):
+    """One thing a scenario changes, never what follows from it (#783)."""
+
+    __tablename__ = "world_scenario_change"
+    __table_args__ = (
+        CheckConstraint(
+            "action IN ('add','change','withdraw')", name="world_scenario_change_action"
+        ),
+        Index("ix_world_scenario_change_scenario", "scenario_id", "position"),
+    )
+
+    scenario_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_scenario.id", ondelete="CASCADE"), nullable=False
+    )
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    #: ``add`` | ``change`` | ``withdraw``.
+    action: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: The fact it changes or withdraws. No foreign key: a fact is never deleted.
+    fact_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+    #: What it says instead; empty for a withdrawal, and once its words were removed for good.
+    payload: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+
+
 class WorldJob(WorkspaceScopedModel):
     """One kind of upkeep of a workspace's world model, run in the background (#762)."""
 
