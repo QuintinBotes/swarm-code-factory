@@ -120,6 +120,7 @@ from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import (
+    REVISION_BRANCH_KEY,
     STATION_KEY,
     CheckRun,
     RunWorkspace,
@@ -899,14 +900,8 @@ def execute_run(
     parsed, events = with_tests_command(pin_policy_commit(run.objective)), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    if events is not None and isinstance(client, ResilientModelClient):
-
-        def on_model_event(event: dict[str, Any]) -> None:
-            events.emit(
-                RunEventDraft(type=RunEventType.AGENT_MESSAGE, summary=event["text"], payload=event)
-            )
-
-        client.on_event = on_model_event
+    if events is not None:
+        record_model_events(client, events, role=BUILDER)
     if parsed.run_kind == "report":
         from scf_worker.report_run import finish_report, report_workspace
 
@@ -987,21 +982,25 @@ def _record_work(result: AgentRunResult, parsed: AgentObjective, workspace: RunW
     tree, git_dir = workspace.path, workspace.git_dir
     head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
     result.artifacts["head_commit"] = head
-    result.artifacts["base_commit"] = workspace.base_commit
+    base = workspace.base_commit
+    if parsed.context.get(REVISION_BRANCH_KEY):
+        # It continued on the run's earlier commits: the change is all of them (#1071).
+        base = _git(tree, "merge-base", policy_ref(parsed), head, git_dir=git_dir).stdout.strip()
+    result.artifacts["base_commit"] = base
     # The run's checks read the policy where its preflight did (#681).
     result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
-    if head != workspace.base_commit:  # the run committed: record what (#533)
-        diff = f"{workspace.base_commit}..{head}"
+    if head != base:  # the run committed: record what (#533)
+        diff = f"{base}..{head}"
         result.repo_change_sets = [
             RepoChangeSet(
                 repo=str(parsed.context.get("repo_full_name") or ""),
                 branch_name=workspace.branch,
-                base_commit_sha=workspace.base_commit,
+                base_commit_sha=base,
                 head_commit_sha=head,
                 changed_files=_git(
                     tree, "diff", "--name-only", diff, git_dir=git_dir
                 ).stdout.splitlines(),
-                diff_stat=_diff_stat(tree, workspace.base_commit, git_dir),
+                diff_stat=_diff_stat(tree, base, git_dir),
                 has_changes=True,
             )
         ]
@@ -1011,7 +1010,7 @@ def _record_work(result: AgentRunResult, parsed: AgentObjective, workspace: RunW
         "log",
         "--reverse",
         "--format=%aI",
-        f"{workspace.base_commit}..HEAD",
+        f"{base}..HEAD",
         git_dir=git_dir,
     ).stdout.split()
     if authored:
@@ -1274,13 +1273,18 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
     head = result.artifacts.get("head_commit")
     runs = []
     if result.status == RunStatus.SUCCEEDED and repo_path and head:
-        mirror = Path(str(repo_path))
+        mirror, target = Path(str(repo_path)), run.objective.primary_repo_target
         try:
             policy = policy_at(mirror, policy_ref(run.objective, result.artifacts))
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command
         runs = run_declared_checks(
-            mirror, str(head), policy, run_id=run.run_id, workspace_id=run.workspace_id
+            mirror,
+            str(head),
+            policy,
+            base=target.base_branch if target else result.artifacts.get("base_commit"),
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
         )
     failed = [r.id for r in runs if not r.passed]
     if runs:
@@ -1494,6 +1498,23 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
         session_factory=create_session_factory(),
         redact=_default_redactor(),
     )
+
+
+def record_model_events(client: ModelClient, events: RunRecord, *, role: str) -> None:
+    """Put ``client``'s waits and its fallback (#944) in the run's events, as ``role``'s."""
+    if not isinstance(client, ResilientModelClient):
+        return
+
+    def on_event(event: dict[str, Any]) -> None:
+        events.emit(
+            RunEventDraft(
+                type=RunEventType.AGENT_MESSAGE,
+                summary=f"{role}: {event['text']}",
+                payload={**event, "role": role},
+            )
+        )
+
+    client.on_event = on_event
 
 
 def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:

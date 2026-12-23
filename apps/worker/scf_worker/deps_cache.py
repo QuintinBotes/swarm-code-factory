@@ -48,9 +48,13 @@ KEPT = 3
 _FAILURES = (OSError, subprocess.SubprocessError)
 
 
-def _git(worktree: Path, *args: str) -> str:
+def _git(git_dir: Path, *args: str) -> str:
     return subprocess.run(  # nosec B603 B607  # git with an argv list; no shell
-        ["git", "-C", str(worktree), *args], check=True, capture_output=True, text=True, timeout=60
+        ["git", f"--git-dir={git_dir}", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=60,
     ).stdout
 
 
@@ -65,7 +69,7 @@ def _copy(source: Path, target: Path) -> None:
 class DepsCache:
     """One repository's entries, at one commit's lockfiles."""
 
-    worktree: Path
+    git_dir: Path
     folder: Path
     lock: str
     commit: str
@@ -73,19 +77,21 @@ class DepsCache:
     @classmethod
     def of(
         cls,
-        worktree: Path,
+        git_dir: Path,
         setup: PolicySetup,
         *,
         root: str,
         workspace_id: uuid.UUID,
         image: str | None,
     ) -> DepsCache | None:
-        """The cache for ``worktree``, whose sandbox has not started: later its ``.git``
-        file cannot be trusted. ``None`` when no lockfile pins what the setup installs."""
+        """The cache for the checkout whose repository, on the worker's side, is ``git_dir``.
+        ``None`` when no lockfile pins what the setup installs."""
         try:
-            commit = _git(worktree, "rev-parse", "HEAD").strip()
-            repository = _git(worktree, "rev-parse", "--git-common-dir").strip()
-            tree = _git(worktree, "ls-tree", "-r", "-z", commit).split("\0")
+            commit = _git(git_dir, "rev-parse", "HEAD").strip()
+            repository = _git(
+                git_dir, "rev-parse", "--path-format=absolute", "--git-common-dir"
+            ).strip()
+            tree = _git(git_dir, "ls-tree", "-r", "-z", commit).split("\0")
         except _FAILURES:
             return None
         locks = [e for e in tree if PurePosixPath(e.partition("\t")[2]).name in LOCKFILES]
@@ -93,7 +99,7 @@ class DepsCache:
             return None
         key = _sha([repository, setup.command, sorted(setup.registries), image])
         folder = Path(root) / "deps-cache" / str(workspace_id) / key
-        return cls(worktree, folder, _sha(locks), commit)
+        return cls(git_dir, folder, _sha(locks), commit)
 
     def restore(self, deps: Path) -> str | None:
         """Copy the newest entry this commit may read into the empty ``deps``; its commit."""
@@ -136,7 +142,7 @@ class DepsCache:
 
     def _descends_from(self, commit: str) -> bool:
         try:
-            _git(self.worktree, "merge-base", "--is-ancestor", commit, self.commit)
+            _git(self.git_dir, "merge-base", "--is-ancestor", commit, self.commit)
         except _FAILURES:
             return False
         return True

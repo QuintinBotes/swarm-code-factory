@@ -174,18 +174,13 @@ def test_cleanup_reports_false_when_the_database_is_down() -> None:
     assert cleanup(CleanupInput(workflow_run_id=uuid.uuid4(), workspace_id=WS)) is False
 
 
-def test_cleanup_reports_false_when_git_cannot_remove_the_worktree(
+def test_cleanup_reports_false_when_git_cannot_list_the_worktrees(
     factory: sessionmaker[Session], mirror: Path
 ) -> None:
     task_id = _seed_task(factory)
     run_id = uuid.uuid4()
     worktree = _leftover_agent_worktree(factory, mirror, task_id, run_id)
-    # A locked worktree refuses a single ``remove --force``: a real git failure.
-    subprocess.run(
-        ["git", "-C", str(mirror), "worktree", "lock", str(worktree)],
-        check=True,
-        capture_output=True,
-    )
+    (mirror / "objects").rename(mirror / "gone")  # no repository any more: a real git failure
 
     cleanup = tm.make_cleanup_fn(factory)
 

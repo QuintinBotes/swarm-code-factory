@@ -662,7 +662,8 @@ def _pod_labels(values: dict[str, str]) -> dict[str, str]:
 
 def _pending_reason(pod: Any) -> tuple[str, bool]:
     """Why a pod is not running yet, and whether waiting longer cannot help."""
-    for status in pod.status.container_statuses or []:
+    init = getattr(pod.status, "init_container_statuses", None) or []
+    for status in [*init, *(pod.status.container_statuses or [])]:
         waiting = getattr(status.state, "waiting", None)
         if waiting is not None and waiting.reason:
             text = f"{waiting.reason}: {waiting.message or ''}".rstrip(": ")

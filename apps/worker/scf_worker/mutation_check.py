@@ -113,6 +113,8 @@ def mutation_facts(
             with _sandbox_commands(
                 worktree,
                 policy,
+                repo=mirror,
+                base=base,
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=_check_settings(settings),

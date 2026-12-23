@@ -1,9 +1,10 @@
 """A real container sandbox on the main run path sees one run's checkout (#237).
 
 Opt in with ``SCF_SANDBOX_DOCKER_TESTS=1`` and a curated ``SCF_SANDBOX_IMAGE_PYTHON``
-(any image with a POSIX shell, ``find`` and ``tini`` that runs as uid 10001, such as
-``deploy/sandbox/base.Dockerfile``). The worktree volume is a local volume bound to a
-temporary directory, so this test plays the worker that mounts it.
+(any image with a POSIX shell, ``find``, ``ps``, ``tini`` and a git that accepts another
+uid's checkout, running as uid 10001, such as ``deploy/sandbox/base.Dockerfile``). The
+worktree volume is a local volume bound to a temporary directory, so this test plays the
+worker that mounts it.
 """
 
 from __future__ import annotations
@@ -190,6 +191,55 @@ def test_a_rust_and_pnpm_repository_runs_its_tests_in_the_polyglot_image(
     assert check.passed, check.output_tail
     assert "test adds ... ok" in check.output_tail
     assert re.search(r"^\S+ pass 1$", check.output_tail, re.MULTILINE), check.output_tail
+
+
+def test_git_and_ps_work_in_the_sandbox_of_a_check(tmp_path: Path, docker_volume) -> None:
+    """#1069: as another uid than the checkout's, and with no trace of the mirror."""
+    volume, root = docker_volume
+    settings = SandboxSettings(
+        kind=SandboxKind.CONTAINER,
+        docker_host=os.environ.get("DOCKER_HOST", "unix:///var/run/docker.sock"),
+        worktree_volume=volume,
+        worktree_root=str(root),
+        image_python=_IMAGE,
+    )
+    repo = _repo(tmp_path)
+
+    def git(*args: str) -> str:
+        argv = ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args]
+        return subprocess.run(
+            argv, cwd=repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("branch", "scf/run-other")
+    git("checkout", "-q", "-b", "work")
+    git("commit", "-q", "--allow-empty", "-m", "change")
+    head, refs = git("rev-parse", "HEAD"), git("for-each-ref")
+    commands = {
+        "head": f'test "$(git rev-parse HEAD)" = {head}',
+        "status": 'git status && test -z "$(git status --porcelain)"',
+        "files": "git ls-files --error-unmatch README.md",
+        "diff": "git diff --exit-code main && git diff --exit-code origin/main",
+        "log": 'test "$(git log --format=%s | tr "\\n" " ")" = "change init "',
+        "branches": "! git rev-parse --verify --quiet scf/run-other",
+        "clean_environment": "env -i PATH=$PATH git clone -q /workspace /tmp/clone",
+        "commit": "git -c user.name=x -c user.email=x@x commit --allow-empty -m planted"
+        " && git branch -f main HEAD && echo 'exit 1' > .git/hooks/pre-commit",
+        "ps": "ps -o comm= -p 1",
+    }
+    runs = run_declared_checks(
+        repo,
+        head,
+        Policy.model_validate({"repo_id": "s", "languages": ["python"], "commands": commands}),
+        base="main",
+        run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        settings=settings,
+    )
+    assert {r.id: r.output_tail for r in runs if not r.passed} == {}
+    assert len(runs) == len(commands)
+    assert git("for-each-ref") == refs
+    assert list(root.iterdir()) == []
 
 
 DEPLOY = Path(__file__).resolve().parents[3] / "deploy"

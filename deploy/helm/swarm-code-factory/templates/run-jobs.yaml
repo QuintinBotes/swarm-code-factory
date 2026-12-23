@@ -27,7 +27,7 @@ metadata:
 rules:
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [create, get, list, watch, delete]
+    verbs: [create, get, list, delete]
   # Why a run's pod does not start.
   - apiGroups: [""]
     resources: [pods]

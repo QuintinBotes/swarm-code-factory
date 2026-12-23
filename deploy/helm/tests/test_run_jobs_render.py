@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from functools import cache
+from pathlib import Path
 
 import pytest
 import yaml
@@ -77,7 +79,7 @@ def test_the_worker_may_manage_jobs_and_only_create_secrets_in_the_release_names
     assert not [d for d in docs if d["kind"].startswith("ClusterRole")]
     role, binding = _one(docs, "Role", "scf-run"), _one(docs, "RoleBinding", "scf-run")
     assert _granted(role) == {
-        "jobs": {"create", "get", "list", "watch", "delete"},
+        "jobs": {"create", "get", "list", "delete"},
         "pods": {"get", "list"},
         # Each run's token (owner decision of 2026-12-22); it can read none back.
         "secrets": {"create"},
@@ -150,6 +152,44 @@ def test_run_pods_reach_only_the_api_dns_the_cluster_api_and_the_model() -> None
     assert "egress" not in _one(docs, "NetworkPolicy", "scf-sandbox", "scf-sandbox")["spec"]
 
 
+def test_only_its_own_policy_keeps_a_run_pod_from_the_web_app() -> None:
+    """What a run pod waits for before it starts: allowing port 3000 out would end every run."""
+    docs = _render()
+    env = _one(docs, "ConfigMap", "scf-env")["data"]
+    assert env["SCF_RUN_K8S_POLICY_CHECK_ADDRESS"] == "scf-web:3000"
+    _, own = _one(docs, "NetworkPolicy", "scf-web")["spec"]["ingress"]
+    workers, runs = own["from"]
+    [release, component] = workers["podSelector"]["matchExpressions"]
+    assert release["values"] == ["scf"] and component["values"] == ["worker", "temporal-worker"]
+    assert runs == {"podSelector": {"matchLabels": {RUN_UNIT_LABEL: "true"}}}
+    assert own["ports"] == [{"protocol": "TCP", "port": 3000}]
+    for rule in _one(docs, "NetworkPolicy", "scf-run")["spec"]["egress"]:
+        ports = rule.get("ports")
+        assert ports, f"every port is open to {rule['to']}, the web app's among them"
+        for port in ports:
+            first = port["port"]
+            assert isinstance(first, int), f"name the port as a number: {port}"
+            assert not first <= 3000 <= port.get("endPort", first), f"the web app's port: {rule}"
+
+
+@pytest.mark.parametrize(
+    ("setting", "address"),
+    [
+        ("web.enabled=false", None),
+        ("networkPolicy.enabled=false", None),
+        ("runs.policyCheckAddress=probe.example:80", "probe.example:80"),
+    ],
+)
+def test_without_the_web_app_as_the_address_it_stays_closed_to_run_pods(
+    setting: str, address: str | None
+) -> None:
+    docs = _render(setting)
+    env = _one(docs, "ConfigMap", "scf-env")["data"]
+    assert env.get("SCF_RUN_K8S_POLICY_CHECK_ADDRESS") == address
+    web = [d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "scf-web"]
+    assert RUN_UNIT_LABEL not in str(web)
+
+
 def test_the_model_destinations_are_the_operators() -> None:
     docs = _render(
         "runs.egress.model[0].to[0].ipBlock.cidr=203.0.113.0/24",
@@ -172,6 +212,18 @@ def test_a_render_that_lacks_what_run_jobs_need_names_the_value(
 ) -> None:
     result = _helm_template(*args)
     assert result.returncode != 0 and named in result.stderr
+
+
+def test_the_production_values_show_what_a_render_without_a_cluster_needs(tmp_path: Path) -> None:
+    text = (CHART_DIR / "values-production.yaml").read_text()
+    block = re.search(r"^# runs:\n(?:#  .*\n)+", text, re.MULTILINE)
+    assert block is not None
+    shown = tmp_path / "shown.yaml"
+    shown.write_text(re.sub(r"^# ", "", block[0], flags=re.MULTILINE))
+    result = _helm_template(
+        *PRODUCTION, "-f", str(shown), "--set", "sandbox.kubernetes.worktreeClaim=w"
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_without_network_policies_the_cluster_address_is_not_needed() -> None:

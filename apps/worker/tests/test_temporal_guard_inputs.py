@@ -25,20 +25,25 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 from scf_db.models import (
+    ApprovalRequest,
+    ApprovalStatus,
     KnowledgeSource,
     KnowledgeSyncRun,
     Project,
     RepositoryConnection,
     SkillProfile,
     Task,
+    User,
     WorkflowRun,
     Workspace,
 )
+from scf_db.models.audit import AuditLog
 from scf_db.models.enums import KnowledgeSourceKind, RunStatus
 from scf_worker import temporal_services
 from scf_worker.temporal_main import build_activities
@@ -376,12 +381,102 @@ async def test_a_source_whose_syncs_fail_is_a_warning_and_holds_nothing(
     assert _context(factory, run_id, "knowledge_failed") == ["broken"]
 
 
-async def test_the_plan_phase_requires_the_plan_gate(
+async def _approved_spec(factory: sessionmaker[Session], run_id: uuid.UUID) -> uuid.UUID:
+    """The run's spec gate as the worker opens it, approved by a person."""
+    approval_id = uuid.UUID(await _open_gate(factory, run_id, "spec"))
+    with factory() as s:
+        request = s.get_one(ApprovalRequest, approval_id)
+        user = User(workspace_id=WS, email="p@acme.test")
+        s.add(user)
+        s.flush()
+        request.status, request.decided_by_id = ApprovalStatus.APPROVED, user.id
+        request.decided_at = datetime.now(UTC)
+        s.commit()
+        return request.id
+
+
+def _skips(factory: sessionmaker[Session]) -> list[AuditLog]:
+    with factory() as s:
+        return list(s.scalars(select(AuditLog).where(AuditLog.action == "plan_gate.skipped")))
+
+
+async def test_a_run_with_no_plan_skips_its_gate_on_the_spec_approval_that_said_so(
     factory: sessionmaker[Session], mirrors: Path
 ) -> None:
     run_id = _seed(factory)
+    spec_id = await _approved_spec(factory, run_id)
 
-    assert (await _load(factory, run_id, phase="plan")).plan_required is True
+    first = await _load(factory, run_id, phase="plan")
+    again = await _load(factory, run_id, phase="plan")  # an activity retry
+
+    assert first == again
+    # A worker from before the skip reads only this, and opens the gate.
+    assert first.plan_required is True
+    assert first.plan_skip is not None
+    assert first.plan_skip["spec_approval_id"] == str(spec_id)
+    [entry] = _skips(factory)
+    assert (entry.actor_type, entry.actor_id) == ("system", None)
+    assert (entry.target_id, entry.scope_id) == (spec_id, run_id)
+    assert entry.details["spec_approved_by"] == first.plan_skip["spec_approved_by"]
+    # What the builder and the run's page are told: there is no plan, and why.
+    assert _context(factory, run_id, "plan") == {"missing": first.plan_skip["reason"]}
+
+
+def _with_a_spec(session: Session, run: WorkflowRun, _: ApprovalRequest) -> None:
+    session.get_one(Task, run.task_id).spec_id = uuid.uuid4()  # not even readable
+
+
+def _task_asks(session: Session, run: WorkflowRun, _: ApprovalRequest) -> None:
+    session.get_one(Task, run.task_id).requires_approval = {"plan": True}
+
+
+def _objective_asks(_: Session, run: WorkflowRun, __: ApprovalRequest) -> None:
+    run.context = {**run.context, "trigger": {"objective": {"requires_approval": {"plan": True}}}}
+
+
+def _opened_before(_: Session, __: WorkflowRun, spec: ApprovalRequest) -> None:
+    spec.payload = {k: v for k, v in spec.payload.items() if k != "no_plan"}
+
+
+def _by_policy(_: Session, __: WorkflowRun, spec: ApprovalRequest) -> None:
+    spec.decided_by_id = None
+
+
+def _not_approved(_: Session, __: WorkflowRun, spec: ApprovalRequest) -> None:
+    spec.status = ApprovalStatus.PENDING
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_with_a_spec, _task_asks, _objective_asks, _opened_before, _by_policy, _not_approved],
+)
+async def test_the_plan_gate_opens_when_in_doubt(
+    factory: sessionmaker[Session], mirrors: Path, change: Any
+) -> None:
+    run_id = _seed(factory)
+    spec_id = await _approved_spec(factory, run_id)
+    with factory() as s:
+        change(s, s.get_one(WorkflowRun, run_id), s.get_one(ApprovalRequest, spec_id))
+        s.commit()
+
+    guard = await _load(factory, run_id, phase="plan")
+
+    assert (guard.plan_required, guard.plan_skip) == (True, None)
+    assert _skips(factory) == []
+
+
+async def test_a_spec_gate_promises_nothing_when_the_plan_gate_will_open(
+    factory: sessionmaker[Session], mirrors: Path
+) -> None:
+    run_id = _seed(factory)
+    with factory() as s:
+        _task_asks(s, s.get_one(WorkflowRun, run_id), ApprovalRequest())
+        s.commit()
+
+    approval_id = uuid.UUID(await _open_gate(factory, run_id, "spec"))
+
+    with factory() as s:
+        assert "no_plan" not in s.get_one(ApprovalRequest, approval_id).payload
 
 
 async def test_a_run_outside_the_workspace_is_refused(

@@ -483,7 +483,10 @@ def test_the_runner_that_made_a_change_leaves_its_pr_gate_to_another_person(
     s.flush()
 
     def leased(
-        owner: uuid.UUID, workflow: WorkflowRun | None, artifacts: dict[str, str]
+        owner: uuid.UUID,
+        workflow: WorkflowRun | None,
+        artifacts: dict[str, str],
+        at: str = "b" * 40,
     ) -> uuid.UUID:
         runner = ExternalRunner(workspace_id=TEST_WORKSPACE_ID, owner_user_id=owner, name="r")
         run = AgentRun(
@@ -501,7 +504,7 @@ def test_the_runner_that_made_a_change_leaves_its_pr_gate_to_another_person(
                 started_by=owner,
                 runner_id=runner.id,
                 repo="acme/app",
-                base_commit="b" * 40,
+                base_commit=at,
                 branch="scf/run",
             )
         )
@@ -510,7 +513,9 @@ def test_the_runner_that_made_a_change_leaves_its_pr_gate_to_another_person(
 
     made = {"base_commit": "b" * 40, "head_commit": "c" * 40}
     first_run = leased(first, workflows[0], made)
-    second_run = leased(second, workflows[0], {**made, "head_commit": "d" * 40})
+    # Both are revisions, leased at the first run's head: only one of them commits.
+    second_run = leased(second, workflows[0], {**made, "head_commit": "d" * 40}, "c" * 40)
+    leased(idle, workflows[0], made, "c" * 40)
     leased(idle, workflows[0], {})
     leased(idle, workflows[0], {**made, "head_commit": made["base_commit"]})
     leased(elsewhere, workflows[1], made)

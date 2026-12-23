@@ -91,8 +91,9 @@ left, the role's model in `SCF_MODEL_FALLBACKS` takes over for the rest of the r
 - Each wait and the fallback are events of the run (`model_retry`, `model_fallback`), its
   result keeps `artifacts.model_fallback`, each commit's `Assisted-by:` names the model
   that ran, and the cost ledger records every call under the provider and model that
-  answered it. The checks after a run have no event stream: their verdict and ledger rows
-  name the model that answered.
+  answered it. The reviewer's and the adversary's waits and fallback are events of the
+  builder's run they judge, each with its `role`; as they come after the run's end, a
+  client that followed it live reads them by asking for its events again.
 
 ---
 

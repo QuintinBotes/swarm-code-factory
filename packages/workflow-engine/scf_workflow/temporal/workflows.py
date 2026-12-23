@@ -49,6 +49,7 @@ with workflow.unsafe.imports_passed_through():
         EVENT_CHANGE_INTEGRATED,
         EVENT_CHANGES_REQUESTED,
         EVENT_PLAN_APPROVED,
+        EVENT_PLAN_GATE_SKIPPED,
         EVENT_RESUME,
         EVENT_REVIEW_APPROVED,
         EVENT_SPEC_APPROVED,
@@ -113,6 +114,9 @@ CHANGE_INTEGRATED_PATCH = "change-integrated-614"
 ADMISSION_PATCH = "admission-609"
 #: The control event of that refusal, and the run's failure reason.
 EVENT_ADMISSION_REFUSED = "admission_refused"
+#: A run with no plan to approve goes from its spec's approval to the build. A history
+#: recorded before it opened the plan gate, whatever its guard inputs say.
+PLAN_GATE_SKIP_PATCH = "plan-gate-skip"
 #: #625: a clarifier tries to answer a builder's question before a person is asked.
 CLARIFIER_PATCH = "clarifier-625"
 #: How a builder that has a question stops (``RunStopReason``).
@@ -237,7 +241,14 @@ class FeatureWorkflow:
 
             # plan gate is policy-conditional (load_guard_inputs).
             self._plan_guard = await self._load_guard_inputs("plan")
-            if self._plan_guard.plan_required:
+            skip = self._plan_guard.plan_skip
+            if skip and workflow.patched(PLAN_GATE_SKIP_PATCH):
+                # Not an approval: nobody approved a plan, for there is none.
+                self._check_cancel()
+                await self._control(
+                    WorkflowState.TASK_GENERATION, EVENT_PLAN_GATE_SKIPPED, [], payload=dict(skip)
+                )
+            elif self._plan_guard.plan_required:
                 policy = await self._create_approval("plan", [EVENT_PLAN_APPROVED])
                 ev = policy or await self._await_gate([EVENT_PLAN_APPROVED])
                 await self._apply_event(ev)  # plan_review → task_generation

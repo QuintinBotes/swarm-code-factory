@@ -4027,6 +4027,19 @@ export interface WorldProposalQuery {
   offset?: number;
 }
 
+/** How long the workspace keeps data, in days (`GET /workspace/retention`, #949); `null` keeps it. */
+export interface RetentionSetting {
+  /** A finished run's events, recordings and steps. */
+  run_log_days: number | null;
+  /** The search content of a source that no longer syncs. */
+  index_days: number | null;
+}
+
+/** The setting, and the name to type to delete the workspace. */
+export interface WorkspaceRetention extends RetentionSetting {
+  workspace_name: string;
+}
+
 /** A background task that failed for good (`GET /failed-tasks`, #950). */
 export interface FailedTask {
   id: string;

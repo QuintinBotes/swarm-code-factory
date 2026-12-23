@@ -292,6 +292,7 @@ A setting without a default fails every run with an error that names it.
 | `SCF_RUN_K8S_NAMESPACE` | none | the namespace of the Jobs and their Secrets |
 | `SCF_RUN_K8S_SERVICE_ACCOUNT` | none | what a run pod runs as |
 | `SCF_RUN_K8S_SECRET` | none | the Secret that holds the model credentials |
+| `SCF_RUN_K8S_POLICY_CHECK_ADDRESS` | none; the chart names its web app | the `host:port` a run pod waits to lose [before the run starts](kubernetes.md#one-job-per-agent-run); empty for no wait |
 | `SCF_SANDBOX_WORKTREE_VOLUME` | none on Kubernetes | the ReadWriteMany claim with checkouts and mirrors |
 | `SCF_SANDBOX_WORKTREE_ROOT` | none | where the worker mounts that claim; the mirrors must be under it |
 | `SCF_RUN_CPUS`, `SCF_RUN_MEMORY_MB`, `SCF_RUN_TMPFS_MB` | `2`, `2048`, `512` | a run pod's CPU, memory and `/tmp` |

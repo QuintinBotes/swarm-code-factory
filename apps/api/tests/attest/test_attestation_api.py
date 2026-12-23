@@ -735,6 +735,29 @@ def test_the_predicate_records_the_base_the_head_and_who_assisted(factory, signe
     assert predicate["repository"] == "acme/app"
 
 
+def test_a_later_attempt_that_committed_nothing_did_not_assist(factory, signer) -> None:
+    """#1071: it records the whole change, whose commits an earlier attempt wrote."""
+    run_id = _seed_run(factory)
+    _record_change(factory, run_id, head=HEAD)
+    with factory() as s:
+        wrote = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).one()
+        later = AgentRun(
+            workspace_id=WS,
+            workflow_run_id=run_id,
+            role=wrote.role,
+            model="gpt-6.1-sol",
+            output=wrote.output,
+            created_at=wrote.created_at + timedelta(minutes=1),
+        )
+        s.add(later)
+        s.commit()
+
+    predicate = _statement_of(factory, _mint(factory, signer, run_id)).predicate
+
+    assert predicate["head_commit"] == HEAD
+    assert predicate["assisted_by"] == [{"agent": "scf-agent", "model": "claude-sonnet-4-5"}]
+
+
 def _store_fixture(factory: sessionmaker[Session]) -> tuple[uuid.UUID, dict[str, Any]]:
     """Store the attestation signed by the code before #214, as its row was written."""
     fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))

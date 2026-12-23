@@ -43,6 +43,8 @@ EVENT_CANCEL = "cancel"
 EVENT_CHANGE_INTEGRATED = "change_integrated"
 #: The control event that ends a run whose target asked for a branch only (#931).
 EVENT_BRANCH_DELIVERED = "branch_delivered"
+#: The control event of a run with no plan, whose plan gate the spec's approval covers.
+EVENT_PLAN_GATE_SKIPPED = "plan_gate_skipped"
 
 
 @dataclass
@@ -257,6 +259,9 @@ class GuardInputs:
     """IO-resolved guard data the workflow then evaluates deterministically."""
 
     plan_required: bool = True
+    #: Why no plan gate opens and which spec approval covers it; ``None`` opens the gate.
+    #: ``plan_required`` stays true beside it, so a worker that cannot read this opens it.
+    plan_skip: dict[str, str] | None = None
     preconditions: dict[str, bool] = field(default_factory=dict)
     ci_status_green: bool | None = None
     spec_validated: bool | None = None
@@ -464,6 +469,7 @@ __all__ = [
     "EVENT_CHANGES_REQUESTED",
     "EVENT_CHANGE_INTEGRATED",
     "EVENT_PLAN_APPROVED",
+    "EVENT_PLAN_GATE_SKIPPED",
     "EVENT_RESUME",
     "EVENT_REVIEW_APPROVED",
     "EVENT_SPEC_APPROVED",

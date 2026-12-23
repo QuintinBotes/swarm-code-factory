@@ -18,11 +18,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Engine, func, or_, select, text
+from sqlalchemy import Engine, exists, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from scf_contracts.enums import RunStopReason
-from scf_db.models import AgentRun, ApprovalRequest, WorkflowRun
+from scf_db.models import AgentRun, ApprovalRequest, ExternalRun, WorkflowRun
 from scf_db.models.enums import ApprovalGate, ApprovalStatus, RunStatus, WorkflowState
 from scf_db.models.factory_metrics import CHANGE_CLOSED, CHANGE_LANDED
 from scf_obs.metrics import RecordingMetrics, get_metrics
@@ -230,6 +230,12 @@ class HealthSampler:
                 AgentRun.created_at,
                 AgentRun.started_at,
                 AgentRun.output["stop_reason"].as_string(),
+                # Ready for an external runner to take (#208). Until its base commit is
+                # known, a run with a repository still waits for SCF's own worker.
+                exists().where(
+                    ExternalRun.agent_run_id == AgentRun.id,
+                    or_(ExternalRun.repo.is_(None), ExternalRun.base_commit.is_not(None)),
+                ),
             ).where(
                 AgentRun.role == "primary",
                 or_(AgentRun.status.in_(_OPEN), ended_at > since),
@@ -238,7 +244,7 @@ class HealthSampler:
         ages = {status: [0.0] for status in _OPEN}
         starts: set[uuid.UUID] = set()
         ends: set[uuid.UUID] = set()
-        for run_id, status, profile, confidence, created, started, stop_reason in rows:
+        for run_id, status, profile, confidence, created, started, stop_reason, runners in rows:
             if started and _utc(started) > since:
                 starts.add(run_id)
                 if run_id not in self._started:
@@ -246,6 +252,8 @@ class HealthSampler:
                     self._metrics.record_run_start(delay_seconds=delay)
             if status in _OPEN:
                 begun = started if status is RunStatus.RUNNING and started else created
+                if status is RunStatus.PENDING and runners:
+                    begun = now  # nothing of SCF's own is late
                 ages[status].append((now - _utc(begun)).total_seconds())
                 continue
             ends.add(run_id)

@@ -35,6 +35,7 @@ __all__ = [
     "checkout_git",
     "discover_agents_md",
     "load_agents_md",
+    "own_repository",
     "stage_all",
     "worktree_git_dir",
 ]
@@ -242,8 +243,87 @@ def stage_all(worktree: Path, git_dir: Path) -> None:
     subprocess.run([*git, "add", "-A", "--", ".", *excluded], check=True, capture_output=True)  # nosec B603  # git with an argv list; no shell
 
 
+#: The size and time of a file say whether it changed: the index is the worker's, and the
+#: sandbox sees another owner, and another inode when the volume is mounted elsewhere.
+_OWN_CONFIG = """\
+[core]
+\trepositoryformatversion = 0
+\tfilemode = true
+\tbare = false
+\tlogallrefupdates = true
+\tcheckStat = minimal
+"""
+
+
+def own_repository(worktree: Path, git_dir: Path, base: str | None = None) -> None:
+    """Give the checkout ``worktree`` a repository of its own, for the commands of its sandbox.
+
+    git makes a worktree's ``.git`` a file that names the mirror, which no sandbox may see.
+    This puts a directory there instead, holding the checked-out commit, ``base`` and the
+    history between them (shallow below it), and the index. It has no remote and no setting
+    or branch of the mirror but ``base``. ``git_dir`` stays the checkout's repository for the
+    worker, which never reads this one: a sandbox can write anything in it (#1069).
+    """
+
+    def git(*args: str, stdin: str | None = None, env: dict[str, str] | None = None) -> str:
+        return _git(worktree, *args, git_dir=git_dir, stdin=stdin, env=env).stdout.strip()
+
+    head = git("rev-parse", "HEAD")
+    tip, branch = head, ""
+    if base:
+        with contextlib.suppress(SandboxError):  # its branch may be gone since the run started
+            tip = git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+            other, _, name = git("rev-parse", "--symbolic-full-name", base).partition("refs/heads/")
+            branch = "" if other else name
+    listed = git("rev-list", "--boundary", f"{tip}...{head}").splitlines()
+    shallow = [line[1:] for line in listed if line.startswith("-")] or [head]
+
+    made = Path(tempfile.mkdtemp(prefix="scf-git-", dir=worktree.parent))
+    try:
+        for name in ("hooks", "info", "objects/pack", "refs/heads", "refs/tags"):
+            (made / name).mkdir(parents=True)
+        # git writes a pack in the object directory first and then renames it, so that is the
+        # new one: the mirror's may be read-only, or on another volume.
+        objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+        env = {
+            "GIT_OBJECT_DIRECTORY": str(made / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+        }
+        # No delta is searched for: what the mirror has packed is copied as it is.
+        git(
+            "pack-objects", "--quiet", "--revs", "--shallow", "--window=0", "--delta-base-offset",
+            str(made / "objects" / "pack" / "pack"),
+            stdin="".join(f"--shallow {commit}\n" for commit in shallow) + f"{head}\n{tip}\n",
+            env=env,
+        )  # fmt: skip
+        (made / "shallow").write_text("".join(f"{commit}\n" for commit in shallow))
+        (made / "config").write_text(_OWN_CONFIG)
+        (made / "HEAD").write_text(f"{head}\n")
+        if branch:
+            names = (f"refs/heads/{branch}", f"refs/remotes/origin/{branch}")
+            (made / "packed-refs").write_text("".join(f"{tip} {name}\n" for name in names))
+        # With its time: git compares it with the files' to know which to read again.
+        shutil.copy2(git_dir / "index", made / "index")
+
+        # An earlier sandbox of the same checkout may have left anything here.
+        old = worktree / ".git"
+        if old.is_dir() and not old.is_symlink():
+            shutil.rmtree(old)
+        else:
+            old.unlink(missing_ok=True)
+        made.rename(old)
+    except OSError as exc:
+        raise SandboxError(f"the checkout's own repository could not be made: {exc}") from exc
+    finally:
+        shutil.rmtree(made, ignore_errors=True)
+
+
 def _git(
-    repo_root: Path, *args: str, git_dir: Path | None = None
+    repo_root: Path,
+    *args: str,
+    git_dir: Path | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``git`` in ``repo_root``; ``git_dir`` names its repository when it is a run checkout."""
     argv = (
@@ -257,6 +337,8 @@ def _git(
             check=True,
             capture_output=True,
             text=True,
+            input=stdin,
+            env={**os.environ, **env} if env else None,
         )
     except FileNotFoundError as exc:  # git binary missing
         raise SandboxError("git executable not found") from exc
