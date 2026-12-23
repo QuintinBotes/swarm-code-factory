@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import html
 import io
 import json
@@ -193,14 +194,39 @@ def test_the_manifest_asks_for_what_scf_needs_and_no_webhook(fake: Fake) -> None
     assert fake.action.startswith("https://github.com/settings/apps/new?state=")
     assert fake.manifest["hook_attributes"]["active"] is False
     assert fake.manifest["public"] is False
-    assert fake.manifest["default_permissions"] == {
-        "contents": "write",
-        "pull_requests": "write",
-        "checks": "read",
-        "issues": "read",
-        "metadata": "read",
-    }
     assert fake.manifest["redirect_url"].startswith("http://127.0.0.1:")
+
+
+LEVELS = ("read", "write", "admin")
+
+
+def _permissions_scf_asks_for() -> dict[str, str]:
+    """The highest level of each permission in the code that narrows an App's token.
+
+    Such a permission set is written as a dict of literal levels, and nothing else is.
+    """
+    root = Path(__file__).resolve().parents[3]
+    asked: dict[str, str] = {}
+    for package in ("apps/api/scf_api", "apps/worker/scf_worker", "packages"):
+        for path in sorted((root / package).rglob("*.py")):
+            if {"tests", "node_modules", ".venv"} & set(path.relative_to(root).parts):
+                continue
+            if path == Path(cli_github.__file__).resolve():
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                if not isinstance(node, ast.Dict) or not node.keys:
+                    continue
+                levels = [v.value if isinstance(v, ast.Constant) else None for v in node.values]
+                if not set(levels) <= set(LEVELS):
+                    continue
+                for name, level in ast.literal_eval(node).items():
+                    asked[name] = max(asked.get(name, ""), level, key=["", *LEVELS].index)
+    return asked
+
+
+def test_the_manifest_asks_for_exactly_the_permissions_scf_uses() -> None:
+    manifest = cli_github.manifest("me", "http://127.0.0.1:1/callback")
+    assert manifest["default_permissions"] == _permissions_scf_asks_for()
 
 
 def test_an_organizations_app_is_created_under_the_organization(fake: Fake) -> None:

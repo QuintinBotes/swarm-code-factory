@@ -90,8 +90,15 @@ function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
     ),
     listPmLinks: vi.fn(() => Promise.resolve([] as PmLink[])),
     createPmConnection: vi.fn((body) =>
-      Promise.resolve(makeConn({ id: "conn-new", ...body })),
+      Promise.resolve({
+        ...makeConn({ id: "conn-new", ...body }),
+        webhook_secret: "made-on-connect",
+      }),
     ),
+    replacePmWebhookSecret: vi.fn((id: string) =>
+      Promise.resolve({ ...makeConn({ id }), webhook_secret: "made-again" }),
+    ),
+    pmWebhookUrl: (provider: string, id: string) => `https://scf.test/${provider}/${id}`,
     patchPmConnection: vi.fn((id: string, body) =>
       Promise.resolve(makeConn({ id, ...body })),
     ),
@@ -295,6 +302,44 @@ describe("PmIntegrationsView — detail", () => {
     );
   });
 
+  it("makes a new webhook secret only after saying the old one stops working", async () => {
+    const client = makeClient();
+    renderView(client);
+    await screen.findByTestId("pm-detail");
+
+    fireEvent.click(screen.getByTestId("pm-webhook-secret-new"));
+    expect(screen.getByRole("dialog")).toHaveTextContent(
+      "The old secret stops working at once.",
+    );
+    expect(client.replacePmWebhookSecret).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("pm-webhook-secret-confirm"));
+    expect(await screen.findByTestId("pm-webhook-secret")).toHaveTextContent(
+      "made-again",
+    );
+    expect(client.replacePmWebhookSecret).toHaveBeenCalledWith("conn-1");
+
+    // Closed, it is gone: opening the dialog again asks first.
+    fireEvent.click(screen.getByRole("button", { name: "I've saved it" }));
+    fireEvent.click(screen.getByTestId("pm-webhook-secret-new"));
+    expect(screen.queryByText("made-again")).not.toBeInTheDocument();
+  });
+
+  it("says so when a member may not make a new webhook secret", async () => {
+    renderView(
+      makeClient({
+        replacePmWebhookSecret: vi.fn(() =>
+          Promise.reject(new ApiError(403, "forbidden", null)),
+        ),
+      }),
+    );
+    await screen.findByTestId("pm-detail");
+
+    fireEvent.click(screen.getByTestId("pm-webhook-secret-new"));
+    fireEvent.click(screen.getByTestId("pm-webhook-secret-confirm"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/permission/);
+  });
+
   it("disconnects a connection", async () => {
     const client = makeClient();
     renderView(client);
@@ -410,6 +455,15 @@ describe("PmIntegrationsView — connect form", () => {
           conflict_policy: "external_wins",
         }),
       ),
+    );
+
+    // The webhook secret is shown once, with where to enter it.
+    const shown = await screen.findByTestId("pm-webhook-secret");
+    expect(shown).toHaveTextContent("made-on-connect");
+    expect(shown).toHaveTextContent("https://scf.test/jira/conn-new");
+    fireEvent.click(screen.getByRole("button", { name: "I've saved it" }));
+    await waitFor(() =>
+      expect(screen.queryByText("made-on-connect")).not.toBeInTheDocument(),
     );
   });
 

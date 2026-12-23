@@ -174,13 +174,13 @@ class _RepositoryReader:
         return policy.risk_rules if policy is not None else None
 
     def commit_sha(self, repo: str, ref: str) -> str:
-        with self._github(repo, "contents") as client:
+        with self._github(repo, {"contents": "read"}) as client:
             return client.commit_sha(repo, ref)
 
     def get_combined_status(self, repo_id: str, commit_sha: str) -> str:
         if not _FULL_SHA.fullmatch(commit_sha):  # it becomes part of the path that is read
             raise ValueError(f"{commit_sha!r} is not a commit's full hash")
-        with self._github(repo_id, "checks") as client:
+        with self._github(repo_id, {"checks": "read"}) as client:
             green, reason, _ = check_runs_verdict(client.check_runs_for_ref(repo_id, commit_sha))
         return "success" if green else reason
 
@@ -216,7 +216,7 @@ class _RepositoryReader:
         """
         why = f"the policy of {repo_id} could not be read"
         try:
-            with self._github(repo_id, "contents") as client:
+            with self._github(repo_id, {"contents": "read"}) as client:
                 for path in (POLICY_RELATIVE_PATH, LEGACY_POLICY_RELATIVE_PATH):
                     data = client.default_branch_file(repo_id, path.as_posix())
                     if data is not None:
@@ -230,13 +230,13 @@ class _RepositoryReader:
         except (ValueError, yaml.YAMLError):  # its message would quote the file
             raise GateBlockedError([f"{why}: it is not a valid policy"]) from None
 
-    def _github(self, repo_id: str, permission: str) -> GitHubClient:
+    def _github(self, repo_id: str, permissions: dict[str, str]) -> GitHubClient:
         with self._sessions() as session:
             client = workspace_github_client(
                 session,
                 self._workspace_id,
                 GitHubClient.owner_repo(repo_id),
-                permissions={permission: "read"},
+                permissions=permissions,
             )
         if client is None:
             raise _NoGitHubAppError

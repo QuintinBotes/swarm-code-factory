@@ -72,6 +72,7 @@ are identical across providers.
 | Linear | `linear` |
 | Asana | `asana` |
 | Monday.com | `monday` |
+| GitHub Issues | `github_issues` |
 | GitHub Projects | `github_projects` |
 | ClickUp | `clickup` |
 | Trello | `trello` |
@@ -90,6 +91,34 @@ up a tool that doesn't have a dedicated adapter without writing code.
 4. The **sync engine** reconciles work items in both directions, using content
    hashing to detect changes and a deterministic conflict policy so a two-sided
    edit never silently clobbers one side.
+
+### Receiving events: the webhook secret
+
+Each connection has its own webhook secret, and SCF refuses an event that is not signed
+with it. SCF shows the secret **once**, right after you connect the board, with the address
+to send events to. For GitHub Issues:
+
+1. In **Settings → Integrations**, connect the repository (`owner/name` as the external
+   project key). Its API token is what SCF comments, labels and closes issues with, so it
+   needs **Issues: Read and write** on that repository. The GitHub App only reads issues.
+2. Copy the **webhook address** and the **webhook secret** from the dialog.
+3. On GitHub, open the repository's **Settings → Webhooks → Add webhook**. Paste the
+   address as **Payload URL** and the secret as **Secret**, and choose
+   **application/json** as the content type.
+4. Under **Let me select individual events**, choose **Issues** and **Issue comments**.
+
+Lost the secret, or did it leak? **New webhook secret** on the connection makes another
+one (administrators only). The old one stops working at once: SCF refuses every event until
+you enter the new one at GitHub, and GitHub lists those deliveries as failed under
+**Recent deliveries**, where you can redeliver them. With the API:
+
+```bash
+curl -X POST "$SCF_API/integrations/pm/connections/<connection id>/webhook-secret" \
+  -H "Authorization: Bearer $ADMIN_KEY"
+```
+
+The answer's `webhook_secret` is the new secret. No other answer has it, and it is in no
+log, audit record or export. The audit log records who made it (`pm_webhook.secret_set`).
 
 ### Who may start a run with a label
 

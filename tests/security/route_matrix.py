@@ -239,6 +239,7 @@ DECLARED: dict[str, Permission] = {
             "PATCH /integrations/pm/connections/{connection_id}",
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
+            "POST /integrations/pm/connections/{connection_id}/webhook-secret",
         ],
         Permission.MANAGE_SECRETS,
     ),

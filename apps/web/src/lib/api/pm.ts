@@ -29,6 +29,7 @@ import type {
   PmConnectionConfigInput,
   PmConnectionDetail,
   PmConnectionPatch,
+  PmConnectionWithSecret,
   PmHealthResult,
   PmLink,
   PmSyncState,
@@ -81,12 +82,29 @@ export function usePmLinks(
 /** Connect a new PM adapter; seeds the list + selects the new connection. */
 export function useCreatePmConnection(
   client: ScfApiClient = apiClient,
-): UseMutationResult<PmConnection, Error, PmConnectionConfigInput> {
+): UseMutationResult<PmConnectionWithSecret, Error, PmConnectionConfigInput> {
   const queryClient = useQueryClient();
-  return useMutation<PmConnection, Error, PmConnectionConfigInput>({
+  return useMutation<PmConnectionWithSecret, Error, PmConnectionConfigInput>({
+    gcTime: 0, // the answer holds the webhook secret
     mutationFn: (body) => client.createPmConnection(body),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: pmKeys.connections() });
+    },
+  });
+}
+
+/** Make a new webhook secret, shown once; the old one stops working at once. */
+export function useReplacePmWebhookSecret(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<PmConnectionWithSecret, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation<PmConnectionWithSecret, Error, string>({
+    gcTime: 0, // the answer holds the webhook secret
+    mutationFn: (connectionId) => client.replacePmWebhookSecret(connectionId),
+    onSettled: (_data, _err, connectionId) => {
+      void queryClient.invalidateQueries({
+        queryKey: pmKeys.connection(connectionId),
+      });
     },
   });
 }
