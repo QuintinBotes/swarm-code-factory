@@ -17,7 +17,7 @@ const WHOLE = '{"format":"x"}\n{"end":true,"rows":1,"files":0}\n';
 function show(over: Record<string, unknown> = {}, role = "admin") {
   const client = {
     me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
-    getRetention: vi.fn(() => Promise.resolve({ run_log_days: null, index_days: 400 })),
+    getRetention: vi.fn(() => Promise.resolve({ run_log_days: null, index_days: 400, workspace_name: "Acme Ltd" })),
     putRetention: vi.fn((body: unknown) => Promise.resolve(body)),
     exportWorkspace: vi.fn(() => Promise.resolve(new Blob([WHOLE]))),
     deleteWorkspace: vi.fn(() => Promise.resolve()),
@@ -50,11 +50,13 @@ describe("WorkspaceDataView", () => {
     const getRetention = vi
       .fn()
       .mockRejectedValueOnce(new Error("offline"))
-      .mockResolvedValue({ run_log_days: 1, index_days: null });
+      .mockResolvedValue({ run_log_days: 1, index_days: null, workspace_name: "Acme Ltd" });
     show({ me, getRetention });
     await user.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText("The setting didn't load")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText("The workspace's name didn't load")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Try again" })[1]);
+    expect(await screen.findByLabelText("Type Acme Ltd to delete it")).toBeInTheDocument();
     expect(await screen.findByText("Now: deleted 1 day after a run finished.")).toBeInTheDocument();
   });
 
@@ -113,12 +115,12 @@ describe("WorkspaceDataView", () => {
     const client = show();
     const section = await screen.findByRole("region", { name: "Delete this workspace" });
     expect(section).toHaveTextContent("This can't be undone.");
-    expect(within(section).getByRole("button", { name: "Delete workspace" })).toBeDisabled();
-    await user.type(within(section).getByLabelText(/type the workspace's name/i), "Acme{Enter}");
+    expect(await within(section).findByRole("button", { name: "Delete workspace" })).toBeDisabled();
+    await user.type(within(section).getByLabelText("Type Acme Ltd to delete it"), "Acme Ltd{Enter}");
     const status = await within(section).findByRole("status");
     expect(status).toHaveTextContent(/deletion was requested/i);
     expect(status).toHaveFocus();
-    expect(client.deleteWorkspace).toHaveBeenCalledWith("Acme");
+    expect(client.deleteWorkspace).toHaveBeenCalledWith("Acme Ltd");
     expect(within(section).queryByRole("button")).not.toBeInTheDocument();
   });
 
@@ -134,7 +136,7 @@ describe("WorkspaceDataView", () => {
   ])("explains a deletion refused with %i", async (status, detail, shown) => {
     const user = userEvent.setup();
     show({ deleteWorkspace: vi.fn(() => Promise.reject(new ApiError(status, "x", { detail }))) });
-    await user.type(await screen.findByLabelText(/type the workspace's name/i), "Acme{Enter}");
+    await user.type(await screen.findByLabelText("Type Acme Ltd to delete it"), "Acme Ltd{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent(shown);
     expect(screen.getByRole("button", { name: "Delete workspace" })).toBeEnabled();
   });

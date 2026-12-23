@@ -17,7 +17,7 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { errorDetail } from "@/components/world/world-format";
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
-import type { RetentionSetting } from "@/lib/api/types";
+import type { WorkspaceRetention } from "@/lib/api/types";
 import { downloadBlob } from "@/lib/download";
 
 const RETENTION_KEY = ["workspace", "retention"] as const;
@@ -142,8 +142,12 @@ function ExportSection({ client }: { client: ScfApiClient }) {
 
 // --- Retention -------------------------------------------------------------- //
 
+/** Also the deletion's source of the workspace's name. */
+const useRetention = (client: ScfApiClient) =>
+  useQuery({ queryKey: RETENTION_KEY, queryFn: () => client.getRetention() });
+
 function RetentionSection({ client }: { client: ScfApiClient }) {
-  const setting = useQuery({ queryKey: RETENTION_KEY, queryFn: () => client.getRetention() });
+  const setting = useRetention(client);
   return (
     <Section id="retention-heading" title="How long run details are kept">
       <p>
@@ -172,17 +176,17 @@ function RetentionSection({ client }: { client: ScfApiClient }) {
   );
 }
 
-function RetentionForm({ setting, client }: { setting: RetentionSetting; client: ScfApiClient }) {
+function RetentionForm({ setting, client }: { setting: WorkspaceRetention; client: ScfApiClient }) {
   const queryClient = useQueryClient();
   const [days, setDays] = useState(setting.run_log_days?.toString() ?? "");
   const save = useMutation({
     // Read again first: the API sets both values, and this page changes only one.
     mutationFn: async () =>
       client.putRetention({
-        ...(await client.getRetention()),
         run_log_days: days === "" ? null : Number(days),
+        index_days: (await client.getRetention()).index_days,
       }),
-    onSuccess: (saved) => queryClient.setQueryData(RETENTION_KEY, saved),
+    onSuccess: (saved) => queryClient.setQueryData(RETENTION_KEY, { ...setting, ...saved }),
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -276,6 +280,7 @@ function DeletionRefusal({ error }: { error: unknown }) {
 }
 
 function DeletionSection({ client }: { client: ScfApiClient }) {
+  const workspace = useRetention(client);
   const [name, setName] = useState("");
   const remove = useMutation({ mutationFn: () => client.deleteWorkspace(name) });
   const submit = (event: FormEvent) => {
@@ -309,6 +314,17 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
           to this workspace any more. If it fails, the workspace stays and the audit log says why:
           then ask again.
         </p>
+      ) : workspace.isLoading ? (
+        <Loading label="Loading the workspace's name…" className="w-full">
+          <Skeleton className="h-12 w-full" />
+        </Loading>
+      ) : !workspace.data ? (
+        <ErrorState
+          title="The workspace's name didn't load"
+          description={errorDetail(workspace.error)}
+          onRetry={() => void workspace.refetch()}
+          className="w-full"
+        />
       ) : (
         <form
           aria-labelledby="deletion-heading"
@@ -317,7 +333,13 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
         >
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1 text-xs">
-              Type the workspace&apos;s name to confirm
+              <span>
+                Type{" "}
+                <strong className="whitespace-pre-wrap text-foreground">
+                  {workspace.data.workspace_name}
+                </strong>{" "}
+                to delete it
+              </span>
               <input
                 required
                 autoComplete="off"
@@ -341,8 +363,7 @@ function DeletionSection({ client }: { client: ScfApiClient }) {
             </Button>
           </div>
           <p id="deletion-hint" className="text-xs">
-            Exactly as written, capitals included. The first line of an export has it, under{" "}
-            <code>workspace</code>.
+            Exactly as written, capitals included.
           </p>
           {remove.error ? <DeletionRefusal error={remove.error} /> : null}
         </form>

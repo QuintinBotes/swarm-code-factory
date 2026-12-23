@@ -4035,6 +4035,11 @@ export interface RetentionSetting {
   index_days: number | null;
 }
 
+/** The setting, and the name to type to delete the workspace. */
+export interface WorkspaceRetention extends RetentionSetting {
+  workspace_name: string;
+}
+
 /** A background task that failed for good (`GET /failed-tasks`, #950). */
 export interface FailedTask {
   id: string;

@@ -73,6 +73,7 @@ import type {
   FactoryStatus,
   FailedTask,
   RetentionSetting,
+  WorkspaceRetention,
   GoalAlignment,
   HealthResponse,
   HeldOutScenario,
@@ -834,8 +835,8 @@ export class ScfApiClient {
     return (await this.send("/workspace/export", {}, "application/x-ndjson")).blob();
   }
 
-  getRetention(): Promise<RetentionSetting> {
-    return this.request<RetentionSetting>("/workspace/retention");
+  getRetention(): Promise<WorkspaceRetention> {
+    return this.request<WorkspaceRetention>("/workspace/retention");
   }
 
   putRetention(body: RetentionSetting): Promise<RetentionSetting> {

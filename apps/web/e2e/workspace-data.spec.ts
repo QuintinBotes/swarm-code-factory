@@ -6,23 +6,23 @@ import { THEME_STORAGE_KEY } from "../src/lib/theme";
 import { expectAccessible } from "./axe";
 import { json, stubApi } from "./stub-api";
 
-const EXPORT = '{"format":"x","workspace":{"name":"Acme"}}\n{"end":true,"rows":0,"files":0}\n';
+const EXPORT = '{"format":"x","workspace":{"name":"Acme Ltd"}}\n{"end":true,"rows":0,"files":0}\n';
 
 async function open(page: Page, role: string) {
   await stubApi(page, { signedIn: true });
   await page.route("**/api/auth/me", (route) =>
     json(route, { user_id: "u1", workspace_id: "w1", role, email: "dev@example.com" }),
   );
-  let retention: unknown = { run_log_days: null, index_days: null };
+  let retention: object = { run_log_days: null, index_days: null };
   await page.route("**/api/workspace/retention", (route) => {
-    if (route.request().method() === "PUT") retention = route.request().postDataJSON();
-    return json(route, retention);
+    if (route.request().method() === "PUT") retention = route.request().postDataJSON() as object;
+    return json(route, { ...retention, workspace_name: "Acme Ltd" });
   });
   await page.route("**/api/workspace/export", (route) =>
     route.fulfill({ contentType: "application/x-ndjson", body: EXPORT }),
   );
   await page.route("**/api/workspace/deletion", (route) =>
-    (route.request().postDataJSON() as { confirm_name: string }).confirm_name === "Acme"
+    (route.request().postDataJSON() as { confirm_name: string }).confirm_name === "Acme Ltd"
       ? json(route, { workspace_id: "w1", status: "queued" }, 202)
       : json(route, { detail: "confirm_name is not the workspace's name" }, 422),
   );
@@ -54,11 +54,11 @@ for (const theme of ["light", "dark"] as const) {
 
     await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
-    await page.keyboard.type("acme");
+    await page.keyboard.type("acme ltd");
     await page.keyboard.press("Enter");
     await expect(page.getByText("That is not this workspace's exact name.")).toBeVisible();
     await expectAccessible(page);
-    await page.getByLabel(/type the workspace's name/i).fill("Acme");
+    await page.getByLabel("Type Acme Ltd to delete it").fill("Acme Ltd");
     await page.keyboard.press("Enter");
     await expect(page.getByText(/the deletion was requested/i)).toBeFocused();
     await expectAccessible(page);

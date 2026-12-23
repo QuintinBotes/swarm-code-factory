@@ -8,6 +8,14 @@ afterEach(() => {
   cleanup();
 });
 
+// No test may open a real socket: with an API running locally, one that forgot to mock its
+// socket would connect to it. The realtime hook treats this as "no realtime".
+globalThis.WebSocket = class {
+  constructor(url: string | URL) {
+    throw new Error(`a test opened a real WebSocket to ${url}: mock it`);
+  }
+} as unknown as typeof WebSocket;
+
 // --- jsdom shims for Radix UI + cmdk -------------------------------------- //
 // jsdom does not implement these browser APIs that Radix Dialog / cmdk touch
 // when the command palette opens. Stub them so component tests can drive the UI.
