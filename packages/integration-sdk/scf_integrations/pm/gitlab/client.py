@@ -3,10 +3,8 @@
 Mirrors :mod:`scf_integrations.pm.jira.client`: all methods are async,
 delegate HTTP to the injected transport (so tests replay
 :class:`FixturePMTransport` records with **no** sockets), and target either
-gitlab.com or a self-managed instance via ``base_url``. Personal/project
-access tokens are sent as the ``PRIVATE-TOKEN`` header (GitLab's convention
-for non-OAuth tokens); OAuth deployments pass a full ``Authorization: Bearer``
-value instead via ``auth_header``/``auth_header_name``.
+gitlab.com or a self-managed instance via ``base_url``. GitLab takes every
+token, personal, project, group or OAuth, as ``Authorization: Bearer``.
 """
 
 from __future__ import annotations
@@ -26,7 +24,6 @@ class GitLabClient:
         *,
         base_url: str = API,
         auth_header: str | None = None,
-        auth_header_name: str = "PRIVATE-TOKEN",
     ) -> None:
         self._t = transport
         self._base = base_url.rstrip("/")
@@ -35,7 +32,7 @@ class GitLabClient:
             "Content-Type": "application/json",
         }
         if auth_header:
-            self._headers[auth_header_name] = auth_header
+            self._headers["Authorization"] = auth_header
 
     def _url(self, path: str) -> str:
         return f"{self._base}{path}"

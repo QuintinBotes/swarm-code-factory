@@ -13,10 +13,10 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from scf_contracts.legacy_names import LEGACY_RUN_LABEL, RUN_LABEL, warn_once
-from scf_contracts.pm import StatusCategory
+from scf_contracts.pm import GenericAdapterConfig, StatusCategory
 from scf_db.models.enums import (
     PMAuthType,
     PMConflictPolicy,
@@ -175,6 +175,10 @@ class PMConnectionResponse(BaseModel):
     last_full_sync_at: datetime | None = None
     has_credential: bool = False
     has_webhook_secret: bool = False
+    #: Where the provider sends events, from ``SCF_PUBLIC_URL``.
+    webhook_url: str = ""
+    #: Until when SCF answers the provider's request to set a webhook up.
+    webhook_setup_until: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -183,6 +187,14 @@ class PMConnectionWithSecret(PMConnectionResponse):
     """The answer to the admin who just made a webhook secret; no other answer has it."""
 
     webhook_secret: str
+
+
+class PMWebhookSecretIn(BaseModel):
+    """The webhook secret that the provider made."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    secret: SecretStr = Field(min_length=1, max_length=512)
 
 
 class PMConnectionDetail(PMConnectionResponse):
@@ -210,6 +222,7 @@ class PMConnectionPatch(BaseModel):
     dispatch: PMDispatchConfig | None = None
     enabled: bool | None = None
     webhook_window_minutes: int | None = Field(default=None, ge=5, le=60 * 24 * 30)
+    generic_config: GenericAdapterConfig | None = None
 
 
 class PMLinkResponse(BaseModel):

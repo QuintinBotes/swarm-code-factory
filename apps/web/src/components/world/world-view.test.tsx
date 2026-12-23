@@ -2519,7 +2519,7 @@ describe("Versions of a document", () => {
     unmount();
 
     renderDocument({ text: null });
-    expect(await screen.findByText("The text of this version is not kept.")).toBeInTheDocument();
+    expect(await screen.findByText("The text of this version is not available.")).toBeInTheDocument();
     expect(screen.getByText("“Nobody said this”")).toBeInTheDocument();
   });
 

@@ -423,3 +423,34 @@ def test_a_server_that_lists_nothing_is_not_believed(pg_factory: sessionmaker[Se
     status, kept, error = _state(pg_factory, src_id)
     assert (status, kept) == ("error", indexed)
     assert error == "nothing was listed where there were 3 documents; they are kept"
+
+
+def test_a_sync_does_not_switch_a_source_on_that_was_switched_off_meanwhile(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    ws_id, src_id = _seed_source(pg_factory)
+
+    class SwitchedOff(FakeTransport):
+        def list_resources(self, *args, **kwargs):
+            with pg_factory() as session:
+                source = session.get_one(KnowledgeSource, src_id)
+                source.config = {**source.config, "index_status": "disabled"}
+                session.commit()
+            return super().list_resources(*args, **kwargs)
+
+    listed = SwitchedOff(
+        resources=[MCPResource(uri="confluence://engineering/p", namespace="engineering")],
+        contents={"confluence://engineering/p": "Use the outbox pattern."},
+    )
+    store = _store(pg_factory)
+    run_sync(
+        str(src_id),
+        SyncDirection.full,
+        session_factory=pg_factory,
+        store=store,
+        fetcher=_fetcher(listed),
+    )
+    with pg_factory() as session:
+        assert session.get_one(KnowledgeSource, src_id).config["index_status"] == "disabled"
+        assert session.scalar(select(func.count()).select_from(RetrievalChunk)) == 1
+    assert store.search("outbox pattern", KnowledgeScope(workspace_id=ws_id)) == []

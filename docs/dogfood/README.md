@@ -30,7 +30,7 @@ The repository has no `.scf/policy.yaml` yet. The owner adds it: see
    `{"path": "QuintinBotes/swarm-code-factory"}`.
 3. Connect its issues as a **GitHub Issues** board and add the webhook
    ([steps](../integrations/byok-and-boards.md#receiving-events-the-webhook-secret)).
-   Keep the sync two-way: a board that only reads posts no comment.
+   Keep the direction **Issues in, run updates out**: a board that only reads posts no comment.
 4. Send every issue of that board to the repository with `POST /integration/routes`:
 
    ```json

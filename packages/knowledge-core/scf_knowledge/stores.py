@@ -49,13 +49,16 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from sqlalchemy import (
+    Boolean,
     ColumnElement,
     Float,
     Select,
+    and_,
     bindparam,
     case,
     delete,
     func,
+    not_,
     or_,
     select,
     text,
@@ -66,7 +69,9 @@ from sqlalchemy.dialects.postgresql import TSQUERY, TSVECTOR
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.functions import GenericFunction
 
 if TYPE_CHECKING:
     from sqlalchemy import Table
@@ -82,6 +87,7 @@ from scf_db.models import (
     RetrievalWorkspaceStat,
 )
 from scf_db.models.enums import ChunkType as DbChunkType
+from scf_db.models.enums import KnowledgeSourceKind
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.allowance import scan_pages, scans_used
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
@@ -112,7 +118,9 @@ __all__ = [
     "passage_tables",
     "rebuild_bm25_stats",
     "source_filter",
+    "still_shared",
     "there_at",
+    "workspace_wide",
 ]
 
 # A session factory: anything callable that returns a new ``Session`` (e.g. a
@@ -325,9 +333,11 @@ def _scope_filter(
     """Apply ``KnowledgeScope`` predicates (workspace, source, path, dates, repos).
 
     The statement must already select from / join ``of``; this joins
-    ``KnowledgeSource`` for source-level predicates.
+    ``KnowledgeSource`` for source-level predicates. What an MCP connection does not share
+    now is left out for every scope, and for none.
     """
     stmt = stmt.join(KnowledgeSource, of.knowledge_source_id == KnowledgeSource.id)
+    stmt = stmt.where(still_shared(of))
     if scope is None:
         return stmt
     if scope.workspace_id is not None:
@@ -384,8 +394,67 @@ def source_filter(scope: KnowledgeScope) -> list[ColumnElement[bool]]:
             )
         ]
         repo_match.append(KnowledgeSource.name.in_(list(scope.repos)))
+        if scope.workspace_documents:
+            repo_match.append(workspace_wide())
         where.append(or_(*repo_match))
+    if scope.workspace_documents is False:
+        # Also one that is named after a repository in ``repos``.
+        where.append(not_(workspace_wide()))
     return where
+
+
+def workspace_wide() -> ColumnElement[bool]:
+    """Whether a source belongs to the workspace and to no one repository.
+
+    A repository's files and its issues belong to it; so do the issues of a GitLab project.
+    """
+    tracker = func.coalesce(KnowledgeSource.config["tracker"].as_string(), "")
+    return and_(
+        KnowledgeSource.kind != KnowledgeSourceKind.REPO,
+        KnowledgeSource.repository_connection_id.is_(None),
+        tracker.not_in(("github", "gitlab")),
+    )
+
+
+class _holds_text(GenericFunction[bool]):
+    """Whether a JSON list holds a text; the two databases spell it differently."""
+
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(_holds_text, "postgresql")
+def _holds_text_postgres(element: Any, compiler: Any, **kw: Any) -> str:
+    return f"jsonb_exists({compiler.process(element.clauses, **kw)})"
+
+
+@compiles(_holds_text, "sqlite")
+def _holds_text_sqlite(element: Any, compiler: Any, **kw: Any) -> str:
+    items, value = (compiler.process(clause, **kw) for clause in element.clauses)
+    return f"EXISTS (SELECT 1 FROM json_each({items}) WHERE value = {value})"  # nosec B608
+
+
+def still_shared(of: type[Passage]) -> ColumnElement[bool]:
+    """Whether a passage of ``of``, joined with its source, may be read now.
+
+    Always, unless its source is an MCP connection. That one's current settings count, also
+    for what was indexed before they changed and for a past date: it is on, and it allows the
+    passage's namespace. A connection without a list of namespaces allows every one, as in
+    ``scf_mcp.security.resource_in_scope``.
+    """
+    allowed = KnowledgeSource.config["allowed_namespaces"]
+    namespace = of.chunk_metadata["mcp_namespace"].as_string()
+    status = KnowledgeSource.config["index_status"].as_string()
+    return or_(
+        KnowledgeSource.kind != KnowledgeSourceKind.MCP,
+        and_(
+            func.coalesce(status, "") != "disabled",
+            or_(
+                func.coalesce(allowed.as_string(), "[]") == "[]",
+                _holds_text(allowed, namespace),
+            ),
+        ),
+    )
 
 
 def in_document(row: Any) -> tuple[int, int, int, str]:

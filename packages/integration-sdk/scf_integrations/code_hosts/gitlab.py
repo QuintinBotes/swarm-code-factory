@@ -42,7 +42,9 @@ class GitLabError(IntegrationError):
 
     def __init__(self, message: str, *, status_code: int | None = None) -> None:
         self.status_code = status_code
-        super().__init__(f"GitLab API error {status_code}: {message}")
+        super().__init__(
+            message if status_code is None else f"GitLab API error {status_code}: {message}"
+        )
 
 
 class GitLabRateLimited(GitLabError):
@@ -85,8 +87,11 @@ def _request(
         except ValueError:
             wait = retry.base_delay_s
         sleep(min(max(wait, 0.0), retry.max_delay_s))
-    if resp.status_code >= 400:
-        message = str(resp.json().get("message", "")) if resp.content else ""
+    if resp.status_code >= 300:  # a redirect is not followed: the token goes nowhere else
+        try:
+            message = str(resp.json().get("message", ""))
+        except (ValueError, AttributeError):  # a proxy's page, not GitLab's JSON
+            message = ""
         raise GitLabError(f"{method} {path} {message}".strip(), status_code=resp.status_code)
     return resp
 
@@ -115,8 +120,11 @@ def lookup_project(
             retry=RetryPolicy(),
             sleep=time.sleep,
         )
-    body = resp.json()
-    return str(body["id"]), str(body.get("default_branch") or "main")
+    try:
+        body = resp.json()
+        return str(body["id"]), str(body.get("default_branch") or "main")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise GitLabError("the answer is not a project", status_code=resp.status_code) from None
 
 
 def _job_check(job: dict[str, Any]) -> dict[str, Any]:
@@ -142,6 +150,9 @@ class GitLabCodeHost:
     transport: httpx.BaseTransport | None = None
     retry: RetryPolicy = field(default_factory=RetryPolicy)
     sleep: Callable[[float], None] = time.sleep
+    #: Checks the address git is about to use: returns the IP to connect to, or ``None``
+    #: for a host the operator allows by name, or raises.
+    git_address: Callable[[str], str | None] | None = None
 
     def _call(self, token: str, method: str, path: str, **kwargs: Any) -> httpx.Response:
         with _client(self.credentials.base_url, token, self.transport) as client:
@@ -153,12 +164,24 @@ class GitLabCodeHost:
     def token(self, repo: str, permissions: Mapping[str, str]) -> str:
         return self.credentials.token
 
+    @property
+    def _git_base(self) -> str:
+        return self.credentials.git_base_url or self.credentials.base_url
+
     def git_remote(self, repo: str) -> str:
-        base = self.credentials.git_base_url or self.credentials.base_url
-        return f"{base.rstrip('/')}/{repo}.git"
+        return f"{self._git_base.rstrip('/')}/{repo}.git"
 
     def git_env(self, token: str) -> dict[str, str]:
-        return token_git_env("oauth2", token)  # GitLab takes any non-blank user name
+        config = {"http.followRedirects": "false"}  # git would send the token along
+        if self.git_address is not None:
+            url = httpx.URL(self._git_base)
+            ip = self.git_address(self._git_base)
+            if ip not in (None, url.host):
+                config["http.curloptResolve"] = f"{url.host}:{url.port or 443}:{ip}"
+        env = token_git_env("oauth2", token)  # GitLab takes any non-blank user name
+        for i, (key, value) in enumerate(config.items(), start=1):
+            env |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+        return env | {"GIT_CONFIG_COUNT": str(len(config) + 1)}
 
     @staticmethod
     def _pr(repo: str, mr: dict[str, Any]) -> PullRequest:

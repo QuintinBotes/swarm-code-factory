@@ -1,24 +1,23 @@
 """Monday.com webhook verification + parsing.
 
-monday.com does not HMAC-sign webhook deliveries; instead a per-webhook custom
-header (we register one carrying a random per-connection secret — see
-``MondayAdapter.register_webhook``) is echoed back on every event POST, and
-verified here with a constant-time compare (same model as Jira's per-connection
-secret header, F18 §16).
+A webhook made with an integration app's token carries a JWT in ``Authorization``,
+signed with that app's signing secret; ``aud`` is the address it was sent to. It does
+not cover the body, which is only a hint anyway. A proxy that adds SCF's own secret
+header is accepted too, with a constant-time compare.
 
-monday.com also performs a *handshake* the first time a webhook URL is
-registered: it POSTs ``{"challenge": "<token>"}`` and expects the exact same
-JSON echoed back (before any signature exists to check). :func:`is_challenge`
-/ :func:`challenge_response` let the API layer's webhook route handle that
-one-time exchange; it is orthogonal to the steady-state
-``parse_webhook``/``verify_webhook`` pair below.
+monday.com first POSTs ``{"challenge": "<token>"}`` to a new webhook's address and
+expects the token back. The webhook route answers that (:func:`challenge_of`), and only
+while an administrator is setting the webhook up.
 """
 
 from __future__ import annotations
 
 import hmac
+import json
 from datetime import UTC, datetime
 from typing import Any
+
+import jwt
 
 from scf_contracts.legacy_names import PM_SECRET_HEADER as SECRET_HEADER
 from scf_contracts.pm import PMProvider, WebhookEvent
@@ -32,14 +31,37 @@ _EVENT_MAP: dict[str, str] = {
 }
 
 
-def is_challenge(body: dict[str, Any]) -> bool:
-    """True when ``body`` is monday's one-time webhook-registration handshake."""
-    return "challenge" in body
+#: More than monday.com's token needs; nothing larger is sent back.
+MAX_CHALLENGE_BYTES = 1024
 
 
-def challenge_response(body: dict[str, Any]) -> dict[str, Any]:
-    """The exact JSON monday.com expects echoed back to confirm a webhook URL."""
-    return {"challenge": body.get("challenge")}
+def challenge_of(body: bytes) -> str | None:
+    """The token to send back when ``body`` is monday's first request to a new webhook."""
+    if len(body) > MAX_CHALLENGE_BYTES:
+        return None
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return None
+    challenge = data.get("challenge") if isinstance(data, dict) else None
+    return challenge if isinstance(challenge, str) and challenge else None
+
+
+def verify_monday_jwt(secret: str, address: str, authorization: str | None) -> bool:
+    """Whether ``authorization`` is a live JWT for ``address``, signed with ``secret``."""
+    if not secret or not address or not authorization:
+        return False
+    try:
+        jwt.decode(
+            authorization.removeprefix("Bearer "),
+            secret,
+            algorithms=["HS256"],
+            audience=address,
+            options={"require": ["exp", "aud"]},
+        )
+    except jwt.PyJWTError:
+        return False
+    return True
 
 
 def verify_monday(secret: str, provided: str | None) -> bool:
@@ -82,8 +104,8 @@ def _parse_ts(value: Any) -> datetime:
 
 __all__ = [
     "SECRET_HEADER",
-    "challenge_response",
-    "is_challenge",
+    "challenge_of",
     "parse_monday",
     "verify_monday",
+    "verify_monday_jwt",
 ]

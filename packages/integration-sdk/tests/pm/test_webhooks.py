@@ -209,12 +209,18 @@ def test_the_new_header_wins_over_the_old(jira_adapter) -> None:
 
 
 def test_monday_challenge_handshake() -> None:
-    from scf_integrations.pm.monday.webhooks import challenge_response, is_challenge
+    from scf_integrations.pm.monday.webhooks import challenge_of
 
-    body = {"challenge": "abc123"}
-    assert is_challenge(body) is True
-    assert challenge_response(body) == {"challenge": "abc123"}
-    assert is_challenge({"event": {"type": "create_pulse"}}) is False
+    assert challenge_of(b'{"challenge": "abc123"}') == "abc123"
+    for other in (
+        b'{"event": {"type": "create_pulse"}}',
+        b'{"challenge": {"a": 1}}',
+        b'{"challenge": ""}',
+        b"[]",
+        b"no",
+        b'{"challenge": "%s"}' % (b"a" * 1024),
+    ):
+        assert challenge_of(other) is None
 
 
 def test_parse_monday_events() -> None:

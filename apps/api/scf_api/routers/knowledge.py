@@ -86,7 +86,12 @@ from scf_api.schemas.knowledge import (
 from scf_api.schemas.world import DocumentOut
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url, is_public_host
 from scf_api.services.audit import SqlAuditWriter
-from scf_api.services.context_service import chunk_label, count_tokens, source_label
+from scf_api.services.context_service import (
+    chunk_label,
+    count_tokens,
+    refuse_workspace_document,
+    source_label,
+)
 from scf_api.services.drives import (
     Drive,
     check_address,
@@ -143,7 +148,7 @@ from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
 from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
-from scf_knowledge.stores import passage_tables, there_at
+from scf_knowledge.stores import passage_tables, still_shared, there_at
 from scf_knowledge.sync import (
     DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
@@ -460,6 +465,8 @@ def search(
     scope = KnowledgeScope.model_validate(
         request.scope.model_dump()
         | {"workspace_id": principal.workspace_id, "at": request.at or request.scope.at}
+        # An agent gets those with its run's brief, where the repository decides.
+        | ({"workspace_documents": False} if principal.agent else {})
     )
     if request.require_vector and not svc.vector_configured:
         raise HTTPException(
@@ -1264,7 +1271,7 @@ def create_source(
             uri = f"https://{uri}"
             same = KnowledgeSource.uri == uri
             try:
-                if connection.provider != RepoProvider.GITHUB:  # its host is not always stored
+                if connection.provider != RepoProvider.GITHUB:
                     raise ValueError("not on GitHub")
                 tracker_repo(uri)
             except ValueError as exc:
@@ -1792,6 +1799,8 @@ def document(
     ``at``, the document as SCF had it at that moment (#781).
     """
     found = workspace_source(session, principal.workspace_id, source)
+    if principal.agent:
+        refuse_workspace_document(session, found.id)
     rows: list[RetrievalChunk | RetrievalChunkPast] = []
     for of in passage_tables(at):
         rows += session.scalars(
@@ -1802,6 +1811,7 @@ def document(
                 of.workspace_id == principal.workspace_id,
                 of.path == path,
                 of.chunk_type != ChunkType.SUMMARY,
+                still_shared(of),
                 *there_at(of, at),
             )
             .order_by(of.start_line.asc().nulls_last(), of.end_line, of.content_hash)

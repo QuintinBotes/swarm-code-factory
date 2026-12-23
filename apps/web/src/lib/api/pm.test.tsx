@@ -49,6 +49,7 @@ function makeDetail(over: Partial<PmConnectionDetail> = {}): PmConnectionDetail 
     last_full_sync_at: "2026-07-05T10:00:00Z",
     has_credential: true,
     has_webhook_secret: true,
+    webhook_url: "https://scf.test/hook",
     created_at: "2026-07-01T00:00:00Z",
     updated_at: "2026-07-05T11:00:00Z",
     link_counts: { synced: 4, conflict: 1 },

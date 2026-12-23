@@ -33,13 +33,14 @@ from sqlalchemy import cast as cast_
 from sqlalchemy.orm import Session, aliased
 
 from scf_contracts.redaction import redact_secrets
-from scf_db.models import KnowledgeSource, RetrievalChunk
+from scf_db.models import KnowledgeSource, RetrievalChunk, RetrievalChunkPast
 from scf_db.models.enums import ChunkType, KnowledgeSourceKind
 from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge.allowance import pages_per_day as pages_per_day
 from scf_knowledge.allowance import reserve as reserve
 from scf_knowledge.allowance import used_today as used_today
 from scf_knowledge.removed import RemovalKey, Removals
+from scf_knowledge.stores import still_shared
 from scf_world.extraction import table_row
 from scf_world.reading import split_pages
 from scf_world.time import DocumentDate
@@ -125,8 +126,11 @@ def _source_documents(session: Session, source_id: uuid.UUID) -> list[tuple[str,
             RetrievalChunk.start_line,
             RetrievalChunk.end_line,
             RetrievalChunk.chunk_metadata,
-        ).where(
+        )
+        .join(KnowledgeSource, KnowledgeSource.id == RetrievalChunk.knowledge_source_id)
+        .where(
             RetrievalChunk.knowledge_source_id == source_id,
+            still_shared(RetrievalChunk),
             RetrievalChunk.chunk_type.not_in((ChunkType.CODE, ChunkType.SUMMARY)),
         )
     ).all()
@@ -282,6 +286,32 @@ def queue_documents(
 # --- claiming -------------------------------------------------------------- #
 
 
+def text_shared() -> ColumnElement[bool]:
+    """Whether a document's kept text may be read now (``scf_knowledge.stores.still_shared``).
+
+    A document of an MCP connection may while one of its passages may, current or past.
+    """
+    from_mcp = select(KnowledgeSource.id).where(
+        KnowledgeSource.id == WorldDocument.knowledge_source_id,
+        KnowledgeSource.kind == KnowledgeSourceKind.MCP,
+    )
+    return or_(
+        ~from_mcp.exists(),
+        *(
+            select(of.id)
+            .join(KnowledgeSource, KnowledgeSource.id == of.knowledge_source_id)
+            .where(
+                of.knowledge_source_id == WorldDocument.knowledge_source_id,
+                of.path == WorldDocument.path,
+                still_shared(of),
+            )
+            .correlate(WorldDocument)
+            .exists()
+            for of in (RetrievalChunk, RetrievalChunkPast)
+        ),
+    )
+
+
 def _due(now: datetime) -> ColumnElement[bool]:
     return or_(
         and_(
@@ -304,7 +334,7 @@ def due_documents(
     return list(
         session.scalars(
             select(WorldDocument.id)
-            .where(WorldDocument.knowledge_source_id.in_(list(sources)), _due(now))
+            .where(WorldDocument.knowledge_source_id.in_(list(sources)), _due(now), text_shared())
             .order_by(WorldDocument.created_at, WorldDocument.id)
             .limit(max(0, limit - (running or 0)))
         )
@@ -362,7 +392,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     if not limit or not _changed(
         session,
         update(WorldDocument)
-        .where(WorldDocument.id == document_id, _due(now))
+        .where(WorldDocument.id == document_id, _due(now), text_shared())
         .values(
             status="running",
             attempts=WorldDocument.attempts + 1,

@@ -74,6 +74,8 @@ def assemble(
             spec_ids=body.spec_ids,
             repos=body.repos,
             at=body.at,
+            # An agent that names no run has no repository to ask.
+            workspace_documents=False if principal.agent else None,
         )
     except AgentRunNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc

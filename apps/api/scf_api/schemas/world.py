@@ -391,7 +391,7 @@ class DocumentFactOut(RemovalFactOut):
 class DocumentPageOut(DocumentOut):
     """One version of a document, with its text and what SCF read in any version of it."""
 
-    #: Null when it is no longer kept.
+    #: Null when it is no longer kept, or when its MCP connection does not share it now.
     text: str | None
     read_facts: list[DocumentFactOut]
     #: Who speaks, for a recording: ``Speaker 1`` and the name a person gave, or null.

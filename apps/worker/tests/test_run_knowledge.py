@@ -6,14 +6,13 @@ import re
 import uuid
 
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.run_knowledge as run_knowledge_module
 from scf_agent import build_system_prompt
 from scf_api.services.world_service import make_world_service
 from scf_contracts import AgentObjective, AgentRunResult, Chunk, RunStatus
-from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
     KnowledgeSource,
@@ -36,12 +35,8 @@ REPO = "acme/app"
 
 
 @pytest.fixture
-def factory() -> sessionmaker[Session]:
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
-    Base.metadata.create_all(engine)
-    made: sessionmaker[Session] = sessionmaker(bind=engine, expire_on_commit=False)
+def factory(db_engine: Engine) -> sessionmaker[Session]:
+    made: sessionmaker[Session] = sessionmaker(bind=db_engine, expire_on_commit=False)
     with made() as s:
         s.add_all(
             [Workspace(id=WS, name="A", slug="a"), Workspace(id=OTHER_WS, name="B", slug="b")]
@@ -63,14 +58,20 @@ def given(monkeypatch: pytest.MonkeyPatch) -> list[AgentObjective]:
     return seen
 
 
-def _index(factory: sessionmaker[Session], workspace: uuid.UUID, repo: str, *texts: str) -> None:
+def _index(
+    factory: sessionmaker[Session],
+    workspace: uuid.UUID,
+    repo: str,
+    *texts: str,
+    kind: str = "repo",
+) -> None:
     source_id = uuid.uuid4()
     with factory() as s:
         s.add(
             KnowledgeSource(
                 id=source_id,
                 workspace_id=workspace,
-                kind="repo",
+                kind=kind,
                 name=f"{repo} code",
                 uri=f"https://github.com/{repo}",
             )
@@ -96,9 +97,17 @@ def _lesson(factory: sessionmaker[Session], repo: str, text: str, *, accept: boo
         s.commit()
 
 
-def _run(factory: sessionmaker[Session], description: str = "") -> uuid.UUID:
+def _run(
+    factory: sessionmaker[Session],
+    description: str = "",
+    opted_in: dict[str, bool | None] | None = None,
+) -> uuid.UUID:
+    """A run on the repositories of ``opted_in``, by whether each allows workspace documents."""
+    repos = opted_in or {REPO: None}
     with factory() as s:
-        s.add(RepositoryConnection(workspace_id=WS, repo_id=REPO, name=REPO, default_branch="main"))
+        for repo, allowed in repos.items():
+            config = {} if allowed is None else {"workspace_documents": allowed}
+            s.add(RepositoryConnection(workspace_id=WS, repo_id=repo, name=repo, config=config))
         project = Project(workspace_id=WS, name="Core", key="CORE")
         s.add(project)
         s.flush()
@@ -108,7 +117,15 @@ def _run(factory: sessionmaker[Session], description: str = "") -> uuid.UUID:
             key="CORE-1",
             title="Rotate the session token",
             description=description,
-            repo_targets=[{"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
+            repo_targets=[
+                {
+                    "repo": repo,
+                    "base_branch": "main",
+                    "branch_prefix": "scf",
+                    "role": "primary" if repo == REPO else "secondary",
+                }
+                for repo in repos
+            ],
         )
         s.add(task)
         s.flush()
@@ -164,6 +181,46 @@ def test_nothing_from_another_workspace_or_repository_reaches_the_prompt(
     assert given[0].context["knowledge"] == []
     assert given[0].context["knowledge_status"]["status"] == "none"
     assert "Retrieved knowledge" not in _prompt(given[0])
+
+
+@pytest.mark.parametrize(
+    ("opted_in", "allowed"),
+    [
+        ({REPO: None}, False),
+        ({REPO: False}, False),
+        ({REPO: True}, True),
+        ({REPO: True, "acme/web": True}, True),
+        ({REPO: True, "acme/web": None}, False),
+        ({REPO: None, "acme/web": True}, False),
+    ],
+)
+def test_workspace_documents_reach_the_prompt_only_when_every_repository_opted_in(
+    factory: sessionmaker[Session],
+    given: list[AgentObjective],
+    opted_in: dict[str, bool | None],
+    allowed: bool,
+) -> None:
+    _index(factory, WS, REPO, "The session token rotates in auth/rotate.py.")
+    _index(factory, WS, "acme/other", "OTHER repository's session token.")
+    _index(factory, WS, "handbook", "HANDBOOK: a session token lasts a day.", kind="document")
+    # Named after the repository, and still not its own.
+    _index(factory, WS, REPO, "PAGE about the session token.", kind="url")
+    _index(factory, OTHER_WS, "theirs", "FOREIGN session token.", kind="document")
+
+    run_id = _run(factory, opted_in=opted_in)
+
+    [objective] = given
+    prompt = _prompt(objective)
+    assert "auth/rotate.py" in prompt
+    assert ("HANDBOOK" in prompt, "PAGE" in prompt) == (allowed, allowed)
+    assert "OTHER" not in prompt
+    assert "FOREIGN" not in prompt
+    if allowed:  # inside the block that says it is data (ADR-0014)
+        start = prompt.index("# Retrieved knowledge ")
+        assert start < prompt.index("HANDBOOK") < prompt.index("# End of retrieved knowledge ")
+    with factory() as s:
+        status = s.get_one(AgentRun, run_id).inputs["context"]["knowledge_status"]
+    assert status["workspace_documents"] is allowed
 
 
 def test_what_is_supplied_stays_inside_the_token_budget(

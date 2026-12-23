@@ -159,7 +159,7 @@ function RepositoriesTable({
       <EmptyState
         icon={<GitBranch aria-hidden />}
         title={t("No repositories yet")}
-        description={t("An admin registers one by its owner/name path.")}
+        description={t("An admin registers one from GitHub or GitLab by its path.")}
       />
     );
   }
@@ -171,6 +171,7 @@ function RepositoriesTable({
             <th scope="col" className="px-3 py-2 font-medium">{t("Repository")}</th>
             <th scope="col" className="px-3 py-2 font-medium">{t("Default branch")}</th>
             <th scope="col" className="px-3 py-2 font-medium">{t("Status")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Workspace documents in runs")}</th>
             {isAdmin ? (
               <th scope="col" className="px-3 py-2 font-medium">
                 <span className="sr-only">{t("Actions")}</span>
@@ -184,6 +185,9 @@ function RepositoriesTable({
           ))}
         </tbody>
       </table>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        {t("Workspace documents belong to no single repository: added files, web pages, shared drives, Jira boards and MCP servers. When this is on, SCF puts passages from them that fit the task in the agent's prompt, so they can end up in the code and the pull request. A run on several repositories needs it on for all of them.")}
+      </p>
     </div>
   );
 }
@@ -202,6 +206,12 @@ function RepositoryRow({
     mutationFn: () => client.deactivateRepository(repo.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: REPOS_KEY }),
   });
+  const documents = useMutation({
+    mutationFn: (allowed: boolean) => client.setWorkspaceDocuments(repo.id, allowed),
+    // Refused or not, what the API holds now is what to show.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: REPOS_KEY }),
+  });
+  const [replacing, setReplacing] = useState(false);
   const name = `${repo.host}/${repo.path}`;
   return (
     <tr className="border-b border-border last:border-0 align-top">
@@ -210,6 +220,20 @@ function RepositoryRow({
       </th>
       <td className="px-3 py-2 font-mono text-xs">{repo.default_branch}</td>
       <td className="px-3 py-2 text-xs">{repo.is_active ? t("Active") : t("Inactive")}</td>
+      <td className="px-3 py-2 text-xs">
+        {isAdmin && repo.is_active ? (
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={t("Workspace documents in runs on {name}", { name })}
+            checked={repo.workspace_documents}
+            disabled={documents.isPending}
+            onChange={(e) => documents.mutate(e.target.checked)}
+            className="h-4 w-4 rounded border-input"
+          />
+        ) : repo.workspace_documents ? t("On") : t("Off")}
+        <Refusal error={documents.error} />
+      </td>
       {isAdmin ? (
         <td className="px-3 py-2">
           {repo.is_active ? (
@@ -220,6 +244,15 @@ function RepositoryRow({
               onConfirm={() => deactivate.mutate()}
             />
           ) : null}
+          {repo.is_active && repo.provider === "gitlab" ? (
+            replacing ? (
+              <ReplaceTokenForm repo={repo} client={client} onDone={() => setReplacing(false)} />
+            ) : (
+              <Button type="button" variant="ghost" size="sm" onClick={() => setReplacing(true)}>
+                {t("Replace token")}{" "}<span className="sr-only">{name}</span>
+              </Button>
+            )
+          ) : null}
           <Refusal error={deactivate.error} />
         </td>
       ) : null}
@@ -227,18 +260,84 @@ function RepositoryRow({
   );
 }
 
+function TokenField({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+      {t("Access token")}
+      <input
+        required
+        type="password"
+        autoComplete="off"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className={FIELD}
+      />
+    </label>
+  );
+}
+
+function ReplaceTokenForm({
+  repo,
+  client,
+  onDone,
+}: {
+  repo: RepositoryConnection;
+  client: ScfApiClient;
+  onDone: () => void;
+}) {
+  const [token, setToken] = useState("");
+  const replace = useMutation({
+    mutationFn: () => client.replaceRepositoryToken(repo.id, token.trim()),
+    onSuccess: onDone,
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    replace.mutate();
+  };
+  return (
+    <form
+      aria-label={t("Replace the token of {name}", { name: `${repo.host}/${repo.path}` })}
+      onSubmit={submit}
+      className="flex flex-wrap items-end gap-2"
+    >
+      <TokenField value={token} onChange={setToken} />
+      <Button type="submit" size="sm" disabled={replace.isPending}>
+        {replace.isPending ? t("Checking…") : t("Save token")}
+      </Button>
+      <Button type="button" variant="ghost" size="sm" onClick={onDone}>
+        {t("Cancel")}
+      </Button>
+      <div className="basis-full">
+        <Refusal error={replace.error} />
+      </div>
+    </form>
+  );
+}
+
 function RegisterForm({ client }: { client: ScfApiClient }) {
   const queryClient = useQueryClient();
+  const [gitlab, setGitlab] = useState(false);
   const [path, setPath] = useState("");
+  const [token, setToken] = useState("");
+  const [address, setAddress] = useState("");
   const [branch, setBranch] = useState("");
   const register = useMutation({
     mutationFn: () =>
       client.registerRepository({
         path: path.trim(),
         ...(branch.trim() ? { default_branch: branch.trim() } : {}),
+        ...(gitlab ? { provider: "gitlab" as const, token: token.trim() } : {}),
+        ...(gitlab && address.trim() ? { base_url: address.trim() } : {}),
       }),
     onSuccess: () => {
       setPath("");
+      setToken("");
       setBranch("");
       return queryClient.invalidateQueries({ queryKey: REPOS_KEY });
     },
@@ -254,15 +353,43 @@ function RegisterForm({ client }: { client: ScfApiClient }) {
       className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-card p-3"
     >
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+        {t("Code host")}
+        <select
+          value={gitlab ? "gitlab" : "github"}
+          onChange={(e) => {
+            setGitlab(e.target.value === "gitlab");
+            setToken("");
+          }}
+          className={FIELD}
+        >
+          <option value="github">GitHub</option>
+          <option value="gitlab">GitLab</option>
+        </select>
+      </label>
+      <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         {t("Path")}
         <input
           required
           value={path}
           onChange={(e) => setPath(e.target.value)}
-          placeholder={t("owner/name")}
+          placeholder={gitlab ? t("group/project") : t("owner/name")}
           className={FIELD}
         />
       </label>
+      {gitlab ? (
+        <>
+          <TokenField value={token} onChange={setToken} />
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            {t("Server address (empty for gitlab.com)")}
+            <input
+              type="url"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              className={FIELD}
+            />
+          </label>
+        </>
+      ) : null}
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
         {t("Default branch (optional)")}
         <input value={branch} onChange={(e) => setBranch(e.target.value)} className={FIELD} />
@@ -270,6 +397,11 @@ function RegisterForm({ client }: { client: ScfApiClient }) {
       <Button type="submit" disabled={register.isPending}>
         {register.isPending ? t("Registering…") : t("Register")}
       </Button>
+      {gitlab ? (
+        <p className="basis-full text-xs text-muted-foreground">
+          {t("Use a project access token with the Developer role and the scopes api and write_repository. In GitLab: the project's Settings > Access tokens. On gitlab.com, project and group tokens need Premium or Ultimate. SCF keeps the token in its vault and never shows it again.")}
+        </p>
+      ) : null}
       <div className="basis-full">
         <Refusal error={register.error} />
       </div>

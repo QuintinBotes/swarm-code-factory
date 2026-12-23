@@ -127,7 +127,12 @@ def test_a_redirect_to_a_private_address_is_refused(settings, sent, follow: bool
 
 @pytest.fixture
 def client(
-    vault, settings, sent, monkeypatch: pytest.MonkeyPatch, authenticate_app: Callable[..., FastAPI]
+    mcp_database: None,
+    vault,
+    settings,
+    sent,
+    monkeypatch: pytest.MonkeyPatch,
+    authenticate_app: Callable[..., FastAPI],
 ) -> Iterator[TestClient]:
     """The API with the manager it builds itself when live transport is on."""
     monkeypatch.setenv("MCP_LIVE_TRANSPORT", "true")

@@ -75,6 +75,7 @@ import {
   type StatusMapRow,
   type Tone,
 } from "./pm-meta";
+import { makesItsOwnSecret, ProviderWebhookDialog } from "./provider-webhook-dialog";
 import { WebhookSecretDialog } from "./webhook-secret-dialog";
 
 const FIELD =
@@ -152,8 +153,7 @@ export function PmIntegrationsView({
   const onConnected = useCallback((conn: PmConnectionWithSecret) => {
     setSelectedId(conn.id);
     setMode("detail");
-    // `generic` has no webhook intake, so there is nowhere to enter a secret.
-    if (conn.provider !== "generic") setCreated(conn);
+    setCreated(conn);
   }, []);
 
   // Keyboard-first: open the connect form from the command palette.
@@ -199,7 +199,7 @@ export function PmIntegrationsView({
               {t("PM integrations")}
             </h1>
             <p className="text-sm text-muted-foreground">
-              {t("Sync SCF tasks with external project management — Jira and Linear.")}
+              {t("Bring issues from your project management tool onto an SCF board.")}
             </p>
           </div>
         </div>
@@ -241,7 +241,14 @@ export function PmIntegrationsView({
         </div>
       )}
 
-      {created ? (
+      {created && makesItsOwnSecret(created.provider) ? (
+        <ProviderWebhookDialog
+          connection={created}
+          client={client}
+          errorMessage={mutationMessage}
+          onClose={() => setCreated(null)}
+        />
+      ) : created ? (
         <WebhookSecretDialog
           connection={created}
           created={created}
@@ -508,7 +515,9 @@ function ConnectionDetail({
                 className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <KeyRound className="h-4 w-4" aria-hidden />
-                {t("New webhook secret")}
+                {makesItsOwnSecret(detail.provider)
+                  ? t("Set up webhook")
+                  : t("New webhook secret")}
               </button>
             ) : null}
             <button
@@ -555,7 +564,14 @@ function ConnectionDetail({
         </dl>
       </section>
 
-      {replacingSecret ? (
+      {replacingSecret && makesItsOwnSecret(detail.provider) ? (
+        <ProviderWebhookDialog
+          connection={detail}
+          client={client}
+          errorMessage={mutationMessage}
+          onClose={() => setReplacingSecret(false)}
+        />
+      ) : replacingSecret ? (
         <WebhookSecretDialog
           connection={detail}
           client={client}
@@ -970,6 +986,7 @@ interface ConnectForm {
   authType: "oauth" | "api_token";
   apiToken: string;
   apiTokenEmail: string;
+  apiKey: string;
   syncDirection: PmSyncDirection;
   conflictPolicy: PmConflictPolicy;
 }
@@ -984,6 +1001,7 @@ function emptyForm(): ConnectForm {
     authType: "api_token",
     apiToken: "",
     apiTokenEmail: "",
+    apiKey: "",
     syncDirection: "bidirectional",
     conflictPolicy: "external_wins",
   };
@@ -1009,6 +1027,7 @@ function ConnectionForm({
   );
 
   const isJira = form.provider === "jira";
+  const isTrello = form.provider === "trello";
   const usesToken = form.authType === "api_token";
 
   const canConnect =
@@ -1018,6 +1037,7 @@ function ConnectionForm({
     (!isJira || form.externalBaseUrl.trim().length > 0) &&
     (!usesToken || form.apiToken.trim().length > 0) &&
     (!usesToken || !isJira || form.apiTokenEmail.trim().length > 0) &&
+    (!usesToken || !isTrello || form.apiKey.trim().length > 0) &&
     !create.isPending;
 
   const submit = useCallback(() => {
@@ -1033,6 +1053,7 @@ function ConnectionForm({
       api_token: usesToken ? form.apiToken.trim() : null,
       api_token_email:
         usesToken && isJira ? form.apiTokenEmail.trim() : null,
+      ...(usesToken && isTrello ? { api_key: form.apiKey.trim() } : {}),
       sync_direction: form.syncDirection,
       conflict_policy: form.conflictPolicy,
     };
@@ -1043,13 +1064,13 @@ function ConnectionForm({
       },
       onError: (err) => setError(mutationMessage(err)),
     });
-  }, [canConnect, form, usesToken, isJira, create, onConnected]);
+  }, [canConnect, form, usesToken, isJira, isTrello, create, onConnected]);
 
   return (
     <Card
       icon={<PlugZap className="h-5 w-5" aria-hidden />}
       title={t("Connect a PM tool")}
-      description={t("Link a Jira or Linear project so its issues stay in sync with an SCF board.")}
+      description={t("Link a project so its issues appear on an SCF board.")}
     >
       <form
         data-testid="pm-form"
@@ -1147,6 +1168,16 @@ function ConnectionForm({
                 />
               </Field>
             ) : null}
+            {isTrello ? (
+              <Field label={t("API key")} required hint={t("of the app the token is for")}>
+                <input
+                  aria-label={t("API key")}
+                  value={form.apiKey}
+                  onChange={(e) => patch("apiKey", e.target.value)}
+                  className={cn(FIELD, "font-mono text-xs")}
+                />
+              </Field>
+            ) : null}
           </div>
         ) : (
           <p
@@ -1241,7 +1272,8 @@ function SegmentedProvider({
       aria-label={t("Provider")}
       className="inline-flex items-center gap-1 self-start rounded-md border border-border bg-muted/40 p-0.5"
     >
-      {PM_PROVIDERS.map((p) => {
+      {/* `generic` needs a mapping that only the API takes. */}
+      {PM_PROVIDERS.filter((p) => p !== "generic").map((p) => {
         const active = p === value;
         return (
           <button
@@ -1477,7 +1509,7 @@ function EmptyState({ onConnect }: { onConnect: () => void }) {
           {t("No PM tools connected")}
         </p>
         <p className="max-w-md text-sm text-muted-foreground">
-          {t("Connect Jira or Linear to keep issues in lockstep with your SCF board — two-way sync, status mapping and conflict resolution.")}
+          {t("Connect a tool to bring its issues onto your SCF board. The tool keeps owning them.")}
         </p>
       </div>
       <button

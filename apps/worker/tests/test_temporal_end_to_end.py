@@ -15,10 +15,12 @@ import base64
 import functools
 import hashlib
 import json
+import shutil
+import socket
 import subprocess
 import sys
 import uuid
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,7 +43,7 @@ import scf_workflow.temporal.activities as activities_module
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
 from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
-from scf_api.cli_verify import resolve_verification_key
+from scf_api.cli_verify import resolve_verification_key, verify_stored_attestation
 from scf_api.observability.audit import AuditLog
 from scf_api.services import pm_service as pm_service_module
 from scf_api.services import workflow_engine as workflow_engine_module
@@ -71,6 +73,7 @@ from scf_contracts import RunStatus as ResultStatus
 from scf_contracts.attestation import (
     CHANGE_PROVENANCE_PREDICATE_TYPE,
     CHANGESET_PROVENANCE_PREDICATE_TYPE,
+    DsseEnvelope,
     decode_statement,
 )
 from scf_contracts.enums import Direction
@@ -328,7 +331,7 @@ def _seed_workspace(s: Session) -> Project:
     return project
 
 
-def _seed(factory: sessionmaker[Session]) -> uuid.UUID:
+def _seed(factory: sessionmaker[Session], criteria: Sequence[dict[str, str]] = ()) -> uuid.UUID:
     with factory() as s:
         project = _seed_workspace(s)
         task = Task(
@@ -337,6 +340,7 @@ def _seed(factory: sessionmaker[Session]) -> uuid.UUID:
             key="CORE-21",
             title="Add a health endpoint",
             repo_targets=[{"repo": REPO, "base_branch": "main", "branch_prefix": "scf"}],
+            acceptance_criteria=list(criteria),
         )
         s.add(task)
         s.commit()
@@ -469,7 +473,7 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
         return check_runs_verdict(check_runs)
 
     monkeypatch.setattr(services, "commit_ci", read_check_runs)
-    task_id = _seed(factory)
+    task_id = _seed(factory, [{"id": "AC-1", "text": "health() returns ok"}])
     activities = tm.build_activities(factory)
     approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
     decider = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
@@ -553,6 +557,31 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
 
     assert result.final_state.value == "closed"
     assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", github.created[0]["head"])
+    # #408: the signed attestation of the merged change shows the proof of each criterion,
+    # who produced each result, and CI's verdict.
+    with factory() as s:
+        key = resolve_verification_key(session=s)
+        rows = s.scalars(
+            select(Attestation).where(
+                Attestation.workflow_run_id == run.id,
+                Attestation.predicate_type == CHANGESET_PROVENANCE_PREDICATE_TYPE,
+            )
+        ).all()
+    shown = {r.id: decode_statement(r.envelope["payload"]).predicate["verification"] for r in rows}
+    [final] = [r for r in rows if shown[r.id]["ci"] == "passed"]
+    envelope = DsseEnvelope.model_validate(final.envelope)
+    assert verify_stored_attestation(envelope, final.payload_hash, public_key_b64=key).ok
+    verification = shown[final.id]
+    assert verification["criteria"]["proven_ids"] == ["AC-1"]
+    assert verification["criteria"]["unproven_ids"] == []
+    results = {(c["id"], c["source"], c["outcome"]) for c in verification["checks"]}
+    assert {
+        ("tests", "gate", "passed"),
+        ("criterion_proof", "gate", "passed"),
+        ("red_team", "model", "passed"),
+        ("tests", "ci", "passed"),
+    } <= results
+    assert {c["source"] for c in verification["checks"]} == {"gate", "model", "ci"}
     # #1068: one statement of the specification's own, and the suite accepts the run by it.
     [statement] = _signed(factory, run.id, CHANGE_PROVENANCE_PREDICATE_TYPE)
     assert statement.predicate["policy_digest"] == {
@@ -602,23 +631,6 @@ class FakeCodeHost:
         raise AssertionError("nothing deletes the branch")
 
 
-class FakeGitLabApi:
-    """GitLab's REST API for project 42: merge request lookup and creation."""
-
-    def __init__(self) -> None:
-        self.mrs: list[dict[str, Any]] = []
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        assert request.url.path.startswith("/api/v4/projects/42/merge_requests")
-        if request.method == "GET":
-            branch = request.url.params["source_branch"]
-            return httpx.Response(200, json=[m for m in self.mrs if m["source_branch"] == branch])
-        body = json.loads(request.content)
-        self.mrs.append({**body, "iid": len(self.mrs) + 1, "state": "opened"})
-        return httpx.Response(201, json=self.mrs[-1])
-
-
-@pytest.mark.parametrize("provider", ["bitbucket", "gitlab"])
 async def test_a_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_call(
     time_skip_env: Any,
     factory: sessionmaker[Session],
@@ -626,14 +638,11 @@ async def test_a_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_ca
     committing_agent: None,
     independent_reviewer: None,
     monkeypatch: pytest.MonkeyPatch,
-    provider: str,
 ) -> None:
     """The connection's provider picks the code host, which fetches the mirror and opens
-    the one pull request; GitHub is never reached. #375 criterion 5 with a registered
-    fake; #376 criterion 7 with GitLab's host over a fake GitLab transport."""
+    the one pull request; GitHub is never reached. #375 criterion 5 with a registered fake."""
     from scf_contracts.enums import APIKeyKind
     from scf_db.models.enums import RepoProvider
-    from scf_integrations.code_hosts.gitlab import GitLabCodeHost, GitLabCredentials
     from scf_integrations.github import GitHubClient
     from scf_worker import code_hosts, finalizer
 
@@ -642,16 +651,8 @@ async def test_a_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_ca
 
     monkeypatch.setattr(GitHubClient, "__init__", no_github)
     monkeypatch.setattr(finalizer, "InstallationTokenProvider", no_github)
-    fake, gitlab = FakeCodeHost(remotes), FakeGitLabApi()
-    credentials = GitLabCredentials(
-        token="glpat-e2e", project_id="42", git_base_url=remotes.as_uri()
-    )
-    host = (
-        fake
-        if provider == "bitbucket"
-        else GitLabCodeHost(credentials, transport=httpx.MockTransport(gitlab.handler))
-    )
-    monkeypatch.setitem(code_hosts.CODE_HOSTS, provider, lambda *_a, **_k: host)
+    fake = FakeCodeHost(remotes)
+    monkeypatch.setitem(code_hosts.CODE_HOSTS, "bitbucket", lambda *_a, **_k: fake)
     vault = SecretVault(cipher=HmacAeadCipher(b"f" * 32))
     vault.put_secret(
         workspace_id=WS, name="host-token", secret="t", kind=APIKeyKind.INTEGRATION_TOKEN
@@ -660,38 +661,127 @@ async def test_a_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_ca
     monkeypatch.setattr(finalizer, "create_session_factory", lambda: factory)
     task_id = _seed(factory)
     with factory() as s:
-        s.scalars(select(RepositoryConnection)).one().provider = RepoProvider(provider)
+        s.scalars(select(RepositoryConnection)).one().provider = RepoProvider.BITBUCKET
         s.commit()
+
+    await _reaches_the_pr_gate(factory, time_skip_env, task_id)
+    [pr] = fake.created
+    _is_the_run_branch(remotes, pr.head)
+
+
+async def _reaches_the_pr_gate(
+    factory: sessionmaker[Session], env: Any, task_id: uuid.UUID
+) -> None:
     activities = tm.build_activities(factory)
-    approver = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
-    approve = ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
-
     with factory() as session:
-        engine = TemporalWorkflowEngine(
-            workspace_id=WS,
-            store=SqlAlchemyWorkflowStore(session, workspace_id=WS),
-            client=time_skip_env.client,
-            task_queue=TASK_QUEUE,
-        )
+        engine = _engine(session, env)
         approvals = _approvals(factory, engine)
-        async with build_temporal_worker(time_skip_env.client, activities, task_queue=TASK_QUEUE):
-            run = await engine.astart(task_id)
-            session.commit()
-            assert run.id is not None
-            await _wait_awaiting(engine.workflow_handle(run.id), "spec_approved_by_human")
-            [pending] = await _pending(factory, GateType.SPEC)
-            await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
-            await _wait_awaiting(engine.workflow_handle(run.id), "review_approved_by_human")
-
+        async with build_temporal_worker(env.client, activities, task_queue=TASK_QUEUE):
+            run_id = await _to_the_pr_gate(session, engine, approvals, factory, task_id)
             [pr] = await _pending(factory, GateType.PR)
-            assert pr.workflow_run_id == run.id
-            heads = [pr.head for pr in fake.created] + [m["source_branch"] for m in gitlab.mrs]
-            [head] = heads  # one pull request (merge request), on the run branch
-            assert head is not None and head.startswith("scf/")
-            assert _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", head)
+            assert pr.workflow_run_id == run_id
             with factory() as fresh:
-                waiting = SqlAlchemyWorkflowStore(fresh, workspace_id=WS).get(run.id)
+                waiting = SqlAlchemyWorkflowStore(fresh, workspace_id=WS).get(run_id)
                 assert waiting.current_state == "awaiting_review"
+
+
+def _is_the_run_branch(remotes: Path, head: str | None) -> None:
+    assert head is not None and head.startswith("scf/")
+    assert "health.py" in _git(remotes / "acme" / "app.git", "ls-tree", "--name-only", head)
+
+
+class FakeGitLabServer:
+    """GitLab's REST API for ``acme/app``, project 42, to who has its token."""
+
+    TOKEN = "glpat-" + "e" * 20
+
+    def __init__(self) -> None:
+        self.mrs: list[dict[str, Any]] = []
+        self.reached: set[tuple[str, str]] = set()  # (address, Host header)
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.reached.add((request.url.host, request.headers["host"]))
+        if request.headers.get("private-token") != self.TOKEN:
+            return httpx.Response(401, json={"message": "401 Unauthorized"})
+        path = request.url.raw_path.decode().partition("?")[0]
+        if path == "/api/v4/projects/acme%2Fapp":
+            return httpx.Response(200, json={"id": 42, "default_branch": "main"})
+        assert path == "/api/v4/projects/42/merge_requests"
+        if request.method == "GET":
+            branch = request.url.params["source_branch"]
+            return httpx.Response(200, json=[m for m in self.mrs if m["source_branch"] == branch])
+        body = json.loads(request.content)
+        self.mrs.append({**body, "iid": len(self.mrs) + 1, "state": "opened"})
+        return httpx.Response(201, json=self.mrs[-1])
+
+
+async def test_a_gitlab_project_connected_through_the_api_takes_a_governed_run_to_the_pr_gate(
+    time_skip_env: Any,
+    factory: sessionmaker[Session],
+    remotes: Path,
+    tmp_path: Path,
+    committing_agent: None,
+    independent_reviewer: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1082: connected with ``POST /integration/repositories``, then cloned, pushed to and
+    given its merge request with the vaulted token. Only the network is a stand-in: names
+    resolve to a public address, HTTP ends at :class:`FakeGitLabServer`, and git reads the
+    server's address as the local remote."""
+    from fastapi.testclient import TestClient
+
+    from scf_api.auth.service import AuthService, get_auth_service
+    from scf_api.db import get_db
+    from scf_api.deps import Principal as ApiPrincipal
+    from scf_api.deps import get_current_principal
+    from scf_api.main import create_app
+    from scf_worker import finalizer
+
+    server, address = FakeGitLabServer(), "93.184.216.34"
+    resolve = socket.getaddrinfo
+
+    def lookup(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host == "gitlab.example.com":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (address, 0))]
+        return resolve(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _self, r: server(r))
+    config = tmp_path / "gitconfig"
+    config.write_text(f'[url "{remotes.as_uri()}/"]\n\tinsteadOf = https://gitlab.example.com/\n')
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    auth = AuthService(secret_key=b"e" * 32, audit_sink=None)
+    monkeypatch.setattr(finalizer, "_workspace_vault", lambda: auth.vault)
+    monkeypatch.setattr(finalizer, "create_session_factory", lambda: factory)
+    task_id = _seed(factory)
+    with factory() as s:
+        s.delete(s.scalars(select(RepositoryConnection)).one())
+        s.commit()
+    shutil.rmtree(tmp_path / "mirrors")  # cloned by the run itself
+
+    app = create_app()
+    app.dependency_overrides[get_auth_service] = lambda: auth
+    app.dependency_overrides[get_current_principal] = lambda: ApiPrincipal(
+        user_id=uuid.uuid4(), workspace_id=WS, role=UserRole.ADMIN, auth_method="test"
+    )
+    with factory() as s:
+        app.dependency_overrides[get_db] = lambda: s
+        made = TestClient(app).post(
+            "/integration/repositories",
+            json={
+                "provider": "gitlab",
+                "path": REPO,
+                "token": server.TOKEN,
+                "base_url": "https://gitlab.example.com",
+            },
+        )
+    assert made.status_code == 201, made.text
+
+    await _reaches_the_pr_gate(factory, time_skip_env, task_id)
+
+    [mr] = server.mrs
+    _is_the_run_branch(remotes, mr["source_branch"])
+    assert server.reached == {(address, "gitlab.example.com")}, "GitHub was never asked"
 
 
 #: Placed in the held-out scenario's files and command: it must reach nothing the builder sees.
@@ -1399,6 +1489,8 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
     )
     work, remote = remotes.parent / "work", remotes / "acme" / "app.git"
     with factory() as session:
+        session.scalars(select(RepositoryConnection)).one().config = {"workspace_documents": True}
+        session.commit()
         engine = _engine(session, time_skip_env)
         async with build_temporal_worker(
             time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
@@ -1409,7 +1501,8 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
                 factory, work, {"health.py": "def health():\n    return 'ok'\n"}, "claude-opus-5-5"
             )
             assert first["context"]["approved_plan"]
-            # A lease sends the context to the runner: no workspace knowledge in it (#936).
+            # A lease sends the context to the runner: no workspace knowledge in it (#936),
+            # also when the repository allows workspace documents.
             assert not {"knowledge", "knowledge_status"} & first["context"].keys()
             await _wait_awaiting(handle, "review_approved_by_human")
 

@@ -158,7 +158,7 @@ def test_the_operator_can_allow_a_private_address(
     assert (health.status, health.error) == ("connected", None)
     [request] = sent
     assert request.headers["host"] == "git.internal:8080"
-    assert request.headers["private-token"] == KEY
+    assert request.headers["authorization"] == f"Bearer {KEY}"
 
 
 @pytest.mark.parametrize("provider", PATHS)

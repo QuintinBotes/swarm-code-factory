@@ -23,7 +23,7 @@ from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.mcp import get_mcp_manager, get_mcp_session_factory
 from scf_api.services import mcp_index_service
-from scf_contracts import Chunk, UserRole
+from scf_contracts import Chunk, MCPAuth, UserRole
 from scf_db.base import Base
 from scf_db.models import (
     KnowledgeSource,
@@ -318,3 +318,77 @@ def test_patch_requires_admin_and_get_requires_member(app: FastAPI, client: Test
     # A viewer (READ only) may not reindex (admin-only) -> 403.
     app.dependency_overrides[get_current_principal] = lambda: _principal(UserRole.VIEWER)
     assert client.post(f"/mcp/connections/{slug}/index/reindex").status_code == 403
+
+
+def _config(session_factory: sessionmaker[Session], slug: str) -> dict[str, object]:
+    with session_factory() as session:
+        return session.scalars(
+            select(KnowledgeSource.config).where(KnowledgeSource.uri == f"mcp://{slug}")
+        ).one()
+
+
+def test_the_source_follows_a_change_of_namespaces(
+    client: TestClient, session_factory: sessionmaker[Session], enqueued: list[str]
+) -> None:
+    slug = _register(client)
+    narrower = {"allowed_namespaces": ["architecture"]}
+    assert client.patch(f"/mcp/connections/{slug}", json=narrower).status_code == 200
+    assert enqueued == []  # not indexed, so there is no source to follow it
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "sync_and_index"})
+
+    changed = client.patch(f"/mcp/connections/{slug}", json={"allowed_namespaces": ["engineering"]})
+    assert changed.status_code == 200
+    assert _config(session_factory, slug)["allowed_namespaces"] == ["engineering"]
+    assert len(enqueued) == 2
+    client.patch(f"/mcp/connections/{slug}", json={"name": "Another name"})
+    assert len(enqueued) == 2
+
+    # Registered once more, with other namespaces.
+    _register(client)
+    kept = _config(session_factory, slug)
+    assert kept["allowed_namespaces"] == ["engineering", "architecture"]
+    assert len(enqueued) == 3
+
+    # A connection that is not indexed any more stays so, whatever else changes.
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "query_through"})
+    client.patch(f"/mcp/connections/{slug}", json=narrower)
+    _register(client)
+    assert _config(session_factory, slug)["index_status"] == "disabled"
+    assert len(enqueued) == 3
+
+
+def test_only_an_admin_registers_other_settings_for_an_indexed_connection(
+    app: FastAPI, client: TestClient, session_factory: sessionmaker[Session]
+) -> None:
+    open_to_all = sample_connection().model_copy(update={"auth": MCPAuth()})
+    body = open_to_all.model_dump(mode="json")
+    assert client.post("/mcp/connections", json=body).status_code == 201
+    slug = open_to_all.id
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "sync_and_index"})
+    before = _config(session_factory, slug)
+
+    app.dependency_overrides[get_current_principal] = lambda: _principal(UserRole.MEMBER)
+    assert client.post("/mcp/connections", json=body).status_code == 201
+    for other in ({"allowed_namespaces": []}, {"index_strategy": "query_through"}):
+        assert client.post("/mcp/connections", json=body | other).status_code == 403
+    assert _config(session_factory, slug) == before
+
+    app.dependency_overrides[get_current_principal] = lambda: _principal(UserRole.ADMIN)
+    off = body | {"index_strategy": "query_through"}
+    assert client.post("/mcp/connections", json=off).status_code == 201
+    assert _config(session_factory, slug)["index_status"] == "disabled"
+
+
+def test_a_source_is_off_before_its_index_is_purged(
+    client: TestClient, session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slug = _register(client)
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "sync_and_index"})
+    seen: list[object] = []
+    monkeypatch.setattr(
+        PgVectorStore,
+        "delete_chunks",
+        lambda *_: seen.append(_config(session_factory, slug)["index_status"]),
+    )
+    client.patch(f"/mcp/connections/{slug}", json={"index_strategy": "query_through"})
+    assert seen == ["disabled"]

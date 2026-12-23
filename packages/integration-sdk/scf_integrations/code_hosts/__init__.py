@@ -10,6 +10,7 @@ from __future__ import annotations
 from scf_integrations.code_hosts.base import (
     CodeHostUnsupported,
     RepositoryOnOtherServer,
+    RepositoryOnTwoHosts,
     token_git_env,
 )
 from scf_integrations.code_hosts.github import GitHubAppCredentials, GitHubCodeHost
@@ -19,5 +20,6 @@ __all__ = [
     "GitHubAppCredentials",
     "GitHubCodeHost",
     "RepositoryOnOtherServer",
+    "RepositoryOnTwoHosts",
     "token_git_env",
 ]

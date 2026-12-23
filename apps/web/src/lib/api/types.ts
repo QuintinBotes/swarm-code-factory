@@ -335,7 +335,7 @@ export interface DocumentAdded {
 
 /** `GET /world/documents/{id}`: one version, with the facts read from any version. */
 export interface WorldDocumentPageOut extends WorldDocumentOut {
-  /** Null when it is no longer kept. */
+  /** Null when it is no longer kept, or when its MCP connection does not share it now. */
   text: string | null;
   read_facts: {
     id: string;
@@ -987,6 +987,8 @@ export interface RepositoryConnection {
   default_branch: string;
   policy_profile_id: string | null;
   is_active: boolean;
+  /** Its runs may read documents that belong to the whole workspace. */
+  workspace_documents: boolean;
 }
 
 /** Body of `POST /integration/repositories`; the host's ids come from the host. */
@@ -994,6 +996,12 @@ export interface RepositoryCreate {
   path: string;
   host?: string;
   default_branch?: string;
+  /** `github` unless given. */
+  provider?: "github" | "gitlab";
+  /** GitLab only: the project's access token; no answer ever holds it. */
+  token?: string;
+  /** GitLab only: a self-managed server's address; gitlab.com without one. */
+  base_url?: string;
 }
 
 /** What an item must have for a route to take it; no key set is the board's default. */
@@ -2869,6 +2877,8 @@ export interface PmConnection {
   last_full_sync_at?: string | null;
   has_credential: boolean;
   has_webhook_secret: boolean;
+  /** Where the provider sends events, from the server's public address. */
+  webhook_url: string;
   created_at: string;
   updated_at: string;
 }
@@ -2893,6 +2903,8 @@ export interface PmConnectionConfigInput {
   auth_type?: PmAuthType;
   api_token?: string | null;
   api_token_email?: string | null;
+  /** Trello: the app's API key, which goes with the token. */
+  api_key?: string | null;
   sync_direction?: PmSyncDirection;
   conflict_policy?: PmConflictPolicy;
   status_map?: Record<string, string>;

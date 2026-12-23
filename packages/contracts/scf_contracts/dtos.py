@@ -124,6 +124,9 @@ class KnowledgeScope(_Model):
     repos: list[str] = Field(default_factory=list)
     mcp_sources: list[str] = Field(default_factory=list)
     source_types: list[str] = Field(default_factory=list)
+    #: The sources that belong to the workspace and to no one repository: true also searches
+    #: them beside ``repos``, false never does, and unset says nothing about them.
+    workspace_documents: bool | None = None
     #: Only these knowledge sources, by id.
     source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
     #: Only these document paths: ``*`` matches any text and ``?`` one character; a

@@ -188,7 +188,7 @@ def test_a_gitlab_board_is_found_by_search_and_only_what_changed_is_read(
     report = _sync(service, source)
 
     assert (report.error, report.resources_indexed) == (None, 2)
-    assert all(headers["private-token"] == KEY for headers in board.headers)
+    assert all(headers["authorization"] == f"Bearer {KEY}" for headers in board.headers)
     assert board.paths() == [GL, f"{GL}/7/notes", GL]  # none for the one without notes
     hit = _find(service, "flamingo path")[0]
     assert (hit.path, hit.metadata["url"]) == ("issues/7", pages[0][0]["web_url"])

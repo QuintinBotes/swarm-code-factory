@@ -64,9 +64,8 @@ def sync_pushed_sources(
             RepositoryConnection.provider == provider,
             func.lower(RepositoryConnection.name) == url.path.strip("/").lower(),
             RepositoryConnection.default_branch == ref.removeprefix("refs/heads/"),
+            func.lower(RepositoryConnection.host) == url.netloc.lower(),
         )
-        if provider == RepoProvider.GITHUB:  # a GitLab connection does not store its host
-            wanted = wanted.where(func.lower(RepositoryConnection.host) == url.netloc.lower())
         if workspace_id is not None:
             wanted = wanted.where(KnowledgeSource.workspace_id == workspace_id)
         with factory() as session:

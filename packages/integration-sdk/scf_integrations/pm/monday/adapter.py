@@ -39,7 +39,7 @@ from scf_integrations.pm.base import BaseAdapter
 from scf_integrations.pm.errors import MappingError, PMAuthError, ProviderError
 from scf_integrations.pm.monday import mapping
 from scf_integrations.pm.monday.client import MondayClient
-from scf_integrations.pm.monday.webhooks import parse_monday, verify_monday
+from scf_integrations.pm.monday.webhooks import parse_monday, verify_monday, verify_monday_jwt
 
 
 def _parse_dt(value: Any) -> datetime:
@@ -201,7 +201,10 @@ class MondayAdapter(BaseAdapter):
 
     def verify_webhook(self, body: bytes, headers: dict[str, str], secret: str) -> bool:
         lowered = {k.lower(): v for k, v in headers.items()}
-        return verify_monday(secret, pm_secret(lowered))
+        address = str(self.ctx.config.get("webhook_callback_url") or "")
+        return verify_monday(secret, pm_secret(lowered)) or verify_monday_jwt(
+            secret, address, lowered.get("authorization")
+        )
 
     async def register_webhook(self, callback_url: str, secret: str) -> str:
         result = await self.client.create_webhook(self.ctx.external_project_id, callback_url)

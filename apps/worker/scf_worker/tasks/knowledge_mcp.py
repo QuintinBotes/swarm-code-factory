@@ -143,7 +143,8 @@ def _finalize_source(
             return
         config = dict(source.config or {})
         if source.kind == KnowledgeSourceKind.MCP:
-            config["index_status"] = "error" if error else "ready"
+            if config.get("index_status") != "disabled":  # while this sync ran
+                config["index_status"] = "error" if error else "ready"
         elif not error:
             config["feed_state"] = feed_state
         source.config = config

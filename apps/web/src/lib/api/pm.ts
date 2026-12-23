@@ -109,6 +109,34 @@ export function useReplacePmWebhookSecret(
   });
 }
 
+/** Keep the webhook secret that the provider made. */
+export function useEnterPmWebhookSecret(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<PmConnection, Error, { connectionId: string; secret: string }> {
+  const queryClient = useQueryClient();
+  return useMutation<PmConnection, Error, { connectionId: string; secret: string }>({
+    gcTime: 0, // the variables hold the webhook secret
+    mutationFn: ({ connectionId, secret }) =>
+      client.enterPmWebhookSecret(connectionId, secret),
+    onSettled: (_data, _err, { connectionId }) => {
+      void queryClient.invalidateQueries({ queryKey: pmKeys.connection(connectionId) });
+    },
+  });
+}
+
+/** Let the provider's next request set a webhook up, once. */
+export function useStartPmWebhookSetup(
+  client: ScfApiClient = apiClient,
+): UseMutationResult<PmConnection, Error, string> {
+  const queryClient = useQueryClient();
+  return useMutation<PmConnection, Error, string>({
+    mutationFn: (connectionId) => client.startPmWebhookSetup(connectionId),
+    onSettled: (_data, _err, connectionId) => {
+      void queryClient.invalidateQueries({ queryKey: pmKeys.connection(connectionId) });
+    },
+  });
+}
+
 export interface PatchPmConnectionVariables {
   connectionId: string;
   body: PmConnectionPatch;

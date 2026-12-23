@@ -442,3 +442,65 @@ def test_compare_metadata_is_drift_sensitive(scratch_pg_config: Config) -> None:
         "expected 'remove_table' ops when comparing a populated database against "
         f"empty metadata; got op kinds: {sorted(ops)}"
     )
+
+
+#: Each constraint, index, trigger with its function, enum and column of a database (#744).
+_SCHEMA = """
+    SELECT conrelid::regclass || ' ' || conname, pg_get_constraintdef(oid)
+      FROM pg_constraint WHERE connamespace = 'public'::regnamespace
+    UNION ALL
+    SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'
+    UNION ALL
+    SELECT tgrelid::regclass || ' ' || tgname, pg_get_triggerdef(t.oid) || prosrc
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = tgfoid WHERE NOT tgisinternal
+    UNION ALL
+    SELECT typname, string_agg(enumlabel, ',' ORDER BY enumsortorder)
+      FROM pg_enum JOIN pg_type t ON t.oid = enumtypid GROUP BY typname
+    UNION ALL
+    SELECT table_name || '.' || column_name, udt_name || ' null: ' || is_nullable
+      FROM information_schema.columns WHERE table_schema = 'public'
+"""
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize("start", ["0040_self_eval_baseline", "0041_world_model"])
+def test_an_upgraded_database_has_the_schema_of_a_new_one(
+    scratch_pg_config: Config, start: str
+) -> None:
+    """``compare_metadata`` sees no check, trigger or function, so an upgraded database is
+    compared with a new one, whose baseline is the models. Defaults are left out: some
+    migrations keep the one they filled old rows with."""
+    url = scratch_pg_config.get_main_option("sqlalchemy.url")
+    assert url is not None
+    engine = create_engine(url)
+    ids = {"w": uuid.uuid4(), "p": uuid.uuid4(), "t": uuid.uuid4()}
+
+    def schema() -> dict[str, str]:
+        with engine.connect() as conn:
+            return {name: " ".join(what.split()) for name, what in conn.execute(text(_SCHEMA))}
+
+    try:
+        command.upgrade(scratch_pg_config, "head")
+        new = schema()
+        assert "world_fact world_fact_tombstone" in new
+        command.downgrade(scratch_pg_config, start)
+        with engine.begin() as conn:
+            for insert in (
+                "INSERT INTO workspace (id, name, slug, settings) VALUES (:w, 'W', 'w', '{}')",
+                "INSERT INTO project (id, workspace_id, name, key, status, settings) "
+                "VALUES (:p, :w, 'P', 'P', 'active', '{}')",
+                "INSERT INTO task (id, workspace_id, project_id, key, title, kind, status, "
+                "priority, execution_mode, labels, repo_targets, allowed_actions, "
+                "restricted_actions, requires_approval, knowledge_scope, subagent_policy, "
+                "handoff_rules, acceptance_criteria) VALUES (:t, :w, :p, 'P-1', 'Kept', "
+                "'feature', 'backlog', 'medium', 'single_agent', '[]', '[]', '[]', '[]', "
+                "'[]', '{}', '{}', '{}', '[]')",
+            ):
+                conn.execute(text(insert), ids)
+        command.upgrade(scratch_pg_config, "head")
+        assert schema() == new
+        with engine.connect() as conn:
+            kept = conn.execute(text("SELECT workspace_id, project_id, id, title FROM task")).one()
+        assert tuple(kept) == (ids["w"], ids["p"], ids["t"], "Kept")
+    finally:
+        engine.dispose()
