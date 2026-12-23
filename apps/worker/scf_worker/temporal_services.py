@@ -1416,6 +1416,7 @@ def run_checks_service(
                 repository=target.repo,
                 role=role,
                 builders=builders,
+                agent_run_id=agent_run.id,
             )
             for make, role in (
                 (reviewer, REVIEWER),

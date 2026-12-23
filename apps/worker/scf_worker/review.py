@@ -39,6 +39,7 @@ from scf_worker.agent_runner import (
     _run_token_budget,
     build_agent_runner,
     metered_model_client,
+    record_model_events,
     run_objective,
 )
 from scf_worker.model_fallback import (
@@ -53,6 +54,7 @@ from scf_worker.model_fallback import (
 from scf_worker.multi_repo_run import REVISION_BRANCHES_KEY
 from scf_worker.observability import build_usage_meter
 from scf_worker.observability.cost import RunCostScope
+from scf_worker.run_record import InProcessRunRecord
 from scf_worker.run_workspace import (
     REVISION_BRANCH_KEY,
     _git_out,
@@ -306,6 +308,7 @@ def metered_check_client(
     repository: str | None,
     role: str = REVIEWER,
     builders: Sequence[str | None] = (),
+    agent_run_id: uuid.UUID | None = None,
 ) -> Callable[[str], ModelClient]:
     """``make``'s clients for a run's checks, each call in the cost ledger (#899).
 
@@ -313,7 +316,8 @@ def metered_check_client(
     verifier or reviewer run is recorded after its calls. A spent hard cap over the task
     refuses the client, so the check pauses for a person as with no model configured.
     ``role``'s fallback (#944) takes over only when it is independent of ``builders``, the
-    models that wrote what the check judges; with none named there is no fallback.
+    models that wrote what the check judges; with none named there is no fallback. Its
+    waits and its fallback are events of ``agent_run_id``, the builder's run it judges.
     """
     from scf_api.services.observability_analytics_service import build_analytics_service
 
@@ -345,6 +349,11 @@ def metered_check_client(
                 model=model,
                 independent_of=builders,
             )
+        if agent_run_id is not None:
+            events = InProcessRunRecord(
+                agent_run_id, workspace_id, session_factory=factory, redact=_default_redactor()
+            )
+            record_model_events(client, events, role=role)
         return metered_model_client(client, scope)
 
     return build

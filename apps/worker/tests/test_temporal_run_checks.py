@@ -23,8 +23,9 @@ from sqlalchemy.orm import Session, sessionmaker
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+from scf_agent.providers import ModelProviderBusy
 from scf_agent.testing import ScriptedModelClient, finish_response, tool_response
-from scf_contracts import ModelResponse, Policy
+from scf_contracts import ModelRequest, ModelResponse, Policy
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import (
@@ -40,6 +41,7 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_db.models.role_config import AgentRoleConfig
 from scf_worker import temporal_main, temporal_services
+from scf_worker.review import reviewer_client
 from scf_worker.temporal_main import build_activities
 from scf_worker.temporal_services import _failing_checks, _sandbox_facts, run_checks_service
 from scf_workflow.temporal.payloads import ChecksResult, NotifyInput, RunChecksInput
@@ -1312,6 +1314,58 @@ async def test_an_adversary_of_the_builders_family_is_refused_before_any_model_c
     assert _model_calls(adversary) == 0
     [scan] = _scans(factory, run_id)
     assert (scan.verdict, scan.evidence["reason"]) == ("not_run", "red_team_same_family")
+
+
+class _Busy:
+    """A provider that asks for no wait, then for one longer than a fallback allows."""
+
+    def __init__(self) -> None:
+        self.waits = [0.0, 3600.0]
+
+    def complete(self, request: ModelRequest) -> ModelResponse:
+        raise ModelProviderBusy("overloaded", retry_after=self.waits.pop(0))
+
+
+@pytest.mark.parametrize("role", ["reviewer", "adversary"])
+async def test_a_checks_waits_and_fallback_are_events_of_the_run_it_judges(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    reviewer: Reviewer,
+    adversary: Adversary,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
+) -> None:
+    """#944: as the builder's are, and with the role that waited."""
+    first, spare = "gpt-6-astra", "gpt-6.1-sol"
+    scripted = {"reviewer": reviewer, "adversary": adversary}
+    monkeypatch.setattr(
+        "scf_worker.model_fallback.build_model_client",
+        lambda config, **_: _Busy() if config.model == first else scripted[role](config.model),
+    )
+    monkeypatch.setattr(
+        temporal_main,
+        "run_checks_service",
+        functools.partial(run_checks_service, **{**scripted, role: reviewer_client}),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key-b")
+    monkeypatch.setenv("SCF_MODEL_FALLBACKS", f"{role}={spare}")
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id, first, adversary_model=first)
+    with factory() as s:
+        [builder] = s.query(AgentRun).all()
+
+    result = await _checks(factory, run_id)
+
+    assert result.all_passed and scripted[role].models == [spare]
+    with factory() as s:
+        events = s.query(AgentRunEvent).order_by(AgentRunEvent.seq).all()
+        assert {e.run_id for e in events} == {builder.id}
+        assert [(e.payload["kind"], e.payload["role"]) for e in events] == [
+            ("model_retry", role),
+            ("model_fallback", role),
+        ]
+        assert events[1].payload["to"] == spare
 
 
 @pytest.mark.parametrize("configured", [None, "senior"])

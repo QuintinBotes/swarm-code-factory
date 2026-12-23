@@ -899,14 +899,8 @@ def execute_run(
     parsed, events = pin_policy_commit(run.objective), run.events
     # Resolved first, so each commit names the model this client runs (#214).
     client = _resolve_model_client(None)
-    if events is not None and isinstance(client, ResilientModelClient):
-
-        def on_model_event(event: dict[str, Any]) -> None:
-            events.emit(
-                RunEventDraft(type=RunEventType.AGENT_MESSAGE, summary=event["text"], payload=event)
-            )
-
-        client.on_event = on_model_event
+    if events is not None:
+        record_model_events(client, events, role=BUILDER)
     if parsed.run_kind == "report":
         from scf_worker.report_run import finish_report, report_workspace
 
@@ -1494,6 +1488,23 @@ def _event_sink(run_id: uuid.UUID, workspace_id: uuid.UUID) -> RunRecord:
         session_factory=create_session_factory(),
         redact=_default_redactor(),
     )
+
+
+def record_model_events(client: ModelClient, events: RunRecord, *, role: str) -> None:
+    """Put ``client``'s waits and its fallback (#944) in the run's events, as ``role``'s."""
+    if not isinstance(client, ResilientModelClient):
+        return
+
+    def on_event(event: dict[str, Any]) -> None:
+        events.emit(
+            RunEventDraft(
+                type=RunEventType.AGENT_MESSAGE,
+                summary=f"{role}: {event['text']}",
+                payload={**event, "role": role},
+            )
+        )
+
+    client.on_event = on_event
 
 
 def _emit_terminal(events: RunRecord | None, result: AgentRunResult) -> None:
