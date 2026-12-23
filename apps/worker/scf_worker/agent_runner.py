@@ -79,7 +79,7 @@ from scf_contracts import (
     UnmetCriterion,
 )
 from scf_contracts.env import getenv
-from scf_contracts.run_context import CRITERIA_KEY
+from scf_contracts.run_context import CRITERIA_KEY, REPOSITORIES_KEY
 from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
@@ -98,6 +98,13 @@ from scf_worker.model_fallback import (
     resilient_client,
     with_fallback,
 )
+from scf_worker.multi_repo_run import (
+    prepared_repositories,
+    repository_objectives,
+    repository_results,
+    spans_repositories,
+    with_repositories,
+)
 from scf_worker.observability import process_usage_meter
 from scf_worker.observability.cost import MeteredModelClient, RunCostScope
 from scf_worker.observability.genai import TracedModelClient, TracedToolRegistry
@@ -113,6 +120,7 @@ from scf_worker.run_events import terminal_drafts
 from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_record import EXECUTOR_KEY, InProcessRunRecord, RunRecord
 from scf_worker.run_workspace import (
+    STATION_KEY,
     CheckRun,
     RunWorkspace,
     SetupFailed,
@@ -139,7 +147,7 @@ __all__ = [
     "with_tests_command",
 ]
 
-logger = logging.getLogger("forge.agent_runner")
+logger = logging.getLogger("scf.agent_runner")
 
 #: Tries at the outcome write, with a linear backoff between them (#514).
 OUTCOME_WRITE_ATTEMPTS = 3
@@ -197,11 +205,13 @@ class _RecordableAgentRunner(AgentRunner):
         repo_root: Path | None = None,
         on_step: Callable[[Step], None] | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        budget: BudgetedModelClient | None = None,
     ) -> None:
         super().__init__(
             model, tools=tools, repo_root=repo_root, on_step=on_step, max_iterations=max_iterations
         )
         self.cassette = cassette
+        self.budget = budget
 
 
 def _recording_enabled() -> bool:
@@ -455,7 +465,7 @@ def build_agent_runner(
     spend_cap: Callable[[], str | None] | None = None,
     cost_scope: RunCostScope | None = None,
     max_iterations: int = DEFAULT_MAX_ITERATIONS,
-) -> AgentRunner:
+) -> _RecordableAgentRunner:
     """Build the agent runner, resolving a real BYOK ``ModelClient`` when possible.
 
     Resolution order:
@@ -491,8 +501,9 @@ def build_agent_runner(
     del workspace_id  # env-based resolution below; vault path lives in the API
     resolved = _resolve_model_client(model_client)
     client = metered_model_client(resolved, cost_scope)
+    budget = None
     if token_budget is not None:
-        client = BudgetedModelClient(
+        client = budget = BudgetedModelClient(
             client, max_tokens=token_budget, max_cost_usd=cost_cap_usd, spend_cap=spend_cap
         )
     registry = tools if tools is not None else ToolRegistry()
@@ -515,6 +526,7 @@ def build_agent_runner(
         repo_root=repo_root,
         on_step=on_step,
         max_iterations=max_iterations,
+        budget=budget,
     )
 
 
@@ -829,12 +841,20 @@ def prepare_run(parsed: AgentObjective) -> tuple[PreparedRun, AgentRunResult | N
     run = PreparedRun(parsed, run_id, workspace_id, persisted_row, events)
     with _closed_out_on_failure(run):
         try:
-            run.objective = with_tests_command(pin_policy_commit(resolve_run_repository(parsed)))
+            if spans_repositories(parsed):
+                each = repository_objectives(parsed)
+                run.objective = with_repositories(parsed, [_resolved(sub) for sub in each])
+            else:
+                run.objective = _resolved(parsed)
         except RepositoryUnavailable as exc:
             return run, AgentRunResult(
                 run_id=run_id, task_id=parsed.task_id, status=RunStatus.FAILED, error=str(exc)
             )
     return run, None
+
+
+def _resolved(objective: AgentObjective) -> AgentObjective:
+    return with_tests_command(pin_policy_commit(resolve_run_repository(objective)))
 
 
 def with_tests_command(objective: AgentObjective) -> AgentObjective:
@@ -892,12 +912,17 @@ def execute_run(
 
         workspaces = report_workspace(parsed, run_id=run.run_id, workspace_id=run.workspace_id)
     else:
-        workspaces = prepared_workspace(
+        prepare = prepared_repositories if spans_repositories(parsed) else prepared_workspace
+        workspaces = prepare(
             parsed,
             run_id=run.run_id,
             workspace_id=run.workspace_id,
             model=lambda: assisted_model(client, parsed.model),
         )
+    token_budget = _run_token_budget()
+    station = parsed.context.get(STATION_KEY)
+    if isinstance(station, dict) and station.get("max_tokens") is not None:
+        token_budget = min(token_budget, int(station["max_tokens"]))
     with workspaces as workspace:
         if events is not None:
             events.emit(
@@ -914,7 +939,7 @@ def execute_run(
             model_client=client,
             tools=workspace.tools if workspace else None,
             repo_root=workspace.path if workspace else None,
-            token_budget=_run_token_budget(),
+            token_budget=token_budget,
             on_step=lambda step: _keep_step(run, step),
             genai_spans=True,
             cost_cap_usd=_run_cost_cap(parsed),
@@ -926,59 +951,105 @@ def execute_run(
             try:
                 result = run_objective(runner, parsed)
             except Exception:  # a time limit too: the worktree goes with the run
-                keep_unfinished_work(workspace, "interrupted")
+                for one in _each_workspace(workspace):
+                    keep_unfinished_work(one, "interrupted")
                 raise
         fell_back = fallback_record(client)
         if fell_back is not None:  # the reviewer must be independent of this model too (#944)
             result.artifacts[MODEL_FALLBACK_KEY] = fell_back
+        if isinstance(station, dict) and runner.budget is not None:
+            result.artifacts["budget_tokens"] = runner.budget.used_tokens
         if parsed.run_kind == "report":
             finish_report(result, workspace)
         elif workspace is not None:
-            if result.status is not RunStatus.SUCCEEDED:
-                wip = keep_unfinished_work(workspace, result.status.value)
-                if wip:
-                    result.artifacts["wip_commit"] = wip
-            # The branch outlives the worktree; close-out delivers it.
-            result.artifacts["branch"] = workspace.branch
-            tree, git_dir = workspace.path, workspace.git_dir
-            head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
-            result.artifacts["head_commit"] = head
-            result.artifacts["base_commit"] = workspace.base_commit
-            # The run's checks read the policy where its preflight did (#681).
-            result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
-            if head != workspace.base_commit:  # the run committed: record what (#533)
-                diff = f"{workspace.base_commit}..{head}"
-                result.repo_change_sets = [
-                    RepoChangeSet(
-                        repo=str(parsed.context.get("repo_full_name") or ""),
-                        branch_name=workspace.branch,
-                        base_commit_sha=workspace.base_commit,
-                        head_commit_sha=head,
-                        changed_files=_git(
-                            tree, "diff", "--name-only", diff, git_dir=git_dir
-                        ).stdout.splitlines(),
-                        diff_stat=_diff_stat(tree, workspace.base_commit, git_dir),
-                        has_changes=True,
-                    )
-                ]
-            # When the change's first commit was authored: the start of its lead time (#227).
-            authored = _git(
-                tree,
-                "log",
-                "--reverse",
-                "--format=%aI",
-                f"{workspace.base_commit}..HEAD",
-                git_dir=git_dir,
-            ).stdout.split()
-            if authored:
-                result.artifacts["first_commit_at"] = authored[0]
-            if workspace.setup is not None:
-                result.artifacts["setup"] = _setup_record(workspace.setup)
-            if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
-                result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
+            _record_work(result, parsed, workspace)
+            if workspace.repositories:
+                _record_repositories(result, parsed, workspace)
     if persist_recording:
         _maybe_persist_recording(runner, parsed.model_dump(mode="json"))
     return result
+
+
+def _each_workspace(workspace: RunWorkspace | None) -> list[RunWorkspace | None]:
+    if workspace is None or not workspace.repositories:
+        return [workspace]
+    return [one for _, one in workspace.repositories]
+
+
+def _record_work(result: AgentRunResult, parsed: AgentObjective, workspace: RunWorkspace) -> None:
+    """Record in ``result`` the branch and commits the run left in one repository."""
+    if result.status is not RunStatus.SUCCEEDED:
+        wip = keep_unfinished_work(workspace, result.status.value)
+        if wip:
+            result.artifacts["wip_commit"] = wip
+    # The branch outlives the worktree; close-out delivers it.
+    result.artifacts["branch"] = workspace.branch
+    tree, git_dir = workspace.path, workspace.git_dir
+    head = _git(tree, "rev-parse", "HEAD", git_dir=git_dir).stdout.strip()
+    result.artifacts["head_commit"] = head
+    result.artifacts["base_commit"] = workspace.base_commit
+    # The run's checks read the policy where its preflight did (#681).
+    result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
+    if head != workspace.base_commit:  # the run committed: record what (#533)
+        diff = f"{workspace.base_commit}..{head}"
+        result.repo_change_sets = [
+            RepoChangeSet(
+                repo=str(parsed.context.get("repo_full_name") or ""),
+                branch_name=workspace.branch,
+                base_commit_sha=workspace.base_commit,
+                head_commit_sha=head,
+                changed_files=_git(
+                    tree, "diff", "--name-only", diff, git_dir=git_dir
+                ).stdout.splitlines(),
+                diff_stat=_diff_stat(tree, workspace.base_commit, git_dir),
+                has_changes=True,
+            )
+        ]
+    # When the change's first commit was authored: the start of its lead time (#227).
+    authored = _git(
+        tree,
+        "log",
+        "--reverse",
+        "--format=%aI",
+        f"{workspace.base_commit}..HEAD",
+        git_dir=git_dir,
+    ).stdout.split()
+    if authored:
+        result.artifacts["first_commit_at"] = authored[0]
+    if workspace.setup is not None:
+        result.artifacts["setup"] = _setup_record(workspace.setup)
+    if workspace.sandbox_kind is not None:  # recorded on the run's row (#184)
+        result.artifacts["sandbox_kind"] = workspace.sandbox_kind.value
+
+
+def _record_repositories(
+    result: AgentRunResult, parsed: AgentObjective, workspace: RunWorkspace
+) -> None:
+    """Record the work in each repository of a run over several (#381).
+
+    The artifacts themselves stay the primary's, as :func:`_record_work` left them.
+    """
+    entries, change_sets = [], []
+    for sub, (target, own) in zip(
+        repository_objectives(parsed), workspace.repositories, strict=True
+    ):
+        work = result.model_copy(update={"artifacts": {}, "repo_change_sets": []})
+        _record_work(work, sub, own)
+        ahead = _commits_ahead(Path(str(sub.context["repo_path"])), target.base_branch, own.branch)
+        entries.append(
+            {
+                **work.artifacts,
+                "repo": target.repo,
+                "role": target.role,
+                "base_branch": target.base_branch,
+                "worktree_path": str(own.path),
+                # Against the base branch: a revision may add nothing to its branch.
+                "changed": ahead > 0,
+            }
+        )
+        change_sets += work.repo_change_sets
+    result.artifacts[REPOSITORIES_KEY] = entries
+    result.repo_change_sets = change_sets
 
 
 def _setup_record(setup: CheckRun) -> dict[str, Any]:
@@ -1055,6 +1126,7 @@ def close_out_run(
             _prove_criteria_on_candidate(run, result)
             _escalate_unproven_work(run.objective, result)
             _check_claimed_criteria(run, result)
+        note_unchecked_change(result)
     branch = result.artifacts.get("branch")
     if deliver and branch and result.status == RunStatus.SUCCEEDED:
         with _closed_out_on_failure(run):
@@ -1066,14 +1138,15 @@ def close_out_run(
                 reuse_existing=reuse_existing,
             )
     if run.persisted_row:  # best effort: never alters the run (#193)
-        classify_change(
-            run.objective,
-            result,
-            run_id=run.run_id,
-            workspace_id=run.workspace_id,
-            sessions=create_session_factory,
-            redact=_default_redactor(),
-        )
+        for objective, work in repository_results(run.objective, result):
+            classify_change(
+                objective,
+                work,
+                run_id=run.run_id,
+                workspace_id=run.workspace_id,
+                sessions=create_session_factory,
+                redact=_default_redactor(),
+            )
     _record_terminal(
         run.objective,
         run.run_id,
@@ -1161,6 +1234,25 @@ def _prove_criteria_on_candidate(run: PreparedRun, result: AgentRunResult) -> No
     result.acceptance_criteria_satisfied = [p.id for p in proofs if p.verdict == PROVEN]
     if len(result.acceptance_criteria_satisfied) < len(proofs):
         _escalate(result, proof_summary(proofs))
+
+
+#: What an ungoverned run's result says when no declared check judged its change (#928).
+CHECKS_NOT_RUN = (
+    "The repository's declared checks (`commands` in .scf/policy.yaml) were not run on this "
+    "change. This run had no workflow run, and outside one they run only to judge the "
+    "acceptance criteria the agent claims. The governed path (WORKFLOW_ENGINE_BACKEND=temporal) "
+    "runs them on every change."
+)
+
+
+def note_unchecked_change(result: AgentRunResult) -> None:
+    """Say on the result that no declared check ran, so a success never reads as verified."""
+    head = result.artifacts.get("head_commit")
+    changed = head is not None and head != result.artifacts.get("base_commit")
+    if not changed or "declared_checks" in result.artifacts:
+        return
+    result.artifacts["checks_not_run"] = CHECKS_NOT_RUN
+    result.summary = f"{result.summary}\n\n{CHECKS_NOT_RUN}" if result.summary else CHECKS_NOT_RUN
 
 
 def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
@@ -1615,6 +1707,11 @@ def _finalize(
         "development environment.\n\n"
         "Merging requires human approval through the SCF `pr` gate."
     )
+    if runner := result.artifacts.get("executed_by"):  # set by SCF from the lease (#261)
+        body = (
+            f"**Executed by an external runner:** `{runner}` made this change on a machine SCF "
+            f"does not control. SCF imported its commits and opened this pull request.\n\n{body}"
+        )
     if repair := (objective.context.get("intake") or {}).get("repair"):
         body = f"{RepairProposal.model_validate(repair).pr_line}\n\n{body}"
     try:

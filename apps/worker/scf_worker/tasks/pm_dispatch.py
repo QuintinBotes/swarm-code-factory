@@ -70,12 +70,13 @@ from scf_api.services.agent_dispatch import (
     build_tracker_objective,
     claim_task_repository,
     create_and_enqueue_run,
+    refuse_other_github_server,
     refuse_spent_caps,
     repo_connected,
     session_analytics,
     with_default_branches,
 )
-from scf_api.services.board_routes import NotRouted, routed_target
+from scf_api.services.board_routes import MULTI_REPOSITORY_ROUTE, NotRouted, routed_targets
 from scf_api.services.factory_pause import FACTORY_PAUSED
 from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_api.services.pm_service import PMConnectionService
@@ -96,6 +97,7 @@ from scf_db.models.pm import (
     PMWebhookDelivery,
 )
 from scf_db.models.runs import WorkflowRun as DbWorkflowRun
+from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.errors import GitHubError
 from scf_integrations.github import REPOSITORY_PERMISSIONS, GitHubClient
 from scf_integrations.pm import PMError
@@ -530,44 +532,59 @@ def maybe_dispatch(
             return skipped("dependency_update_removed")
     elif not config.label_in(external.labels):
         return skipped("label_removed")
-    # The board's routes choose the repository from the re-fetched issue (#374); a
-    # route can outlive its repository, so the connection is checked after.
+    # The board's routes choose the repositories from the re-fetched issue (#374); a
+    # route can outlive a repository, so the connections are checked after.
     with session_factory() as session:
         try:
-            repo_target = routed_target(
+            repo_targets = routed_targets(
                 session, connection.workspace_id, external.routing, pm_connection_id=connection.id
             )
         except NotRouted as exc:
             return skipped(str(exc))
-        if not repo_connected(session, connection.workspace_id, repo_target.repo):
-            return skipped("repository_not_connected")
+        for target in repo_targets:
+            if not repo_connected(session, connection.workspace_id, target.repo):
+                return skipped("repository_not_connected")
+            try:
+                refuse_other_github_server(session, connection.workspace_id, target.repo)
+            except RepositoryOnOtherServer as exc:
+                return skipped(str(exc))
+    if len(repo_targets) > 1 and (item is not None or not _durable_engine_selected()):
+        return skipped(
+            f"{MULTI_REPOSITORY_ROUTE}: only a labelled issue on the durable engine starts a "
+            "run over several repositories"
+        )
+    repo_target = next((t for t in repo_targets if t.role == "primary"), repo_targets[0])
     if github and item is None:
         assert sender_login  # sender_allowed refuses an empty sender
-        permission = _sender_permission(
-            session_factory, connection.workspace_id, repo_target.repo, sender_login
-        )
-        if audit is not None:
-            audit = _SenderAudit(audit, permission or "unknown")
-        if permission is None:
-            skipped("sender_permission_unknown")
-            raise SenderPermissionUnknown(f"sender_permission_unknown: {repo_target.repo}")
         rank = REPOSITORY_PERMISSIONS.index
-        if rank(permission) < rank(config.min_sender_permission):
-            return skipped("sender_permission_insufficient")
+        base_audit = audit
+        for target in repo_targets:  # the run changes every one, so the sender needs each
+            permission = _sender_permission(
+                session_factory, connection.workspace_id, target.repo, sender_login
+            )
+            if base_audit is not None:
+                audit = _SenderAudit(base_audit, permission or "unknown")
+            if permission is None:
+                skipped("sender_permission_unknown")
+                raise SenderPermissionUnknown(f"sender_permission_unknown: {target.repo}")
+            if rank(permission) < rank(config.min_sender_permission):
+                return skipped("sender_permission_insufficient")
     # An app that added the label is no person: the run starts by itself (#626).
     automatic = payload.get("sender_type") == "Bot"
     if automatic:
         with session_factory() as session:
             board_task = session.get(Task, task_id) if task_id is not None else None
             project_id = board_task.project_id if board_task is not None else None
-        hold = build_analytics_service(session_factory).automatic_start_hold(
-            workspace_id=connection.workspace_id,
-            project_id=project_id,
-            repository=repo_target.repo,
-            task_id=task_id,
-        )
-        if hold is not None:
-            return skipped(hold.reason)
+        analytics = build_analytics_service(session_factory)
+        for target in repo_targets:
+            hold = analytics.automatic_start_hold(
+                workspace_id=connection.workspace_id,
+                project_id=project_id,
+                repository=target.repo,
+                task_id=task_id,
+            )
+            if hold is not None:
+                return skipped(hold.reason)
     if open_dependency is not None or stage:
         with session_factory() as session:
             if reason := _lock_dispatch(session, connection, delivery, repo_target.repo, item):
@@ -587,7 +604,7 @@ def maybe_dispatch(
     objective, server_context = build_tracker_objective(
         external,
         connection_id=connection.id,
-        repo_target=repo_target,
+        repo_targets=repo_targets,
         actor=f"pm:{connection.id}",
         sender_login=sender_login,
         delivery_id=delivery.delivery_id,
@@ -688,7 +705,7 @@ def maybe_dispatch(
             )
         except SpendCapRefused as exc:
             return skipped(exc.reason)
-        except FactoryPaused as exc:  # paused since the guard above
+        except (FactoryPaused, RepositoryOnOtherServer) as exc:  # since the guards above
             return skipped(str(exc))
         except RepoNotConnected:
             return skipped("repository_not_connected")
@@ -917,7 +934,8 @@ def _dispatch_governed(
             max_active_runs=config.max_active_runs,
         )
         if guard in (None, "max_active_runs_reached"):
-            guard = _pause_reason(session, connection.workspace_id, repo) or guard
+            repos = [t.repo for t in objective.repo_targets]
+            guard = _pause_reason(session, connection.workspace_id, *repos) or guard
         if guard in _QUEUED_GUARDS:
             return _queue(
                 session,
@@ -937,14 +955,16 @@ def _dispatch_governed(
                 return skipped("task_repository_mismatch")
             session.flush()
         try:  # as the direct path does, before any gate runs (#898)
-            refuse_spent_caps(
-                session_analytics(session),
-                workspace_id=connection.workspace_id,
-                project_id=board_task.project_id if board_task is not None else None,
-                repository=target.repo if (target := objective.primary_repo_target) else None,
-                task_id=task_id,
-                audit=audit,
-            )
+            repositories: list[str | None] = [t.repo for t in objective.repo_targets]
+            for repository in repositories or [None]:
+                refuse_spent_caps(
+                    session_analytics(session),
+                    workspace_id=connection.workspace_id,
+                    project_id=board_task.project_id if board_task is not None else None,
+                    repository=repository,
+                    task_id=task_id,
+                    audit=audit,
+                )
         except SpendCapRefused as exc:
             return skipped(exc.reason)
         engine = select_workflow_engine(session=session, workspace_id=connection.workspace_id)
@@ -1089,9 +1109,9 @@ def _paused(session: Session, workspace_id: uuid.UUID) -> bool:
 _QUEUED_GUARDS = ("max_active_runs_reached", "dispatch_paused", FACTORY_PAUSED)
 
 
-def _pause_reason(session: Session, workspace_id: uuid.UUID, repo: str | None) -> str | None:
+def _pause_reason(session: Session, workspace_id: uuid.UUID, *repos: str) -> str | None:
     """Why no new run may start now: the factory is paused (#610), or out of credit (#393)."""
-    if pauses_in_force(session, workspace_id, [repo] if repo else []):
+    if pauses_in_force(session, workspace_id, repos):
         return FACTORY_PAUSED
     return "dispatch_paused" if _paused(session, workspace_id) else None
 

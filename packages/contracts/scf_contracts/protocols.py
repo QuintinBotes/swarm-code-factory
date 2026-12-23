@@ -328,6 +328,10 @@ class CodeHost(Protocol):
 
     def comment_pr(self, repo: str, number: int, body: str, *, token: str) -> None: ...
 
+    def update_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        """Replace the description, so each pull request of a group names the others (#381)."""
+        ...
+
     def ci_verdict(
         self, repo: str, ref: str, *, token: str
     ) -> tuple[bool, str, list[dict[str, Any]]]:

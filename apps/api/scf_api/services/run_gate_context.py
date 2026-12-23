@@ -16,6 +16,7 @@ from typing import Any, ClassVar
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scf_api.services.projection_service import criteria_without_task
 from scf_api.services.run_hold import held_because
 from scf_api.services.spec_version_service import list_versions
 from scf_approval.models import (
@@ -158,6 +159,20 @@ class _RunGateProvider:
                 "This task has no description, no acceptance criteria and no spec: "
                 "all SCF knows of the work is its title."
             )
+        if spec is not None and (
+            unowned := criteria_without_task(
+                session, task, [c.id for c in spec.acceptance_criteria]
+            )
+        ):
+            context.risk_flags.append(
+                RiskFlag(
+                    severity="warning",
+                    category="spec",
+                    message=f"No task of {spec.id} carries {', '.join(unowned)}: "
+                    "no run will prove it.",
+                    source="spec_criteria",
+                )
+            )
         self._add(context, session, run, dict(_criteria(kept, task, spec)))
         return context
 
@@ -234,10 +249,15 @@ class PrGateProvider(_RunGateProvider):
             return
         attempts = run.context.get(CHECKS_KEY) or []
         if attempts:
-            attempt = max(attempts, key=lambda a: a.get("attempt", 0))
+            number = max(a.get("attempt", 0) for a in attempts)
+            last = [a for a in attempts if a.get("attempt", 0) == number]  # one per repository
             context.verification = {
-                c["id"]: {"status": c.get("outcome"), "passed": bool(c.get("passed"))}
-                for c in attempt.get("checks") or []
+                (f"{a['repository']}: " if a.get("repository") else "") + c["id"]: {
+                    "status": c.get("outcome"),
+                    "passed": bool(c.get("passed")),
+                }
+                for a in last
+                for c in a.get("checks") or []
             }
             context.traceability = [
                 {
@@ -245,7 +265,8 @@ class PrGateProvider(_RunGateProvider):
                     "ref": str(c.get("id")),
                     **_proof(str(c.get("verdict"))),
                 }
-                for c in attempt.get(CRITERIA_KEY) or []
+                for a in last
+                for c in a.get(CRITERIA_KEY) or []
             ]
         risk = session.scalars(
             select(RiskClassification)

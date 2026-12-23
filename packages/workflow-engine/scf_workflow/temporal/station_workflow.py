@@ -327,6 +327,7 @@ class StationWorkflow:
             context_template=station.context_template,
             model=station.model,
             max_tokens=cap,
+            decisions=station.decisions,
         )
         try:
             result: AgentRunResultDTO = await self._cancellable(

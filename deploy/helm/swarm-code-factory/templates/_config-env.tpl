@@ -56,6 +56,11 @@ TEMPORAL_TASK_QUEUE: {{ .Values.temporal.taskQueue | quote }}
 TEMPORAL_LEGACY_NAMESPACE: {{ .Values.temporal.legacyNamespace | default "" | quote }}
 TEMPORAL_LEGACY_TASK_QUEUE: {{ .Values.temporal.legacyTaskQueue | default "" | quote }}
 {{- end }}
+{{- if .Values.otelCollector.enabled }}
+# --- Traces, and the libraries' own metrics, go to the chart's collector ---
+OBS_ENABLED: "true"
+OTEL_EXPORTER_OTLP_ENDPOINT: {{ printf "http://%s-otel-collector:4318" (include "swarm-code-factory.fullname" .) | quote }}
+{{- end }}
 MCP_GATEWAY_URL: {{ printf "http://%s-mcp-gateway:%d" (include "swarm-code-factory.fullname" .) (int .Values.mcpGateway.service.port) | quote }}
 # --- BYOK vault: the ACTIVE key VERSION is non-secret; the key MATERIAL
 #     (SCF_VAULT_KEYS) is in the Secret only (F37). ---
@@ -68,6 +73,19 @@ SCF_SANDBOX_GVISOR_PLATFORM: {{ .Values.sandbox.gvisorPlatform | quote }}
 SCF_SANDBOX_MICROVM_RUNTIME: {{ .Values.sandbox.microvmRuntime | quote }}
 SCF_SANDBOX_REQUIRE_KVM: {{ .Values.sandbox.requireKvm | quote }}
 SCF_SANDBOX_JAILER_ROOT: {{ .Values.sandbox.jailerRoot | quote }}
+{{- with .Values.sandbox.kubernetes }}
+{{- if .enabled }}
+# --- Sandbox pods (#234): templates/sandbox-kubernetes.yaml ---
+SCF_SANDBOX_BACKEND: "kubernetes"
+SCF_SANDBOX_K8S_NAMESPACE: {{ .namespace | quote }}
+SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS: {{ $.Values.sandbox.runtimeClasses.gvisor.name | quote }}
+SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS: {{ $.Values.sandbox.runtimeClasses.kataFc.name | quote }}
+SCF_SANDBOX_WORKTREE_VOLUME: {{ .worktreeClaim | quote }}
+{{- with .policyCheckAddress }}
+SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS: {{ . | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
 # Repository mirrors (bare clones holding each run's branch until its pull
 # request). The root filesystem is read-only, so they live on the workers'
 # worktrees volume, not the app default /var/lib/scf/mirrors.
@@ -105,11 +123,6 @@ REDIS_PORT: {{ $r.port | quote }}
 # refuses a rediss:// URL without ssl_cert_reqs. The operator Secret's URL wins.
 SCF_REDIS_URL: {{ ternary (printf "rediss://%s:%v/0?ssl_cert_reqs=required" $r.host $r.port) (printf "redis://%s:%v/0" $r.host $r.port) $r.tls.enabled | quote }}
 {{- end }}
-# --- Object store: endpoint/bucket/region env is PARKED with the object-storage
-#     scope. No code reads MINIO_ENDPOINT / MINIO_BUCKET / MINIO_REGION yet, so
-#     they are omitted until wired. Object-store CREDENTIALS still flow via the
-#     Secret (MINIO_ROOT_USER/PASSWORD) + the minio subchart / externalObjectStore
-#     config; only the dead app-facing knobs are dropped here. ---
 # --- retrieval / reranker (F05) ---
 RERANK_ENABLED: {{ .Values.config.rerankEnabled | quote }}
 {{- with include "swarm-code-factory.rerankerUrl" . }}

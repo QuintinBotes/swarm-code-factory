@@ -4,12 +4,13 @@
 #   * points every workload at the locally-built swarm-code-factory/{api,worker,web,
 #     mcp-gateway}:0.1.0 images (loaded with `kind load image-archive`), never
 #     pulling from a registry (image.pullPolicy=Never);
-#   * uses the chart's EXTERNAL-datastore path against the in-cluster official
-#     pgvector + redis stood up by datastores.yaml (the bundled Bitnami
-#     subchart images were withdrawn from Docker Hub in Bitnami's 2025 catalog
-#     deprecation — see docs/self-hosting/kubernetes.md);
+#   * leaves the datastores at the chart's defaults: the in-chart evaluation
+#     Postgres and Redis;
 #   * disables autoscaling (single replica) and NetworkPolicy (kind's default
-#     CNI does not enforce it) to keep the smoke fast and deterministic.
+#     CNI does not enforce it) to keep the smoke fast and deterministic;
+#   * requests little CPU. A CI node has 4 CPUs or 2, and Kubernetes' own pods request
+#     about 1. The release requests 0.21 here, at most twice that during an upgrade, which
+#     leaves over half a CPU for the pods the cases start.
 #
 #   helm install scf deploy/helm/swarm-code-factory -n scf \
 #     -f deploy/helm/swarm-code-factory/tests/e2e/values.kind.yaml --wait --timeout 10m
@@ -22,16 +23,29 @@ image:
 
 api:
   image: { repository: api, tag: "0.1.0" }
+  resources: { requests: { cpu: 50m } }
   autoscaling: { enabled: false }
 worker:
   image: { repository: worker, tag: "0.1.0" }
+  resources: { requests: { cpu: 50m } }
+  beat:
+    resources: { requests: { cpu: 10m } }
   autoscaling: { enabled: false }
 web:
   image: { repository: web, tag: "0.1.0" }
+  resources: { requests: { cpu: 20m } }
   autoscaling: { enabled: false }
 mcpGateway:
   image: { repository: mcp-gateway, tag: "0.1.0" }
+  resources: { requests: { cpu: 20m } }
   autoscaling: { enabled: false }
+
+postgresql:
+  primary:
+    resources: { requests: { cpu: 50m } }
+redis:
+  master:
+    resources: { requests: { cpu: 10m } }
 
 ingress:
   enabled: true
@@ -44,30 +58,6 @@ ingress:
 
 networkPolicy:
   enabled: false
-
-# External datastores (in-cluster official images from datastores.yaml).
-postgresql:
-  enabled: false
-externalDatabase:
-  host: scf-ext-postgres
-  port: 5432
-  user: scf
-  database: scf
-redis:
-  enabled: false
-externalRedis:
-  host: scf-ext-redis
-  port: 6379
-minio:
-  enabled: false
-externalObjectStore:
-  endpoint: http://scf-ext-minio:9000
-  bucket: scf
-
-secrets:
-  create: true
-  data:
-    POSTGRES_PASSWORD: scf
 
 # Kind's default storage class (local-path) is ReadWriteOnce only; every pod that
 # mounts the spec store runs a single replica above, which the chart requires.

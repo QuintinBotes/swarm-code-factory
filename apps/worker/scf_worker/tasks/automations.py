@@ -8,8 +8,9 @@
   ``automation_execution`` row per evaluated rule. Idempotency: a rule already
   having an execution for ``(rule_id, trigger_event_id)`` is skipped *before* its
   actions run, so redelivery is safe (side effects apply once).
-* :func:`sweep_unprocessed_triggers` — reconciliation backstop. Not scheduled:
-  no durable source of pending envelopes exists yet to feed it (#346).
+* :func:`sweep_stored_triggers` — the beat backstop (#415): every trigger is an
+  ``automation_trigger`` row written with its cause, so one whose message was
+  lost is dispatched again, once.
 
 Foundation deviations (noted in the slice report): the concrete executor mutates
 the ``scf_db`` ``Task`` ORM rows directly (the foundation board service is
@@ -25,12 +26,12 @@ import time
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache, partial
 from typing import Literal, Protocol
 
 from celery.schedules import crontab
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -85,8 +86,16 @@ from scf_contracts.automation import (
     DispatchRunAction,
 )
 from scf_contracts.enums import TaskKind, TaskStatus
+from scf_contracts.env import getenv
 from scf_contracts.pm import PMAdapter
-from scf_db.models import AutomationExecution, AutomationRule, Sprint, Task, TaskDependency
+from scf_db.models import (
+    AutomationExecution,
+    AutomationRule,
+    AutomationTrigger,
+    Sprint,
+    Task,
+    TaskDependency,
+)
 from scf_db.models.enums import Priority as DbPriority
 from scf_db.models.enums import TaskStatus as DbTaskStatus
 from scf_worker.approval_activity import build_approval_service
@@ -101,6 +110,11 @@ from scf_worker.tasks.integration_queue import (
 EVALUATE_TASK = "scf.automations.evaluate_trigger"
 SWEEP_TASK = "scf.automations.sweep_unprocessed_triggers"
 SCHEDULED_DISPATCH_TASK = "scf.automations.dispatch_due_scheduled"
+
+#: A processed trigger is kept this long.
+TRIGGER_RETENTION = timedelta(days=30)
+#: The most triggers one sweep dispatches; the rest wait for the next.
+SWEEP_BATCH = 1000
 
 #: Deterministic namespace for a scheduled tick's ``trigger_event_id`` — stable
 #: per (rule, entity, minute) so a re-run of the same Beat minute dedupes via the
@@ -540,6 +554,30 @@ def evaluate_envelope(
         return persisted
 
 
+def process_trigger(
+    session_factory: sessionmaker[Session], envelope: AutomationTriggerEnvelope
+) -> list[AutomationExecution]:
+    """Evaluate ``envelope`` unless its stored trigger is processed already (#415).
+
+    The row stays locked meanwhile: a second message for the same trigger waits, then
+    finds it processed, or evaluates it when the first one failed.
+    """
+    with session_factory() as session:
+        trigger = session.scalar(
+            select(AutomationTrigger)
+            .where(AutomationTrigger.trigger_event_id == envelope.trigger_event_id)
+            .with_for_update()
+        )
+        if trigger is None:  # queued before triggers were stored
+            return evaluate_envelope(session_factory, envelope)
+        if trigger.processed_at is not None:
+            return []
+        executions = evaluate_envelope(session_factory, envelope)
+        trigger.processed_at = datetime.now(UTC)
+        session.commit()
+        return executions
+
+
 # --------------------------------------------------------------------------- #
 # Sweeper backstop                                                             #
 # --------------------------------------------------------------------------- #
@@ -553,9 +591,7 @@ def sweep_unprocessed_triggers(
 ) -> int:
     """Re-dispatch trigger envelopes that have no matching execution row.
 
-    The current foundation has no append-only board/workflow event log to scan,
-    so the durable source of pending envelopes is supplied by the caller (the
-    documented seam for when that log lands). Re-dispatch is safe because the
+    :func:`sweep_stored_triggers` supplies them. Re-dispatch is safe because the
     ``(rule_id, trigger_event_id)`` unique key dedupes. Returns the number of
     envelopes re-dispatched.
     """
@@ -579,6 +615,49 @@ def sweep_unprocessed_triggers(
                 if dispatcher is not None:
                     dispatcher.dispatch(env)
     return redispatched
+
+
+def sweep_stored_triggers(
+    session_factory: sessionmaker[Session],
+    *,
+    now: datetime,
+    older_than: timedelta,
+    dispatcher: AutomationDispatcherLike,
+) -> int:
+    """Dispatch, once, each stored trigger still unprocessed after ``older_than``.
+
+    A failed dispatch leaves its row for the next sweep. Processed rows past
+    :data:`TRIGGER_RETENTION` are deleted. Returns how many were dispatched.
+    """
+    dispatched = 0
+    with session_factory() as session:
+        session.execute(
+            delete(AutomationTrigger).where(
+                AutomationTrigger.processed_at < now - TRIGGER_RETENTION
+            )
+        )
+        missed = session.scalars(
+            select(AutomationTrigger)
+            .where(
+                AutomationTrigger.processed_at.is_(None),
+                AutomationTrigger.swept_at.is_(None),
+                AutomationTrigger.created_at < now - older_than,
+            )
+            .order_by(AutomationTrigger.created_at)
+            .limit(SWEEP_BATCH)
+            .with_for_update(skip_locked=True)
+        ).all()
+        try:
+            for row in missed:
+                envelope = AutomationTriggerEnvelope.model_validate(row.envelope)
+                if sweep_unprocessed_triggers(session_factory, [envelope], dispatcher=dispatcher):
+                    row.swept_at = now
+                    dispatched += 1
+                else:  # no rule is left to run for it
+                    row.processed_at = now
+        finally:  # keep what was sent, also when the broker fails halfway
+            session.commit()
+    return dispatched
 
 
 class AutomationDispatcherLike(Protocol):  # pragma: no cover - typing aid
@@ -666,7 +745,7 @@ def dispatch_due_scheduled_automations(
     """
     floor = now.astimezone(UTC) if now.tzinfo else now
     minute_key = floor.replace(second=0, microsecond=0).isoformat()
-    dispatched = 0
+    due_envelopes: list[AutomationTriggerEnvelope] = []
     with session_factory() as session:
         for rule in _scheduled_rules(session):
             cron = (rule.trigger_config or {}).get("cron")
@@ -693,9 +772,19 @@ def dispatch_due_scheduled_automations(
                     entity_id=task.id,
                     change={"scheduled_at": minute_key},
                 )
-                dispatcher.dispatch(envelope)
-                dispatched += 1
-    return dispatched
+                with suppress(IntegrityError), session.begin_nested():  # stored already this minute
+                    session.add(
+                        AutomationTrigger(
+                            workspace_id=envelope.workspace_id,
+                            trigger_event_id=event_id,
+                            envelope=envelope.model_dump(mode="json"),
+                        )
+                    )
+                due_envelopes.append(envelope)
+        session.commit()
+    for envelope in due_envelopes:
+        dispatcher.dispatch(envelope)
+    return len(due_envelopes)
 
 
 # --------------------------------------------------------------------------- #
@@ -719,7 +808,7 @@ def _session_factory() -> sessionmaker[Session]:  # pragma: no cover - prod seam
 def evaluate_trigger_task(envelope: dict) -> int:  # pragma: no cover - prod seam
     """Celery task body: evaluate one trigger envelope."""
     env = AutomationTriggerEnvelope.model_validate(envelope)
-    rows = evaluate_envelope(_session_factory(), env)
+    rows = process_trigger(_session_factory(), env)
     return len(rows)
 
 
@@ -737,10 +826,22 @@ def dispatch_due_scheduled_task() -> int:  # pragma: no cover - prod seam
     )
 
 
+def sweep_unprocessed_triggers_task() -> int:
+    """Celery task body: dispatch the stored triggers whose message was lost (#415)."""
+    age = float(getenv("SCF_AUTOMATION_SWEEP_AFTER_SECONDS", "300"))
+    return sweep_stored_triggers(
+        _session_factory(),
+        now=datetime.now(UTC),
+        older_than=timedelta(seconds=age),
+        dispatcher=CeleryAutomationDispatcher(),
+    )
+
+
 def register_automation_tasks() -> None:
     """Register the automation Celery tasks (idempotent)."""
     celery_app.task(name=EVALUATE_TASK)(evaluate_trigger_task)
     celery_app.task(name=SCHEDULED_DISPATCH_TASK)(dispatch_due_scheduled_task)
+    celery_app.task(name=SWEEP_TASK)(sweep_unprocessed_triggers_task)
 
 
 register_automation_tasks()
@@ -759,6 +860,9 @@ __all__ = [
     "evaluate_envelope",
     "evaluate_trigger_task",
     "parse_cron",
+    "process_trigger",
     "register_automation_tasks",
+    "sweep_stored_triggers",
     "sweep_unprocessed_triggers",
+    "sweep_unprocessed_triggers_task",
 ]

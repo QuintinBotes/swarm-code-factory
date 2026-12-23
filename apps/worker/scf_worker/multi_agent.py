@@ -88,7 +88,7 @@ from scf_worker.run_workspace import _repo_policy
 
 __all__ = ["run_supervised_objective"]
 
-logger = logging.getLogger("forge.multi_agent")
+logger = logging.getLogger("scf.multi_agent")
 
 #: A zero-arg callable yielding a (context-manager) SQLAlchemy session.
 SessionFactory = Callable[[], Any]
@@ -181,7 +181,11 @@ def _finalize_parent_agent_run(session_factory: SessionFactory, *, result: Agent
                 "summary": result.summary,
                 "output": result.output,
                 # Under artifacts, where GET /agent/runs/{id} reads it (#277).
-                "artifacts": {"governance": result.artifacts.get("governance")},
+                "artifacts": {
+                    key: result.artifacts[key]
+                    for key in ("governance", "checks_not_run")
+                    if key in result.artifacts
+                },
             }
             row.completed_at = datetime.now(UTC)
             session.commit()
@@ -392,6 +396,7 @@ def run_supervised_objective(
     # Local import: agent_runner lazily imports this module inside the task body,
     # and this module needs its Task-1 model-client seam — resolve at call time.
     from scf_worker.agent_runner import (
+        CHECKS_NOT_RUN,
         _recording_enabled,
         _resolve_model_client,
         _run_cost_scope,
@@ -464,6 +469,8 @@ def run_supervised_objective(
             result.artifacts[MODEL_FALLBACK_KEY] = fell_back
     # Supervised runs have no workflow run (ADR-0007): they passed no gate (#277).
     result.artifacts["governance"] = "none"
+    if result.status == RunStatus.SUCCEEDED and objective.primary_repo_target is not None:
+        result.artifacts["checks_not_run"] = CHECKS_NOT_RUN  # no path here runs them (#928)
     if session_factory is not None:
         _finalize_parent_agent_run(session_factory, result=result)
     return result

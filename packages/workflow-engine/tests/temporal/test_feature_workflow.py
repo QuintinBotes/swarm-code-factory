@@ -6,6 +6,8 @@ in-memory projection store and scriptable service callables.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from typing import Any
 
@@ -17,6 +19,7 @@ from scf_workflow.temporal.payloads import (
     ChecksResult,
     ClarifyResult,
     GuardInputs,
+    OpenPrResult,
     RunChecksInput,
 )
 
@@ -418,6 +421,22 @@ async def test_a_change_that_weakened_tests_waits_for_a_person_without_a_retry(
     assert len(calls) == 1
 
 
+async def test_a_branch_delivery_ends_the_run_succeeded_with_no_pr_gate(harness: Any) -> None:
+    """#931: a target that asks for its branch has no pull request to review or merge."""
+    h = harness(open_pr_fn=lambda _: OpenPrResult(delivery="branch"))
+    async with h.worker():
+        run = await h.start()
+        await h.wait_awaiting(run, {"spec_approved_by_human"})
+        await h.engine.atransition(run.id, "spec_approved_by_human")
+        result = await h.handle(run).result()
+
+    assert (result.final_state, result.failure_reason) == (WorkflowState.CLOSED, None)
+    final = h.engine.get_run(run.id)
+    assert (final.current_state, final.status.value) == ("closed", "succeeded")
+    [last] = h.transitions(run)[-1:]
+    assert (last["from_state"], last["event"]) == ("pr_opened", "branch_delivered")
+
+
 async def test_an_activity_that_refuses_records_the_run_failed_with_why(harness: Any) -> None:
     """#278: a non-retryable activity error still fails the execution, and the run
     records ``failed`` with the reason first, so the issue it came from hears it."""
@@ -607,6 +626,82 @@ async def test_a_run_that_stopped_for_another_reason_never_meets_the_clarifier(
     assert called == []
 
 
+@pytest.mark.parametrize("gate", ["spec", "plan", "pr"])
+async def test_a_decision_made_while_its_gate_still_opens_is_taken(harness: Any, gate: str) -> None:
+    """The request is stored, so a person can decide it, before the activity's result is back."""
+    from scf_workflow.temporal.payloads import ApprovalInput
+
+    stored, answered = threading.Event(), threading.Event()
+
+    def approval(inp: ApprovalInput) -> uuid.UUID:
+        if inp.gate == gate:
+            stored.set()
+            assert answered.wait(20)
+        return uuid.uuid4()
+
+    def guards(req: Any) -> GuardInputs:
+        met = ["repo_target_set", "policy_loaded", "skill_profile_set", "knowledge_synced"]
+        return GuardInputs(
+            plan_required=True,
+            preconditions=dict.fromkeys(met, True),
+            ci_status_green=True,
+            spec_validated=True,
+        )
+
+    h = harness(approval_fn=approval, guard_inputs_fn=guards)
+    events = {
+        "spec": "spec_approved_by_human",
+        "plan": "plan_approved_by_human",
+        "pr": "review_approved_by_human",
+    }
+    async with h.worker():
+        run = await h.start()
+        for name, event in events.items():
+            if name != gate:
+                await h.wait_awaiting(run, {event})
+                await h.engine.atransition(run.id, event)
+                continue
+            assert await asyncio.to_thread(stored.wait, 20)
+            deciding = asyncio.create_task(h.engine.atransition(run.id, event))
+            await asyncio.wait({deciding}, timeout=1)  # refused at once, or held for the gate
+            answered.set()
+            await deciding
+        result = await h.handle(run).result()
+
+    assert result.final_state == WorkflowState.CLOSED
+
+
+async def test_a_person_who_decides_a_gate_its_policy_approves_is_told(harness: Any) -> None:
+    from scf_contracts import RiskClass
+    from scf_contracts.autonomy import AUTO_APPROVER, PolicyApproval, policy_decider
+    from scf_workflow.exceptions import InvalidTransitionError
+    from scf_workflow.temporal.payloads import ApprovalInput
+
+    stored, answered = threading.Event(), threading.Event()
+
+    def approval(inp: ApprovalInput) -> PolicyApproval | uuid.UUID:
+        if inp.gate != "spec":
+            return uuid.uuid4()
+        stored.set()
+        assert answered.wait(20)
+        return PolicyApproval(
+            approval_id=uuid.uuid4(),
+            decider=policy_decider(AUTO_APPROVER, {"rule": "low"}),
+            risk_class=RiskClass.LOW,
+        )
+
+    h = harness(approval_fn=approval)
+    async with h.worker():
+        run = await h.start()
+        assert await asyncio.to_thread(stored.wait, 20)
+        deciding = asyncio.create_task(h.engine.atransition(run.id, "spec_approved_by_human"))
+        await asyncio.wait({deciding}, timeout=1)
+        assert not deciding.done(), "held until the gate has opened"
+        answered.set()
+        with pytest.raises(InvalidTransitionError):
+            await asyncio.wait_for(deciding, 20)
+
+
 async def test_earned_gate_approvals_advance_the_run_and_keep_the_merge_guard(harness: Any) -> None:
     from scf_contracts import RiskClass
     from scf_contracts.autonomy import AUTO_APPROVER, POLICY_SIGNAL, PolicyApproval, policy_decider
@@ -685,7 +780,7 @@ async def test_policy_activity_result_uses_the_guarded_gate_edge(
     run._params = WorkflowParams(uuid.uuid4(), uuid.uuid4(), uuid.uuid4())
     run._state = state
     run._evaluator = TransitionEvaluator(default_feature_definition())
-    event = await run._create_approval(gate)
+    event = await run._create_approval(gate, [])
     assert event is not None and event.actor == approval.decider and event.type == POLICY_SIGNAL
     assert event.payload["approval_id"] == str(approval.approval_id)
     assert POLICY_SIGNAL not in run.awaiting()

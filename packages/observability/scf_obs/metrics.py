@@ -22,14 +22,18 @@ The process singleton is owned by :func:`get_metrics` / :func:`set_metrics`;
 
 from __future__ import annotations
 
+import itertools
 import threading
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from typing import Protocol, runtime_checkable
 
 __all__ = [
     "CARDINALITY_CAP",
     "FORBIDDEN_LABELS",
+    "HISTOGRAM_BUCKETS",
     "INSTRUMENT_CATALOG",
+    "RUN_OUTCOMES",
     "Instrument",
     "NoopMetrics",
     "RecordingMetrics",
@@ -72,10 +76,9 @@ INSTRUMENT_CATALOG: dict[str, Instrument] = {
         Instrument("scf_unpriced_model_total", "counter", ("provider", "model")),
         # --- Workflow quality ---
         Instrument("scf_workflow_runs_total", "counter", ("workflow", "terminal_state")),
-        Instrument("scf_task_completions_total", "counter", ("status",)),
         Instrument("scf_approval_decisions_total", "counter", ("gate", "decision")),
         Instrument("scf_pr_outcomes_total", "counter", ("outcome",)),
-        Instrument("scf_time_to_merge_seconds", "histogram", ("workflow",)),
+        Instrument("scf_time_to_merge_seconds", "histogram", ()),
         Instrument("scf_task_duration_seconds", "histogram", ("workflow",)),
         Instrument("scf_spec_completeness", "histogram", ()),
         # --- Agent quality ---
@@ -90,6 +93,19 @@ INSTRUMENT_CATALOG: dict[str, Instrument] = {
         Instrument("scf_mcp_calls_total", "counter", ("connection", "status")),
         Instrument("scf_mcp_call_latency_seconds", "histogram", ("connection",)),
         Instrument("scf_mcp_freshness_lag_seconds", "gauge", ("connection",)),
+        # --- Service levels and platform health, sampled by the API (#941) ---
+        Instrument("scf_http_requests_total", "counter", ("code",)),
+        Instrument("scf_runs_ended_total", "counter", ("outcome",)),
+        Instrument("scf_run_start_delay_seconds", "histogram", ()),
+        Instrument("scf_runs_open", "gauge", ("state",)),
+        Instrument("scf_run_oldest_seconds", "gauge", ("state",)),
+        Instrument("scf_task_queue_depth", "gauge", ()),
+        Instrument("scf_workers", "gauge", ("kind",)),
+        Instrument("scf_dependency_up", "gauge", ("dependency",)),
+        Instrument("scf_database_connections_ratio", "gauge", ()),
+        Instrument("scf_health_sampled_at_seconds", "gauge", ()),
+        Instrument("scf_backup_ok", "gauge", ()),
+        Instrument("scf_backup_due_timestamp_seconds", "gauge", ()),
     )
 }
 
@@ -102,6 +118,15 @@ FORBIDDEN_LABELS: frozenset[str] = frozenset(
 
 #: Retrieval stages the catalog bounds ``stage`` to.
 RETRIEVAL_STAGES: frozenset[str] = frozenset({"semantic", "keyword", "fusion", "rerank", "total"})
+
+#: Upper bounds of every histogram's buckets: ratios, latencies and run times alike.
+HISTOGRAM_BUCKETS = (
+    0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 1, 2, 5, 10, 30,
+    60, 120, 300, 600, 1800, 3600, 14400, 86400, 604800,
+)  # fmt: skip
+
+#: How a run may end; ``refused`` is a model's refusal, whatever status the run got.
+RUN_OUTCOMES = ("succeeded", "failed", "escalated", "cancelled", "refused")
 
 #: Hard per-label distinct-value cap: past this, new values bucket to "other".
 CARDINALITY_CAP = 100
@@ -140,8 +165,6 @@ class ScfMetrics(Protocol):
         self, *, workflow: str, terminal_state: str, duration_seconds: float
     ) -> None: ...
 
-    def record_task_completion(self, *, status: str, duration_seconds: float | None) -> None: ...
-
     def record_approval_decision(self, *, gate: str, decision: str) -> None: ...
 
     def record_pr_outcome(self, *, outcome: str, time_to_merge_seconds: float | None) -> None: ...
@@ -169,6 +192,15 @@ class ScfMetrics(Protocol):
 
     def set_mcp_freshness_lag(self, *, connection: str, lag_seconds: float) -> None: ...
 
+    # --- Service levels and platform health ---
+    def record_http_request(self, *, code: str) -> None: ...
+
+    def record_run_start(self, *, delay_seconds: float) -> None: ...
+
+    def record_run_end(self, *, outcome: str) -> None: ...
+
+    def set_health_gauge(self, name: str, value: float, **labels: str) -> None: ...
+
 
 class NoopMetrics:
     """Degraded-mode facade: every recorder is a no-op (spec AC1/AC18).
@@ -178,14 +210,13 @@ class NoopMetrics:
     forward-compat with facade methods added later.
     """
 
-    def _noop(self, **_kwargs: object) -> None:
+    def _noop(self, *_args: object, **_kwargs: object) -> None:
         return None
 
     record_model_cost = _noop
     record_unpriced_model = _noop
     record_cost_emit_failure = _noop
     record_workflow_terminal = _noop
-    record_task_completion = _noop
     record_approval_decision = _noop
     record_pr_outcome = _noop
     observe_spec_completeness = _noop
@@ -194,6 +225,10 @@ class NoopMetrics:
     record_retrieval = _noop
     record_mcp_call = _noop
     set_mcp_freshness_lag = _noop
+    record_http_request = _noop
+    record_run_start = _noop
+    record_run_end = _noop
+    set_health_gauge = _noop
 
     def __getattr__(self, name: str) -> Callable[..., None]:
         # Uniform no-op surface for facade methods added later.
@@ -207,6 +242,21 @@ class NoopMetrics:
 # --------------------------------------------------------------------------- #
 
 LabelSet = tuple[tuple[str, str], ...]
+
+
+class Histogram:
+    """Counts per bucket and a sum: its size does not grow with what it observes."""
+
+    __slots__ = ("buckets", "sum")
+
+    def __init__(self) -> None:
+        #: One count per :data:`HISTOGRAM_BUCKETS` bound, not cumulative, and one above them all.
+        self.buckets = [0] * (len(HISTOGRAM_BUCKETS) + 1)
+        self.sum = 0.0
+
+    def observe(self, value: float) -> None:
+        self.buckets[bisect_left(HISTOGRAM_BUCKETS, value)] += 1
+        self.sum += value
 
 
 class RecordingMetrics:
@@ -228,7 +278,7 @@ class RecordingMetrics:
         self._seen: dict[str, set[str]] = {}
         self._lock = threading.Lock()
         self.counters: dict[str, dict[LabelSet, float]] = {}
-        self.histograms: dict[str, dict[LabelSet, list[float]]] = {}
+        self.histograms: dict[str, dict[LabelSet, Histogram]] = {}
         self.gauges: dict[str, dict[LabelSet, float]] = {}
 
     # ---- guard ------------------------------------------------------------ #
@@ -270,7 +320,7 @@ class RecordingMetrics:
         instrument = INSTRUMENT_CATALOG[name]
         label_set = self._labels(instrument, **labels)
         with self._lock:
-            self.histograms.setdefault(name, {}).setdefault(label_set, []).append(value)
+            self.histograms.setdefault(name, {}).setdefault(label_set, Histogram()).observe(value)
 
     def _set(self, name: str, value: float, **labels: str | None) -> None:
         instrument = INSTRUMENT_CATALOG[name]
@@ -288,12 +338,10 @@ class RecordingMetrics:
     def counter_value(self, name: str, **labels: str) -> float:
         return sum(v for ls, v in self.counters.get(name, {}).items() if self._match(ls, labels))
 
-    def histogram_values(self, name: str, **labels: str) -> list[float]:
-        out: list[float] = []
-        for ls, values in self.histograms.get(name, {}).items():
-            if self._match(ls, labels):
-                out.extend(values)
-        return out
+    def histogram_totals(self, name: str, **labels: str) -> tuple[int, float]:
+        """How many values ``name`` observed, and their sum."""
+        found = [h for ls, h in self.histograms.get(name, {}).items() if self._match(ls, labels)]
+        return sum(sum(h.buckets) for h in found), sum(h.sum for h in found)
 
     def gauge_value(self, name: str, **labels: str) -> float | None:
         for ls, value in self.gauges.get(name, {}).items():
@@ -338,20 +386,13 @@ class RecordingMetrics:
         self._inc("scf_workflow_runs_total", 1, workflow=workflow, terminal_state=terminal_state)
         self._observe("scf_task_duration_seconds", duration_seconds, workflow=workflow)
 
-    def record_task_completion(self, *, status: str, duration_seconds: float | None) -> None:
-        self._inc("scf_task_completions_total", 1, status=status)
-        if duration_seconds is not None:
-            self._observe("scf_task_duration_seconds", duration_seconds, workflow="task")
-
     def record_approval_decision(self, *, gate: str, decision: str) -> None:
         self._inc("scf_approval_decisions_total", 1, gate=gate, decision=decision)
 
     def record_pr_outcome(self, *, outcome: str, time_to_merge_seconds: float | None) -> None:
         self._inc("scf_pr_outcomes_total", 1, outcome=outcome)
         if time_to_merge_seconds is not None:
-            self._observe(
-                "scf_time_to_merge_seconds", time_to_merge_seconds, workflow="default_feature"
-            )
+            self._observe("scf_time_to_merge_seconds", time_to_merge_seconds)
 
     def observe_spec_completeness(self, *, score: float) -> None:
         self._observe("scf_spec_completeness", score)
@@ -391,6 +432,33 @@ class RecordingMetrics:
     def set_mcp_freshness_lag(self, *, connection: str, lag_seconds: float) -> None:
         self._set("scf_mcp_freshness_lag_seconds", lag_seconds, connection=connection)
 
+    def record_http_request(self, *, code: str) -> None:
+        self._inc("scf_http_requests_total", 1, code=code)
+
+    def start_at_zero(self, name: str, **labels: str) -> None:
+        """Show a counter or histogram at zero: Prometheus sees no increase in a first value."""
+        instrument = INSTRUMENT_CATALOG[name]
+        if instrument.kind == "counter":
+            self._inc(name, 0, **labels)
+            return
+        label_set = self._labels(instrument, **labels)
+        with self._lock:
+            self.histograms.setdefault(name, {}).setdefault(label_set, Histogram())
+
+    def start_run_counters(self) -> None:
+        for outcome in RUN_OUTCOMES:
+            self.start_at_zero("scf_runs_ended_total", outcome=outcome)
+        self.start_at_zero("scf_run_start_delay_seconds")
+
+    def record_run_start(self, *, delay_seconds: float) -> None:
+        self._observe("scf_run_start_delay_seconds", max(delay_seconds, 0.0))
+
+    def record_run_end(self, *, outcome: str) -> None:
+        self._inc("scf_runs_ended_total", 1, outcome=outcome)
+
+    def set_health_gauge(self, name: str, value: float, **labels: str) -> None:
+        self._set(name, value, **labels)
+
 
 # --------------------------------------------------------------------------- #
 # Prometheus text exposition (internal scrape endpoint)                        #
@@ -419,11 +487,15 @@ def render_prometheus(metrics: RecordingMetrics) -> str:
             lines.append(f"{name}{_fmt_labels(label_set)} {value}")
     for name, hseries in sorted(metrics.histograms.items()):
         lines.append(f"# TYPE {name} histogram")
-        for label_set, values in sorted(hseries.items()):
-            base = dict(label_set)
-            count_labels = tuple(sorted(base.items()))
-            lines.append(f"{name}_count{_fmt_labels(count_labels)} {len(values)}")
-            lines.append(f"{name}_sum{_fmt_labels(count_labels)} {sum(values)}")
+        for label_set, histogram in sorted(hseries.items(), key=lambda item: item[0]):
+            count_labels = tuple(sorted(label_set))
+            cumulative = list(itertools.accumulate(histogram.buckets))
+            bounds = [*(f"{bound:g}" for bound in HISTOGRAM_BUCKETS), "+Inf"]
+            for bound, count in zip(bounds, cumulative, strict=True):
+                le = (*count_labels, ("le", bound))
+                lines.append(f"{name}_bucket{_fmt_labels(le)} {count}")
+            lines.append(f"{name}_count{_fmt_labels(count_labels)} {cumulative[-1]}")
+            lines.append(f"{name}_sum{_fmt_labels(count_labels)} {histogram.sum}")
     return "\n".join(lines) + "\n"
 
 

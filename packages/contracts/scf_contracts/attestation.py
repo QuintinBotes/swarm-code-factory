@@ -73,7 +73,10 @@ __all__ = [
     "DigestSet",
     "DsseEnvelope",
     "DsseSignature",
+    "ExternalExecution",
     "HeldOutSummary",
+    "MutationSummary",
+    "RunnerReport",
     "ScopeSummary",
     "StageVerdict",
     "Statement",
@@ -290,6 +293,24 @@ class ScopeSummary(_Model):
     instruction_files: int = 0
 
 
+class MutationSummary(_Model):
+    """Mutation testing on the lines the change adds (#401): advice, never a gate.
+
+    ``status`` is ``ran``, ``none_declared`` without a ``mutation`` block, or
+    ``not_run`` with a ``reason`` when no usable report was read or the stage was not
+    reached. ``survivors`` names the first of those no test caught, as
+    ``<path>:<line> <mutator>``.
+    """
+
+    status: Literal["ran", "not_run", "none_declared"] = "not_run"
+    reason: str | None = None
+    killed: int = 0
+    survived: int = 0
+    no_coverage: int = 0
+    timed_out: int = 0
+    survivors: list[str] = Field(default_factory=list)
+
+
 class Verification(_Model):
     """What SCF verified about the change before a person reviewed it (#175).
 
@@ -313,6 +334,7 @@ class Verification(_Model):
     spec_validated: bool | None = None
     test_integrity: WeakenedTestsSummary = Field(default_factory=WeakenedTestsSummary)
     scope: ScopeSummary = Field(default_factory=ScopeSummary)
+    mutation: MutationSummary = Field(default_factory=MutationSummary)
 
 
 #: The agent name SCF writes in each commit's ``Assisted-by:`` trailer (#214).
@@ -332,6 +354,26 @@ class AssistanceIdentity(_Model):
     def trailer(self) -> str:
         """The ``Assisted-by:`` value: ``<agent>:<model>``, or the agent alone."""
         return f"{self.agent}:{self.model}" if self.model else self.agent
+
+
+class RunnerReport(_Model):
+    """What an external runner said about its own run: its claim, which SCF never checked.
+
+    ``provided`` is false when its result carried none of it; every value is then empty.
+    """
+
+    provided: bool = False
+    model: str | None = None
+    #: Tool names only, in the order the runner gave them.
+    tool_calls: list[str] = Field(default_factory=list)
+    isolation: str | None = None
+
+
+class ExternalExecution(_Model):
+    """The change was made outside SCF, by ``runner`` (ADR-0022, #262)."""
+
+    runner: str = Field(pattern=r"^runner:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+    reported_by_runner: RunnerReport = Field(default_factory=RunnerReport)
 
 
 class ChangesetProvenance(_Model):
@@ -370,13 +412,18 @@ class ChangesetProvenance(_Model):
     - ``base_commit``/``head_commit``/``assisted_by`` — the commit the change starts
       from, its head and who assisted it, when the run made commits (#214). Absent on
       attestations made before #214.
+    - ``external_execution`` — the external runner that made the change and what it
+      reported (#262). Left out for a change SCF's worker made, whose predicate it does
+      not alter. With it, ``sandbox_tier`` is ``None``, ``model`` and ``model_version``
+      are empty and ``tool_calls`` is ``[]``: SCF ran, contained and gated none of it.
     """
 
     agent_role: str
     model: str
     model_version: str | None = None
     prompt_spec_revision: int
-    sandbox_tier: SandboxKind
+    #: ``None`` only for a change made outside SCF.
+    sandbox_tier: SandboxKind | None
     policy_version_hash: str
     tool_calls: list[str] = Field(default_factory=list)
     human_approver: UUID | None = None
@@ -392,6 +439,18 @@ class ChangesetProvenance(_Model):
     verification: Verification | None = None
     base_commit: str | None = None
     assisted_by: list[AssistanceIdentity] = Field(default_factory=list)
+    external_execution: ExternalExecution | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def _claims_nothing_it_did_not_run(self) -> ChangesetProvenance:
+        if self.external_execution is None:
+            if self.sandbox_tier is None:
+                raise ValueError("a change SCF made names its sandbox tier")
+        elif self.sandbox_tier or self.model or self.model_version or self.tool_calls:
+            raise ValueError("an external runner's values belong in reported_by_runner")
+        return self
 
 
 def encode_statement(statement: Statement) -> str:

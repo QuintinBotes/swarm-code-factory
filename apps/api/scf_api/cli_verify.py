@@ -2,8 +2,9 @@
 
 Runnable as ``python -m scf_api.cli_verify`` (wired as the ``scf-verify``
 console script; conforms to the repo's ``cli_<name>.py`` sibling convention —
-cli_bench / cli_cost / cli_marketplace). Three mutually-exclusive modes, all of
-which exit **non-zero on any verification failure** so they can gate a release:
+cli_bench / cli_cost / cli_marketplace). Four mutually-exclusive verification modes,
+all of which exit **non-zero on any verification failure** so they can gate a release,
+and a fifth that writes a run's evidence for someone else to check:
 
 - ``--attestation <file|->`` — offline DSSE verification of a
   :class:`~scf_contracts.attestation.DsseEnvelope` JSON (from a file or
@@ -23,8 +24,14 @@ which exit **non-zero on any verification failure** so they can gate a release:
   :func:`~scf_contracts.audit.compute_payload_hash`) and re-checks the
   per-workspace ``prev_hash`` linkage — mirroring ``scf_db.audit.chain``'s
   verifier from the exported dicts rather than live ORM rows.
+- ``--observability-audit <json>`` — offline check of what ``GET
+  /observability/audit`` answered, the chain that holds approval decisions (#209).
+  That chain runs across workspaces and an answer holds one workspace's, so the
+  entries in between are missing: the result says how much of the chain it covers.
+- ``--export-evidence <id> --workspace <id> --out <dir>`` — DB-backed: write a
+  completed workflow run's evidence as a Software Factory Specification bundle (#218).
 
-The DB mode returns exit ``3`` (not ``1``) when no database is configured, so a
+The DB modes return exit ``3`` (not ``1``) when no database is configured, so a
 "can't check" is distinguishable from a "checked and it's tampered" failure —
 same convention as the parked-path exit in ``cli_bench`` / ``cli_cost``.
 """
@@ -46,10 +53,12 @@ from scf_auth.errors import KeyMaterialError
 from scf_contracts.attestation import (
     CHANGESET_PROVENANCE_PREDICATE_TYPES,
     DsseEnvelope,
+    ExternalExecution,
     decode_statement,
 )
 from scf_contracts.audit import (
     GENESIS_HASH,
+    canonical_json,
     compute_entry_hash,
     compute_payload_hash,
 )
@@ -161,7 +170,7 @@ def verify_stored_attestation(
 
 
 def _print_envelope_summary(envelope: DsseEnvelope) -> None:
-    """Print the envelope's predicate type + first subject digest, best-effort."""
+    """Print the predicate type, the subjects and an external execution, best-effort."""
     print(f"payloadType: {envelope.payloadType}")
     print(
         f"signatures:  {len(envelope.signatures)} (keyid(s): "
@@ -175,6 +184,19 @@ def _print_envelope_summary(envelope: DsseEnvelope) -> None:
     for subject in statement.subject:
         digests = " ".join(f"{k}:{v}" for k, v in subject.digest.model_dump().items())
         print(f"subject: {subject.name} {digests}")
+    external = statement.predicate.get("external_execution")
+    if statement.predicateType in CHANGESET_PROVENANCE_PREDICATE_TYPES and external:
+        try:
+            execution = ExternalExecution.model_validate(external)
+        except ValueError:
+            print("execution: external, but its record is malformed")
+            return
+        reported = execution.reported_by_runner
+        print(f"execution: external, by {execution.runner} (SCF did not contain it)")
+        if reported.provided:
+            print(f"reported by the runner, not verified: {canonical_json(reported.model_dump())}")
+        else:
+            print("reported by the runner: not provided")
 
 
 def _uuid_or_none(value: Any) -> uuid.UUID | None:
@@ -395,6 +417,108 @@ def _cmd_audit_export(args: argparse.Namespace) -> int:
 
 
 # --------------------------------------------------------------------------- #
+# Mode: --observability-audit (offline, one workspace's part of a chain)      #
+# --------------------------------------------------------------------------- #
+
+
+def _cmd_observability_audit(args: argparse.Namespace) -> int:
+    """Recompute every entry's hash, and compare it with the next entry's link to it.
+
+    The hash has no key, so an entry whose hash was recomputed after a change shows only
+    in the entry after it. Where that one is missing the entry counts as not linked.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    from scf_api.observability.audit import AuditEntry, _hash_entry
+
+    try:
+        text = _read_source(args.observability_audit)
+        entries = TypeAdapter(list[AuditEntry]).validate_json(text)
+    except OSError as exc:
+        print(f"error: cannot read export: {exc}", file=sys.stderr)
+        return 1
+    except ValidationError as exc:
+        print(f"error: not an audit answer: {exc.error_count()} errors", file=sys.stderr)
+        return 1
+    if not entries:
+        print("error: empty audit export", file=sys.stderr)
+        return 1
+    entries.sort(key=lambda entry: entry.seq)
+    broken: str | None = None
+    unlinked: list[int] = []
+    for index, entry in enumerate(entries):
+        after = entries[index + 1] if index + 1 < len(entries) else None
+        if _hash_entry(entry) != entry.entry_hash:
+            broken = f"entry_hash mismatch at seq={entry.seq}"
+        elif entry.seq < 0 or (entry.seq == 0 and entry.prev_hash != GENESIS_HASH):
+            broken = f"prev_hash mismatch at seq={entry.seq}"
+        elif after is None or after.seq > entry.seq + 1:
+            unlinked.append(entry.seq)
+        elif after.seq == entry.seq:
+            broken = f"two entries at seq={entry.seq}"
+        elif after.prev_hash != entry.entry_hash:
+            broken = f"prev_hash mismatch at seq={after.seq}"
+        if broken:
+            print(f"reason: {broken}", file=sys.stderr)
+            print("CHAIN BROKEN")
+            return 1
+    print(f"entries checked: {len(entries)} (seq {entries[0].seq} to {entries[-1].seq})")
+    print(f"linked to the entry after them: {len(entries) - len(unlinked)}")
+    for entry in entries:
+        if entry.category.value == "approval":
+            linked = "not linked" if entry.seq in unlinked else "linked"
+            print(
+                f"approval seq={entry.seq} {entry.action} {entry.status} by {entry.actor} "
+                f"surface={entry.metadata.get('surface')} ({linked})"
+            )
+    if len(unlinked) > 1:  # the newest entry never has one after it
+        print(f"CHAIN INTACT WHERE PRESENT: {len(unlinked) - 1} gaps in this export")
+    else:
+        print("CHAIN INTACT")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
+# Mode: --export-evidence (DB-backed evidence bundle)                         #
+# --------------------------------------------------------------------------- #
+
+
+def _cmd_export_evidence(args: argparse.Namespace) -> int:
+    from scf_api.services.evidence_export import EvidenceUnavailable, export_evidence
+
+    if not args.workspace or not args.out:
+        print("error: --export-evidence needs --workspace and --out", file=sys.stderr)
+        return 1
+    try:
+        run_id, workspace_id = uuid.UUID(args.export_evidence), uuid.UUID(args.workspace)
+    except ValueError:
+        print("error: --export-evidence and --workspace must be UUIDs", file=sys.stderr)
+        return 1
+    out = Path(args.out)
+    if out.exists() and (not out.is_dir() or any(out.iterdir())):
+        print(f"error: {out} exists and is not an empty directory", file=sys.stderr)
+        return 1
+    factory = _session_factory(args.database_url)
+    if factory is None:
+        return 3
+    with factory() as session:
+        try:
+            files = export_evidence(session, workspace_id=workspace_id, run_id=run_id)
+        except EvidenceUnavailable as exc:
+            print(f"error: cannot export run {run_id}: {exc}", file=sys.stderr)
+            return 1
+    if files is None:
+        print(f"error: run {run_id} not found", file=sys.stderr)
+        return 1
+    for name, data in files.items():
+        path = out / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    print(f"wrote {len(files)} files to {out}")
+    return 0
+
+
+# --------------------------------------------------------------------------- #
 # Parser / entrypoint                                                         #
 # --------------------------------------------------------------------------- #
 
@@ -421,6 +545,18 @@ def build_parser() -> argparse.ArgumentParser:
         dest="audit_export",
         help="offline re-walk an NDJSON audit-chain export",
     )
+    mode.add_argument(
+        "--observability-audit",
+        metavar="JSON",
+        dest="observability_audit",
+        help="offline check of a GET /observability/audit answer ('-' for stdin)",
+    )
+    mode.add_argument(
+        "--export-evidence",
+        metavar="ID",
+        dest="export_evidence",
+        help="write a completed workflow run's evidence bundle to --out (DB-backed)",
+    )
     parser.add_argument(
         "--public-key",
         dest="public_key",
@@ -429,18 +565,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--database-url",
         dest="database_url",
-        help="database URL for --run (else SCF_DATABASE_URL)",
+        help="database URL for --run and --export-evidence (else SCF_DATABASE_URL)",
     )
     parser.add_argument(
         "--workspace",
         dest="workspace",
-        help="workspace UUID to scope --run",
+        help="workspace UUID to scope --run; required by --export-evidence",
     )
     parser.add_argument(
         "--attestation-id",
         dest="attestation_id",
         help="with --run: verify only this attestation of the run (default: all of them)",
     )
+    parser.add_argument("--out", metavar="DIR", help="with --export-evidence: the new directory")
     return parser
 
 
@@ -450,6 +587,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_attestation(args)
     if args.run is not None:
         return _cmd_run(args)
+    if args.observability_audit is not None:
+        return _cmd_observability_audit(args)
+    if args.export_evidence is not None:
+        return _cmd_export_evidence(args)
     return _cmd_audit_export(args)
 
 

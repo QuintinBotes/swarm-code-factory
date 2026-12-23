@@ -25,6 +25,7 @@ spec:
         {{- include "swarm-code-factory.envChecksums" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "swarm-code-factory.serviceAccountName" . }}
+      automountServiceAccountToken: false
       {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}

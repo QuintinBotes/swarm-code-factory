@@ -10,6 +10,7 @@ __all__ = [
     "CHECKS_KEY",
     "CRITERIA_KEY",
     "CRITERION_PROOF_CHECK",
+    "DELIVERY_KEY",
     "HELD_OUT_CHECK",
     "HELD_OUT_KEY",
     "INDEPENDENT_REVIEW_CHECK",
@@ -19,9 +20,11 @@ __all__ = [
     "PLAN_KEY",
     "POLICY_HELD_KEY",
     "PRECONDITIONS_UNMET_KEY",
+    "PR_GROUP_KEY",
     "PULL_REQUESTS_KEY",
     "PULL_REQUEST_KEY",
     "RED_TEAM_CHECK",
+    "REPOSITORIES_KEY",
     "REVIEWS_KEY",
     "SCOPE_KEY",
     "TESTS_MODIFIED_KEY",
@@ -44,9 +47,18 @@ PRECONDITIONS_UNMET_KEY = "preconditions_unmet"
 KNOWLEDGE_FAILED_KEY = "knowledge_failed"
 #: The pull request the run opened, ``{"number", "url"}``; its issue is told of it (#278).
 PULL_REQUEST_KEY = "pull_request"
+#: How a run whose target asks for ``branch`` delivery ended: ``{"mode", "branch",
+#: "commit", "status"}``, ``pushed`` or ``not_configured`` (kept in the mirror) (#931).
+DELIVERY_KEY = "delivery"
 #: Every pull request a run opened when it opened more than one, a list shaped
 #: like :data:`PULL_REQUEST_KEY`; its issue's comment lists them all (#379).
 PULL_REQUESTS_KEY = "pull_requests"
+#: A run over several repositories (#381): ``{"merge_order", "unchanged"}``, the order its
+#: pull requests merge in and the repositories its agent left as they were.
+PR_GROUP_KEY = "pr_group"
+#: On the objective's context and the agent run's artifacts, one entry per repository of
+#: a run over several (#381): its mirror, base, branch and commits.
+REPOSITORIES_KEY = "repositories"
 #: Each independent review's verdict, findings and model ids (#173).
 REVIEWS_KEY = "reviews"
 #: The check id the independent review is reported under (#173).
@@ -76,3 +88,7 @@ TESTS_MODIFIED_KEY = "tests_modified"
 SCOPE_KEY = "scope"
 #: On a check attempt, the agent instruction files the change touches (#396).
 INSTRUCTION_FILES_KEY = "instruction_files"
+#: On a check attempt, the declared mutation testing on the lines the change adds (#401):
+#: ``{"status": "ran", "killed", "survived", "no_coverage", "timed_out", "survivors"}``,
+#: ``{"status": "not_run", "reason"}`` or ``{"status": "none_declared"}``. It blocks nothing.
+MUTATION_KEY = "mutation"

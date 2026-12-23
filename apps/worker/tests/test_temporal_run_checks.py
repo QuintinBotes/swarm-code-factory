@@ -1153,6 +1153,7 @@ class Adversary:
 
     def __init__(self) -> None:
         self.attack = PASSING_ATTACK
+        self.test_cmd = "python test_attack.py"
         self.needs_human = False
         self.models: list[str] = []
         self.clients: list[ScriptedModelClient] = []
@@ -1161,7 +1162,7 @@ class Adversary:
         self.models.append(model)
         write = tool_response(
             "write_test",
-            {"path": "test_attack.py", "content": self.attack, "test_cmd": "python test_attack.py"},
+            {"path": "test_attack.py", "content": self.attack, "test_cmd": self.test_cmd},
         )
         done = finish_response("attacked", needs_human=self.needs_human)
         self.clients.append(ScriptedModelClient([write, done]))
@@ -1253,6 +1254,25 @@ async def test_an_adversarys_failing_test_blocks_and_reaches_the_builder(
     [failed] = _failing_checks(_context(factory, run_id), 1)
     assert failed["id"] == "red_team"
     assert "test_attack.py" in failed["output_tail"] and "no issue key" in failed["output_tail"]
+
+
+async def test_an_adversarys_test_that_cannot_start_pauses_for_a_person_and_blames_no_one(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], adversary: Adversary
+) -> None:
+    """#929: a missing test runner proves nothing, so the run is not sent back."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id, adversary_model=ADVERSARY)
+    adversary.test_cmd = "python -m no_such_runner_929 test_attack.py"
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason == "could_not_verify"
+    assert "red_team" not in result.results
+    [scan] = _scans(factory, run_id)
+    assert (scan.verdict, scan.evidence["reason"]) == ("not_run", "could_not_verify")
+    assert "No module named no_such_runner_929" in scan.evidence["detail"]
+    assert _failing_checks(_context(factory, run_id), 1) == []
 
 
 @pytest.mark.parametrize("failing", ["checks", "review"])

@@ -43,6 +43,17 @@ binds every activity except `scf.resume_agent`:
   answer, a failure, or a second question, the run pauses for a person as before.
   Each question and answer is on the run's context under `clarifications`. A stop
   for any other reason (a denied tool call, a spent cap) never reaches it.
+- **What the agent is told about the repository** (#936,
+  `apps/worker/scf_worker/run_knowledge.py`): before each attempt SCF searches the
+  workspace's knowledge index and world model with the objective, its description
+  and its criteria, and puts the passages, facts and accepted lessons it finds in
+  the prompt, at most 8,000 tokens (4 characters each) of them. Each carries its
+  source, and the whole block is data, not instructions. An issue's author chooses
+  the words searched for, so the search never leaves the run's own repository: no
+  other repository's passages, and only facts and lessons about this one. The agent run
+  records the items and `knowledge_status` (`supplied`, `none` or `failed`, with
+  counts) in its inputs and the ids in `context_refs`. A failed search does not stop
+  the run.
 - **The checks** run the repository's declared `policy.commands`, from the
   default branch, on a fresh worktree of that head commit, in a sandbox asked for
   no network (see the limitations below). A repository that declares none fails
@@ -66,7 +77,7 @@ binds every activity except `scf.resume_agent`:
   with a finding per line (file, line, rule), and fails on a finding or when it
   could not verify the change (`could_not_verify`, with the reason). A failed gate
   means no review and no pull request. A gate the worker could not run (no
-  `bandit`, a registry that errors or times out) pauses the run for a person with
+  `bandit` or `semgrep`, a registry that errors or times out) pauses the run for a person with
   the reason, instead of spending the builder's retries. What they allow comes from
   the run's policy: its base branch's `diff_gates` block, at the commit the run
   started from (#681), so a change cannot loosen its own
@@ -96,6 +107,31 @@ binds every activity except `scf.resume_agent`:
     project's own, or the root's for a member of the base branch's workspace)
     takes it from the workspace or a directory in the repository and the change
     leaves that source as it was; a path to an archive is not local.
+  - **Known vulnerabilities** (#945) are part of `dependency_check`. Each version the
+    change adds is looked up in [OSV](https://osv.dev), and one with a known
+    vulnerability at or above `diff_gates.vulnerability_severity` (`high` by default;
+    `low`, `medium` or `critical`) fails as `vulnerable-dependency`, naming the
+    advisory. One nobody has rated fails at any setting; `allowed_packages` exempts a
+    package from the age check only. This covers PyPI and npm, and also what a change
+    adds to `go.mod`, `Cargo.lock` and NuGet's files (`.csproj`, `.fsproj`, `.vbproj`,
+    `.props`, `.targets`, `packages.config`, `packages.lock.json`), whose existence
+    and age are not checked; `go.mod` and `Cargo.lock` still could not be verified for
+    that reason. A range in a manifest is judged by the versions in the `uv.lock` or
+    `package-lock.json` changed with it. Without one, or for a NuGet version the gate
+    cannot resolve, the gate cannot tell what installs: it passes a package that has
+    no advisory at that severity in any version, and asks the builder to pin the
+    others. When OSV does not answer, the run pauses for a person: that is never a pass.
+    - The worker sends OSV's API (`https://api.osv.dev`) the ecosystem, name and
+      version of each added dependency, and nothing else. A PyPI or npm name its
+      registry does not know is not sent; Go and NuGet names are sent as written, so
+      use the mirror when those names are private.
+    - Offline, set `SCF_OSV_MIRROR_DIR` on the worker that runs the checks
+      (`temporal-worker`) to a directory holding
+      [OSV's data dumps](https://google.github.io/osv.dev/data/#data-dumps) as
+      `PyPI/all.zip`, `npm/all.zip`, `Go/all.zip`, `crates.io/all.zip` and
+      `NuGet/all.zip`. The API is then never called. A missing or broken dump pauses
+      the run; an old one does not, so refresh them daily, writing each new file
+      beside the old one and renaming it into place.
   - **The dependency gate is a deny-list over the install inputs it names, and
     fails closed on anything it cannot read**: a manifest or lockfile that is a
     symlink or does not parse; a requirements file pip may decode other than as
@@ -113,10 +149,19 @@ binds every activity except `scf.resume_agent`:
     a lockfile changed without its manifest. Install inputs
     outside that list are not seen: a Dockerfile, a CI workflow, `tox.ini`, a
     pre-commit config, or a script that runs an installer.
-  - **`sast`** runs `bandit` over the changed Python files, ignoring `# nosec`,
-    and fails on a finding at or above `sast_severity` (`high` by default; `low`
-    and `medium` are stricter). A changed Python path that is a symlink or not a
-    regular file, and a worker without `bandit`, cannot be verified.
+  - **`sast`** runs `bandit` over the changed Python files and `semgrep` over the
+    changed JavaScript, TypeScript, C#, Go, Java and Rust files (#946), ignoring
+    `# nosec` and `nosemgrep`, and fails on a finding at or above `sast_severity`
+    (`high` by default; `low` and `medium` are stricter). A changed path either
+    reads that is a symlink or not a regular file, and a worker without the
+    analyser, cannot be verified. Both are in the worker image. semgrep's rules are
+    SCF's own, in `packages/policy-sdk/scf_policy/sast_rules.yaml`: commands run in
+    a shell, code built at run time, TLS that is not verified, unsafe
+    deserialisers, SQL built from text, unescaped HTML, MD5 and SHA-1. It fetches
+    nothing and reports nothing. Where its parser does not know new syntax inside
+    a line, the check's output notes the line and the rest of the file still
+    counts; where it skips whole lines, the run pauses for a person. Other
+    languages (Vue, Kotlin, PHP, Ruby, shell...) are not analysed.
   - **`test_integrity`** (#390) finds tests the change weakens: a deleted test
     file; a test present at the base and gone at the head (Python `def test_*`,
     JavaScript and TypeScript `it(`/`test(` names); an added skip,
@@ -165,6 +210,26 @@ binds every activity except `scf.resume_agent`:
   request body says which. SCF does not install browsers: a journey that drives one
   needs a sandbox image that has it (and its driver, such as Playwright's), since
   the sandbox cannot download one.
+- **Mutation testing** (#401) shows the reviewer where the tests pin nothing. A policy may
+  declare a command that writes a
+  [mutation-testing-report-schema](https://github.com/stryker-mutator/mutation-testing-elements)
+  JSON report, which several engines produce:
+
+  ```yaml
+  mutation:
+    command: "npx stryker run"
+    report_path: "reports/mutation/mutation.json"   # from the repository root
+    timeout_seconds: 900       # the default; never above the sandbox's limit
+  ```
+
+  It runs once the checks and the criterion proof passed, on a fresh worktree of the
+  head commit, with the same network as the checks: none. Paths in the report are read
+  from the repository root. Mutants that survive on lines the change adds go to the
+  reviewer, up to 20 of them, and to the attestation with their counts. They block
+  nothing. A report that is missing, malformed or late is recorded as `not_run` with
+  its reason, and a policy without the block as `none_declared`; neither counts as a
+  pass. Like every check, the block is read from the base branch, so a change cannot
+  alter it for itself.
 - **Admission** (#609) is a governed run's first step, before any model spend. It
   checks what every later step needs of the repository: a readable policy on the base
   branch that declares a `tests_command` and at least one check, a usable reviewer and
@@ -224,8 +289,10 @@ binds every activity except `scf.resume_agent`:
     `survived` lets the pull request open.
   - **Without a usable adversary**, the run moves to `needs_human_input` with
     the reason, and the record reads `not_run`: `red_team_not_configured`,
-    `red_team_same_family`, or `red_team_failed` (an unknown model family, an
-    adversary run that did not finish, or a sandbox fault).
+    `red_team_same_family`, `red_team_failed` (an unknown model family, an
+    adversary run that did not finish, or a sandbox fault), or `could_not_verify`
+    (its test could not start, for example because the test runner is not
+    installed in the sandbox).
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.
@@ -253,10 +320,15 @@ binds every activity except `scf.resume_agent`:
   own criterion proof (#384, #392):
   - **A task with a spec:** the spec is read from the workspace's spec engine
     (#820), and each run records the spec version its proof was made against.
-    `spec_validated` is true only when the spec is approved and every one of its
-    criteria has a passing proof, at the spec's current version, on the run's head
-    commit (reason `spec_rollup`); the reason names the others (`not approved`,
+    `spec_validated` is true only when the spec is approved and the run has a passing
+    proof, at the spec's current version and on its head commit, of every criterion
+    its own task carries (#828; reason `spec_rollup`). A task that carries none must
+    prove the whole spec. The reason names the others (`not approved`, `not in the
+    approved spec` for a criterion the spec no longer has or words differently,
     `not validated`, `stale`, `proven on another commit`, `waiting for a person`).
+    A criterion of the spec that no open task carries does not hold the change: the
+    reason ends in `carried by no task: <ids>`, the run's gates show a warning that
+    names it, and the spec dashboard keeps it uncovered.
     A spec that cannot be read also fails the run's checks, as `spec_readable`.
   - **A task with no spec but with acceptance criteria:** the run's own proof on
     its head commit decides (reason `task_criteria`). Only a task with neither is
@@ -291,7 +363,8 @@ binds every activity except `scf.resume_agent`:
   `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
   request is refused with a 409 that names every problem it has, when it:
   - has no `task_id` (`governed_run_requires_task`);
-  - names a task already on another repository (`task_repository_mismatch`);
+  - names a task already on another repository (`task_repository_mismatch`), or
+    asks for another `delivery` than the task's target (`task_delivery_mismatch`);
   - names a task with an active run (`governed_run_active`);
   - sets anything the governed agent would not apply, such as instructions, a
     model, a skill profile, actions or a second repository
@@ -314,7 +387,10 @@ binds every activity except `scf.resume_agent`:
     with no workflow run gets `pull_request: {"status": "ungoverned_refused"}`.
   - In development without the durable engine, the direct path runs as before.
     Its pull request body says the run was ungoverned, and every run with no
-    workflow run records `governance: none` in its artifacts.
+    workflow run records `governance: none` in its artifacts. The repository's
+    declared checks run there only to judge acceptance criteria the agent claims;
+    a change none of them judged says so in `artifacts.checks_not_run`, its summary
+    and its pull request (#928).
   - Deployment: the production compose file passes `WORKFLOW_ENGINE_BACKEND`
     (default `temporal`) and the `TEMPORAL_*` settings to the API and the
     Celery worker, and starts the Temporal server and worker without a profile;
@@ -331,16 +407,47 @@ binds every activity except `scf.resume_agent`:
   - A report run (`run_kind: report`, #649) changes no repository, so it takes the
     direct path on every stack. Its checkout is mounted read-only and the agent has no
     tool that writes, commits or pushes; its report is in `artifacts.report`.
-  - A repository target's `delivery` (#638) says how the direct path delivers:
+  - A repository target's `delivery` (#638, #931) says how a run delivers:
     `pull_request` (the default) pushes the run branch and opens a pull
     request; `branch` pushes the branch with a `contents:write` token and opens
     none, and records `delivery: {"mode": "branch", "branch", "commit",
     "status"}` with `pushed`, `not_configured` (no credentials) or `failed`
-    (which fails the run). A governed run always opens its pull request, so
-    the `pr` gate has one to decide on.
+    (which fails the run). A governed run takes the task's target. With `branch`
+    it still passes its gates, checks, review and adversary and gets its signed
+    attestation; it then pushes the branch, or keeps it in the mirror when the
+    workspace has no code host credentials (`not_configured`), records `delivery`
+    on the workflow run and ends `closed` (event `branch_delivered`). It opens no
+    `pr` gate: SCF merges nothing, so there is nothing for that gate to decide.
 - **A cancel** at a gate expires that gate's open request with the reason
   `run_cancelled`, recorded as whoever cancelled the run. The workflow's own
   cancel path does it again, for a request it opened after the cancel arrived.
+
+### One run over several repositories (#381)
+
+A governed run changes every repository its task names: one agent, one set of gates and one
+approval. A task gets several when a board route with several targets matches a labelled
+issue, or when `POST /agent/runs` names them in `repo_targets`; one is `primary`, and
+`depends_on` orders the merge. Names given twice, no or two primaries, a dependency
+cycle and `delivery: branch` are refused before anything is cloned.
+
+- **The agent** gets a worktree and a sandbox per repository, each under that repository's
+  own policy, and names the repository in every tool call. The run first claims its paths
+  in all of them, so two runs do not change the same repositories at once.
+- **Checks, the independent review and the adversary** run per repository, on its own commit
+  and policy. Each is shown the acceptance criteria whose proof the agent put there (`repo`
+  in `criterion_proof`); the primary has the rest. A repository left unchanged is not
+  reviewed and gets no pull request.
+- **Pull requests** open in merge order. Each description lists all of them. When one cannot
+  open, or a later check fails, the ones already open get a comment and stay open; a retry
+  opens only what is missing.
+- **The `pr` gate** opens once every changed repository has green CI, an approving review and
+  validated criteria. `merge_guard` on the run's context lists each repository and what it lacks.
+
+A person merges the pull requests, in the listed order: SCF neither merges a group nor
+integrates it automatically, and policy never approves its gates. All repositories must be on
+one code host. Held-out scenarios run on the primary only, the agent is given retrieved
+knowledge (#936) of the primary only, and the run record's evidence page and the exported
+evidence bundle (#218) show the primary only.
 
 ### Current limitations
 
@@ -559,8 +666,9 @@ result is one more check, `criterion_proof`, so a failure takes the existing
   - `change` (the default): each test must fail on the code before the change and
     pass on the change;
   - `keep`: each test must pass on both;
-  - `check`: proven when the named declared policy command passed on the head in
-    the same run;
+  - `check`: proven when the named declared policy command, or `e2e` for the
+    policy's end-to-end check (#404), passed on the head in the same run. A change
+    that touches no path in `e2e.paths` runs no journey, so `e2e` proves nothing there;
   - `person`: neither run nor proven; listed as waiting for a person.
 
   An unknown criterion id or a malformed entry invalidates the whole map
@@ -824,6 +932,24 @@ and signs over the DSSE **PAE** (Pre-Authentication Encoding) of
 signature. Signing and verifying are pure and total — malformed input is "not
 verified", never an exception.
 
+#### A change an external runner made
+
+SCF does not run, contain or gate what an [external runner](./architecture/runner-protocol.md) does
+(#262). The predicate type is the same, with one more field, `external_execution`:
+
+- `runner` is `runner:<id>`, read from SCF's own record of the lease.
+- `reported_by_runner` holds what the runner said about its run: `model`, `tool_calls` and `isolation`.
+  `provided` is `false`, and the values are empty, when it said nothing.
+
+`sandbox_tier` is then `null`, `model` and `model_version` are empty, and `tool_calls` and `assisted_by`
+are empty lists. A predicate that puts a runner's value there does not validate. A change SCF's worker
+made has no `external_execution` field at all, so its signed bytes are what they were before #262.
+
+Such an attestation proves what SCF did itself: the head commit, the policy in effect, the results of
+SCF's own checks and the approver. It proves nothing about the runner's machine, the model or tools it
+used, or the isolation it claims. `scf-verify` prints `execution: external, by runner:<id>`, and the
+reported values as not verified.
+
 **The signing key (#175).** `SCF_ATTEST_SIGNING_KEY` (a base64 32-byte Ed25519
 seed) wins when it is set, and a set but malformed key fails *closed*. When it is
 unset, the API and the worker use the deployment's **stored key**
@@ -847,6 +973,12 @@ unset, the API and the worker use the deployment's **stored key**
 
 The `keyid` is the sha256 of the raw public key bytes: a content-derived id that
 a verifier looks up, rather than trusting one the signer asserts.
+
+**The key also signs the A2A Agent Card (#212).** When the installation has a key
+that outlives a restart, set or stored, its public Agent Card carries a signature by
+it, and `GET /a2a/jwks.json` serves the public half with the same `keyid`. A
+development key never signs the card
+([how a client verifies it](integrations/a2a.md#the-cards-signature)).
 
 **Rotating the key.** Set `SCF_ATTEST_SIGNING_KEY` to a new seed on every
 process: it takes precedence over the stored key, which is kept. Verification
@@ -1010,7 +1142,7 @@ signed + verified, signed + verification-failed, and confirmed-absent ("not
 attested"). A failed fetch renders nothing: an error is not proof of absence.
 
 Verification is offline-first via the `scf-verify` CLI (`python -m
-scf_api.cli_verify`, `apps/api/scf_api/cli_verify.py`). Three
+scf_api.cli_verify`, `apps/api/scf_api/cli_verify.py`). Four
 mutually-exclusive modes, all exiting **non-zero on any verification failure** so
 they can gate a release:
 
@@ -1019,6 +1151,12 @@ they can gate a release:
 | `--attestation <file\|->` | Offline DSSE-verify an envelope's Ed25519 signature against `--public-key` (or the public half of `SCF_ATTEST_SIGNING_KEY`; without either it exits `3`) | No |
 | `--run <id>` | Load every `Attestation` of the run (or only the one `--attestation-id` names), re-derive each `payload_hash` from the envelope's PAE and confirm it matches the recorded column, then verify the signature against `--public-key` or the public half of the deployment's signing key (configured or stored). It prints `missing:` for a head commit attested when its pull request opened but not yet once CI was read; that alone does not fail it | Yes |
 | `--audit-export <ndjson>` | Re-walk an F39 audit-chain export offline: recompute each row's `payload_hash`/`entry_hash` and re-check the per-workspace `prev_hash` linkage | No |
+| `--observability-audit <json>` | Check an answer of `GET /observability/audit`, the chain that holds approval decisions (#209): recompute each entry's `entry_hash`, and compare it with the `prev_hash` of the entry after it. It lists each approval with who decided it and where | No |
+
+The `/observability/audit` chain runs across workspaces, and an answer holds one workspace's entries, the
+newest 1,000 at most. So entries in between can be missing. `CHAIN INTACT WHERE PRESENT` then names the
+number of gaps. An entry marked `not linked` has none after it in the export: its own hash matches, but a
+change that also recomputed that hash would not show.
 
 Exit codes: `0` verified / chain intact, `1` rejected or tampered, `3` no
 database or no key to verify against (a "can't check" distinguished from a
@@ -1038,6 +1176,12 @@ workspace's API and the deployment's public key, and no access to its database:
    It exits `0` and prints `VERIFIED` and each subject.
 4. Check that a subject's `gitCommit` is the full id of the commit, and that its
    name is the repository and branch expected.
+
+**A run's evidence as a bundle.** `scf-verify --export-evidence <run> --workspace <id>
+--out <dir>` writes what SCF recorded for a completed workflow run in the
+[Software Factory Specification](./software-factory-spec/v0.1/spec.md)'s format, which
+its conformance suite checks offline. What it holds and the level SCF claims are in
+[SCF's conformance](./software-factory-spec/scf-conformance.md).
 
 The envelope is a standard DSSE envelope with an in-toto v1 Statement and an
 Ed25519 signature over the PAE. Other DSSE and in-toto tooling can verify it with

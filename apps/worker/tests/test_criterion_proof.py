@@ -426,6 +426,36 @@ async def test_proof_is_one_more_check_after_the_declared_ones_and_before_the_re
     }
 
 
+@pytest.mark.parametrize(
+    ("e2e", "verdict"),
+    [
+        ("e2e:\n  command: 'true'\n  paths: ['health.py']\n", ("proven", None)),
+        # The change touches no path the journeys cover: nothing ran, so nothing is proven.
+        ("e2e:\n  command: 'true'\n  paths: ['web/**']\n", ("unproven", "check_not_passed")),
+        ("", ("unproven", "check_not_passed")),
+    ],
+)
+async def test_the_journeys_prove_a_criterion_only_when_they_ran(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    e2e: str,
+    verdict: tuple[str, str | None],
+) -> None:
+    """#404 criterion 6: a proof entry may name ``e2e`` as its ``check``."""
+    mirror = _mirror(tmp_path, monkeypatch, policy=POLICY + e2e)
+    run_id, _ = _seed(factory, mirror, {**PROVING, "AC-3": {"kind": "check", "check": "e2e"}})
+
+    result = await _checks(factory, run_id)
+
+    assert result.results["criterion_proof"] is (verdict[0] == "proven")
+    [attempt] = _context(factory, run_id)["checks"]
+    [journey] = [c for c in attempt["criteria"] if c["id"] == "AC-3"]
+    assert (journey["verdict"], journey["reason"]) == verdict
+    assert journey["tests"] == ["e2e"]
+
+
 async def test_a_task_whose_spec_is_in_the_spec_engine_passes_its_checks_and_merge_guard(
     factory: sessionmaker[Session],
     tmp_path: Path,

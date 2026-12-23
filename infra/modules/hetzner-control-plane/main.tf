@@ -2,8 +2,8 @@
 #
 # Stands up the always-on SCF control plane on Hetzner Cloud: a private
 # network + subnet, one (or more) servers running the SCF compose stack
-# (API / worker / Postgres+pgvector / Redis / MinIO), persistent data
-# volumes for Postgres and MinIO, a locked-down firewall, an optional
+# (API / worker / Postgres+pgvector / Redis), a persistent data
+# volume for Postgres, a locked-down firewall, an optional
 # floating IP, and a cloud-init bootstrap that installs Docker and can
 # bring the stack up (see deploy/docker-compose.yml).
 #
@@ -39,7 +39,6 @@ locals {
     volume_format     = var.volume_format
     volume_mounts = {
       postgres = hcloud_volume.postgres.linux_device
-      minio    = hcloud_volume.minio.linux_device
     }
     extra_commands = var.extra_user_data
   }) : null
@@ -130,7 +129,7 @@ resource "hcloud_firewall" "this" {
 }
 
 # --------------------------------------------------------------------- #
-# Persistent data volumes (Postgres + MinIO)                            #
+# Persistent data volume (Postgres)                                     #
 # --------------------------------------------------------------------- #
 
 resource "hcloud_volume" "postgres" {
@@ -145,15 +144,6 @@ resource "hcloud_volume" "postgres" {
     # Persistent state — never silently recreate the data volume.
     prevent_destroy = false # set true in prod overrides; kept false so `validate`/dev teardown works
   }
-}
-
-resource "hcloud_volume" "minio" {
-  name              = "${var.name_prefix}-minio-data"
-  size              = var.minio_volume_size
-  location          = var.location
-  format            = var.volume_format
-  delete_protection = var.enable_delete_protection
-  labels            = merge(var.labels, { role = "minio-data" })
 }
 
 # --------------------------------------------------------------------- #
@@ -196,18 +186,12 @@ resource "hcloud_server" "this" {
 }
 
 # --------------------------------------------------------------------- #
-# Volume attachments — data volumes live on the PRIMARY node (index 0), #
-# which runs the stateful Postgres + MinIO containers.                  #
+# Volume attachment — the data volume lives on the PRIMARY node (index  #
+# 0), which runs the stateful Postgres container.                       #
 # --------------------------------------------------------------------- #
 
 resource "hcloud_volume_attachment" "postgres" {
   volume_id = hcloud_volume.postgres.id
-  server_id = hcloud_server.this[0].id
-  automount = true
-}
-
-resource "hcloud_volume_attachment" "minio" {
-  volume_id = hcloud_volume.minio.id
   server_id = hcloud_server.this[0].id
   automount = true
 }

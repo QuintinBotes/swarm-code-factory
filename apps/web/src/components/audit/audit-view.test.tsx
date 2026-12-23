@@ -187,6 +187,8 @@ describe("AuditView", () => {
   });
 
   it("exports the log as NDJSON and announces the row count", async () => {
+    // Vitest's createObjectURL can't read a Blob from jsdom 31.3 and later.
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:audit-export");
     const client = makeClient();
     renderView(client);
     await screen.findAllByTestId("audit-row");

@@ -192,6 +192,187 @@ SAMPLE_CORPUS: dict[str, str] = {
         "    # retry a failing call: retry with exponential backoff, retry again\n"
         "    assert retry_with_backoff(failing_call) == 'retried failing call with backoff'\n"
     ),
+    # Types too long for one chunk, where one method answers the question (#947).
+    "src/Billing/InvoiceService.cs": """\
+namespace Acme.Billing
+{
+    /// <summary>Turns finished orders into invoices.</summary>
+    public sealed class InvoiceService
+    {
+        private readonly IInvoiceStore _store;
+        private readonly IClock _clock;
+
+        public InvoiceService(IInvoiceStore store, IClock clock)
+        {
+            _store = store;
+            _clock = clock;
+        }
+
+        public Invoice Create(Order order)
+        {
+            var invoice = new Invoice(order.Customer, _clock.Today);
+
+            foreach (var line in order.Lines)
+            {
+                invoice.Add(line.Product, line.Quantity, line.Price);
+            }
+
+            _store.Save(invoice);
+            return invoice;
+        }
+
+        /// <summary>Lowers the total when a customer pays early.</summary>
+        public decimal ApplyEarlyPaymentDiscount(Invoice invoice, DateOnly paidOn)
+        {
+            var daysLeft = invoice.DueDate.DayNumber - paidOn.DayNumber;
+
+            if (daysLeft < 10)
+            {
+                return invoice.Total;
+            }
+
+            return invoice.Total * 0.98m;
+        }
+
+        public void SendReminder(Invoice invoice)
+        {
+            if (invoice.DueDate >= _clock.Today)
+            {
+                return;
+            }
+
+            invoice.Reminders += 1;
+            _store.Save(invoice);
+        }
+    }
+}
+""",
+    "src/main/java/acme/RoutePlanner.java": """\
+package acme.shipping;
+
+import java.util.List;
+
+/** Plans which parcels a van carries. */
+public class RoutePlanner {
+    private final Depot depot;
+    private final int capacity;
+
+    public RoutePlanner(Depot depot, int capacity) {
+        this.depot = depot;
+        this.capacity = capacity;
+    }
+
+    public Route plan(List<Parcel> parcels) {
+        Route route = new Route(depot);
+
+        for (Parcel parcel : parcels) {
+            if (route.weight() + parcel.weight() <= capacity) {
+                route.add(parcel);
+            }
+        }
+
+        return route;
+    }
+
+    /** Swaps neighbouring stops until the van drives no shorter way. */
+    @Override
+    public Route shortenDetours(Route route) {
+        boolean improved = true;
+
+        while (improved) {
+            improved = false;
+
+            for (int stop = 1; stop < route.size() - 1; stop++) {
+                if (route.distanceAfterSwap(stop) < route.distance()) {
+                    route.swap(stop);
+                    improved = true;
+                }
+            }
+        }
+
+        return route;
+    }
+
+    public String describe(Route route) {
+        StringBuilder text = new StringBuilder(depot.name());
+
+        for (Parcel parcel : route.parcels()) {
+            text.append(" > ").append(parcel.address());
+        }
+
+        return text.toString();
+    }
+}
+""",
+    "src/cache.rs": """\
+use std::collections::HashMap;
+
+/// A cache that forgets what was not read for longest.
+pub struct LeastRecentCache<V> {
+    entries: HashMap<String, (u64, V)>,
+    capacity: usize,
+    tick: u64,
+}
+
+impl<V> LeastRecentCache<V> {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            capacity,
+            tick: 0,
+        }
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<&V> {
+        self.tick += 1;
+        let now = self.tick;
+
+        self.entries.get_mut(key).map(|entry| {
+            entry.0 = now;
+            &entry.1
+        })
+    }
+
+    pub fn put(&mut self, key: String, value: V) {
+        self.tick += 1;
+
+        if self.entries.len() >= self.capacity {
+            self.evict_oldest_entry();
+        }
+
+        self.entries.insert(key, (self.tick, value));
+    }
+
+    /// Drops the entry whose last read is furthest back.
+    #[inline]
+    fn evict_oldest_entry(&mut self) {
+        let oldest = self
+            .entries
+            .iter()
+            .min_by_key(|(_, (read_at, _))| *read_at)
+            .map(|(key, _)| key.clone());
+
+        if let Some(key) = oldest {
+            self.entries.remove(&key);
+        }
+    }
+
+    /// Copies the values out, most recently used first.
+    pub fn snapshot(&self) -> Vec<V>
+    where
+        V: Clone,
+    {
+        let mut entries: Vec<_> = self.entries.values().collect();
+        entries.sort_by_key(|(read_at, _)| std::cmp::Reverse(*read_at));
+
+        entries.into_iter().map(|(_, value)| value.clone()).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+""",
     "docs/README.md": (
         "# Forge\n\nForge is an open source engineering orchestration platform for AI agents.\n"
     ),

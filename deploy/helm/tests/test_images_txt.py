@@ -26,6 +26,12 @@ _spec.loader.exec_module(images_txt)
 # Switches that add an image the profiles do not render.
 OPTIONAL = {
     "reranker": ["--set", "reranker.enabled=true"],
+    "otel-collector": ["--set", "otelCollector.enabled=true"],
+    "backup": [
+        "--set", "backup.enabled=true",
+        "--set", "backup.withoutKeys=true",
+        "--set", "backup.existingClaim=backups",
+    ],
     "temporal-dev": [
         "--set", "temporal.enabled=true",
         "--set", "temporal.dev.enabled=true",

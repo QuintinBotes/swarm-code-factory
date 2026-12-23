@@ -142,6 +142,37 @@ appVersion when tag is empty). Honours a shared image.registry / global registry
 {{- end -}}
 {{- end -}}
 
+{{/*
+The Celery and Temporal workers' account. With the pod sandbox backend they get one
+of their own, which alone may manage sandbox pods; an operator's account
+(serviceAccount.create=false) is used as it is.
+*/}}
+{{- define "swarm-code-factory.workerServiceAccountName" -}}
+{{- if and .Values.sandbox.kubernetes.enabled .Values.serviceAccount.create -}}
+{{- printf "%s-worker" (include "swarm-code-factory.serviceAccountName" . | trunc 56 | trimSuffix "-") -}}
+{{- else -}}
+{{- include "swarm-code-factory.serviceAccountName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The workers' worktrees volume: the claim sandbox pods mount too, else private to the pod. */}}
+{{- define "swarm-code-factory.worktreesVolume" -}}
+- name: worktrees
+  {{- if .Values.sandbox.kubernetes.enabled }}
+  persistentVolumeClaim:
+    claimName: {{ .Values.sandbox.kubernetes.worktreeClaim }}
+  {{- else }}
+  emptyDir: {}
+  {{- end }}
+{{- end -}}
+
+{{- define "swarm-code-factory.validateSandbox" -}}
+{{- $k := .Values.sandbox.kubernetes -}}
+{{- if and $k.enabled (not $k.worktreeClaim) -}}
+{{- fail (printf "sandbox.kubernetes.enabled=true requires sandbox.kubernetes.worktreeClaim: a ReadWriteMany claim of that name over the same storage, in the release namespace and in %s (docs/self-hosting/kubernetes.md#sandbox-pods)." $k.namespace) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* image pull secrets block (global). */}}
 {{- define "swarm-code-factory.imagePullSecrets" -}}
 {{- if and .Values.global .Values.global.imagePullSecrets -}}
@@ -212,13 +243,17 @@ operator Secret that still carries full URLs, which win, keeps working.
 
 {{/*
 The env block of a pod that talks to the datastores: datastoreEnv, plus the codec
-key when engine is true and temporal.enabled. Call with (dict "ctx" . "engine"
-true). Renders nothing when there is nothing to set.
+key when engine is true and temporal.enabled, plus the /metrics port when metrics is
+true and the ServiceMonitor is on. Call with (dict "ctx" . "engine" true). Renders
+nothing when there is nothing to set.
 */}}
 {{- define "swarm-code-factory.podEnv" -}}
 {{- $items := include "swarm-code-factory.datastoreEnv" .ctx -}}
 {{- if and .engine .ctx.Values.temporal.enabled -}}
 {{- $items = printf "%s\n%s" $items (include "swarm-code-factory.codecKeyEnv" .ctx) -}}
+{{- end -}}
+{{- if and .metrics .ctx.Values.metrics.serviceMonitor.enabled -}}
+{{- $items = printf "%s\n%s" $items "- name: OBS_ENABLED\n  value: \"true\"\n- name: SCF_METRICS_PORT\n  value: \"9100\"" -}}
 {{- end -}}
 {{- with trim $items }}
 env:
@@ -264,7 +299,7 @@ envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 {{- $pgBundled := .Values.postgresql.enabled -}}
 {{- $pgExternal := and .Values.externalDatabase .Values.externalDatabase.host -}}
 {{- if and $pgBundled $pgExternal -}}
-{{- fail "Configure either bundled or external postgres, not both: set postgresql.enabled=false when externalDatabase.host is set." -}}
+{{- fail "Configure either bundled or external postgres, not both: set postgresql.enabled=false when externalDatabase.host is set. The bundled one is for evaluation only; production uses managed datastores (docs/self-hosting/kubernetes.md#managed-datastores)." -}}
 {{- end -}}
 {{- if and (not $pgBundled) (not $pgExternal) -}}
 {{- fail "Configure either bundled or external postgres, not neither: set postgresql.enabled=true or externalDatabase.host." -}}
@@ -272,18 +307,10 @@ envFrom block shared by every workload + hook: non-secret ConfigMap then Secret.
 {{- $redisBundled := .Values.redis.enabled -}}
 {{- $redisExternal := and .Values.externalRedis .Values.externalRedis.host -}}
 {{- if and $redisBundled $redisExternal -}}
-{{- fail "Configure either bundled or external redis, not both: set redis.enabled=false when externalRedis.host is set." -}}
+{{- fail "Configure either bundled or external redis, not both: set redis.enabled=false when externalRedis.host is set. The bundled one is for evaluation only; production uses managed datastores (docs/self-hosting/kubernetes.md#managed-datastores)." -}}
 {{- end -}}
 {{- if and (not $redisBundled) (not $redisExternal) -}}
 {{- fail "Configure either bundled or external redis, not neither: set redis.enabled=true or externalRedis.host." -}}
-{{- end -}}
-{{- $minioBundled := .Values.minio.enabled -}}
-{{- $minioExternal := and .Values.externalObjectStore .Values.externalObjectStore.endpoint -}}
-{{- if and $minioBundled $minioExternal -}}
-{{- fail "Configure either bundled or external object store, not both: set minio.enabled=false when externalObjectStore.endpoint is set." -}}
-{{- end -}}
-{{- if and (not $minioBundled) (not $minioExternal) -}}
-{{- fail "Configure either bundled or external object store, not neither: set minio.enabled=true or externalObjectStore.endpoint." -}}
 {{- end -}}
 {{- end -}}
 
@@ -442,6 +469,71 @@ must be a single replica: refuse any mounting workload that can scale past one.
 {{- end -}}
 {{- end -}}
 
+{{/*
+Until this release the bundled datastores were Bitnami subcharts. Upgrading such a
+release in place would delete the MinIO claim, and start Postgres and Redis on data
+their images cannot read. Refuse until the operator has moved the data; a Postgres
+that already ran on the pgvector image keeps its claim and needs no step. lookup sees
+no cluster under `helm template` or a client dry run.
+*/}}
+{{- define "swarm-code-factory.validateBitnamiUpgrade" -}}
+{{- $todo := list -}}
+{{- $sts := lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-postgresql" .Release.Name) | default dict -}}
+{{- if and .Values.postgresql.enabled (contains "bitnami" (dig "spec" "template" "spec" "containers" list $sts | first | default dict | dig "image" "")) -}}
+{{- $todo = append $todo (printf "dump the database and delete StatefulSet %s-postgresql" .Release.Name) -}}
+{{- end -}}
+{{- $sts = lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-redis-master" .Release.Name) | default dict -}}
+{{- if and .Values.redis.enabled (hasPrefix "redis-" (dig "metadata" "labels" "helm.sh/chart" "" $sts)) -}}
+{{- $todo = append $todo (printf "let the queues drain and delete StatefulSet %s-redis-master" .Release.Name) -}}
+{{- end -}}
+{{- $pvc := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-minio" .Release.Name) | default dict -}}
+{{- if and $pvc (hasPrefix "minio-" (dig "metadata" "labels" "helm.sh/chart" "" $pvc)) (ne "keep" (dig "metadata" "annotations" "helm.sh/resource-policy" "" $pvc)) -}}
+{{- $todo = append $todo (printf "annotate PersistentVolumeClaim %s-minio with helm.sh/resource-policy=keep, or the upgrade deletes it" .Release.Name) -}}
+{{- end -}}
+{{- if $todo -}}
+{{- fail (printf "release %q still has the Bitnami datastores this chart no longer ships. First %s. Steps: docs/self-hosting/upgrade.md#the-charts-bitnami-datastores-382" .Release.Name (join "; " $todo)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Labels of a bundled datastore: its own app.kubernetes.io/name, which the selectors
+and the datastore NetworkPolicy use. Call with (dict "ctx" . "name" "redis"
+"component" "master").
+*/}}
+{{- define "swarm-code-factory.datastoreSelectorLabels" -}}
+app.kubernetes.io/name: {{ .name }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+app.kubernetes.io/component: {{ .component }}
+{{- end -}}
+
+{{- define "swarm-code-factory.datastoreLabels" -}}
+{{ include "swarm-code-factory.datastoreSelectorLabels" . }}
+helm.sh/chart: {{ include "swarm-code-factory.chart" .ctx }}
+app.kubernetes.io/version: {{ .ctx.Chart.AppVersion | quote }}
+app.kubernetes.io/part-of: scf
+app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
+{{- end -}}
+
+{{/* A bundled datastore's claim spec. Call with (dict "ctx" . "persistence" {size, storageClass}). */}}
+{{- define "swarm-code-factory.datastoreClaim" -}}
+accessModes: [ReadWriteOnce]
+{{- with .persistence.storageClass | default .ctx.Values.global.storageClass }}
+storageClassName: {{ . | quote }}
+{{- end }}
+resources:
+  requests:
+    storage: {{ .persistence.size }}
+{{- end -}}
+
+{{/*
+A bundled datastore's image: third-party, so never under image.registry, only a
+mirror's global.imageRegistry. Call with (dict "ctx" . "image" .Values.redis.image).
+*/}}
+{{- define "swarm-code-factory.datastoreImage" -}}
+{{- $img := .image -}}
+{{ .ctx.Values.global.imageRegistry | default $img.registry }}/{{ $img.repository }}:{{ $img.tag }}{{ with $img.digest }}@{{ . }}{{ end }}
+{{- end -}}
+
 {{/* Run all validations once, from a single included template. */}}
 {{- define "swarm-code-factory.validate" -}}
 {{- include "swarm-code-factory.validateDatastores" . -}}
@@ -449,13 +541,15 @@ must be a single replica: refuse any mounting workload that can scale past one.
 {{- include "swarm-code-factory.validateIngress" . -}}
 {{- include "swarm-code-factory.validateTemporal" . -}}
 {{- include "swarm-code-factory.validateSpecStore" . -}}
+{{- include "swarm-code-factory.validateSandbox" . -}}
 {{- include "swarm-code-factory.validateRename" . -}}
+{{- include "swarm-code-factory.validateBitnamiUpgrade" . -}}
 {{- end -}}
 
 {{/* Non-secret Postgres connection host (bundled service or external host). */}}
 {{- define "swarm-code-factory.postgresHost" -}}
 {{- if .Values.postgresql.enabled -}}
-{{- printf "%s-postgresql" (include "swarm-code-factory.fullname" .) -}}
+{{- printf "%s-postgresql" .Release.Name -}}
 {{- else -}}
 {{- .Values.externalDatabase.host -}}
 {{- end -}}
@@ -463,16 +557,11 @@ must be a single replica: refuse any mounting workload that can scale past one.
 
 {{- define "swarm-code-factory.redisHost" -}}
 {{- if .Values.redis.enabled -}}
-{{- printf "%s-redis-master" (include "swarm-code-factory.fullname" .) -}}
+{{- printf "%s-redis-master" .Release.Name -}}
 {{- else -}}
 {{- .Values.externalRedis.host -}}
 {{- end -}}
 {{- end -}}
-
-{{/* NOTE: no scf.minioEndpoint helper — object-store endpoint/bucket env is
-     PARKED with the object-storage scope (no reader yet). Bundled/external
-     object-store CREDS still flow via the Secret + the minio subchart /
-     externalObjectStore config. */}}
 
 {{- define "swarm-code-factory.publicUrl" -}}
 {{- default (printf "https://%s" (include "swarm-code-factory.setting" (list . "domain"))) (include "swarm-code-factory.setting" (list . "publicUrl")) -}}

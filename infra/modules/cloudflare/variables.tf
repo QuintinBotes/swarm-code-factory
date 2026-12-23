@@ -110,7 +110,7 @@ variable "marketplace_bucket_name" {
 }
 
 variable "backups_bucket_name" {
-  description = "R2 bucket name for control-plane backups (Postgres/pgvector dumps, MinIO/object-store snapshots). Empty string derives \"$${name_prefix}-backups\"."
+  description = "R2 bucket name for control-plane backups (Postgres/pgvector dumps). Empty string derives \"$${name_prefix}-backups\"."
   type        = string
   default     = ""
 
@@ -121,7 +121,7 @@ variable "backups_bucket_name" {
 }
 
 variable "extra_object_store_buckets" {
-  description = "Additional purpose => bucket-name pairs merged alongside audit_archive/marketplace/backups. Room for future migrations (e.g. the self-hosted MinIO forge-checks / forge-traces / forge-postmortems buckets from F08/F10/F39 moving to R2) without changing this module's interface."
+  description = "Additional purpose => bucket-name pairs merged alongside audit_archive/marketplace/backups."
   type        = map(string)
   default     = {}
 

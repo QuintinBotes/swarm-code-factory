@@ -34,6 +34,19 @@
         }
       }
     },
+    "datastoreImage": {
+      "type": "object",
+      "required": ["registry", "repository", "tag"],
+      "properties": {
+        "registry": {"type": "string", "minLength": 1},
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string", "minLength": 1},
+        "digest": {
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64})?$"
+        }
+      }
+    },
     "autoscaling": {
       "type": "object",
       "properties": {
@@ -149,7 +162,11 @@
         "ssrfAllowPrivate": {"type": "boolean"}
       }
     },
-    "postgresql": {"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "postgresql": {
+      "type": "object",
+      "description": "Evaluation only: one Postgres pod in the release (#382).",
+      "properties": {"enabled": {"type": "boolean"}, "image": {"$ref": "#/definitions/datastoreImage"}}
+    },
     "externalDatabase": {
       "type": "object",
       "properties": {
@@ -164,7 +181,11 @@
         "caKey": {"type": "string"}
       }
     },
-    "redis":{"type": "object", "properties": {"enabled": {"type": "boolean"}}},
+    "redis": {
+      "type": "object",
+      "description": "Evaluation only: one Redis pod in the release (#382).",
+      "properties": {"enabled": {"type": "boolean"}, "image": {"$ref": "#/definitions/datastoreImage"}}
+    },
     "externalRedis": {
       "type": "object",
       "properties": {
@@ -173,16 +194,6 @@
         "existingSecret": {"type": "string"},
         "passwordKey": {"type": "string"},
         "tls": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}
-      }
-    },
-    "minio":{"type": "object", "properties": {"enabled": {"type": "boolean"}}},
-    "externalObjectStore": {
-      "type": "object",
-      "properties": {
-        "endpoint": {"type": "string"},
-        "bucket": {"type": "string"},
-        "region": {"type": "string"},
-        "existingSecret": {"type": "string"}
       }
     },
     "reranker": {
@@ -289,10 +300,51 @@
         "annotations": {"type": "object"}
       }
     },
+    "backup": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "schedule": {"type": "string", "minLength": 1},
+        "keepDays": {"type": "integer", "minimum": 1},
+        "dueHours": {"type": "integer", "minimum": 1},
+        "existingClaim": {"type": "string"},
+        "certificate": {"type": "string", "pattern": "^$|BEGIN CERTIFICATE"},
+        "withoutKeys": {"type": "boolean"}
+      }
+    },
     "metrics": {
       "type": "object",
       "properties": {
-        "serviceMonitor": {"type": "object", "properties": {"enabled": {"type": "boolean"}}}
+        "serviceMonitor": {
+          "type": "object",
+          "properties": {"enabled": {"type": "boolean"}, "namespace": {"type": "string"}}
+        },
+        "prometheusRule": {
+          "type": "object",
+          "properties": {"enabled": {"type": "boolean"}, "labels": {"type": "object"}}
+        },
+        "dashboards": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "labels": {"type": "object"},
+            "datasources": {
+              "type": "object",
+              "properties": {
+                "prometheus": {"type": "string", "minLength": 1},
+                "loki": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        }
+      }
+    },
+    "otelCollector": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "existingSecret": {"type": "string"},
+        "config": {"type": "object"}
       }
     },
     "temporal": {
@@ -336,6 +388,30 @@
         "microvmRuntime": {"type": "string", "minLength": 1},
         "requireKvm": {"type": "boolean"},
         "jailerRoot": {"type": "string", "minLength": 1},
+        "kubernetes": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "namespace": {"type": "string", "minLength": 1},
+            "createNamespace": {"type": "boolean"},
+            "worktreeClaim": {"type": "string"},
+            "policyCheckAddress": {"type": "string", "pattern": "^(.+:[0-9]+)?$"},
+            "egressTo": {
+              "type": "array",
+              "description": "Pod and namespace selectors only: an ipBlock could open the API server or the metadata address.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                  "podSelector": {"type": "object"},
+                  "namespaceSelector": {"type": "object"}
+                }
+              }
+            }
+          }
+        },
         "runtimeClasses": {
           "type": "object",
           "properties": {

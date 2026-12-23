@@ -7,15 +7,10 @@ container-build workstream / ``make build-images`` produces them). On a networke
 CI runner the fixture builds/loads them; in the hermetic sandbox the criterion is
 reported as skipped, not passed.
 
-The smoke drives the chart's EXTERNAL-datastore path (Journey B) against an
-in-cluster official ``pgvector`` + ``redis`` (``datastores.yaml``) rather than the
-bundled Bitnami subcharts, whose versioned images were withdrawn from Docker Hub
-in Bitnami's 2025 catalog deprecation. It exercises the SAME migrate hook (the
-real Alembic chain, incl. ``CREATE EXTENSION vector``, on real in-cluster
-pgvector), the SAME four workloads to ``Available``, and the SAME ``helm test``
-probe of the deployed API over its in-cluster Service. To run the bundled path
-instead, override the three subchart images to ``bitnamilegacy/*`` (see
-docs/self-hosting/kubernetes.md).
+The smoke installs the chart's own evaluation datastores at their default values. It
+runs the migrate hook (the real Alembic chain, incl. ``CREATE EXTENSION vector``), the
+four workloads to ``Available``, and the ``helm test`` probe of the deployed API over
+its in-cluster Service.
 
 Run locally:
     make build-images  # produce swarm-code-factory/{api,worker,web,mcp-gateway}:<ver>
@@ -27,14 +22,18 @@ Reuse an existing cluster (skip create/delete):
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 import uuid
-from collections.abc import Iterator
+import warnings
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -45,8 +44,8 @@ pytestmark = pytest.mark.kind
 
 E2E_DIR = Path(__file__).resolve().parent
 CHART_DIR = E2E_DIR.parents[1] / "swarm-code-factory"
-VALUES_KIND = CHART_DIR / "tests" / "e2e" / "values.kind.yaml"
-DATASTORES = CHART_DIR / "tests" / "e2e" / "datastores.yaml"
+E2E_VALUES = CHART_DIR / "tests" / "e2e"
+VALUES_KIND = E2E_VALUES / "values.kind.yaml"
 
 NAMESPACE = "scf"
 RELEASE = "scf"
@@ -60,8 +59,9 @@ APP_VERSION = str(yaml.safe_load((CHART_DIR / "Chart.yaml").read_text())["appVer
 SCF_IMAGES = [
     f"swarm-code-factory/{c}:{APP_VERSION}" for c in ("api", "worker", "web", "mcp-gateway")
 ]
-# Datastore + test images pre-loaded so the cluster never has to pull them.
-DATASTORE_IMAGES = ["pgvector/pgvector:pg16", "redis:7-alpine", "curlimages/curl:8.11.1"]
+# The `helm test` pod's image, pre-loaded. The datastores are pinned by digest, which an
+# image archive does not keep: the node pulls them.
+TEST_IMAGE = "curlimages/curl:8.11.1"
 DEPLOYMENTS = ["scf-api", "scf-worker", "scf-web", "scf-mcp-gateway"]
 
 
@@ -79,7 +79,7 @@ def _tooling_ready() -> bool:
         return False
     if subprocess.run([DOCKER, "info"], capture_output=True, check=False).returncode != 0:
         return False
-    # The SCF images must exist; datastore/test images are pulled on demand.
+    # The SCF images must exist; the others are pulled on demand.
     return all(_image_present(img) for img in SCF_IMAGES)
 
 
@@ -125,7 +125,7 @@ def _load_image(cluster_name: str, image: str, tmp: Path) -> None:
 
 @pytest.fixture(scope="module")
 def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    """Provide a ready kind context: cluster + loaded images + external datastores."""
+    """Provide a ready kind context: cluster + loaded images."""
     reuse = getenv("SCF_KIND_CLUSTER")
     name = reuse or f"scf-e2e-{uuid.uuid4().hex[:8]}"
     ctx = f"kind-{name}"
@@ -134,19 +134,12 @@ def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
         if not reuse:
             assert _run([KIND, "create", "cluster", "--name", name]).returncode == 0
             created = True
-        # Pre-pull datastore/test images on the host, then load everything into kind.
-        for img in DATASTORE_IMAGES:
-            if not _image_present(img):
-                _run([DOCKER, "pull", img])
+        if not _image_present(TEST_IMAGE):
+            _run([DOCKER, "pull", TEST_IMAGE])
         tmp = tmp_path_factory.mktemp("images")
-        for img in SCF_IMAGES + DATASTORE_IMAGES:
+        for img in [*SCF_IMAGES, TEST_IMAGE]:
             _load_image(name, img, tmp)
         _kubectl(ctx, "create", "namespace", NAMESPACE)  # ignore "already exists"
-        apply = _run([KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", str(DATASTORES)])
-        assert apply.returncode == 0, apply.stderr
-        for dep in ("scf-ext-postgres", "scf-ext-redis"):
-            wait = _kubectl(ctx, "rollout", "status", f"deploy/{dep}", "--timeout=180s")
-            assert wait.returncode == 0, wait.stderr
         yield ctx
     finally:
         if created:
@@ -174,8 +167,8 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
         "--timeout",
         "10m",
     )
-    # helm only returns 0 here if the pre-install migrate hook Completed AND every
-    # Deployment reached Available under --wait.
+    # helm only returns 0 here if every Deployment and StatefulSet became ready under
+    # --wait AND the migrate hook, which follows them, Completed.
     assert install.returncode == 0, install.stdout + install.stderr
 
     for dep in DEPLOYMENTS:
@@ -195,7 +188,7 @@ def test_bundled_install_reaches_ready(cluster: str) -> None:
         "get",
         "pod",
         "-l",
-        "app=scf-ext-postgres",
+        "app.kubernetes.io/name=postgresql",
         "-o",
         "jsonpath={.items[0].metadata.name}",
     ).stdout.strip()
@@ -292,6 +285,176 @@ def test_upgrade_runs_migration_and_rollback(cluster: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
+# #234: agent commands run in a sandbox pod.                                  #
+# --------------------------------------------------------------------------- #
+SANDBOX_NAMESPACE = "scf-sandbox"
+SANDBOX_IMAGE = f"swarm-code-factory/sandbox-python:{APP_VERSION}"
+WORKTREES = "scf-worktrees"
+NODE_DIR = "/var/scf-worktrees"
+
+
+def _worktree_claim(namespace: str) -> list[dict]:
+    """A claim over one directory of the single node: ReadWriteMany across namespaces."""
+    name = f"{WORKTREES}-{namespace}"
+    claim: dict = {"accessModes": ["ReadWriteMany"], "storageClassName": ""}
+    size = {"storage": "1Gi"}
+    return [
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolume",
+            "metadata": {"name": name},
+            "spec": {
+                **claim,
+                "capacity": size,
+                "hostPath": {"path": NODE_DIR},
+                "claimRef": {"namespace": namespace, "name": WORKTREES},
+            },
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {"name": WORKTREES, "namespace": namespace},
+            "spec": {**claim, "volumeName": name, "resources": {"requests": size}},
+        },
+    ]
+
+
+def _apply(ctx: str, docs: list[dict]) -> None:
+    applied = _run([KUBECTL, "--context", ctx, "apply", "-f", "-"], input=yaml.safe_dump_all(docs))
+    assert applied.returncode == 0, applied.stderr
+
+
+def _sandbox_pods(ctx: str) -> str:
+    return _run(
+        [KUBECTL, "--context", ctx, "-n", SANDBOX_NAMESPACE, "get", "pods", "-o", "name"]
+    ).stdout
+
+
+@pytest.fixture(scope="module")
+def pod_backend(cluster: str, tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The release with sandbox pods on, over a claim both namespaces share."""
+    if not _image_present(SANDBOX_IMAGE):
+        pytest.skip(f"kubernetes sandbox backend: {SANDBOX_IMAGE} is not built")
+    ctx = cluster
+    node = f"{ctx.removeprefix('kind-')}-control-plane"
+    made = _run([DOCKER, "exec", node, "mkdir", "-p", "-m", "0777", NODE_DIR])
+    assert made.returncode == 0, made.stderr
+    _load_image(ctx.removeprefix("kind-"), SANDBOX_IMAGE, tmp_path_factory.mktemp("sandbox"))
+    _apply(ctx, _worktree_claim(NAMESPACE))
+    installed = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "--set", f"sandbox.kubernetes.enabled=true,sandbox.kubernetes.worktreeClaim={WORKTREES}",
+        "--set", f"sandbox.kubernetes.namespace={SANDBOX_NAMESPACE}",
+        # The API server is on the pods' own node, where kind's plugin applies no policy.
+        "--set", "sandbox.kubernetes.policyCheckAddress=1.1.1.1:443",
+        "--set", f"secrets.data.SCF_SANDBOX_IMAGE_PYTHON={SANDBOX_IMAGE}",
+        "--set-string", "secrets.data.SCF_SANDBOX_CPUS=0.25",  # fits a 2-CPU node
+        "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert installed.returncode == 0, installed.stdout + installed.stderr
+    _apply(ctx, _worktree_claim(SANDBOX_NAMESPACE))
+    return ctx
+
+
+@requires_kind
+def test_a_run_executes_its_commands_in_a_sandbox_pod(pod_backend: str) -> None:
+    ctx = pod_backend
+    run = subprocess.Popen(
+        [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i", f"deploy/{RELEASE}-worker",
+         "--", "python", "-"],
+        stdin=(E2E_DIR / "sandbox_run.py").open(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )  # fmt: skip
+    seen = ""
+    while run.poll() is None and not seen:
+        seen = _sandbox_pods(ctx)
+        time.sleep(1)
+    out, err = run.communicate(timeout=300)
+    assert run.returncode == 0, out + err
+    result = json.loads(out.splitlines()[-1])
+    pod = f"scf-sbx-{result['run_id']}"
+    assert result["status"] == "succeeded" and result["sandbox_kind"] == "container", result
+    # The command's own output names the pod, and it read what the worker wrote.
+    assert pod in result["conversation"] and "from the worker" in result["conversation"], result
+    assert seen.strip() == f"pod/{pod}"
+    for _ in range(30):
+        if not (left := _sandbox_pods(ctx)):
+            break
+        time.sleep(1)
+    assert left == ""
+
+
+def _fresh_sandboxes(ctx: str, count: int) -> dict[str, list[int | str]]:
+    ran = _run(
+        [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i", f"deploy/{RELEASE}-worker",
+         "--", "python", "-", SANDBOX_IMAGE, str(count)],
+        input=(E2E_DIR / "fresh_sandboxes.py").read_text(),
+    )  # fmt: skip
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    return json.loads(ran.stdout.splitlines()[-1])
+
+
+@requires_kind
+def test_no_fresh_sandbox_reaches_the_network(pod_backend: str) -> None:
+    """The first command of every sandbox runs with its network policy in effect."""
+    count = 40
+    fresh = _fresh_sandboxes(pod_backend, count)
+    # Not a failure: it shows what the wait is for, and that this test can tell.
+    for since in ("first command", "container start"):
+        reached = [ms for ms in fresh[since] if ms != -1]
+        warnings.warn(
+            f"without the wait, {len(reached)} of {count} pods reached the network, up to "
+            f"{reached} ms after the {since}",
+            stacklevel=1,
+        )
+    assert fresh["results"] == [-1] * count
+
+
+@requires_kind
+def test_a_sandbox_with_no_network_policy_is_refused(pod_backend: str) -> None:
+    policy = [KUBECTL, "--context", pod_backend, "-n", SANDBOX_NAMESPACE]
+    name = f"networkpolicy/{RELEASE}-sandbox"
+    kept = _run([*policy, "get", name, "-o", "json"])
+    assert kept.returncode == 0, kept.stderr
+    assert _run([*policy, "delete", name]).returncode == 0
+    try:
+        [refusal] = _fresh_sandboxes(pod_backend, 1)["results"]
+    finally:
+        manifest = json.loads(kept.stdout)
+        manifest["metadata"] = {
+            key: manifest["metadata"][key] for key in ("name", "namespace", "labels", "annotations")
+        }
+        _apply(pod_backend, [manifest])
+    assert "network policy is not in effect after 30 seconds" in str(refusal)
+    assert _sandbox_pods(pod_backend) == ""
+
+
+@requires_kind
+@pytest.mark.parametrize(
+    ("verb", "resource", "namespace", "allowed"),
+    [
+        ("create", "pods", SANDBOX_NAMESPACE, True),
+        ("get", "pods/exec", SANDBOX_NAMESPACE, True),
+        ("get", "secrets", SANDBOX_NAMESPACE, False),
+        ("create", "pods", NAMESPACE, False),
+        ("get", "secrets", NAMESPACE, False),
+        ("list", "pods", "kube-system", False),
+    ],
+)
+def test_the_worker_may_only_manage_sandbox_pods(
+    pod_backend: str, verb: str, resource: str, namespace: str, allowed: bool
+) -> None:
+    account = f"system:serviceaccount:{NAMESPACE}:{RELEASE}-worker"
+    answer = _run(
+        [KUBECTL, "--context", pod_backend, "-n", namespace, "auth", "can-i", verb, resource,
+         "--as", account]
+    )  # fmt: skip
+    assert answer.stdout.strip() == ("yes" if allowed else "no"), answer.stdout + answer.stderr
+
+
+# --------------------------------------------------------------------------- #
 # #407: upgrade from the previous released chart, with data in it.            #
 # --------------------------------------------------------------------------- #
 REPO_ROOT = E2E_DIR.parents[3]
@@ -367,6 +530,161 @@ def _revisions(ctx: str, which: str) -> list[str]:
     return sorted(line.split()[0] for line in out.stdout.splitlines() if line.strip())
 
 
+# --------------------------------------------------------------------------- #
+# #943: a real Prometheus and collector take what the chart installs.         #
+# --------------------------------------------------------------------------- #
+OPERATOR_BUNDLE = (
+    "https://github.com/prometheus-operator/prometheus-operator/releases/download/v0.96.0/bundle.yaml",
+    "c376a7be496538663958e2ac55ac726857f6b785384af9aa69f2bf4499b42be2",
+)
+
+
+def _prometheus(ctx: str, path: str) -> dict[str, Any]:
+    asked = _run(
+        [KUBECTL, "--context", ctx, "-n", "monitoring", "exec", "prometheus-main-0",
+         "-c", "prometheus", "--", "wget", "-qO-", f"http://localhost:9090/api/v1/{path}"]
+    )  # fmt: skip
+    return json.loads(asked.stdout)["data"] if asked.returncode == 0 else {}
+
+
+def _until(what: str, found: Callable[[], Any], expected: Any, seconds: int = 180) -> None:
+    deadline = time.monotonic() + seconds
+    while (last := found()) != expected:
+        assert time.monotonic() < deadline, f"{what}: {last!r}, not {expected!r}"
+        time.sleep(5)
+
+
+@requires_kind
+def test_monitoring_scrapes_loads_the_rules_and_collects_traces(
+    cluster: str, tmp_path: Path
+) -> None:
+    ctx = cluster
+    url, checksum = OPERATOR_BUNDLE
+    with urllib.request.urlopen(url, timeout=60) as response:
+        manifest = response.read()
+    assert hashlib.sha256(manifest).hexdigest() == checksum
+    bundle = tmp_path / "bundle.yaml"
+    bundle.write_bytes(manifest)
+    apply = [KUBECTL, "--context", ctx, "apply", "--server-side", "-f"]
+    for step in (
+        [*apply, str(bundle)],
+        [KUBECTL, "--context", ctx, "wait", "--for=condition=Established", "--timeout=60s",
+         "crd/prometheuses.monitoring.coreos.com"],
+        [*apply, str(E2E_VALUES / "monitoring.yaml")],
+    ):  # fmt: skip
+        done = _run(step)
+        assert done.returncode == 0, done.stderr
+
+    upgrade = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "-f", str(E2E_VALUES / "values.monitoring.yaml"), "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    def jobs_up() -> dict[str, str]:
+        targets = _prometheus(ctx, "targets?state=active").get("activeTargets", [])
+        return {target["labels"]["job"]: target["health"] for target in targets}
+
+    jobs = ("scf-api", "scf-mcp-gateway", "otel-collector")
+    _until("scraped jobs", jobs_up, dict.fromkeys(jobs, "up"), seconds=300)
+
+    files = (CHART_DIR / "files" / "prometheus-rules").glob("*.yml")
+    groups = [group for file in files for group in yaml.safe_load(file.read_text())["groups"]]
+
+    def rules() -> dict[str, str]:
+        loaded = _prometheus(ctx, "rules").get("groups", [])
+        return {rule["name"]: rule["health"] for group in loaded for rule in group["rules"]}
+
+    names = {rule.get("alert") or rule["record"] for group in groups for rule in group["rules"]}
+    _until("rules", rules, dict.fromkeys(names, "ok"))
+
+    # A tenth of the traces are kept: none of 200 is as good as impossible.
+    with _api_url(ctx) as base:
+        for _ in range(200):
+            urllib.request.urlopen(f"{base}/health", timeout=10).close()
+
+    def traced() -> bool:
+        logs = _kubectl(ctx, "logs", f"deploy/{RELEASE}-otel-collector", "--tail=-1").stdout
+        return "ResourceSpans" in logs and "service.name: Str(scf-api)" in logs
+
+    _until("spans from the api", traced, True, seconds=60)
+
+
+# --------------------------------------------------------------------------- #
+# #939: the scheduled backup, run now, restores a wiped database and store.   #
+# --------------------------------------------------------------------------- #
+def _backup_job(ctx: str, name: str, *args: str) -> str:
+    """Run the CronJob's pod once, with ``args``, and return its log."""
+    made = _kubectl(
+        ctx, "create", "job", name, f"--from=cronjob/{RELEASE}-backup", "--dry-run=client",
+        "-o", "json",
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+    job = json.loads(made.stdout)
+    job["spec"]["template"]["spec"]["containers"][0]["args"] = list(args)
+    apply = [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"]
+    assert _run(apply, input=json.dumps(job)).returncode == 0
+
+    def ended() -> bool:
+        got = _kubectl(ctx, "get", "job", name, "-o", "jsonpath={.status.conditions[*].type}")
+        return "Complete" in got.stdout or "Failed" in got.stdout
+
+    _until(f"job {name} ended", ended, True, seconds=300)
+    log = _kubectl(ctx, "logs", f"job/{name}")
+    done = _kubectl(ctx, "get", "job", name, "-o", "jsonpath={.status.succeeded}")
+    assert done.stdout == "1", log.stdout + log.stderr
+    return log.stdout
+
+
+@requires_kind
+def test_a_scheduled_backup_restores_a_wiped_install(cluster: str, tmp_path: Path) -> None:
+    ctx = cluster
+    certificate = tmp_path / "backup-certificate.pem"
+    made = _run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=scf-backup",
+         "-keyout", str(tmp_path / "private.pem"), "-out", str(certificate)]
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+    claim = {
+        "apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": "scf-backups"},
+        "spec": {"accessModes": ["ReadWriteOnce"], "resources": {"requests": {"storage": "1Gi"}}},
+    }  # fmt: skip
+    apply = [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"]
+    assert _run(apply, input=json.dumps(claim)).returncode == 0
+    upgrade = _helm(
+        ctx, "upgrade", "--install", RELEASE, str(CHART_DIR), "-f", str(VALUES_KIND),
+        "--set", "backup.enabled=true", "--set-file", f"backup.certificate={certificate}",
+        "--set", "backup.existingClaim=scf-backups", "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+
+    token, state = _admin_token(ctx), tmp_path / "seed.json"
+    with _api_url(ctx) as base:
+        _seed("seed", base, token, state)
+    log = _backup_job(ctx, "backup-now", "once")
+    assert "==> encryption keys" in log
+    name = next(line for line in log.splitlines() if line.startswith("OK: ")).rpartition("/")[2]
+
+    def psql(statement: str) -> str:
+        pod = f"statefulset/{RELEASE}-postgresql"
+        done = _kubectl(ctx, "exec", pod, "--", "psql", "-U", "scf", "-d", "scf", "-tAc", statement)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    assert psql("SELECT current_setting('scf.backup_ok')") == "1"
+    psql("DROP SCHEMA public CASCADE")
+    psql("CREATE SCHEMA public")
+    wipe = "find /srv/scf/specs -mindepth 1 -delete"
+    assert _kubectl(ctx, "exec", f"deploy/{RELEASE}-api", "--", "sh", "-c", wipe).returncode == 0
+
+    _backup_job(ctx, "restore-now", "restore", name)
+    _kubectl(ctx, "rollout", "restart", f"deploy/{RELEASE}-api")
+    rolled = _kubectl(ctx, "rollout", "status", f"deploy/{RELEASE}-api", "--timeout=180s")
+    assert rolled.returncode == 0, rolled.stderr
+    with _api_url(ctx) as base:
+        _seed("verify", base, token, state)
+
+
 @requires_kind
 @pytest.mark.upgrade_e2e
 def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) -> None:
@@ -382,21 +700,38 @@ def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) 
         )
     ctx = cluster
 
-    # A fresh install on an empty database (the datastore pod keeps data in emptyDir).
+    # A fresh install on an empty database.
     _helm(ctx, "uninstall", RELEASE, "--wait")
-    assert _kubectl(ctx, "rollout", "restart", "deploy/scf-ext-postgres").returncode == 0
-    assert (
-        _kubectl(ctx, "rollout", "status", "deploy/scf-ext-postgres", "--timeout=180s").returncode
-        == 0
-    )
+    _kubectl(ctx, "delete", "pvc", "-l", "app.kubernetes.io/name in (postgresql,redis)")
 
     # The previous release's own kind overlay, pointed at its released images.
     old_values = tmp_path / "values.previous.yaml"
-    show = _run(
-        ["git", "-C", str(REPO_ROOT), "show", f"{tag}:{VALUES_KIND.relative_to(REPO_ROOT)}"]
-    )
+
+    def released_file(path: Path) -> subprocess.CompletedProcess[str]:
+        return _run(["git", "-C", str(REPO_ROOT), "show", f"{tag}:{path.relative_to(REPO_ROOT)}"])
+
+    show = released_file(VALUES_KIND)
     assert show.returncode == 0, show.stderr
     old_values.write_text(show.stdout)
+    # Before #382 that overlay used stand-ins for managed datastores: run them, and keep
+    # the upgraded release on them, as an operator with managed datastores would.
+    kept_values = tmp_path / "values.datastores.yaml"
+    kept_values.write_text("{}")
+    stand_ins = released_file(VALUES_KIND.with_name("datastores.yaml"))
+    if stand_ins.returncode == 0:
+        manifest = stand_ins.stdout.replace(
+            "imagePullPolicy: Never", "imagePullPolicy: IfNotPresent"
+        )
+        applied = _run(
+            [KUBECTL, "--context", ctx, "-n", NAMESPACE, "apply", "-f", "-"], input=manifest
+        )
+        assert applied.returncode == 0, applied.stderr
+        for name in ("scf-ext-postgres", "scf-ext-redis"):
+            ready = _kubectl(ctx, "rollout", "status", f"deploy/{name}", "--timeout=180s")
+            assert ready.returncode == 0, ready.stderr
+        old = yaml.safe_load(show.stdout)
+        keys = ("postgresql", "externalDatabase", "redis", "externalRedis")
+        kept_values.write_text(yaml.safe_dump({k: old[k] for k in keys}))
     released = [
         "--set",
         f"image.registry={RELEASED_REGISTRY}",
@@ -423,6 +758,8 @@ def test_upgrade_from_previous_release_keeps_data(cluster: str, tmp_path: Path) 
         str(CHART_DIR),
         "-f",
         str(VALUES_KIND),
+        "-f",
+        str(kept_values),
         "--wait",
         "--timeout",
         "10m",

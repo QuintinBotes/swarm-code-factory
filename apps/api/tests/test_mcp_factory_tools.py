@@ -59,6 +59,8 @@ FACTORY_TOOLS = {
     # Spec J §2.4.1 D-e: direct knowledge reads (knowledge_tools).
     "knowledge_search",
     "knowledge_document",
+    # SCF's own guides (help_tools).
+    "help_search",
 }
 WORLD_TOOLS = {
     "world_search",
@@ -70,6 +72,7 @@ WORLD_TOOLS = {
     "world_decision_drift",
     "world_paths",
     "world_rules",
+    "world_rule_matches",
     "world_propose",
 }
 

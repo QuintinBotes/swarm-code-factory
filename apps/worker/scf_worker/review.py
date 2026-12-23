@@ -12,6 +12,7 @@ import re
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,6 +29,7 @@ from scf_agent.tools import ToolRegistry, agent_tool_belt
 from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
+from scf_contracts.run_context import REPOSITORIES_KEY
 from scf_db.models import AgentRun, Task
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
@@ -47,6 +49,7 @@ from scf_worker.model_fallback import (
     resilient_client,
     with_fallback,
 )
+from scf_worker.multi_repo_run import REVISION_BRANCHES_KEY
 from scf_worker.observability import build_usage_meter
 from scf_worker.observability.cost import RunCostScope
 from scf_worker.run_workspace import (
@@ -149,37 +152,47 @@ def ensure_heterogeneous(builder_model: str | None, reviewer: str) -> None:
 
 
 def builder_models(session: Session, builder: AgentRun) -> list[str | None]:
-    """Every model that wrote the commit ``builder`` left, the latest first (#944).
+    """Every model that wrote the commits ``builder`` left, the latest first (#944).
 
-    A run that fell back changed model, and a revision (#387) works on an earlier run's
-    commit. ``None`` stands for a run whose model is not recorded.
+    A run that fell back changed model, and a revision (#387) works on earlier runs'
+    commits, one per repository of a run over several (#381). ``None`` stands for a run
+    whose model is not recorded.
     """
+    earlier = session.scalars(
+        select(AgentRun).where(
+            AgentRun.workflow_run_id == builder.workflow_run_id,
+            AgentRun.workspace_id == builder.workspace_id,
+        )
+    ).all()
     models: list[str | None] = []
-    run: AgentRun | None = builder
-    seen: set[uuid.UUID] = set()
-    while run is not None and run.id not in seen:
-        seen.add(run.id)
-        fell_back = ((run.output or {}).get("artifacts") or {}).get(MODEL_FALLBACK_KEY) or {}
+    seen, wrote = {builder.id}, [builder]
+    for run in wrote:  # grows with the runs each one revised
+        fell_back = _artifacts(run).get(MODEL_FALLBACK_KEY) or {}
         models += [fell_back["to"], run.model] if fell_back.get("to") else [run.model]
-        revised = ((run.inputs or {}).get("context") or {}).get(REVISION_BRANCH_KEY) or {}
-        head, run = revised.get("head"), None
-        if head:
-            earlier = session.scalars(
-                select(AgentRun).where(
-                    AgentRun.workflow_run_id == builder.workflow_run_id,
-                    AgentRun.workspace_id == builder.workspace_id,
-                )
-            )
-            run = next(
-                (
-                    r
-                    for r in earlier
-                    if r.id not in seen
-                    and ((r.output or {}).get("artifacts") or {}).get("head_commit") == head
-                ),
-                None,
-            )
+        context = (run.inputs or {}).get("context") or {}
+        revised = [
+            context.get(REVISION_BRANCH_KEY) or {},
+            *(context.get(REVISION_BRANCHES_KEY) or {}).values(),
+        ]
+        heads = {r["head"] for r in revised if r.get("head")}
+        # Every run that left one of them: a revision leaves the repositories it did not
+        # change at the head an earlier run wrote.
+        for other in earlier:
+            if other.id not in seen and heads & _heads(other):
+                seen.add(other.id)
+                wrote.append(other)
     return list(dict.fromkeys(models))
+
+
+def _artifacts(run: AgentRun) -> dict[str, Any]:
+    return (run.output or {}).get("artifacts") or {}
+
+
+def _heads(run: AgentRun) -> set[str]:
+    """The commit ``run`` left in each of its repositories."""
+    artifacts = _artifacts(run)
+    left = [artifacts, *(artifacts.get(REPOSITORIES_KEY) or [])]
+    return {entry["head_commit"] for entry in left if entry.get("head_commit")}
 
 
 def independent_model(model: str, role: str, builders: Sequence[str | None]) -> str:
@@ -371,11 +384,13 @@ def review_change(
     reviewer: str,
     builder_model: str,
     read_first: Sequence[tuple[str, list[str]]] = (),
+    survivors: Sequence[dict[str, Any]] = (),
 ) -> tuple[ReviewVerdict, AgentObjective, AgentRunResult]:
     """Run the reviewer on ``base...head``: its verdict, its objective and how it ended.
 
     ``read_first`` pairs a one-line reason with the paths whose diffs the reviewer is
     given before the rest of the diff, such as the tests the change modifies (#390).
+    ``survivors`` are the mutants on added lines that no test caught (#401).
     Only a reviewer run that succeeded can approve; one that failed or escalated
     requests changes (``reviewer_run_failed``).
     """
@@ -401,6 +416,7 @@ def review_change(
             "review": {
                 "criteria": criteria,
                 **({"read_first": first} if first else {}),
+                **({"survivors": list(survivors)} if survivors else {}),
                 "diff": diff[:room],
                 "truncated": truncated,
             },

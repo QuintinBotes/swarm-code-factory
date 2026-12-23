@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,16 @@ from scf_contracts import env as scf_env
 from scf_integrations.code_hosts.base import token_git_env
 from scf_integrations.errors import GitHubError
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient
+
+
+def git_base_url(api_url: str) -> str:
+    """Where the server at ``api_url`` hosts its git repositories.
+
+    GitHub Enterprise Server serves its API at ``<host>/api/v3``, github.com at
+    ``api.<host>``.
+    """
+    git = api_url.removesuffix("/api/v3")
+    return git if git != api_url else api_url.replace("://api.", "://", 1)
 
 
 @dataclass(frozen=True, repr=False)
@@ -46,6 +56,10 @@ class GitHubAppCredentials:
             installation_id=installation_id,
             private_key_pem=Path(key_path).read_text(),
         )
+
+    def at_server(self, api_url: str) -> GitHubAppCredentials:
+        """The same App on the server at ``api_url``, which also hosts its git repositories."""
+        return replace(self, api_base_url=api_url, git_base_url=git_base_url(api_url))
 
 
 #: Completed conclusions that do not fail CI; any other (failure, cancelled,
@@ -80,7 +94,7 @@ def check_runs_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str, list[dict
 
 
 def unreachable_repository(
-    exc: GitHubError, installation_id: str, repo_full_name: str
+    exc: GitHubError, installation_id: str, repo_full_name: str, web_url: str
 ) -> GitHubError | None:
     """``exc`` with the fix named when GitHub refused an installation token (#638).
 
@@ -94,8 +108,8 @@ def unreachable_repository(
     return GitHubError(
         f"{said}. The workspace's GitHub App installation {installation_id} cannot reach "
         f"{repo_full_name}. Add the repository to the installation at "
-        f"https://github.com/settings/installations/{installation_id} (for an "
-        f"organisation: https://github.com/organizations/{owner}/settings/installations/"
+        f"{web_url}/settings/installations/{installation_id} (for an "
+        f"organisation: {web_url}/organizations/{owner}/settings/installations/"
         f"{installation_id}), or store the credentials of an installation that can see it.",
         status_code=exc.status_code,
     )
@@ -144,6 +158,10 @@ class GitHubCodeHost:
         with self._client(token) as client:
             client.create_issue_comment(repo, number, body)
 
+    def update_pr(self, repo: str, number: int, body: str, *, token: str) -> None:
+        with self._client(token) as client:
+            client.update_pr_body(repo, number, body)
+
     def ci_verdict(
         self, repo: str, ref: str, *, token: str
     ) -> tuple[bool, str, list[dict[str, Any]]]:
@@ -164,6 +182,7 @@ __all__ = [
     "GitHubCodeHost",
     "Minter",
     "check_runs_verdict",
+    "git_base_url",
     "git_env",
     "unreachable_repository",
 ]

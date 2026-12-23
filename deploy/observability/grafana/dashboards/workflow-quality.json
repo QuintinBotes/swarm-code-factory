@@ -32,7 +32,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 24,
         "x": 0,
         "y": 0
       },
@@ -44,40 +44,6 @@
           },
           "expr": "scf:workflow_runs:rate5m",
           "legendFormat": "{{workflow}} / {{terminal_state}}",
-          "refId": "A",
-          "range": true
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "options": {}
-    },
-    {
-      "id": 2,
-      "title": "Task completions by status",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "scf-prometheus"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 0
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "scf-prometheus"
-          },
-          "expr": "scf:task_completions:rate5m",
-          "legendFormat": "{{status}}",
           "refId": "A",
           "range": true
         }
@@ -110,7 +76,7 @@
             "type": "prometheus",
             "uid": "scf-prometheus"
           },
-          "expr": "sum by (gate, decision) (rate(scf_approval_decisions_total[5m]))",
+          "expr": "max by (gate, decision) (rate(scf_approval_decisions_total[5m]))",
           "legendFormat": "{{gate}} / {{decision}}",
           "refId": "A",
           "range": true
@@ -178,8 +144,8 @@
             "type": "prometheus",
             "uid": "scf-prometheus"
           },
-          "expr": "histogram_quantile(0.50, sum by (le, workflow) (rate(scf_time_to_merge_seconds_bucket[30m])))",
-          "legendFormat": "{{workflow}}",
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(scf_time_to_merge_seconds_bucket[30m])))",
+          "legendFormat": "p50",
           "refId": "A",
           "range": true
         }

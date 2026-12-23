@@ -13,11 +13,12 @@ import hashlib
 import re
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from scf_world.time import Precision, WorldBound, ensure_utc
+from scf_world.values import ValueNorm, ValueType, norm_key, read_value
 
 
 class Layer(enum.StrEnum):
@@ -104,6 +105,7 @@ class ModelNotConfiguredError(WorldModelError):
 KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 
 KNOWN_AS_KEY = "known_as"
+LABEL_KEY = "label"
 
 
 def validate_key(key: str, *, what: str = "key") -> str:
@@ -121,6 +123,11 @@ def normalise_phrase(phrase: str) -> str:
 def normalise_value(value: str) -> str:
     """Canonical literal form for identity: casefolded, whitespace-collapsed."""
     return " ".join(value.casefold().split())
+
+
+def value_key(value: str | None, norm: ValueNorm | None) -> str:
+    """What two values are compared by: what they mean where that was read, else the words."""
+    return norm_key(norm) or normalise_value(value or "")
 
 
 @dataclass(frozen=True)
@@ -143,6 +150,10 @@ class Statement:
     valid_from: WorldBound = field(default_factory=WorldBound.unknown)
     valid_to: WorldBound = field(default_factory=WorldBound.unknown)
     end_derived: bool = False
+    #: The day a document said it was so, for a fact whose start is unknown.
+    known_on: WorldBound = field(default_factory=WorldBound.unknown)
+    #: What ``value`` means, where its relation says what type it is (#769).
+    value_norm: ValueNorm | None = None
 
     def __post_init__(self) -> None:
         if not self.phrase.strip():
@@ -160,6 +171,15 @@ class Statement:
             # state span whose two ends are equal is refused.
             raise WorldValidationError("valid_from must be before valid_to")
 
+    def known_true_on(self, day: WorldBound) -> Statement:
+        """This statement, known true on ``day`` when its start is unknown and it had not ended."""
+        ended = self.valid_to.instant is not None and (
+            day.instant is None or ensure_utc(self.valid_to.instant) <= ensure_utc(day.instant)
+        )
+        if self.valid_from.instant is not None or ended:
+            day = WorldBound.unknown()
+        return replace(self, known_on=day)
+
 
 def _instant_part(bound: WorldBound) -> str:
     return "" if bound.instant is None else ensure_utc(bound.instant).isoformat()
@@ -169,15 +189,16 @@ def dedup_key(statement: Statement) -> str:
     """The live-fact identity the partial unique index enforces.
 
     ``sha256(subject_id | normalised predicate or phrase | object_id or
-    normalised value | mood | layer | valid_from | valid_to)`` — bounds by
+    value | mood | layer | valid_from | valid_to)`` — bounds by
     stored instant, so a temporal-closed copy (different ``valid_to``) is a
-    different fact from the open-ended one it supersedes.
+    different fact from the open-ended one it supersedes. The day it was known
+    true on is no part of it: two documents of other dates state one fact.
     """
     predicate = statement.predicate_key or normalise_phrase(statement.phrase)
     target = (
         str(statement.object_id)
         if statement.object_id is not None
-        else normalise_value(statement.value or "")
+        else value_key(statement.value, statement.value_norm)
     )
     parts = (
         str(statement.subject_id),
@@ -221,6 +242,15 @@ class FactData:
     invalidated_reason: InvalidatedReason | None
     #: When its words were removed for good (#759).
     removed_at: datetime | None = None
+    known_on: datetime | None = None
+    known_on_precision: Precision = Precision.UNKNOWN
+    value_norm: ValueNorm | None = None
+
+    @property
+    def known_bound(self) -> WorldBound:
+        if self.known_on is None:
+            return WorldBound.unknown()
+        return WorldBound(instant=ensure_utc(self.known_on), precision=self.known_on_precision)
 
     @property
     def from_bound(self) -> WorldBound:
@@ -257,7 +287,16 @@ class FactData:
             valid_from=self.from_bound,
             valid_to=self.to_bound,
             end_derived=self.end_derived,
+            known_on=self.known_bound,
+            value_norm=self.value_norm,
         )
+
+
+def known_by(fact: FactData, as_of: datetime) -> FactData:
+    """``fact`` as it was known at ``as_of``: not withdrawn yet if it was so only later."""
+    if fact.invalidated_at is None or ensure_utc(fact.invalidated_at) <= ensure_utc(as_of):
+        return fact
+    return replace(fact, invalidated_at=None, invalidated_reason=None)
 
 
 @dataclass(frozen=True)
@@ -325,17 +364,33 @@ class RelationDef:
     inverse_functional: bool = False
     transitive: bool = False
     symmetric: bool = False
+    asymmetric: bool = False
+    irreflexive: bool = False
     inverse_of: str | None = None
     sub_property_of: str | None = None
     iri: str | None = None
     id: uuid.UUID | None = None
+    #: What its values are; ``value_unit`` is the one an amount is given and shown in (#769).
+    value_type: ValueType = ValueType.TEXT
+    value_unit: str | None = None
+    value_choices: tuple[str, ...] = ()
+
+    def read(self, value: str | None) -> ValueNorm | None:
+        """What ``value`` means here; ``None`` for text."""
+        if value is None:
+            return None
+        return read_value(value, self.value_type, unit=self.value_unit, choices=self.value_choices)
 
 
-#: The one system relation present in every workspace without declaration:
-#: every name is a fact. A workspace row with this key shadows it.
+#: The system relations, present in every workspace without declaration: every name is a
+#: fact, and so is a label that a person's rule gives. A workspace row with the key shadows it.
 KNOWN_AS_RELATION = RelationDef(
     key=KNOWN_AS_KEY, label="known as", kind=RelationKind.STATE, range_class="value"
 )
+LABEL_RELATION = RelationDef(
+    key=LABEL_KEY, label="label", kind=RelationKind.STATE, range_class="value"
+)
+SYSTEM_RELATIONS = {row.key: row for row in (KNOWN_AS_RELATION, LABEL_RELATION)}
 
 
 @dataclass(frozen=True)
@@ -420,7 +475,10 @@ __all__ = [
     "KEY_RE",
     "KNOWN_AS_KEY",
     "KNOWN_AS_RELATION",
+    "LABEL_KEY",
+    "LABEL_RELATION",
     "MEMORY_HALF_LIFE_DAYS",
+    "SYSTEM_RELATIONS",
     "ClassDef",
     "ConflictError",
     "DecisionData",
@@ -446,7 +504,9 @@ __all__ = [
     "WorldValidationError",
     "dedup_key",
     "effective_confidence",
+    "known_by",
     "normalise_phrase",
     "normalise_value",
     "validate_key",
+    "value_key",
 ]

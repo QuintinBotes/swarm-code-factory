@@ -15,7 +15,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from scf_contracts import WorkflowState
 
@@ -41,6 +41,8 @@ EVENT_RESUME = "resume"
 EVENT_CANCEL = "cancel"
 #: The control event of a run whose pull request was integrated outside its gate (#614).
 EVENT_CHANGE_INTEGRATED = "change_integrated"
+#: The control event that ends a run whose target asked for a branch only (#931).
+EVENT_BRANCH_DELIVERED = "branch_delivered"
 
 
 @dataclass
@@ -277,6 +279,8 @@ class RunAgentInput:
     context_template: str | None = None
     model: str | None = None
     max_tokens: int | None = None
+    #: The names the station's final ``DECISION:`` line may carry; none means ``succeeded``.
+    decisions: list[str] | None = None
     # A revision (#387): the review that requested changes, from the event payload.
     review: dict[str, Any] | None = None
 
@@ -298,7 +302,9 @@ class AgentRunResultDTO:
     """Projection of the F06 agent result relevant to the FSM spine."""
 
     agent_run_id: uuid.UUID
-    status: str  # succeeded | failed | awaiting_input | cancelled
+    #: succeeded | failed | awaiting_input | cancelled; ``parked`` only between the service and
+    #: the ``scf.run_agent`` activity, which asks again, so no history holds it (#264).
+    status: str
     confidence: float = 1.0
     needs_human_reason: str | None = None
     checks: dict[str, bool] = field(default_factory=dict)
@@ -321,6 +327,8 @@ class RunChecksInput:
     workspace_id: uuid.UUID
     attempt: int
     idempotency_key: str
+    # Set by the activity itself: which one of a run's several repositories (#381).
+    repository: str | None = None
 
 
 @dataclass
@@ -345,12 +353,17 @@ class OpenPrInput:
     review: dict[str, Any] | None = None
     # The attempt whose commit is delivered; unset in histories recorded before it.
     attempt: int | None = None
+    # Set by the activity itself: which one of a run's several repositories (#381).
+    repository: str | None = None
 
 
 @dataclass
 class OpenPrResult:
     pr_number: int | None = None
     pr_url: str | None = None
+    # ``branch`` when the target asked for its branch and no pull request (#931).
+    # Older histories carry no field, so they replay as a pull request.
+    delivery: Literal["pull_request", "branch"] = "pull_request"
 
 
 @dataclass
@@ -446,6 +459,7 @@ class CleanupInput:
 
 
 __all__ = [
+    "EVENT_BRANCH_DELIVERED",
     "EVENT_CANCEL",
     "EVENT_CHANGES_REQUESTED",
     "EVENT_CHANGE_INTEGRATED",

@@ -27,7 +27,12 @@ from scf_api.observability.redaction import redact_text
 from scf_contracts import ModelClient, Policy, SandboxNetwork
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.run_context import RED_TEAM_CHECK
-from scf_coordinator.red_team import HomogeneousAdversaryError, RedTeamError, run_red_team
+from scf_coordinator.red_team import (
+    HomogeneousAdversaryError,
+    RedTeamError,
+    TestCouldNotStartError,
+    run_red_team,
+)
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
 from scf_worker.model_fallback import model_used
@@ -140,6 +145,8 @@ def attack_change(
             )
     except HomogeneousAdversaryError as exc:
         return _not_run("red_team_same_family", str(exc), builder_model=builder_model)
+    except TestCouldNotStartError as exc:  # not the builder's fault: a person looks (#929)
+        return _not_run("could_not_verify", redact_text(str(exc)), builder_model=builder_model)
     except SetupFailed as exc:  # the end of the install's output says why (#913)
         detail = f"{exc}\n{redact_text(exc.run.output_tail)}"
         return _not_run("red_team_failed", detail, builder_model=builder_model)

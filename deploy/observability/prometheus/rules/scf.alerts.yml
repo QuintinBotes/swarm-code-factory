@@ -92,3 +92,108 @@ groups:
           summary: "MCP knowledge source is stale"
           description: "An MCP connection has not synced in over 24h ({{ $labels.connection }})."
           runbook: "docs/self-hosting/observability.md#mcp-freshness"
+
+  # What the API samples about the rest of the platform (#941). Every API replica samples
+  # the same things, so these take the maximum or minimum of what the replicas say.
+  - name: scf_platform_health
+    rules:
+      - alert: ScfHealthNotSampled
+        expr: |
+          time() - max(scf_health_sampled_at_seconds) > 300
+          or on () (absent(scf_health_sampled_at_seconds) and on () max(up{job="scf-api"}) == 1)
+        for: 5m
+        labels:
+          severity: critical
+          component: observability
+        annotations:
+          summary: "Nothing watches the queue, the workers and the datastores"
+          description: "The API has not sampled the platform's health for 5m, so the alerts below cannot fire."
+          runbook: "docs/self-hosting/observability.md#health-not-sampled"
+      - alert: ScfDependencyDown
+        expr: |
+          min by (dependency) (scf_dependency_up) == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "{{ $labels.dependency }} is down"
+          description: "The API has failed to reach {{ $labels.dependency }} for over 2m."
+          runbook: "docs/self-hosting/observability.md#dependency-down"
+      - alert: ScfDatabaseConnectionsHigh
+        expr: |
+          max(scf_database_connections_ratio) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+          component: platform
+        annotations:
+          summary: "Postgres is running out of connections"
+          description: "{{ $value | humanizePercentage }} of the connections Postgres allows are open."
+          runbook: "docs/self-hosting/observability.md#database-connections"
+      - alert: ScfWorkersDown
+        expr: |
+          max by (kind) (scf_workers) == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "No {{ $labels.kind }} worker answers"
+          description: "Queued {{ $labels.kind }} work is not picked up."
+          runbook: "docs/self-hosting/observability.md#workers-down"
+      - alert: ScfTaskQueueDeep
+        expr: |
+          max(scf_task_queue_depth) > 100
+        for: 15m
+        labels:
+          severity: warning
+          component: platform
+        annotations:
+          summary: "Background tasks are piling up"
+          description: "{{ $value }} tasks wait in Redis for a worker."
+          runbook: "docs/self-hosting/observability.md#task-queue"
+      - alert: ScfBackupFailed
+        expr: |
+          min(scf_backup_ok) == 0
+        for: 2m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "The last backup failed"
+          description: "The last backup did not finish, or it is not complete."
+          runbook: "docs/self-hosting/observability.md#backups"
+      - alert: ScfBackupOverdue
+        expr: |
+          time() > max(scf_backup_due_timestamp_seconds)
+        for: 5m
+        labels:
+          severity: critical
+          component: platform
+        annotations:
+          summary: "The scheduled backup is late"
+          description: "No backup has succeeded in the time the schedule allows for it."
+          runbook: "docs/self-hosting/observability.md#backups"
+      - alert: ScfRunQueueStalled
+        expr: |
+          max(scf_run_oldest_seconds{state="pending"}) > 900
+        for: 5m
+        labels:
+          severity: warning
+          component: agent
+        annotations:
+          summary: "Agent runs are waiting to start"
+          description: "An agent run has been queued for {{ $value | humanizeDuration }}."
+          runbook: "docs/self-hosting/observability.md#run-queue"
+      - alert: ScfRunStuck
+        expr: |
+          max by (state) (scf_run_oldest_seconds{state=~"running|workflow"}) > 10800
+        for: 5m
+        labels:
+          severity: warning
+          component: agent
+        annotations:
+          summary: "A run is stuck"
+          description: "The oldest {{ $labels.state }} run has gone {{ $value | humanizeDuration }} without ending or moving on."
+          runbook: "docs/self-hosting/observability.md#stuck-run"

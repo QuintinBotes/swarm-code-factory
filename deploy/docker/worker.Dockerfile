@@ -17,8 +17,13 @@ RUN apt-get update \
 COPY pyproject.toml uv.lock README.md ./
 COPY packages ./packages
 COPY apps ./apps
-# `sast`: bandit, which the SAST gate runs on agent diffs (#311).
-RUN uv sync --frozen --no-dev --group sast --no-editable
+# `sast`: bandit, which the SAST gate runs on agent diffs (#311). `providers`: the
+# anthropic and openai SDKs, which every run calls a model with.
+RUN uv sync --frozen --no-dev --group sast --group providers --no-editable
+# semgrep, which the SAST gate runs on the other languages (#946): on its own, as in CI,
+# since it pins mcp and opentelemetry exactly. --exclude-newer fixes its dependencies too.
+RUN UV_NO_CACHE=1 UV_TOOL_DIR=/opt/uv-tools UV_TOOL_BIN_DIR=/usr/local/bin \
+    uv tool install --exclude-newer 2026-12-15T00:00:00Z semgrep==1.180.0
 
 RUN groupadd -g 1000 scf && useradd -u 1000 -g scf -m scf \
     && chown -R scf:scf /app

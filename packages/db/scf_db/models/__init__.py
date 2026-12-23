@@ -12,7 +12,12 @@ from scf_db.models.approval import ApprovalDecision, PolicyOverrideGrant
 from scf_db.models.attestation import Attestation
 from scf_db.models.attestation_key import AttestationSigningKey
 from scf_db.models.audit import AuditChainHead, AuditLog, AuditLogImmutableError
-from scf_db.models.automation import AutomationExecution, AutomationRule, HeldAutomationAction
+from scf_db.models.automation import (
+    AutomationExecution,
+    AutomationRule,
+    AutomationTrigger,
+    HeldAutomationAction,
+)
 from scf_db.models.autonomy import RepositoryAutonomy
 from scf_db.models.benchmark import BenchmarkSubmission, BenchmarkSuite, SelfEvalBaseline
 from scf_db.models.change_audit import ChangeAudit
@@ -90,6 +95,7 @@ from scf_db.models.enums import (
     UserRole,
     WorkflowState,
 )
+from scf_db.models.external_runner import ExternalRun, ExternalRunner, ExternalRunnerOptIn
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
 from scf_db.models.factory_pause import FactoryPause, FactoryStop
 from scf_db.models.feature_flag import FeatureFlag
@@ -208,6 +214,7 @@ from scf_db.models.workflow_editor import (
 from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
 from scf_db.models.world import (
     WorldAllowance,
+    WorldCheck,
     WorldClass,
     WorldDecision,
     WorldDerivation,
@@ -215,13 +222,19 @@ from scf_db.models.world import (
     WorldEntity,
     WorldEntityMerge,
     WorldEntityPast,
+    WorldEntityVector,
     WorldEvidence,
     WorldExtractionDrop,
     WorldFact,
     WorldFactFeedback,
+    WorldFactLink,
+    WorldJob,
+    WorldOpinion,
+    WorldPhraseLink,
     WorldProposal,
     WorldRelation,
     WorldRemoval,
+    WorldRule,
 )
 
 __all__ = [
@@ -250,6 +263,7 @@ __all__ = [
     "AutomationExecution",
     "AutomationExecutionStatus",
     "AutomationRule",
+    "AutomationTrigger",
     "AutomationTriggerSource",
     "AutomationTriggerType",
     "BenchmarkSubmission",
@@ -286,6 +300,9 @@ __all__ = [
     "ExecutionMode",
     "ExternalIdentity",
     "ExternalIdentityProvider",
+    "ExternalRun",
+    "ExternalRunner",
+    "ExternalRunnerOptIn",
     "FactoryPause",
     "FactoryStop",
     "FeatureFlag",
@@ -422,6 +439,7 @@ __all__ = [
     "WorkflowStationVisit",
     "Workspace",
     "WorldAllowance",
+    "WorldCheck",
     "WorldClass",
     "WorldDecision",
     "WorldDerivation",
@@ -429,12 +447,18 @@ __all__ = [
     "WorldEntity",
     "WorldEntityMerge",
     "WorldEntityPast",
+    "WorldEntityVector",
     "WorldEvidence",
     "WorldExtractionDrop",
     "WorldFact",
     "WorldFactFeedback",
+    "WorldFactLink",
+    "WorldJob",
+    "WorldOpinion",
+    "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
+    "WorldRule",
     "enums",
 ]

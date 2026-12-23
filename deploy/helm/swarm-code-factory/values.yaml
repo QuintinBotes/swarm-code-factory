@@ -1,9 +1,9 @@
 # Default values for the SCF Helm chart.
 #
 # This file ships a WORKING out-of-the-box install with BUNDLED datastores
-# (pgvector / redis / minio subcharts) so an operator can "kick the tyres" on a
+# (one pgvector and one redis pod) so an operator can "kick the tyres" on a
 # cluster with one command. For production, layer values-production.yaml on top
-# (bundled OFF, managed Postgres/Redis/S3, HA replica counts, digest-pinned
+# (bundled OFF, managed Postgres/Redis, HA replica counts, digest-pinned
 # images). See docs/self-hosting/kubernetes.md.
 #
 # SECURITY: the dev secret values below (SCF_SECRET_KEY, AUTH_SECRET, ...) are
@@ -12,15 +12,10 @@
 # an operator-managed Secret (External Secrets Operator / sealed-secrets / Vault).
 
 global:
-  # Optional global registry prefix applied to bundled subcharts.
+  # Optional registry mirror for every image, the bundled datastores included.
   imageRegistry: ""
   imagePullSecrets: []
   storageClass: ""
-  # The bundled Postgres subchart uses a pgvector image (not a stock Bitnami
-  # image) because hybrid retrieval (F05) needs the `vector` extension. Recent
-  # Bitnami charts refuse non-Bitnami images unless this flag is set.
-  security:
-    allowInsecureImages: true
 
 # Base of every object name and of the app.kubernetes.io/name selector label.
 # A release installed before the rename keeps `forge` (selector labels are
@@ -282,8 +277,6 @@ secrets:
     # Bundled datastore credentials (used to build SCF_DATABASE_URL / _REDIS_URL).
     POSTGRES_PASSWORD: "scf"
     REDIS_PASSWORD: ""
-    MINIO_ROOT_USER: "scf"
-    MINIO_ROOT_PASSWORD: "scf-change-me"
     # Integration credentials (optional; blank = feature disabled).
     GITHUB_APP_PRIVATE_KEY: ""
     GITHUB_APP_WEBHOOK_SECRET: ""
@@ -329,28 +322,35 @@ specs:
     accessMode: ReadWriteMany
 
 # --------------------------------------------------------------------------- #
-# Datastores — BUNDLED (subcharts) XOR EXTERNAL (managed). Exactly one of each  #
-# pair must be configured; a template guard fails fast otherwise.              #
+# Datastores — BUNDLED (evaluation only: one replica, no backups) XOR EXTERNAL #
+# (managed). Exactly one of each pair must be configured; a template guard     #
+# fails fast otherwise.                                                        #
 # --------------------------------------------------------------------------- #
 postgresql:
   enabled: true
-  # pgvector-enabled image (stock Bitnami Postgres lacks the `vector` extension).
+  # pgvector: hybrid retrieval (F05) needs the `vector` extension.
   image:
     registry: docker.io
     repository: pgvector/pgvector
     tag: pg16
+    digest: sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
+  # The password is POSTGRES_PASSWORD in the chart's Secret. Postgres reads all
+  # three on its first start only.
   auth:
     username: scf
     database: scf
-    # Reuse the chart Secret so the bundled DB password matches SCF_DATABASE_URL.
-    existingSecret: ""
-    secretKeys:
-      adminPasswordKey: POSTGRES_PASSWORD
-      userPasswordKey: POSTGRES_PASSWORD
   primary:
     persistence:
-      enabled: true
       size: 8Gi
+      # Empty -> global.storageClass, else the cluster default class.
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
 # A managed or self-run Postgres (#405). The chart puts SCF_DATABASE_URL without
 # a password in the ConfigMap; every pod that talks to Postgres reads the password
 # as PGPASSWORD from existingSecret (empty: the chart's own Secret) under
@@ -369,17 +369,25 @@ externalDatabase:
   caSecret: ""
   caKey: ca.crt
 
+# Asks for a password when the chart's Secret has a REDIS_PASSWORD.
 redis:
   enabled: true
-  architecture: standalone
-  auth:
-    enabled: false
-    existingSecret: ""
-    existingSecretPasswordKey: REDIS_PASSWORD
+  image:
+    registry: docker.io
+    repository: redis
+    tag: 7.4-alpine
+    digest: sha256:6ab0b6e7381779332f97b8ca76193e45b0756f38d4c0dcda72dbb3c32061ab99
   master:
     persistence:
-      enabled: true
       size: 8Gi
+      storageClass: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
 # A managed or self-run Redis (#405). SCF_REDIS_URL (no password) goes in the
 # ConfigMap; the password is read as SCF_REDIS_PASSWORD from existingSecret
 # (empty: the chart's own Secret) under passwordKey, and SCF inserts it into the
@@ -393,23 +401,6 @@ externalRedis:
     # rediss:// with ssl_cert_reqs=required (the server certificate is verified
     # against the image's system CA bundle).
     enabled: false
-
-minio:
-  enabled: true
-  mode: standalone
-  auth:
-    existingSecret: ""
-    rootUserSecretKey: MINIO_ROOT_USER
-    rootPasswordSecretKey: MINIO_ROOT_PASSWORD
-  defaultBuckets: scf
-  persistence:
-    enabled: true
-    size: 16Gi
-externalObjectStore:
-  endpoint: ""
-  bucket: scf
-  region: us-east-1
-  existingSecret: ""
 
 # Optional self-hosted Jina Reranker v2 (F05). When disabled, set
 # reranker.external.url to a managed endpoint, or leave retrieval rerank off.
@@ -456,6 +447,8 @@ ingress:
     - {path: /ws, service: api, stripPrefix: false, rawBody: false, stream: true}
     # The public leaderboard (404 unless enabled), served at the API root.
     - {path: /public, service: api, stripPrefix: false, rawBody: false, stream: false}
+    # The A2A Agent Card, which clients look for at the domain root.
+    - {path: /.well-known/agent-card.json, service: api, stripPrefix: false, rawBody: false, stream: false}
     # Health probes, served at the API root.
     - {path: /healthz, service: api, stripPrefix: false, rawBody: false, stream: false}
     - {path: /readyz, service: api, stripPrefix: false, rawBody: false, stream: false}
@@ -522,6 +515,38 @@ createAdmin:
   passwordKey: ADMIN_PASSWORD
 
 # --------------------------------------------------------------------------- #
+# Scheduled backups (#939): docs/self-hosting/backup.md                        #
+# --------------------------------------------------------------------------- #
+# The database, the spec store and the encryption keys, into a claim of their own.
+backup:
+  enabled: false
+  # The claim for the backups. Make it yourself, so that no release can delete it, and
+  # `helm --wait` does not wait for one that is not bound until the first backup.
+  existingClaim: ""
+  schedule: "0 2 * * *"
+  # Remove scheduled backups older than this.
+  keepDays: 14
+  # Alert (ScfBackupOverdue) when none has succeeded for this long.
+  dueHours: 26
+  # PEM certificate the keys are encrypted to. Its private key stays with you: nothing
+  # in the cluster can read the keys in a backup.
+  certificate: ""
+  # Leave the keys out, because you keep them yourself.
+  withoutKeys: false
+  image:
+    registry: docker.io
+    repository: pgvector/pgvector
+    tag: pg16
+    digest: sha256:ad2e18408bf447f62092a8a5259e7df10505c5a0360bd1a1853ac8b8b0763da2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+# --------------------------------------------------------------------------- #
 # Observability                                                               #
 # --------------------------------------------------------------------------- #
 metrics:
@@ -529,6 +554,47 @@ metrics:
     enabled: false
     interval: 30s
     labels: {}
+    # Where Prometheus runs: the network policies let only it reach the metrics port.
+    namespace: monitoring
+  # Compose's alert and recording rules, as Prometheus Operator PrometheusRules. They
+  # read what the ServiceMonitor scrapes: turn both on.
+  prometheusRule:
+    enabled: false
+    labels: {}
+  # Compose's Grafana dashboards, in a ConfigMap that Grafana's sidecar loads by label.
+  dashboards:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+    # The uids of the data sources in your Grafana.
+    datasources:
+      prometheus: prometheus
+      loki: loki
+
+# An OpenTelemetry collector, and the api, the workers and the MCP gateway sending
+# their traces to it. It runs Compose's configuration
+# (deploy/observability/otel-collector/config.yaml) with `config` merged over it.
+otelCollector:
+  enabled: false
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.115.1"
+    digest: sha256:d2da12c4336a79758826700be9e21ecf4a9f7d945b7f8a58ba55ee3fa45427c8
+  # A Secret whose keys become environment variables, for ${env:NAME} in `config`.
+  existingSecret: ""
+  config:
+    exporters:
+      otlp/tempo:
+        endpoint: tempo.monitoring:4317
+      otlphttp/loki:
+        endpoint: http://loki.monitoring:3100/otlp
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
 
 # --------------------------------------------------------------------------- #
 # Durable workflow engine (Temporal, F25 / #277).                              #
@@ -622,6 +688,22 @@ sandbox:
   microvmRuntime: kata-fc
   requireKvm: true
   jailerRoot: /var/lib/scf/jailer
+  # Run each sandbox as a pod (docs/self-hosting/kubernetes.md#sandbox-pods). Off, a
+  # container-backed run needs a Docker daemon the workers can reach.
+  kubernetes:
+    enabled: false
+    # Its own namespace, so the workers' rights over pods stop at sandbox pods.
+    namespace: scf-sandbox
+    createNamespace: true
+    # A ReadWriteMany claim, created by you under this name in the release namespace
+    # and in the namespace above, both over the same storage. Required when enabled.
+    worktreeClaim: ""
+    # NetworkPolicy peers (podSelector / namespaceSelector) that a sandbox whose
+    # network is `egress` may reach, besides cluster DNS. No ipBlock.
+    egressTo: []
+    # host:port that any pod without a network policy can reach. A sandbox gets its first
+    # command once it can no longer reach it. Empty: the API server's address.
+    policyCheckAddress: ""
   runtimeClasses:
     gvisor:
       enabled: false

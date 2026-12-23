@@ -6,13 +6,15 @@ bare mirror, the worktree sandbox and the offline scripted model (tests only).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from sqlalchemy import StaticPool, create_engine, select
@@ -41,6 +43,7 @@ from scf_db.models import (
     ApprovalStatus,
     Project,
     RepositoryConnection,
+    SkillProfile,
     Task,
     WorkflowRun,
     Workspace,
@@ -49,6 +52,7 @@ from scf_db.models.enums import ExecutionMode, RunStatus
 from scf_obs.cost.models import ModelUsage
 from scf_worker.approval_activity import make_create_approval_fn
 from scf_worker.review import builder_models
+from scf_worker.run_workspace import run_branch, run_worktree
 from scf_worker.temporal_main import build_activities
 from scf_workflow.temporal.ids import activity_idempotency_key, agent_run_id
 from scf_workflow.temporal.payloads import (
@@ -365,20 +369,249 @@ async def test_a_supervised_task_is_refused_rather_than_run_as_one_agent(
         assert s.scalars(select(AgentRun)).all() == []
 
 
-async def test_a_line_station_input_is_refused_rather_than_run_as_the_tasks_agent(
-    factory: sessionmaker[Session], mirror: Path
+# -- a line's agent station (#327) ------------------------------------------ #
+
+
+def _station(run_id: uuid.UUID, task_id: uuid.UUID, **changes: Any) -> RunAgentInput:
+    inp = _input(run_id, task_id, key=changes.pop("key", "station:implement:1"))
+    values = {
+        "station_visit_id": uuid.uuid4(),
+        "role": "implementer",
+        "skill_profile": "implementer",
+        "objective": "Make the failing tests pass.",
+        "context_template": "implementation",
+        "max_tokens": 1000,
+        **changes,
+    }
+    return dataclasses.replace(inp, **values)
+
+
+@pytest.fixture
+def model(monkeypatch: pytest.MonkeyPatch) -> Callable[..., ScriptedModelClient]:
+    """The scripted model every run of the test gets."""
+
+    def use(*responses: ModelResponse, **kwargs: Any) -> ScriptedModelClient:
+        client = ScriptedModelClient(list(responses), **kwargs)
+        monkeypatch.setattr(agent_runner_module, "_scripted_client", lambda: client)
+        return client
+
+    return use
+
+
+async def test_a_station_agent_gets_its_objective_role_and_only_the_stations_tools(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
 ) -> None:
-    """Until a station agent body exists, its role, objective and cap would be ignored."""
     run_id, task_id = _seed(factory)
-    station = _input(run_id, task_id)
-    station.station_visit_id, station.role, station.objective = uuid.uuid4(), "reviewer", "Review"
+    client = model(
+        finish_response("Nothing is wrong.\nDECISION: approve", confidence=0.9),
+    )
+    station = _station(
+        run_id,
+        task_id,
+        role="reviewer",
+        objective="Judge the change.",
+        decisions=["approve", "reject"],
+    )
 
-    with pytest.raises(ApplicationError) as caught:
-        await _run(factory, station)
+    result = await _run(factory, station)
 
-    assert (caught.value.type, caught.value.non_retryable) == ("ActivityNotConfigured", True)
+    assert (result.status, result.decision, result.confidence) == ("succeeded", "approve", 0.9)
+    assert result.summary_ref == "Nothing is wrong."
+    asked = client.requests[0]
+    assert "Judge the change." in asked.system and "reviewer station" in asked.system
+    assert "one of: approve, reject" in asked.system
+    offered = {t["name"] for t in asked.tools}
+    assert {"read_file", "search_code"} <= offered
+    assert not offered & {"write_file", "edit_file", "git_commit", "run_tests"}
     with factory() as s:
-        assert s.scalars(select(AgentRun)).all() == []
+        row = s.get(AgentRun, result.agent_run_id)
+        assert row is not None
+        assert (row.role, row.inputs["allowed_actions"]) == ("reviewer", ["read_repo", "read_spec"])
+
+
+async def test_a_station_agent_cannot_use_a_tool_its_role_lacks(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    model(
+        tool_response("write_file", {"path": "app.py", "content": "x = 1\n"}),
+        tool_response("git_commit", {"message": "Change"}),
+        finish_response("Done.\nDECISION: succeeded"),
+    )
+
+    result = await _run(factory, _station(run_id, task_id, role="reviewer"))
+
+    assert result.status == "awaiting_input"  # it asked past its role: a person looks
+    assert result.head_commit_sha == _git(mirror, "rev-parse", "main")
+    worktree = run_worktree(mirror, run_branch("scf", run_id))
+    assert worktree is not None and not (worktree / "app.py").exists()
+
+
+async def test_a_tester_station_writes_test_files_only(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    model(
+        tool_response("write_file", {"path": "tests/../app.py", "content": "no\n"}),
+        tool_response("edit_file", {"path": "README.md", "old_text": "app", "new_text": "no"}),
+        tool_response("write_file", {"path": "tests/test_app.py", "content": "assert 0\n"}),
+        tool_response("git_commit", {"message": "Define done"}),
+        finish_response("Tests are red.\nDECISION: succeeded"),
+    )
+
+    result = await _run(factory, _station(run_id, task_id, role="tester"))
+
+    assert result.status == "succeeded"
+    changed = _git(mirror, "diff", "--name-only", "main", str(result.head_commit_sha))
+    assert changed == "tests/test_app.py"
+
+
+async def test_stations_of_one_run_share_its_branch_and_worktree(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    for visit in ("1", "2"):
+        model(
+            tool_response("write_file", {"path": f"{visit}.py", "content": "x = 1\n"}),
+            tool_response("git_commit", {"message": f"Visit {visit}"}),
+            finish_response("Done.\nDECISION: succeeded"),
+        )
+        result = await _run(factory, _station(run_id, task_id, key=f"station:implement:{visit}"))
+
+    branch = run_branch("scf", run_id)
+    assert result.branch_name == branch
+    assert _git(mirror, "log", "--format=%s", f"main..{branch}") == "Visit 2\nVisit 1"
+    assert run_worktree(mirror, branch) is not None  # the run's cleanup removes it
+
+
+async def test_the_task_and_the_skill_profile_only_narrow_a_stations_tools(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        s.add(
+            SkillProfile(
+                workspace_id=WS,
+                name="readers",
+                behavior={"name": "readers", "allowed_actions": ["read_repo", "open_pr"]},
+            )
+        )
+        s.commit()
+    client = model(default=finish_response("DECISION: succeeded"))
+
+    await _run(factory, _station(run_id, task_id, skill_profile="readers"))
+    assert {t["name"] for t in client.requests[0].tools} <= {
+        "read_file",
+        "list_dir",
+        "search_code",
+        "finish",
+    }
+
+    with factory() as s:
+        task = s.get(Task, task_id)
+        assert task is not None
+        task.restricted_actions = ["read_repo", "write_code", "run_tests"]
+        s.commit()
+    client = model(default=finish_response("DECISION: succeeded"))
+    await _run(factory, _station(run_id, task_id, key="station:implement:2"))
+    assert {t["name"] for t in client.requests[0].tools} <= {"finish"}  # none, not every one
+
+
+async def test_a_stations_token_cap_stops_the_agent_and_is_what_it_reports(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    step = tool_response("list_dir", {"path": "."})
+    client = model(
+        default=step.model_copy(update={"usage": TokenUsage(input_tokens=0, output_tokens=60)})
+    )
+
+    result = await _run(factory, _station(run_id, task_id, max_tokens=100))
+
+    assert len(client.requests) == 2  # 120 of 100 tokens: the third call never left
+    assert (result.status, result.stop_reason) == ("failed", "budget")
+    assert result.tokens_used == 120
+
+
+@pytest.mark.parametrize(
+    ("output", "decisions"),
+    [
+        ("All good.", ["approve"]),
+        ("DECISION: merge", ["approve"]),
+        ("DECISION: approve\nand one more thing", ["approve"]),
+        ("All good.", None),
+        ("DECISION: failed", None),
+    ],
+)
+async def test_a_missing_or_undeclared_decision_carries_no_confidence(
+    factory: sessionmaker[Session],
+    mirror: Path,
+    model: Callable[..., ScriptedModelClient],
+    output: str,
+    decisions: list[str] | None,
+) -> None:
+    """The line parks a visit of low confidence (``test_station_agent_*`` run it there)."""
+    run_id, task_id = _seed(factory)
+    model(finish_response(output, confidence=1.0))
+
+    result = await _run(factory, _station(run_id, task_id, decisions=decisions))
+
+    assert (result.status, result.decision, result.confidence) == ("succeeded", None, 0.0)
+
+
+async def test_a_station_agent_that_asks_for_a_person_awaits_input(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    model(finish_response("Which API version?", needs_human=True))
+    assert (await _run(factory, _station(run_id, task_id))).status == "awaiting_input"
+
+
+async def test_a_repeated_station_call_returns_the_first_result(
+    factory: sessionmaker[Session], mirror: Path, model: Callable[..., ScriptedModelClient]
+) -> None:
+    run_id, task_id = _seed(factory)
+    client = model(finish_response("Done.\nDECISION: succeeded"))
+    first = await _run(factory, _station(run_id, task_id))
+
+    assert await _run(factory, _station(run_id, task_id)) == first
+    assert len(client.requests) == 1
+
+
+async def test_a_station_agent_delivers_nothing_and_writes_to_no_tracker(
+    factory: sessionmaker[Session],
+    mirror: Path,
+    model: Callable[..., ScriptedModelClient],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Also with a tracker on the run and credentials a finalizer could use."""
+    run_id, task_id = _seed(factory)
+    with factory() as s:
+        run = s.get(WorkflowRun, run_id)
+        assert run is not None
+        tracker = {"connection_id": str(uuid.uuid4()), "external_id": "ENG-1"}
+        run.context = {**run.context, "trigger": {"source": "issue", "tracker": tracker}}
+        s.commit()
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a station agent delivered")
+
+    for name in ("_finalize", "push_branch", "push_and_open_pr"):
+        monkeypatch.setattr(agent_runner_module, name, refuse)
+    monkeypatch.setattr("scf_worker.tasks.pm_dispatch.post_run_writeback", refuse)
+    model(
+        tool_response("write_file", {"path": "app.py", "content": "x = 1\n"}),
+        tool_response("git_commit", {"message": "Change"}),
+        finish_response("Done.\nDECISION: succeeded"),
+    )
+
+    result = await _run(factory, _station(run_id, task_id))
+
+    assert result.status == "succeeded"
+    with factory() as s:
+        row = s.get(AgentRun, result.agent_run_id)
+        assert row is not None and row.output is not None
+        assert not {"pull_request", "delivery"} & set(row.output["artifacts"])
 
 
 async def test_a_run_outside_the_workspace_is_refused(

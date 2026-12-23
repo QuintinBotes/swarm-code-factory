@@ -45,7 +45,7 @@ from scf_db.models.audit import AuditChainHead, AuditLog
 
 __all__ = ["SqlAuditWriter"]
 
-logger = logging.getLogger("forge.audit")
+logger = logging.getLogger("scf.audit")
 
 
 class SqlAuditWriter:
