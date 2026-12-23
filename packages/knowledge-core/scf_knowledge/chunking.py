@@ -79,7 +79,7 @@ _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 #: Markdown, and what the file reader turns into it (#784).
 _MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx", ".csv")
 #: The row of dashes under a table's heading row, and what ends a cell.
-TABLE_RULE_RE = re.compile(r"^\s*(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
+TABLE_RULE_RE = re.compile(r"^(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
 CELL_END_RE = re.compile(r"(?<!\\)\|")
 #: A quoted cell of a CSV file, with what stands before it.
 _QUOTED_RE = re.compile(r'(^|[,;\t|\n])"(?:[^"]|"")*(?:"|$)')
