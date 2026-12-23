@@ -37,6 +37,8 @@ MAX_FILE_BYTES = 25 * MB
 MAX_TEXT_CHARS = 2_000_000
 #: The most that one answer may be. Text at its limit fits, also when it is all escaped.
 OUTPUT_BYTES = 32_000_000
+#: How the reasons begin that are about the time a file took: on another day it may do.
+TOO_SLOW = ("it took more than", "it could not be read: reading it needs too much")
 
 #: Goes up when a file would be read differently, so that syncs read theirs again.
 READER_VERSION = 1

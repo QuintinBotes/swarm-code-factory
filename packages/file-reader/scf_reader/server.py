@@ -23,7 +23,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from scf_reader.kinds import KINDS, MAX_FILE_BYTES, OUTPUT_BYTES, Kind, Refused, kind_of, named
+from scf_reader.kinds import (
+    KINDS,
+    MAX_FILE_BYTES,
+    OUTPUT_BYTES,
+    TOO_SLOW,
+    Kind,
+    Refused,
+    kind_of,
+    named,
+)
 
 __all__ = ["PORT", "read_apart", "serve"]
 
@@ -79,13 +88,13 @@ def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             process.wait()
-            raise Refused(f"it took more than {seconds} seconds to read") from None
+            raise Refused(f"{TOO_SLOW[0]} {seconds} seconds to read") from None
         answer.seek(0)
         try:
             found = json.loads(answer.read(OUTPUT_BYTES + 1))
         except ValueError:  # it was stopped, or stopped itself
             logger.warning("a reading ended with status %s", process.returncode)
-            raise Refused("it could not be read: reading it needs too much") from None
+            raise Refused(TOO_SLOW[1]) from None
     if "error" in found:
         logger.warning("a file could not be read: %r", str(found.pop("error"))[:100])
     if "reason" in found:

@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -2501,6 +2502,34 @@ def test_a_file_reader_that_answers_something_else_is_not_available(
         resp = client.post(f"{IMPORTS}/preview", json=body)
         assert resp.status_code == 503, resp.text
         assert "the words" not in resp.text
+
+
+def test_two_vocabularies_are_opened_at_a_time_and_a_third_does_not_wait(
+    factory, clock, monkeypatch
+) -> None:
+    client = _client(factory, clock, _principal())
+    monkeypatch.setenv(READER_URL_ENV, "http://127.0.0.1:1")
+    opening, go_on = threading.Semaphore(0), threading.Event()
+
+    def ask(*_: object) -> dict:
+        opening.release()
+        assert go_on.wait(30)
+        return {"kinds": [], "relations": [], "unused": [], "imports": []}
+
+    monkeypatch.setattr(world_vocabulary, "ask_reader", ask)
+    body = {"file": {"name": "crew.ttl", "format": "turtle", "content": A_FILE}}
+    with ThreadPoolExecutor(2) as pool:
+        first = [pool.submit(client.post, f"{IMPORTS}/preview", json=body) for _ in range(2)]
+        try:
+            assert all(opening.acquire(timeout=30) for _ in first)
+            third = client.post(f"{IMPORTS}/preview", json=body)
+            pack = client.post(f"{IMPORTS}/preview", json=PACK)
+        finally:
+            go_on.set()
+        assert [one.result().status_code for one in first] == [200, 200]
+    assert (third.status_code, pack.status_code) == (503, 200)
+    assert "try again" in third.json()["detail"]
+    assert client.post(f"{IMPORTS}/preview", json=body).status_code == 200
 
 
 def test_only_these_routes_take_a_body_larger_than_the_rest(factory, clock) -> None:

@@ -69,7 +69,7 @@ from scf_reader.client import (
     ask_reader,
     readable,
 )
-from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION, is_picture, is_recording
+from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION, TOO_SLOW, is_picture, is_recording
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
@@ -337,6 +337,7 @@ class FileReading:
         store: object = None,
         source_id: str = "",
         *,
+        retry_slow: bool = False,
         ask: Callable[..., Mapping[str, Any]] = ask_reader,
     ) -> None:
         self._store = store if isinstance(store, ReadFilesStore) else None
@@ -347,6 +348,8 @@ class FileReading:
         #: Whether scans and pictures are read too.
         self.scans = self._scans is not None and self._scans.scan_pages(source_id) is not None
         self._ask = ask
+        #: Ask again for what took too long.
+        self._again = (*TOO_SLOW, READER_STOPPED) if retry_slow else ()
         self._gone = False  # nobody waits for a missing reader once for each file
         #: Files whose passages stay as they are.
         self.kept: set[str] = set()
@@ -367,7 +370,7 @@ class FileReading:
             before = None
         if before is not None:
             self.refused[path] = before
-            if before[1] is not None:
+            if before[1] is not None and not before[1].startswith(self._again):
                 return None, before[1]
         try:
             if self._gone:
@@ -1296,6 +1299,7 @@ def sync_source(
     prune: bool = True,
     max_commits: int | None = None,
     progress: SyncProgress | None = None,
+    retry_slow: bool = False,
 ) -> IndexResult:
     """Drive a sync from a checked-out repository ``root``.
 
@@ -1308,7 +1312,8 @@ def sync_source(
     memory holds one batch's text and chunks, not the tree's. ``progress`` is
     called after each batch. With ``max_commits`` (see :func:`commit_limit`) and
     ``root`` a git checkout, up to that many commits (of ``HEAD`` on a full sync,
-    ``base_ref..head_ref`` on an incremental one) are indexed too.
+    ``base_ref..head_ref`` on an incremental one) are indexed too. ``retry_slow`` asks
+    the file reader again for what took too long before.
     """
     check_ref(base_ref)
     check_ref(head_ref)
@@ -1318,7 +1323,7 @@ def sync_source(
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
     redact = redactor(store, source_id)
-    reading = FileReading(store, source_id)
+    reading = FileReading(store, source_id, retry_slow=retry_slow)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
         history = _history(root, "HEAD", max_commits, redact)
         files = iter_source_files(root, skipped=skipped, rules=rules, reading=reading)
