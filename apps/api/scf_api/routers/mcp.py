@@ -256,12 +256,16 @@ def list_connections(manager: ManagerDep, principal: ReaderDep) -> list[MCPConne
     status_code=status.HTTP_201_CREATED,
 )
 def create_connection(
-    manager: ManagerDep, principal: WriterDep, connection: MCPConnection
+    manager: ManagerDep,
+    factory: SessionFactoryDep,
+    principal: WriterDep,
+    connection: MCPConnection,
 ) -> MCPConnection:
     """Register an MCP connection (read-only by default; RFC 8707 bound on connect).
 
     An admin's action when it, or the one it replaces, authenticates: that decides where
-    a stored token goes.
+    a stored token goes. Also when it changes what an indexed connection was given: search
+    follows that at once.
     """
     replaced = [
         c
@@ -275,8 +279,19 @@ def create_connection(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="registering an authenticated MCP connection requires the admin role",
         )
+    changes = mcp_index_service.changes_indexed_source(
+        factory, connection, workspace_id=principal.workspace_id
+    )
+    if changes and not can(principal.role, Permission.ADMIN):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="changing an indexed MCP connection requires the admin role",
+        )
     with _mcp_errors():
-        return manager.register(connection, workspace_id=principal.workspace_id)
+        registered = manager.register(connection, workspace_id=principal.workspace_id)
+    if changes:
+        _index_as_connection_says(factory, registered, principal.workspace_id)
+    return registered
 
 
 # --------------------------------------------------------------------------- #
@@ -420,6 +435,21 @@ def _resolve_connection(
     return connection
 
 
+def _index_as_connection_says(
+    factory: sessionmaker[Session], connection: MCPConnection, workspace_id: uuid.UUID
+) -> None:
+    """Give a connection's source its settings and sync it, or switch the source off."""
+    if connection.index_strategy is MCPIndexStrategy.SYNC_AND_INDEX:
+        source_id = mcp_index_service.ensure_indexed_source(
+            factory, connection, workspace_id=workspace_id
+        )
+        mcp_index_service.enqueue_full_sync(source_id)
+    else:
+        mcp_index_service.teardown_indexed_source(
+            factory, slug=connection.id, workspace_id=workspace_id
+        )
+
+
 @router.patch("/connections/{connection_id}", response_model=MCPConnection)
 def update_connection(
     manager: ManagerDep,
@@ -429,7 +459,8 @@ def update_connection(
     request: UpdateConnectionRequest,
 ) -> MCPConnection:
     """Update a connection. F20: flipping ``index_strategy`` provisions/tears down
-    the linked sync-and-index source. ``allow_write`` stays immutable-false."""
+    the linked sync-and-index source, which follows every other change too. ``allow_write``
+    stays immutable-false."""
     connection = _resolve_connection(manager, connection_id, principal.workspace_id)
 
     updates: dict[str, object] = {}
@@ -444,15 +475,10 @@ def update_connection(
     with _mcp_errors():
         manager.register(updated, workspace_id=principal.workspace_id)
 
-    if request.index_strategy is MCPIndexStrategy.SYNC_AND_INDEX:
-        source_id = mcp_index_service.ensure_indexed_source(
-            factory, updated, workspace_id=principal.workspace_id
-        )
-        mcp_index_service.enqueue_full_sync(source_id)
-    elif request.index_strategy is MCPIndexStrategy.QUERY_THROUGH:
-        mcp_index_service.teardown_indexed_source(
-            factory, slug=updated.id, workspace_id=principal.workspace_id
-        )
+    if request.index_strategy is not None or mcp_index_service.changes_indexed_source(
+        factory, updated, workspace_id=principal.workspace_id
+    ):
+        _index_as_connection_says(factory, updated, principal.workspace_id)
 
     return updated
 

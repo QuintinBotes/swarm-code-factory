@@ -1592,11 +1592,12 @@ def test_a_runs_brief_holds_workspace_documents_only_when_its_repositories_opted
     assert _from(everything["items"]) == OF_THE_WORKSPACE | OF_A_REPOSITORY
 
 
-def test_a_run_gets_no_mcp_passages_that_the_connection_no_longer_shares(
+def test_every_way_to_read_follows_an_mcp_connections_current_settings(
     factory, clock, knowledge, engine
 ) -> None:
     member = _client(factory, clock, knowledge, engine, _principal())
     _connect(factory, "o/a", documents=True)
+    run = _run_on(factory, "o/a")
     source_id = uuid.uuid4()
     with factory() as session:
         session.add(
@@ -1605,21 +1606,62 @@ def test_a_run_gets_no_mcp_passages_that_the_connection_no_longer_shares(
             )
         )
         session.commit()
+    everything = {"engineering", "finance"}
     chunks = [
         Chunk(content=f"zebra from {ns}", path=ns, metadata={"mcp_namespace": ns})
-        for ns in ("engineering", "finance")
+        for ns in sorted(everything)
     ]
     assert knowledge.index(str(source_id), chunks).errors == []
+    documents = {}
+    with factory() as session:
+        for ns in everything:
+            documents[ns] = WorldDocument(
+                workspace_id=WS,
+                knowledge_source_id=source_id,
+                source_ref=ns,
+                path=ns,
+                version=1,
+                content_hash="0" * 64,
+                text=f"zebra from {ns}",
+            )
+        session.add_all(documents.values())
+        session.commit()
 
-    def brief(**config: object) -> set[str]:
+    def opened(**params: str) -> set[str]:
+        found = {
+            ns: member.get("/knowledge/document", params={"source": "wiki", "path": ns, **params})
+            for ns in everything
+        }
+        return {ns for ns, response in found.items() if response.status_code == 200}
+
+    def readable(**config: object) -> set[str]:
         with factory() as session:
             session.get_one(KnowledgeSource, source_id).config = config
             session.commit()
-        return _from(_assemble(member, task="zebra", agent_run_id=_run_on(factory, "o/a"))["items"])
+        now = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
+        search = {"query": "zebra", "source_types": ["mcp"]}
+        ways = {
+            "a run": _from(_assemble(member, task="zebra", agent_run_id=run)["items"]),
+            "no run": _from(_assemble(member, task="zebra")["items"]),
+            "search": _from(
+                member.post("/knowledge/search", json=search).json()["results"], "content"
+            ),
+            "document": opened(),
+            "document then": opened(at=now),
+            "world document": {
+                ns
+                for ns, row in documents.items()
+                if member.get(f"/world/documents/{row.id}").json()["text"]
+            },
+        }
+        assert len({frozenset(found) for found in ways.values()}) == 1, ways
+        return ways["search"]
 
-    assert brief(allowed_namespaces=[]) == {"engineering", "finance"}
-    assert brief(allowed_namespaces=["engineering"]) == {"engineering"}
-    assert brief(allowed_namespaces=[], index_status="disabled") == set()
+    assert readable() == everything
+    assert readable(allowed_namespaces=[]) == everything
+    assert readable(allowed_namespaces=["engineering"]) == {"engineering"}
+    assert readable(allowed_namespaces=[], index_status="disabled") == set()
+    assert readable(allowed_namespaces=["finance"], index_status="ready") == {"finance"}
 
 
 def test_an_agents_token_cannot_look_for_workspace_documents_itself(

@@ -51,7 +51,6 @@ from scf_knowledge import KnowledgeService
 from scf_knowledge.history import history_starts
 from scf_knowledge.stores import passage_tables, there_at, workspace_wide
 from scf_knowledge.text import is_instruction_path, strip_uri_credentials
-from scf_mcp.security import resource_in_scope
 from scf_spec import (
     FileSpecEngine,
     SpecNotFoundError,
@@ -397,38 +396,6 @@ def refuse_workspace_document(session: Session, source_id: uuid.UUID | None) -> 
             detail="an agent gets documents of the whole workspace only from "
             "assemble_context with its agent_run_id, when the run's repositories allow it",
         )
-
-
-def _still_shared(session: Session, chunks: Sequence[RetrievedChunk]) -> list[RetrievedChunk]:
-    """``chunks`` without those an MCP connection does not share, or no longer does.
-
-    The index can still hold a namespace, or a connection, that was taken away since its
-    last sync.
-    """
-    ids = {
-        uuid.UUID(chunk.source_id)
-        for chunk in chunks
-        if chunk.source_id and chunk.metadata.get("source_kind") == KnowledgeSourceKind.MCP.value
-    }
-    if not ids:
-        return list(chunks)
-    configs = {
-        str(source_id): config or {}
-        for source_id, config in session.execute(
-            select(KnowledgeSource.id, KnowledgeSource.config).where(KnowledgeSource.id.in_(ids))
-        )
-    }
-
-    def shared(chunk: RetrievedChunk) -> bool:
-        config = configs.get(chunk.source_id or "")
-        return config is None or (
-            config.get("index_status") != "disabled"
-            and resource_in_scope(
-                chunk.metadata.get("mcp_namespace"), config.get("allowed_namespaces") or ()
-            )
-        )
-
-    return [chunk for chunk in chunks if shared(chunk)]
 
 
 def _chunk_id(chunk: RetrievedChunk) -> str:
@@ -797,8 +764,6 @@ def assemble_context(
     )
     instruction_by_id = {candidate.id: candidate for candidate in instructions}
     retrieved = knowledge.search(task[:MAX_QUERY_CHARS], scope, k=KNOWLEDGE_K)
-    if workspace_documents:
-        retrieved = _still_shared(session, retrieved)
     hits = [(chunk, _chunk_id(chunk)) for chunk in retrieved]
     hit_ids = list(dict.fromkeys(cid for _, cid in hits if cid in instruction_by_id))
     hit_set = set(hit_ids)

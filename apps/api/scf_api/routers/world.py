@@ -153,7 +153,7 @@ from scf_world import (
     show_value,
 )
 from scf_world.auto_accept import auto_accept, set_auto_accept
-from scf_world.documents import content_hash, documents_of, latest_version
+from scf_world.documents import content_hash, documents_of, latest_version, text_shared
 from scf_world.duplicates import describe
 from scf_world.export import Counts, ExportFormat, export_facts, export_vocabulary
 from scf_world.governance import by_policy
@@ -1215,9 +1215,12 @@ def get_document(
     if principal.agent:
         refuse_workspace_document(service.session, row.knowledge_source_id)
     facts = service.repository.facts_of_document(principal.workspace_id, row.source_ref)
+    shared = service.session.scalar(
+        select(WorldDocument.id).where(WorldDocument.id == row.id, text_shared())
+    )
     return DocumentPageOut(
         **_document_out(row).model_dump(),
-        text=row.text,
+        text=row.text if shared else None,
         read_facts=_shown(service, principal.workspace_id, facts),
         speakers=speakers_of(service.session, row),
     )

@@ -415,6 +415,20 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 - Only Jira Cloud is read. A GitLab of your own on a private network needs its
   host in `SCF_OUTBOUND_ALLOWLIST`.
 
+## MCP connections that change
+
+Search follows an MCP connection's current settings at once, before the next sync:
+
+- When you take a namespace away from `allowed_namespaces`, its passages are no longer found.
+  An empty list allows every namespace.
+- When you stop indexing the connection (`index_strategy: query_through`), none of its
+  passages are found.
+- This holds for everyone and for every way to read them: search, `assemble_context`, opening
+  a document, the chat, a search at a past date and reading for facts.
+- Facts that were read before stay, with the words they were read from. A later sync
+  withdraws those whose document is gone. Earlier chats and runs keep what they were given.
+- Only an admin can change the settings of an indexed connection, also by registering it again.
+
 ## Shared drives and cloud storage
 
 A Nextcloud or other WebDAV folder, an S3 bucket, a Notion workspace and a
@@ -560,8 +574,8 @@ What it does:
 - On: before each attempt SCF also searches the workspace documents. What fits the task goes
   into the agent's prompt, marked as untrusted data. It gives the agent no extra tools.
 - A run on several repositories gets them only when all of those repositories allow it.
-- Passages of an MCP server are left out when its connection is off, or when the connection
-  no longer allows their namespace.
+- Passages of an MCP server follow its connection's
+  [current settings](#mcp-connections-that-change).
 - `assemble_context` with an `agent_run_id` follows the setting of that run's repositories. A
   run without a repository gets none.
 - An agent's own token can't search or open workspace documents. It gets them only through
@@ -572,7 +586,7 @@ Turn it on only if everyone who can read the repository may see those documents:
 agent reads can end up in its code and its pull request. Turning it off counts from the next
 attempt. The records of earlier runs keep what they were given.
 
-Your own searches don't change. Facts are not part of this setting: a run gets the accepted
+Your own searches don't depend on this setting. Facts are not part of this setting: a run gets the accepted
 facts about its repository with the words they were read from, also marked as untrusted.
 
 ## Reading documents for facts

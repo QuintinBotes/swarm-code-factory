@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_contracts.enums import ChunkType
 from scf_db.models import KnowledgeSource, RetrievalChunk, RetrievalChunkPast, Workspace
-from scf_knowledge import DeterministicEmbeddingClient, KnowledgeService
+from scf_knowledge import Bm25Store, DeterministicEmbeddingClient, KnowledgeService, PgVectorStore
 from scf_knowledge.history import HISTORY_SETTING, forget_past
 from scf_knowledge.sync import sync_source
 
@@ -276,3 +276,49 @@ def test_a_moment_that_is_out_of_range_is_refused(name: str) -> None:
     for moment in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"):
         with pytest.raises(ValidationError, match="out of range"):
             KnowledgeScope.model_validate({name: moment})
+
+
+@pytest.mark.parametrize("at", [None, APRIL], ids=["now", "then"])
+@pytest.mark.parametrize("leg", ["bm25", "vector"])
+def test_search_follows_an_mcp_connections_current_settings_at_once(
+    index: Index, leg: str, at: datetime | None
+) -> None:
+    def write(namespace: str | None, text: str) -> None:
+        chunk = Chunk(
+            content=text,
+            path=text,
+            chunk_type=ChunkType.MCP_RESOURCE,
+            metadata={"mcp_namespace": namespace},
+        )
+        index.service.index(index.source_id, [chunk])
+        index._stamp(MARCH)
+
+    def found(k: int = 10, *, kind: str = "mcp", **config: object) -> set[str]:
+        with index.factory() as session:
+            source = session.get_one(KnowledgeSource, uuid.UUID(index.source_id))
+            source.kind, source.config = kind, config
+            session.commit()
+        store = (
+            Bm25Store(index.factory)
+            if leg == "bm25"
+            else PgVectorStore(index.factory, DeterministicEmbeddingClient())
+        )
+        hits = store.search("launch", KnowledgeScope(workspace_id=WS, at=at), k=k)
+        return {chunk.content for chunk in hits}
+
+    write("finance", "launch launch")
+    write('team "a"', "launch plan")
+    write(None, "launch notes of nobody")
+    everything = {"launch launch", "launch plan", "launch notes of nobody"}
+
+    assert found() == everything
+    assert found(allowed_namespaces=[]) == everything
+    assert found(allowed_namespaces=None) == everything
+    assert found(allowed_namespaces=["finance"], index_status="ready") == {"launch launch"}
+    # The best match is left out before the best ``k`` are taken, not after.
+    assert found(1, allowed_namespaces=['team "a"']) == {"launch plan"}
+    assert found(allowed_namespaces=["fin", "finance2", "team"]) == set()
+    assert found(index_status="disabled") == set()
+    assert found(allowed_namespaces=["finance"], index_status="disabled") == set()
+    # These settings mean nothing for another kind of source.
+    assert found(kind="repo", allowed_namespaces=["x"], index_status="disabled") == everything

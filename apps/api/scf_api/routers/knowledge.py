@@ -148,7 +148,7 @@ from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
 from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
-from scf_knowledge.stores import passage_tables, there_at
+from scf_knowledge.stores import passage_tables, still_shared, there_at
 from scf_knowledge.sync import (
     DEFAULT_MAX_FILE_BYTES,
     OutsideSyncRootError,
@@ -1811,6 +1811,7 @@ def document(
                 of.workspace_id == principal.workspace_id,
                 of.path == path,
                 of.chunk_type != ChunkType.SUMMARY,
+                still_shared(of),
                 *there_at(of, at),
             )
             .order_by(of.start_line.asc().nulls_last(), of.end_line, of.content_hash)

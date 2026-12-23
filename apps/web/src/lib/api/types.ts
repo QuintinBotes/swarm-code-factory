@@ -335,7 +335,7 @@ export interface DocumentAdded {
 
 /** `GET /world/documents/{id}`: one version, with the facts read from any version. */
 export interface WorldDocumentPageOut extends WorldDocumentOut {
-  /** Null when it is no longer kept. */
+  /** Null when it is no longer kept, or when its MCP connection does not share it now. */
   text: string | null;
   read_facts: {
     id: string;

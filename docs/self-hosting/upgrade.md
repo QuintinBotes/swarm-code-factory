@@ -315,6 +315,14 @@ the network 30 seconds after it starts. Before you upgrade, check that the sandb
 has a NetworkPolicy that denies egress and that your network plugin applies it
 ([security.md](security.md#kubernetes-pod-backend-233)).
 
+## MCP connections that change
+
+Search now follows an MCP connection's current settings at once, not after its next sync. An
+indexed connection that already had a namespace taken away with `PATCH`, or by registering it
+again, may still have the old list in its source: send the list once more. Registering an
+indexed connection again with other settings now needs an admin. See
+[knowledge sync](knowledge-sync.md#mcp-connections-that-change).
+
 ## Workspace documents in runs
 
 Runs no longer get passages from sources that belong to the whole workspace (documents added

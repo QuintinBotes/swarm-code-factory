@@ -186,7 +186,7 @@ function Text({ document, quote }: { document: WorldDocumentPageOut; quote: stri
             )
             : document.index_state === "pending"
               ? t("This file is still to be read.")
-              : t("The text of this version is not kept.")}
+              : t("The text of this version is not available.")}
         </p>
       </>
     );

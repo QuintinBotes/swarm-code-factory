@@ -63,6 +63,7 @@ def platform_log() -> AuditLog:
 
 @pytest.fixture
 def client(
+    mcp_database: None,
     authenticate_app: Callable[..., FastAPI],
     server: object,
     platform_log: AuditLog,

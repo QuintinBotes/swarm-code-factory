@@ -132,7 +132,7 @@ def test_member_can_write_board() -> None:
 
 
 @pytest.fixture
-def mcp_app() -> Iterator[FastAPI]:
+def mcp_app(mcp_database: None) -> Iterator[FastAPI]:
     from scf_api.routers.mcp import get_mcp_manager
     from scf_mcp import MCPConnectionManager
     from scf_mcp.testing import sample_transport

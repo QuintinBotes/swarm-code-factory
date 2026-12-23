@@ -2459,7 +2459,7 @@
   "Version {version}, {status}, {created_at}": "版本 {version}，{status}，{created_at}",
   "This file could not be read: {index_error}.": "无法读取此文件：{index_error}。",
   "This file is still to be read.": "此文件尚待读取。",
-  "The text of this version is not kept.": "没有保留此版本的文本。",
+  "The text of this version is not available.": "此版本的文本不可用。",
   "The quote is not in this text any more.": "此引文已不在这段文本中。",
   "This is the text of the file. SCF doesn't keep the file itself.": "这是文件的文本。SCF 不保留文件本身。",
   "Low-confidence facts": "低置信度事实",
