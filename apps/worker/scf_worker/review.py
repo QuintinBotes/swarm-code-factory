@@ -26,6 +26,7 @@ from scf_agent.providers.bridge_client import bridge_health
 from scf_agent.providers.family import UnknownModelFamily, provider_family, same_family
 from scf_agent.providers.local_cli.detect import CliName, cli_named
 from scf_agent.tools import ToolRegistry, agent_tool_belt
+from scf_api.services.external_runs import RUNNER_REPORT_KEY
 from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
@@ -156,7 +157,7 @@ def builder_models(session: Session, builder: AgentRun) -> list[str | None]:
 
     A run that fell back changed model, and a revision (#387) works on earlier runs'
     commits, one per repository of a run over several (#381). ``None`` stands for a run
-    whose model is not recorded.
+    whose model nobody named.
     """
     earlier = session.scalars(
         select(AgentRun).where(
@@ -167,8 +168,11 @@ def builder_models(session: Session, builder: AgentRun) -> list[str | None]:
     models: list[str | None] = []
     seen, wrote = {builder.id}, [builder]
     for run in wrote:  # grows with the runs each one revised
-        fell_back = _artifacts(run).get(MODEL_FALLBACK_KEY) or {}
-        models += [fell_back["to"], run.model] if fell_back.get("to") else [run.model]
+        artifacts = _artifacts(run)
+        # Only an external runner can name the model it used (#262).
+        model = run.model or (artifacts.get(RUNNER_REPORT_KEY) or {}).get("model")
+        fell_back = artifacts.get(MODEL_FALLBACK_KEY) or {}
+        models += [fell_back["to"], model] if fell_back.get("to") else [model]
         context = (run.inputs or {}).get("context") or {}
         revised = [
             context.get(REVISION_BRANCH_KEY) or {},
