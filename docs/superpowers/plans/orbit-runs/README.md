@@ -9,6 +9,17 @@ BOUNDARIES, FINAL RESPONSE) and was checked against Orbit 0.3.1's authority matc
 (`src/contract/authority.ts`): no goal asks for more authority than the policy grants, so none stops
 at intake for a person.
 
+## Who serves the roadmap queue
+
+| Served by | From | Command |
+|---|---|---|
+| Orbit | Until the date below is filled in | `scripts/roadmap-loop.sh` |
+| SCF | **Not started: no date yet** | `scripts/roadmap-loop.sh --scf` |
+
+On the day the owner first starts the queue with SCF, the owner puts that date (YYYY-MM-DD)
+in the SCF row and writes in the Orbit row that Orbit no longer serves the roadmap queue.
+How to start it: [`docs/dogfood/README.md`](../../../dogfood/README.md).
+
 ## Order
 
 | # | Goal file | Needs on the base | Notes |

@@ -23,6 +23,7 @@ no Celery broker, no sockets.
 
 from __future__ import annotations
 
+import base64
 import uuid
 from collections.abc import Iterator
 from dataclasses import replace
@@ -808,6 +809,7 @@ def test_writeback_without_pr_applies_no_transition(
     )
     assert len(fake_adapter.comments) == 1
     assert "failed" in fake_adapter.comments[0][1]
+    assert "Attestation: **not verified**." in fake_adapter.comments[0][1]
     assert fake_adapter.transitions == []
 
 
@@ -1510,6 +1512,84 @@ def test_a_governed_run_reports_each_terminal_state_once_with_its_pull_request(
         "awaiting_review": "posted",
         "closed": "posted",
     }
+
+
+@pytest.mark.parametrize(
+    ("case", "line"),
+    [
+        ("signed", "Attestation: **verified**. Recorded checks: **passed**."),
+        ("checks_failed", "Attestation: **verified**. Recorded checks: **not passed**."),
+        ("none", "Attestation: **not verified**."),
+        ("another_head", "Attestation: **not verified**."),
+        ("altered", "Attestation: **not verified**."),
+        ("another_key", "Attestation: **not verified**."),
+        ("one_of_two", "Attestation: **not verified**."),
+    ],
+)
+def test_the_write_back_says_verified_only_for_a_stored_attestation_that_verifies(
+    factory: sessionmaker[Session],
+    connections: PMConnectionService,
+    project_id: uuid.UUID,
+    fake_adapter: FakeGitHubAdapter,
+    temporal: _FakeTemporalClient,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    line: str,
+) -> None:
+    """#201 criterion 3: the comment states what the signed record says of the delivered head."""
+    from scf_api.services.attestation_service import AttestationService
+    from scf_db.models.attestation import Attestation
+    from scf_db.models.runs import WorkflowRun as DbWorkflowRun
+    from scf_integrations.pm.sync_engine import _RUN_MARKER_RE
+
+    monkeypatch.setenv("SCF_ATTEST_SIGNING_KEY", base64.b64encode(b"k" * 32).decode())
+    run_id = _governed_run(factory, connections, project_id, monkeypatch)
+    head = "a" * 40
+    with factory() as session:
+        row = session.get(DbWorkflowRun, run_id)
+        assert row is not None
+        opened = {"number": 7, "url": PR_URL, "head": "b" * 40 if case == "another_head" else head}
+        others = [{"number": 8, "url": PR_URL.replace("7", "8"), "head": "c" * 40}]
+        check = {"id": "tests", "passed": case != "checks_failed", "source": "gate"}
+        row.context = {
+            **row.context,
+            "pull_request": opened,
+            "pull_requests": [opened, *(others if case == "one_of_two" else [])],
+            "checks": [{"attempt": 0, "head_commit": head, "checks": [check]}],
+        }
+        session.add(
+            AgentRun(
+                workspace_id=WS_ID,
+                workflow_run_id=run_id,
+                role="implementer",
+                status=DbRunStatus.SUCCEEDED,
+                model="scripted",
+                sandbox_kind="worktree",
+                output={"artifacts": {"head_commit": head, "base_commit": "0" * 40}},
+            )
+        )
+        session.flush()
+        if case != "none":
+            AttestationService(session).attest_pull_request(
+                run_id, repository="acme/widgets", head_commit=head
+            )
+        if case == "altered":
+            for stored in session.scalars(select(Attestation)):
+                stored.payload_hash = "0" * 64
+        session.commit()
+    if case == "another_key":
+        monkeypatch.setenv("SCF_ATTEST_SIGNING_KEY", base64.b64encode(b"x" * 32).decode())
+
+    _reach(factory, run_id, "awaiting_review")
+
+    [(_, body)] = fake_adapter.comments
+    # scripts/roadmap-loop.sh --scf reads these lines.
+    assert body.split("\n\n")[:2] == [
+        f"SCF workflow run `{run_id}` reached state **awaiting_review**.",
+        f"Pull request: {PR_URL}",
+    ]
+    assert line in body.split("\n\n")
+    assert [m.group(2) for m in _RUN_MARKER_RE.finditer(body)] == [str(run_id)]
 
 
 def test_a_tracker_outage_never_changes_a_governed_runs_outcome(
