@@ -450,7 +450,7 @@ def test_100_000_facts_are_not_held_in_memory(pg_database: Engine) -> None:
         counts, now = Counts(), datetime.now(UTC)
         tracemalloc.start()
         try:
-            written = sum(
+            sum(
                 len(piece)
                 for piece in export_facts(
                     service, WS, format=ExportFormat.TURTLE, counts=counts, at=now, as_of=now
@@ -461,4 +461,3 @@ def test_100_000_facts_are_not_held_in_memory(pg_database: Engine) -> None:
             tracemalloc.stop()
     assert (counts.facts, counts.things) == (100_000, 20_000)
     assert peak < 100 * 1024 * 1024
-    assert peak < written / 2

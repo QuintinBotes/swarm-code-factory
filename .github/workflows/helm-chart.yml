@@ -11,6 +11,11 @@ on:
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
       - "packages/agent-runtime/scf_agent/sandbox/**"
+      - "apps/worker/scf_worker/kubernetes_executor.py"  # the kind install starts a run Job
+      - "apps/worker/scf_worker/launched_runs.py"
+      - "apps/worker/scf_worker/run_areas.py"
+      - "apps/worker/scf_worker/run_executor.py"
+      - "apps/worker/scf_worker/run_main.py"
       - ".github/workflows/helm-chart.yml"
   pull_request:
     paths:
@@ -21,6 +26,11 @@ on:
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
       - "packages/agent-runtime/scf_agent/sandbox/**"
+      - "apps/worker/scf_worker/kubernetes_executor.py"  # the kind install starts a run Job
+      - "apps/worker/scf_worker/launched_runs.py"
+      - "apps/worker/scf_worker/run_areas.py"
+      - "apps/worker/scf_worker/run_executor.py"
+      - "apps/worker/scf_worker/run_main.py"
       - ".github/workflows/helm-chart.yml"
   workflow_dispatch:
 
