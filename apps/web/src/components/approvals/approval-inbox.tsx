@@ -22,6 +22,7 @@ import {
   useDecideApproval,
 } from "@/lib/api/approvals";
 import type { ApprovalAction, ApprovalSummary } from "@/lib/api/types";
+import { useBoardRealtime } from "@/lib/realtime/use-board-realtime";
 import { cn } from "@/lib/utils";
 
 import {
@@ -34,7 +35,7 @@ import {
   STATUS_LABELS,
 } from "./approval-meta";
 import { ApprovalList } from "./approval-list";
-import { DecisionBar, type ComposedAction } from "./decision-bar";
+import { cannotDecideMessage, DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
 import { HELD_OUT_SECTION_ID, HeldOutScenarios } from "./held-out-scenarios";
 import { ReviewPanel } from "./review-panel";
@@ -66,7 +67,7 @@ export function decisionErrorMessage(error: unknown): string {
       // The API says why: an owner of the changed paths must decide, or it is your own request.
       const detail = (error.body as { detail?: unknown } | null)?.detail;
       return typeof detail === "string" && detail
-        ? `You can't decide this gate: ${detail}.`
+        ? cannotDecideMessage(detail)
         : "You don't have permission to decide this gate.";
     }
     if (undecidedScenarios(error))
@@ -80,6 +81,15 @@ export interface ApprovalInboxProps {
   client?: ScfApiClient;
   /** The gate to open first (`/approvals?id=`); without one, the top of the queue. */
   linkedId?: string;
+  /** Disable the WebSocket subscription (e.g. in tests). */
+  enableRealtime?: boolean;
+}
+
+/** A gate decided here, whose run may open another one. */
+interface DecidedGate {
+  id: string;
+  runId: string;
+  goesOn: boolean;
 }
 
 /**
@@ -89,12 +99,18 @@ export interface ApprovalInboxProps {
  * the focused gate (spec: keyboard-first, no mouse required). Decisions are
  * optimistic (the gate leaves the queue instantly, rolling back on error).
  */
-export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxProps) {
+export function ApprovalInbox({
+  client = apiClient,
+  linkedId,
+  enableRealtime = true,
+}: ApprovalInboxProps) {
+  useBoardRealtime({ enabled: enableRealtime });
   const [mine, setMine] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(linkedId ?? null);
-  // True until the reviewer picks or decides a gate: while it is, a linked gate that
-  // has left the queue is reported, never swapped for another one.
-  const [followLink, setFollowLink] = useState(linkedId !== undefined);
+  // While true, a gate that has left the queue is reported, never swapped for another
+  // one: the queue changes live, and a swap could put a decision on the wrong gate.
+  const [held, setHeld] = useState(linkedId !== undefined);
+  const [decided, setDecided] = useState<DecidedGate | null>(null);
   const [noteAction, setNoteAction] = useState<ComposedAction | null>(null);
   const [note, setNote] = useState("");
   const [decisionError, setDecisionError] = useState<string | null>(null);
@@ -111,23 +127,31 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
   );
 
   // The *effective* selection is derived during render (no selection-syncing
-  // effect): `selectedId` holds the reviewer's explicit pick, and when it is
-  // null or has fallen out of the queue (e.g. an optimistic decision removed
-  // it, or a filter change) we fall back to the top gate — the highest-risk
-  // pending item, since the queue is risk-ranked. So deciding a gate advances
-  // focus to the most urgent remaining one.
+  // effect): when nothing is picked yet, or the reviewer's own decision or
+  // filter change took the pick out of the queue, we fall back to the top gate
+  // — the highest-risk pending item, since the queue is risk-ranked. So
+  // deciding a gate advances focus to the most urgent remaining one, which is
+  // then held.
   const explicitIndex = selectedId
     ? items.findIndex((item) => item.id === selectedId)
     : -1;
-  const linkGone = followLink && approvalsQuery.isSuccess && explicitIndex < 0;
+  const linkGone = held && approvalsQuery.isSuccess && explicitIndex < 0;
   const effectiveIndex =
-    explicitIndex >= 0 ? explicitIndex : items.length > 0 && !followLink ? 0 : -1;
+    explicitIndex >= 0 ? explicitIndex : items.length > 0 && !held ? 0 : -1;
   const selected = effectiveIndex >= 0 ? items[effectiveIndex] : null;
   const effectiveSelectedId = selected?.id ?? null;
 
   const contextQuery = useApprovalContext(effectiveSelectedId, client);
   const decisionsQuery = useApprovalDecisions(effectiveSelectedId, client);
   const decide = useDecideApproval(client);
+  if (selected && !held && !decide.isPending) {
+    setSelectedId(selected.id);
+    setHeld(true);
+  }
+
+  const nextOfRun = decided
+    ? items.find((item) => item.workflow_run_id === decided.runId && item.id !== decided.id)
+    : undefined;
 
   // Clearing the composer + any stale error is tied to *user-initiated*
   // selection changes (below) rather than an effect on `selectedId`: a
@@ -143,7 +167,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
   const selectGate = useCallback(
     (id: string) => {
       setSelectedId(id);
-      setFollowLink(false);
+      setHeld(true);
       resetComposer();
     },
     [resetComposer],
@@ -161,7 +185,9 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
       if (!selected) return;
       setDecisionError(null);
       setUndecided(null);
-      setFollowLink(false);
+      setHeld(false);
+      setDecided(null);
+      const runId = selected.workflow_run_id;
       const facts =
         action === "approve" && selected.gate_type === "spec"
           ? contextQuery.data?.knowledge_refs
@@ -182,9 +208,16 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
             setUndecided(scenarios);
             if (!scenarios) setDecisionError(decisionErrorMessage(error));
           },
-          onSuccess: () => {
+          onSuccess: ({ status, outcome }) => {
             setNoteAction(null);
             setNote("");
+            if (runId && status !== "pending") {
+              setDecided({
+                id: selected.id,
+                runId,
+                goesOn: status === "approved" && outcome.completed !== false,
+              });
+            }
           },
         },
       );
@@ -195,7 +228,8 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
   const triggerAction = useCallback(
     (action: ApprovalAction) => {
       // No one decides a gate whose details are still on their way (#723).
-      if (!selected || decide.isPending || contextQuery.isLoading) return;
+      if (!selected || selected.cannot_decide) return;
+      if (decide.isPending || contextQuery.isLoading) return;
       if (!availableActions.includes(action)) return;
       if (ACTION_META[action].requiresNote || (action === "approve" && detailsMissing)) {
         // The composer keeps any reason already typed in the decision bar.
@@ -306,10 +340,33 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
             {pendingCount} pending
           </span>
         </div>
+        <div role="status" data-testid="run-goes-on" className="text-sm text-muted-foreground">
+          {decided ? (
+            <>
+              {decided.goesOn ? "Approved: the run goes on." : "Decision recorded."}{" "}
+              {!nextOfRun ? (
+                "If the run needs another approval, it appears here."
+              ) : nextOfRun.id === effectiveSelectedId ? (
+                `Its next approval is open: ${gateMeta(nextOfRun.gate_type).label}.`
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => selectGate(nextOfRun.id)}
+                  className="rounded text-foreground underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Open its next approval: {gateMeta(nextOfRun.gate_type).label}
+                </button>
+              )}
+            </>
+          ) : null}
+        </div>
         <button
           type="button"
           aria-pressed={mine}
-          onClick={() => setMine((v) => !v)}
+          onClick={() => {
+            setMine((v) => !v);
+            setHeld(false);
+          }}
           className={cn(
             "inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
@@ -381,6 +438,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
                 pending={decide.isPending}
                 disabled={contextQuery.isLoading}
                 detailsMissing={detailsMissing}
+                cannotDecide={selected.cannot_decide}
                 errorMessage={
                   undecided ? (
                     <>
@@ -496,7 +554,7 @@ function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean })
         data-testid="link-gone"
         icon={<Inbox />}
         title="That approval is not in this queue"
-        description="It was probably decided or expired since the link was made."
+        description="It was probably decided or expired."
         className="h-full border-none bg-transparent"
       />
     );

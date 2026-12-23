@@ -198,7 +198,7 @@ development, where runs do not use it.
 
 **One GitHub server per deployment.** `SCF_GITHUB_API_URL` on the API and every
 worker names it: `https://api.github.com` (the default) or, for a GitHub Enterprise
-Server, `https://<host>/api/v3`. Runs mint tokens and open pull requests there, and
+Server, `https://<host>/api/v3`; in the Helm chart it is `config.githubApiUrl`. Runs mint tokens and open pull requests there, and
 clone and push at `https://<host>`, with a workspace's own App too. Only the operator
 sets it; nothing a workspace stores changes it. The outbound guard checks the address,
 so a server on a private network also needs `SCF_OUTBOUND_ALLOWLIST` (below) on the
@@ -784,8 +784,8 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   delete pods, exec into them, and get its own namespace object. A right to get
   RuntimeClasses is optional: without it a missing class is reported when the API server
   refuses the pod. The Helm chart renders the role and the network policies
-  ([sandbox pods](kubernetes.md#sandbox-pods)). Until the escape suite covers pods
-  (#243), the pod backend's isolation levels are not tested against a real cluster.
+  ([sandbox pods](kubernetes.md#sandbox-pods)). What a sandbox pod contains is in
+  [Sandbox isolation levels](../security/isolation-levels.md).
 
 ## First administrator: a sign-in link from the CLI
 
@@ -799,6 +799,12 @@ scf-cli admin sign-in-link --workspace <slug> --email <address>
 The command prints one link and the time it expires. Open the link in a browser:
 it sets the same session cookie an SSO sign-in sets (12 hours) and redirects to
 the app.
+
+`--workspace` may be left out when the installation has exactly one workspace.
+With several, the command refuses and names some of them. The sign-in page shows
+this command, without `--workspace`, for an address that no identity provider
+owns: it fills in only the address the visitor typed, and says nothing about
+which workspaces or accounts exist.
 
 The link is built from `SCF_PUBLIC_URL`: the address at which the browser
 reaches the API. The Docker Compose stacks set it for the API. The full stack
@@ -917,6 +923,9 @@ What SCF then holds to:
   owner started, unless the opt-in sets `any_runner`.
 - A runner never gets a source-control credential. SCF checks its commits and opens the pull request.
 - Its change always opens a `pr` gate for a person, and is never integrated automatically.
+- The person whose runner made any commit in the change, in any attempt or revision, never decides that
+  gate, by any route, and no setting allows it: another person who may approve must. In a workspace with
+  one approver the run waits until a second person can decide.
 - A run governed by a workflow keeps every check, the independent reviewer and the adversary. That the
   reviewer is of another model family rests on the model the runner reports; without one, a person decides.
 - Registrations, leases, refused leases and changes of the opt-in are in the audit chain.

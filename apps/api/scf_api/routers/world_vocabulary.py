@@ -11,6 +11,7 @@ from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import ValidationError
 
 from scf_api.deps import get_current_principal
 from scf_api.routers.world import (
@@ -74,7 +75,10 @@ _ENDINGS: dict[FileFormat, str] = {"turtle": ".ttl", "xml": ".rdf", "json-ld": "
 
 
 def _ask(data: bytes, format: FileFormat) -> VocabularyFile:
-    return VocabularyFile.model_validate(ask_reader(f"file{_ENDINGS[format]}", data))
+    try:
+        return VocabularyFile.model_validate(ask_reader(f"file{_ENDINGS[format]}", data))
+    except ValidationError:  # its text would hold what the file says
+        raise ReaderUnavailableError("the file reader gave no answer that can be used") from None
 
 
 def get_vocabulary_reader() -> VocabularyReader | None:

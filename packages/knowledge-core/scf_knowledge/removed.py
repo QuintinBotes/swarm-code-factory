@@ -13,6 +13,7 @@ import hmac
 import re
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from itertools import groupby
 from typing import Any
 
 from sqlalchemy import select
@@ -28,6 +29,7 @@ __all__ = [
     "Removals",
     "least_words",
     "mask_passages",
+    "one_row",
     "redacted_chunks",
     "strings",
     "title_of",
@@ -37,6 +39,10 @@ __all__ = [
 
 #: Supplies the key of the hashes, a subkey of the instance secret.
 RemovalKey = Callable[[], bytes]
+#: Where in a text something begins and ends.
+Span = tuple[int, int]
+#: Two neighbours by their index, and where each has what both have.
+Repeat = tuple[int, int, list[tuple[Span, Span]]]
 
 _WORD = re.compile(r"\w+")
 
@@ -202,12 +208,11 @@ def title_of(passage: Any) -> str:
 
 def mask_passages(removals: Removals, path: str | None, passages: Sequence[Any]) -> list[str]:
     """The texts of one document's passages, in their order, with every removed quote replaced:
-    also one that runs from one passage into the next."""
+    also one that runs from one passage into the next, and wherever a cell of it is repeated."""
     texts = [passage.content for passage in passages]
-    if path is None:
+    if path is None or not removals.longest:
         return [removals.mask(text) for text in texts]
-    apart = [" "] * len(texts)
-    whole, starts, header = [(0, len(text)) for text in texts], [], None
+    starts, header = [], None
     for passage, text in zip(passages, texts, strict=True):
         first = text.partition("\n")[0]
         # It begins with the document's path, or the title of one that was added by hand.
@@ -216,19 +221,29 @@ def mask_passages(removals: Removals, path: str | None, passages: Sequence[Any])
         header = first
     # Each by itself; past the line that each piece repeats, so that a quote runs on; and past
     # the rest that the pieces of a table repeat (#784).
-    ways = [([text], [part], [""]) for text, part in zip(texts, whole, strict=True)]
-    found = [removals.spans(*way)[0] for way in ways]
-    ways = [(texts, starts, apart)]
+    found = [set(removals.spans([text], [(0, len(text))], [""])[0]) for text in texts]
     rows = [
         (_rows_from(text, start), end) for text, (start, end) in zip(texts, starts, strict=True)
     ]
-    if rows != starts:
-        rows, together = _cut_cells(texts, rows)
-        # A long cell is cut between words, or inside one where there is no space.
-        ways += [(texts, rows, apart), (texts, rows, together)]
-    for way in ways:
-        for of_text, more in zip(found, removals.spans(*way), strict=True):
-            of_text += more
+    cells, cuts, repeats = _cut_cells(passages, rows)
+    # The second is for rows that only look like the pieces of one.
+    apart = [" "] * len(texts)
+    ways = [(starts, apart)]
+    for way in ((rows, apart), *((cells, cut) for cut in cuts)):
+        if way not in ways:
+            ways.append(way)
+    for parts, after in ways:
+        for of_text, more in zip(found, removals.spans(texts, parts, after), strict=True):
+            of_text.update(more)
+    # What is masked in one piece is so in all that repeat it.
+    back = [(two, one, [(b, a) for a, b in same]) for one, two, same in reversed(repeats)]
+    for one, two, same in [*repeats, *back]:
+        for (begin, end), (there, _) in same:
+            found[two] |= {
+                (max(first, begin) + there - begin, min(last, end) + there - begin)
+                for first, last in found[one]
+                if first < end and last > begin
+            }
     return [_cut(text, of_text) for text, of_text in zip(texts, found, strict=True)]
 
 
@@ -240,24 +255,66 @@ def _rows_from(text: str, start: int) -> int:
     return len(text) - len(lines[2])
 
 
+def one_row(path: str | None, one: Any, two: Any) -> bool:
+    """Whether two neighbours are pieces of one row of a table, which repeat its cells."""
+    return _one_line(one, two) is True and all(
+        _rows_from(text, _lead(path, text)) > _lead(path, text)
+        for text in (one.content, two.content)
+    )
+
+
+def _one_line(one: Any, two: Any) -> bool | None:
+    """Whether two passages are pieces of one line; ``None`` when they don't say."""
+    lines = {
+        (getattr(row, "start_line", None), getattr(row, "end_line", None)) for row in (one, two)
+    }
+    if any(None in line for line in lines):
+        return None
+    first, last = min(lines)
+    return len(lines) == 1 and first == last
+
+
 def _cut_cells(
-    texts: Sequence[str], rows: Sequence[tuple[int, int]]
-) -> tuple[list[tuple[int, int]], list[str]]:
-    """``rows`` with only the cell that was cut, of each two pieces of one row, and what comes
-    after each piece."""
+    passages: Sequence[Any], rows: Sequence[Span]
+) -> tuple[list[Span], tuple[list[str], list[str]], list[Repeat]]:
+    """``rows`` with only the cell that was cut, of each two pieces of one row; what comes
+    after each piece, in two readings; and the other cells, which both have."""
+    texts = [passage.content for passage in passages]
+    cells = [_cells(text, *row) for text, row in zip(texts, rows, strict=True)]
     out, after = list(rows), [" "] * len(rows)
+    repeats: list[Repeat] = []
+    cuts: list[tuple[int, Span, Span]] = []  # the first of two pieces, and the cell in both
     for at in range(len(rows) - 1):
-        one, two = (_cells(texts[i], *rows[i]) for i in (at, at + 1))
-        differ = [
-            i
-            for i, (a, b) in enumerate(zip(one, two, strict=False))
-            if texts[at][slice(*a)] != texts[at + 1][slice(*b)]
-        ]
-        if len(one) == len(two) and len(differ) == 1:
-            out[at] = out[at][0], one[differ[0]][1]
-            out[at + 1] = two[differ[0]][0], out[at + 1][1]
-            after[at] = ""
-    return out, after
+
+        def equal(pair: tuple[Span, Span], at: int = at) -> bool:
+            return bool(texts[at][slice(*pair[0])] == texts[at + 1][slice(*pair[1])])
+
+        line = _one_line(passages[at], passages[at + 1])
+        if line:
+            after[at] = ""  # cut after a number of characters, unless it is in a cell
+        if line is not False and cells[at] and len(cells[at]) == len(cells[at + 1]):
+            pairs = list(zip(cells[at], cells[at + 1], strict=True))
+            differ = [pair for pair in pairs if not equal(pair)]
+            if len(differ) < 2:
+                # Pieces of the same words over and over: it is the longest cell that is cut.
+                cut = differ[0] if differ else max(pairs, key=lambda pair: pair[0][1] - pair[0][0])
+                out[at], out[at + 1] = (out[at][0], cut[0][1]), (cut[1][0], out[at + 1][1])
+                cuts.append((at, *cut))
+                repeats.append((at, at + 1, [pair for pair in pairs if pair != cut]))
+    ended = list(after)
+    for _, row in groupby(enumerate(cuts), key=lambda cut: cut[1][0] - cut[0]):
+        pieces = [cut for _, cut in row]
+        width = max(end - begin for _, *both in pieces for begin, end in both)
+        for at, one, two in pieces:
+            left, right = texts[at][slice(*one)], texts[at + 1][slice(*two)]
+            # A word is cut only when it is longer than the cell is wide.
+            word = len((left.split() or [""])[-1]) + len((right.split() or [""])[0])
+            after[at] = "" if len(left) == width and word > width else " "
+            # Unless it ended just where the cell did.
+            # shortcut: a quote over two such cuts that differ is missed; let the chunker store
+            # where it cut a word once tables with words of hundreds of letters are common.
+            ended[at] = " " if len(left.split()) == 1 and len(right) < width else after[at]
+    return out, (after, ended), repeats
 
 
 def _cells(text: str, start: int, end: int) -> list[tuple[int, int]]:
@@ -273,15 +330,19 @@ def _cells(text: str, start: int, end: int) -> list[tuple[int, int]]:
     return out
 
 
+def _lead(path: str | None, text: str) -> int:
+    first, cut, _ = text.partition("\n")
+    return len(first) if cut or first.startswith(path or "\n") else 0
+
+
 def least_words(path: str | None, text: str) -> int:
     """How many words a passage has at least that no other one repeats."""
-    first, cut, _ = text.partition("\n")
-    start = _rows_from(text, len(first) if cut or first.startswith(path or "\n") else 0)
+    start = _rows_from(text, _lead(path, text))
     cells = _cells(text, start, len(text)) or [(start, len(text))]
     return max(len(_WORD.findall(text, *cell)) for cell in cells)
 
 
-def _cut(text: str, spans: list[tuple[int, int]]) -> str:
+def _cut(text: str, spans: Iterable[Span]) -> str:
     """``text`` with every span replaced, overlapping ones once."""
     out: list[str] = []
     at = 0

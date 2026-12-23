@@ -21,7 +21,7 @@ def test_speaker_table_upgrade_and_downgrade(tmp_path: Path) -> None:
     try:
         command.upgrade(cfg, "0122_world_speaker")
         assert there()
-        command.downgrade(cfg, "0121_knowledge_upload")
+        command.downgrade(cfg, "0124_world_scenario")
         assert not there()
         command.upgrade(cfg, "0122_world_speaker")
         assert there()

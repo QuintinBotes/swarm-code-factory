@@ -1,0 +1,107 @@
+{{- /* One Job per agent run (#242), in the release namespace. The worker may manage those
+Jobs, read their pods and create each run's own Secret, which it cannot read back. A run
+pod's account may only manage sandbox pods. Nothing is granted cluster-wide. */ -}}
+{{- if include "swarm-code-factory.runJobs" . }}
+{{- include "swarm-code-factory.validateSandbox" . }}
+{{- $name := printf "%s-run" (include "swarm-code-factory.fullname" .) }}
+{{- $labels := include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "run") }}
+{{- if and .Values.serviceAccount.create (not .Values.runs.serviceAccountName) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "swarm-code-factory.runServiceAccountName" . }}
+  labels:
+    {{- $labels | nindent 4 }}
+{{- with include "swarm-code-factory.imagePullSecrets" . }}
+{{ . }}
+{{- end }}
+automountServiceAccountToken: false
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, get, list, watch, delete]
+  # Why a run's pod does not start.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+  # Each run's token, in a Secret its Job owns (owner decision of 2026-12-22 on #241).
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "swarm-code-factory.workerServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# A run pod starts its own sandboxes: the workers' Role in the sandbox namespace, no other.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Values.sandbox.kubernetes.namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "swarm-code-factory.fullname" . }}-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "swarm-code-factory.runServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# A run pod: nothing in; out to SCF's API, cluster DNS, the cluster API and the model.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      scf.run_unit: "true"
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "swarm-code-factory.componentSelectorLabels" (dict "ctx" . "component" "api") | nindent 14 }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.api.service.port }} }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    {{- include "swarm-code-factory.clusterApiEgress" . | nindent 4 }}
+    {{- with .Values.runs.egress.model }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

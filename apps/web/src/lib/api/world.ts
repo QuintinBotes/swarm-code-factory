@@ -53,6 +53,9 @@ import type {
   WorldRuleDefinition,
   WorldRuleMatchesOut,
   WorldRuleOut,
+  WorldScenarioDetailOut,
+  WorldScenarioOut,
+  WorldScenarioResultOut,
   WorldTimeQuery,
   WorldVocabularyImportsOut,
   WorldVocabularyPackOut,
@@ -85,6 +88,9 @@ export const worldKeys = {
   rules: () => ["world", "rules"] as const,
   ruleMatches: (key: string, time?: WorldTimeQuery) =>
     ["world", "rules", key, time ?? {}] as const,
+  scenarios: () => ["world", "scenarios"] as const,
+  scenario: (id: string) => ["world", "scenarios", id] as const,
+  scenarioResult: (id: string) => ["world", "scenarios", id, "result"] as const,
   vocabularyImports: () => ["world", "vocabulary-imports"] as const,
   vocabularyPacks: () => ["world", "vocabulary-packs"] as const,
 } as const;
@@ -430,6 +436,38 @@ export function useWorldRulePreview(
   { definition: WorldRuleDefinition; key?: string }
 > {
   return useMutation({ mutationFn: (body) => client.previewWorldRule(body) });
+}
+
+/** The workspace's scenarios, the last changed first. */
+export function useWorldScenarios(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldScenarioOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.scenarios(),
+    queryFn: () => client.listWorldScenarios(),
+  });
+}
+
+/** A scenario and its changes. */
+export function useWorldScenario(
+  id: string,
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldScenarioDetailOut> {
+  return useQuery({
+    queryKey: worldKeys.scenario(id),
+    queryFn: () => client.getWorldScenario(id),
+  });
+}
+
+/** What would follow from a scenario, worked out when asked. */
+export function useWorldScenarioResult(
+  id: string,
+  client: ScfApiClient = apiClient,
+): UseQueryResult<WorldScenarioResultOut> {
+  return useQuery({
+    queryKey: worldKeys.scenarioResult(id),
+    queryFn: () => client.getWorldScenarioResult(id),
+  });
 }
 
 /** The vocabularies that were imported, newest first. */

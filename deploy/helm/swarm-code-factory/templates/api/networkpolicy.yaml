@@ -28,6 +28,12 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values: [web, worker, mcp-gateway{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
+        {{- if include "swarm-code-factory.runJobs" . }}
+        # A run pod reads and records its run here, never in the database.
+        - podSelector:
+            matchLabels:
+              scf.run_unit: "true"
+        {{- end }}
       ports:
         - protocol: TCP
           port: {{ .Values.api.service.port }}

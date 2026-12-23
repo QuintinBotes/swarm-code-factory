@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
+import socketserver
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
+from dataclasses import replace
 
 import httpx
 import pytest
 from docx import Document
 
-from scf_reader import server
+from scf_reader import client, server
 from scf_reader.client import (
     FileRefusedError,
     ReaderLostError,
@@ -21,7 +25,7 @@ from scf_reader.client import (
     ask_reader,
     readable,
 )
-from scf_reader.kinds import KINDS, Kind
+from scf_reader.kinds import KINDS, MAX_TEXT_CHARS, OUTPUT_BYTES, Kind
 
 
 @pytest.fixture
@@ -194,3 +198,74 @@ def test_a_reader_that_stops_on_a_file_is_not_one_that_is_away(
     with pytest.raises(ReaderUnavailableError) as away:
         ask_reader("a.pdf", b"%PDF-", url="http://127.0.0.1:1")
     assert not isinstance(away.value, ReaderLostError)
+
+
+@contextlib.contextmanager
+def answering(*parts: bytes, every: float = 0) -> Iterator[str]:
+    """A reader that sends just ``parts``, whatever it is asked."""
+
+    class Handler(socketserver.StreamRequestHandler):
+        def handle(self) -> None:
+            while self.rfile.readline() != b"\r\n":
+                pass
+            self.rfile.read(5)  # the file
+            with contextlib.suppress(OSError):  # who asked is gone
+                for part in parts:
+                    self.wfile.write(part)
+                    time.sleep(every)
+
+    with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as running:
+        running.daemon_threads = True
+        threading.Thread(target=running.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{running.server_address[1]}"
+        finally:
+            running.shutdown()
+
+
+OK = b"HTTP/1.1 200 OK\r\n\r\n"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        OK + b"no json",
+        OK + b"[]",
+        OK + b'{"result": 1}',
+        OK + b'{"result": {"text": ["a"]}}',
+        OK + b'{"result": {}}',
+        b"HTTP/1.1 422 No\r\n\r\n[]",
+        OK + b"[" * 1_000_000,
+        b'HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n{"result": {"text": "a"}}',
+        OK + b'{"result": {"text": "a"}, "more": "' + b"a" * OUTPUT_BYTES + b'"}',
+    ],
+    ids=["text", "list", "number", "no-text", "nothing", "reason", "deep", "packed", "endless"],
+)
+def test_an_answer_of_another_shape_is_of_no_use(answer: bytes) -> None:
+    with answering(answer) as url, pytest.raises(ReaderLostError, match="can be used"):
+        ask_reader("a.pdf", b"%PDF-", url=url)
+
+
+def test_who_asked_refuses_too_much_text_as_well() -> None:
+    text = b"a" * (MAX_TEXT_CHARS + 1)
+    with (
+        answering(OK + b'{"result": {"text": "' + text + b'"}}') as url,
+        pytest.raises(FileRefusedError, match="more than 2,000,000"),
+    ):
+        ask_reader("a.pdf", b"%PDF-", url=url)
+
+
+@pytest.mark.parametrize("head", [b"", OK], ids=["head", "body"])
+def test_an_answer_that_never_ends_is_not_waited_for(
+    monkeypatch: pytest.MonkeyPatch, head: bytes
+) -> None:
+    monkeypatch.setattr(client, "MORE_SECONDS", 1)
+    for ending in list(KINDS):
+        monkeypatch.setitem(KINDS, ending, replace(KINDS[ending], seconds=0))
+    began = time.monotonic()
+    with (
+        answering(head, *[b"x"] * 100, every=0.1) as url,
+        pytest.raises(ReaderLostError, match="stopped while"),
+    ):
+        ask_reader("a.pdf", b"%PDF-", url=url)
+    assert time.monotonic() - began < 3

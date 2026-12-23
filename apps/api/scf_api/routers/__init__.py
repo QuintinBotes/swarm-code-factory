@@ -66,6 +66,7 @@ from scf_api.routers import (
     world,
     world_chat,
     world_databases,
+    world_scenarios,
     world_vocabulary,
     world_work,
 )
@@ -86,6 +87,7 @@ FEATURE_ROUTERS: tuple[APIRouter, ...] = (
     world.router,
     world_chat.router,
     world_databases.router,
+    world_scenarios.router,
     world_vocabulary.router,
     context.router,
     workflow.router,
@@ -188,5 +190,6 @@ __all__ = [
     "world",
     "world_chat",
     "world_databases",
+    "world_scenarios",
     "world_vocabulary",
 ]

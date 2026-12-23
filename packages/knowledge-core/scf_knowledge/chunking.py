@@ -82,7 +82,7 @@ _MARKDOWN_SUFFIXES = (
     *(".pdf", ".docx", ".pptx", ".xlsx", ".png", ".jpg", ".jpeg", ".tif", ".tiff"),
 )
 #: The row of dashes under a table's heading row, and what ends a cell.
-TABLE_RULE_RE = re.compile(r"^\s*(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
+TABLE_RULE_RE = re.compile(r"^(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
 CELL_END_RE = re.compile(r"(?<!\\)\|")
 #: A quoted cell of a CSV file, with what stands before it.
 _QUOTED_RE = re.compile(r'(^|[,;\t|\n])"(?:[^"]|"")*(?:"|$)')

@@ -170,13 +170,16 @@ def test_one_recording_at_a_time_and_other_files_beside_it(monkeypatch: pytest.M
         running.shutdown()
 
 
-def test_the_client_waits_as_long_as_a_recording_takes() -> None:
+def test_the_client_waits_as_long_as_a_recording_takes(monkeypatch: pytest.MonkeyPatch) -> None:
     def answer(request: httpx.Request) -> httpx.Response:
         assert request.extensions["timeout"]["read"] == 4 * 3_600 + 90
-        return httpx.Response(422, json={"reason": "not set up", "later": True})
+        body = b'{"reason": "not set up", "later": true}'
+        return httpx.Response(422, stream=httpx.ByteStream(body))
 
+    transport = httpx.MockTransport(answer)
+    monkeypatch.setattr("scf_reader.client.TimedTransport", lambda _clock: transport)
     with pytest.raises(FileWaitsError):
-        ask_reader("a.mp3", b"", scans=1, url="http://r", transport=httpx.MockTransport(answer))
+        ask_reader("a.mp3", b"", scans=1, url="http://r")
 
 
 @needs_ffmpeg

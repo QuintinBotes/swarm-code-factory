@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import subprocess
 from typing import Any
@@ -13,7 +14,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from scf_reader import pdf, scans
 from scf_reader.child import _read
-from scf_reader.client import FileRefusedError, FileWaitsError, ask_reader
+from scf_reader.client import FileRefusedError, FileWaitsError, ReaderLostError, ask_reader
 from scf_reader.kinds import KINDS, Refused, is_picture
 
 HEAD = (
@@ -121,23 +122,32 @@ def test_the_ending_says_which_files_are_pictures() -> None:
     ]
 
 
-def test_the_client_tells_one_that_waits_from_one_that_is_refused() -> None:
-    def answer(body: dict[str, Any]) -> httpx.MockTransport:
+def test_the_client_tells_one_that_waits_from_one_that_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answer(body: dict[str, Any]) -> None:
         def respond(request: httpx.Request) -> httpx.Response:
             assert request.url.params["scans"] == "3"
-            return httpx.Response(422, json=body)
+            return httpx.Response(422, stream=httpx.ByteStream(json.dumps(body).encode()))
 
-        return httpx.MockTransport(respond)
+        transport = httpx.MockTransport(respond)
+        monkeypatch.setattr("scf_reader.client.TimedTransport", lambda _clock: transport)
 
     waits = {"reason": "the daily limit is reached", "later": True, "pages": 7}
+    answer(waits)
     with pytest.raises(FileWaitsError) as later:
-        ask_reader("a.png", b"", scans=3, url="http://reader", transport=answer(waits))
+        ask_reader("a.png", b"", scans=3, url="http://reader")
     assert (later.value.pages, later.value.scanned) == (7, 0)
     empty = {"reason": "there is no text in it", "scanned": 1}
+    answer(empty)
     with pytest.raises(FileRefusedError) as refused:
-        ask_reader("a.png", b"", scans=3, url="http://reader", transport=answer(empty))
+        ask_reader("a.png", b"", scans=3, url="http://reader")
     assert not isinstance(refused.value, FileWaitsError)
     assert refused.value.scanned == 1
+    for wrong in ({**waits, "pages": "7"}, {**empty, "scanned": -5}):
+        answer(wrong)
+        with pytest.raises(ReaderLostError):
+            ask_reader("a.png", b"", scans=3, url="http://reader")
 
 
 @pytest.mark.skipif(shutil.which("tesseract") is None, reason="needs Tesseract")

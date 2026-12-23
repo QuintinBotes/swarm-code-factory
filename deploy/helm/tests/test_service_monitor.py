@@ -7,7 +7,7 @@ import urllib.request
 from typing import Any
 
 import yaml
-from helm_chart_lib import CHART_DIR, require_helm
+from helm_chart_lib import CHART_DIR, RUN_STORAGE, require_helm
 
 from scf_obs.scrape import start_scrape_server
 from scf_obs.settings import ObsSettings
@@ -16,7 +16,7 @@ SCRAPED = {"api", "mcp-gateway"}
 
 
 def _render(*args: str) -> list[dict[str, Any]]:
-    command = [require_helm(), "template", "scf", str(CHART_DIR), *args]
+    command = [require_helm(), "template", "scf", str(CHART_DIR), *RUN_STORAGE, *args]
     result = subprocess.run(command, capture_output=True, text=True, check=True)
     return [d for d in yaml.safe_load_all(result.stdout) if d]
 

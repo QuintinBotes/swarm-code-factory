@@ -8,31 +8,30 @@ The diff and the criteria are untrusted data in its prompt (ADR-0014).
 
 from __future__ import annotations
 
-import os
 import re
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent.providers import (
     LocalCliBridgeClient,
-    ModelClientConfig,
     ModelClientError,
     ProviderName,
-    build_model_client,
 )
 from scf_agent.providers.bridge_client import bridge_health
 from scf_agent.providers.family import UnknownModelFamily, provider_family, same_family
 from scf_agent.providers.local_cli.detect import CliName, cli_named
 from scf_agent.tools import ToolRegistry, agent_tool_belt
+from scf_api.services.external_runs import RUNNER_REPORT_KEY
 from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus
-from scf_contracts import env as scf_env
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
-from scf_db.models import Task
+from scf_contracts.run_context import REPOSITORIES_KEY
+from scf_db.models import AgentRun, Task
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
 from scf_worker.agent_runner import (
@@ -42,9 +41,24 @@ from scf_worker.agent_runner import (
     metered_model_client,
     run_objective,
 )
+from scf_worker.model_fallback import (
+    MODEL_FALLBACK_KEY,
+    REVIEWER,
+    config_for,
+    fallback_model,
+    model_used,
+    resilient_client,
+    with_fallback,
+)
+from scf_worker.multi_repo_run import REVISION_BRANCHES_KEY
 from scf_worker.observability import build_usage_meter
 from scf_worker.observability.cost import RunCostScope
-from scf_worker.run_workspace import _git_out, detached_worktree, instructions_at
+from scf_worker.run_workspace import (
+    REVISION_BRANCH_KEY,
+    _git_out,
+    detached_worktree,
+    instructions_at,
+)
 
 __all__ = [
     "DIFF_CAP_CHARS",
@@ -52,8 +66,10 @@ __all__ = [
     "REVIEWER_ROLE",
     "HomogeneousReviewerError",
     "ReviewerRefused",
+    "builder_models",
     "builder_that_runs",
     "ensure_heterogeneous",
+    "independent_model",
     "metered_check_client",
     "parse_verdict",
     "refuse_silent_cli",
@@ -93,12 +109,9 @@ class ReviewerRefused(Exception):
 class HomogeneousReviewerError(ReviewerRefused):
     """The reviewer's model family is the builder's: it would judge its own work."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, builder_model: str = "") -> None:
         super().__init__("reviewer_same_family", message)
-
-
-#: The worker's model settings, under both prefixes (``scf_contracts.env``).
-_MODEL_PREFIXES = tuple(sorted(scf_env.aliases(["SCF_MODEL_"])))
+        self.builder_model = builder_model
 
 
 def reviewer_model(
@@ -134,16 +147,75 @@ def ensure_heterogeneous(builder_model: str | None, reviewer: str) -> None:
         raise ReviewerRefused("reviewer_family_unknown", str(exc)) from exc
     if same:
         raise HomogeneousReviewerError(
-            f"reviewer {reviewer!r} is of the builder's family ({builder_model!r})"
+            f"reviewer {reviewer!r} is of the builder's family ({builder_model!r})",
+            builder_model=builder_model,
         )
 
 
-def _config_for(provider: str, model: str) -> ModelClientConfig | None:
-    """The worker's settings for ``provider``, whatever the builder's model is."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_MODEL_PREFIXES)}
-    return ModelClientConfig.from_env(
-        {**env, "SCF_MODEL_PROVIDER": provider, "SCF_MODEL_NAME": model}
-    )
+def builder_models(session: Session, builder: AgentRun) -> list[str | None]:
+    """Every model that wrote the commits ``builder`` left, the latest first (#944).
+
+    A run that fell back changed model, and a revision (#387) works on earlier runs'
+    commits, one per repository of a run over several (#381). ``None`` stands for a run
+    whose model nobody named.
+    """
+    earlier = session.scalars(
+        select(AgentRun).where(
+            AgentRun.workflow_run_id == builder.workflow_run_id,
+            AgentRun.workspace_id == builder.workspace_id,
+        )
+    ).all()
+    models: list[str | None] = []
+    seen, wrote = {builder.id}, [builder]
+    for run in wrote:  # grows with the runs each one revised
+        artifacts = _artifacts(run)
+        # Only an external runner can name the model it used (#262).
+        model = run.model or (artifacts.get(RUNNER_REPORT_KEY) or {}).get("model")
+        fell_back = artifacts.get(MODEL_FALLBACK_KEY) or {}
+        models += [fell_back["to"], model] if fell_back.get("to") else [model]
+        context = (run.inputs or {}).get("context") or {}
+        revised = [
+            context.get(REVISION_BRANCH_KEY) or {},
+            *(context.get(REVISION_BRANCHES_KEY) or {}).values(),
+        ]
+        heads = {r["head"] for r in revised if r.get("head")}
+        # Every run that left one of them: a revision leaves the repositories it did not
+        # change at the head an earlier run wrote.
+        for other in earlier:
+            if other.id not in seen and heads & _heads(other):
+                seen.add(other.id)
+                wrote.append(other)
+    return list(dict.fromkeys(models))
+
+
+def _artifacts(run: AgentRun) -> dict[str, Any]:
+    return (run.output or {}).get("artifacts") or {}
+
+
+def _heads(run: AgentRun) -> set[str]:
+    """The commit ``run`` left in each of its repositories."""
+    artifacts = _artifacts(run)
+    left = [artifacts, *(artifacts.get(REPOSITORIES_KEY) or [])]
+    return {entry["head_commit"] for entry in left if entry.get("head_commit")}
+
+
+def independent_model(model: str, role: str, builders: Sequence[str | None]) -> str:
+    """``model`` when no builder shares its family, else ``role``'s fallback when none
+    shares that one's (#944), else :class:`ReviewerRefused`."""
+    try:
+        for builder in builders:
+            ensure_heterogeneous(builder, model)
+        return model
+    except ReviewerRefused:
+        spare = fallback_model(role)
+        try:
+            for builder in builders if spare else ():
+                ensure_heterogeneous(builder, spare or "")
+        except ReviewerRefused:
+            spare = None
+        if spare is None:
+            raise
+        return spare
 
 
 def builder_that_runs(model: str | None) -> str | None:
@@ -153,7 +225,7 @@ def builder_that_runs(model: str | None) -> str | None:
     """
     if not (model or "").startswith("local-cli"):
         return model
-    config = _config_for(ProviderName.local_cli.value, "")
+    config = config_for(ProviderName.local_cli.value, "")
     if config is None or not config.bridge_url:
         return model
     try:
@@ -166,7 +238,7 @@ def builder_that_runs(model: str | None) -> str | None:
 def _cli_client(cli: CliName) -> ModelClient:
     """A client that runs ``cli`` through the CLI bridge, and no other CLI."""
     refused = "reviewer_not_configured"
-    config = _config_for(ProviderName.local_cli.value, "")
+    config = config_for(ProviderName.local_cli.value, "")
     if config is None or not config.bridge_url:
         raise ReviewerRefused(refused, f"the {cli} CLI needs the CLI bridge (SCF_CLI_BRIDGE_URL)")
     try:
@@ -213,13 +285,13 @@ def reviewer_client(model: str) -> ModelClient:
     if cli is not None:
         return _cli_client(cli)
     family = provider_family(model)
-    config = _config_for(family.value, model)
+    config = config_for(family.value, model)
     if config is None:
         raise ReviewerRefused(
             "reviewer_not_configured", f"no API key for the reviewer's provider {family.value}"
         )
     try:
-        return build_model_client(config, redactor=_default_redactor())
+        return resilient_client(config)
     except ModelClientError as exc:
         raise ReviewerRefused("reviewer_not_configured", str(exc)) from exc
 
@@ -232,12 +304,16 @@ def metered_check_client(
     workflow_run_id: uuid.UUID,
     task: Task,
     repository: str | None,
+    role: str = REVIEWER,
+    builders: Sequence[str | None] = (),
 ) -> Callable[[str], ModelClient]:
     """``make``'s clients for a run's checks, each call in the cost ledger (#899).
 
     The calls are keyed on the workflow run and its task, never on an agent run: a check's
     verifier or reviewer run is recorded after its calls. A spent hard cap over the task
     refuses the client, so the check pauses for a person as with no model configured.
+    ``role``'s fallback (#944) takes over only when it is independent of ``builders``, the
+    models that wrote what the check judges; with none named there is no fallback.
     """
     from scf_api.services.observability_analytics_service import build_analytics_service
 
@@ -259,7 +335,17 @@ def metered_check_client(
             task_id=task.id,
             project_id=task.project_id,
         )
-        return metered_model_client(make(model), scope)
+        client = make(model)
+        if builders:
+            cli = cli_named(model)
+            client = with_fallback(
+                client,
+                role,
+                provider="local_cli" if cli else provider_family(model).value,
+                model=model,
+                independent_of=builders,
+            )
+        return metered_model_client(client, scope)
 
     return build
 
@@ -356,5 +442,9 @@ def review_change(
         if result.status == RunStatus.SUCCEEDED
         else ReviewVerdict(verdict="request_changes", reason="reviewer_run_failed")
     )
-    station = {"truncated": truncated, "reviewer_model": reviewer, "builder_model": builder_model}
+    station = {
+        "truncated": truncated,
+        "reviewer_model": model_used(client, reviewer),
+        "builder_model": builder_model,
+    }
     return verdict.model_copy(update=station), objective, result

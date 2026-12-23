@@ -120,13 +120,18 @@ binds every activity except `scf.resume_agent`:
     `package-lock.json` changed with it. Without one, or for a NuGet version the gate
     cannot resolve, the gate cannot tell what installs: it passes a package that has
     no advisory at that severity in any version, and asks the builder to pin the
-    others. When OSV does not answer, the run pauses for a person: that is never a pass.
+    others. When OSV does not answer or the lookup is turned off, the check says that
+    the lookup did not run and the run pauses for a person: that is never a pass.
     - The worker sends OSV's API (`https://api.osv.dev`) the ecosystem, name and
       version of each added dependency, and nothing else. A PyPI or npm name its
       registry does not know is not sent; Go and NuGet names are sent as written, so
       use the mirror when those names are private.
-    - Offline, set `SCF_OSV_MIRROR_DIR` on the worker that runs the checks
-      (`temporal-worker`) to a directory holding
+    - `SCF_OSV_LOOKUP=false` (Helm: `config.osvLookup: false`) turns the API off. It is
+      on by default. Off and without a mirror, every change that adds a dependency
+      pauses for a person.
+    - Offline, set `SCF_OSV_MIRROR_DIR` (Helm: `config.osvMirrorDir`) to a directory
+      that `worker` and `temporal-worker` can both read, such as
+      `/srv/scf/worktrees/osv` on the Compose worktree volume, holding
       [OSV's data dumps](https://google.github.io/osv.dev/data/#data-dumps) as
       `PyPI/all.zip`, `npm/all.zip`, `Go/all.zip`, `crates.io/all.zip` and
       `NuGet/all.zip`. The API is then never called. A missing or broken dump pauses
@@ -262,7 +267,8 @@ binds every activity except `scf.resume_agent`:
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
     the reason: `reviewer_not_configured`, `reviewer_same_family`,
     `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
-    answer.
+    answer. Every model that wrote the change counts as the builder's, also one a
+    busy provider made it fall back to ([runbook](runbooks/live-model.md), #944).
   - **Each verdict**, its findings and both model ids are on the run's context
     under `reviews`.
 - **The red-team adversary** (#283) attacks a change the reviewer approved,
@@ -427,7 +433,8 @@ A governed run changes every repository its task names: one agent, one set of ga
 approval. A task gets several when a board route with several targets matches a labelled
 issue, or when `POST /agent/runs` names them in `repo_targets`; one is `primary`, and
 `depends_on` orders the merge. Names given twice, no or two primaries, a dependency
-cycle and `delivery: branch` are refused before anything is cloned.
+cycle and `delivery: branch` are refused before anything is cloned. Such a run needs
+`SCF_RUN_EXECUTOR=inline` ([run executor](self-hosting/reliability.md#run-executor)).
 
 - **The agent** gets a worktree and a sandbox per repository, each under that repository's
   own policy, and names the repository in every tool call. The run first claims its paths

@@ -283,6 +283,26 @@ def test_a_number_that_points_at_nothing_is_removed(factory) -> None:
     assert [s["number"] for s in sources_of(events)] == [1]
 
 
+def test_chat_finds_nothing_of_a_scenario(factory) -> None:
+    say(factory, "is led by", "Ana")
+    people = client(factory, None)
+    made = people.post("/world/scenarios", json={"name": "Apollo without Ana, but Zyx"})
+    said = {"subject": "Apollo", "phrase": "is led by", "value": "Zyx"}
+    path = f"/world/scenarios/{made.json()['id']}/changes"
+    kept = people.put(path, json={"changes": [{"action": "add", "statement": said}]})
+    assert kept.status_code == 200, kept.text
+    model = ScriptedModel(
+        [call("world_facts"), call("world_search", query="zyx"), call("world_changes")],
+        text="Ana leads it [[Ana]].",
+    )
+    events = ask(factory, model)
+    assert text_of(events) == "Ana leads it [1]."
+    read = "".join(str(m.content) for request in model.requests for m in request.messages)
+    assert "Ana" in read
+    # But for the question it was told to look for.
+    assert "zyx" not in read.lower().replace('"zyx"', "").replace("'zyx'", "")
+
+
 @pytest.mark.parametrize("found", [True, False], ids=["sources unused", "nothing found"])
 def test_an_answer_with_no_source_says_it_found_none(factory, found: bool) -> None:
     if found:

@@ -1,4 +1,5 @@
 suite: hardened securityContext (AC5)
+values: [./run-storage.yaml]
 templates:
   - templates/api/deployment.yaml
   - templates/worker/deployment.yaml

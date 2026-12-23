@@ -497,7 +497,8 @@ class Site:
             get_db: _get_db,
             get_current_principal: lambda: who,
             get_auth_service: lambda: self.auth,
-            get_settings: lambda: Settings(outbound_allowlist=[self.shop.owner.host]),
+            # The second is the proxy of `_stalling`, whatever the database's host is called.
+            get_settings: lambda: Settings(outbound_allowlist=[self.shop.owner.host, "127.0.0.1"]),
             get_chat_session_factory: lambda: self.factory,
             get_mcp_tool_registry: lambda: ToolRegistry(tools),
             get_chat_model: lambda: ChatModel(model, "test-model", "anthropic"),

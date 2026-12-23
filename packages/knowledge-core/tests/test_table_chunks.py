@@ -7,7 +7,12 @@ import time
 
 import pytest
 
-from scf_knowledge.chunking import chunk_markdown, chunk_paragraphs, csv_to_markdown
+from scf_knowledge.chunking import (
+    TABLE_RULE_RE,
+    chunk_markdown,
+    chunk_paragraphs,
+    csv_to_markdown,
+)
 
 HEAD = "| Plan | Price |\n| --- | --- |"
 
@@ -151,3 +156,10 @@ def test_a_csv_file_of_odd_quotes_takes_no_time() -> None:
     for text in (',"a",' + '"' * 400 + "x", '"' * 1_000_000, ',"' * 500_000):
         csv_to_markdown(text)
     assert time.perf_counter() - began < 2  # the first alone took 14 seconds
+
+
+def test_a_long_line_of_tabs_under_a_heading_row_is_read_at_once() -> None:
+    started = time.perf_counter()
+    assert TABLE_RULE_RE.match("\t" * 200_000) is None
+    assert TABLE_RULE_RE.match("  | --- | :-: |")
+    assert time.perf_counter() - started < 5  # it was 12 s, and grew with the square

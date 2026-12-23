@@ -1,4 +1,5 @@
 suite: the evaluation Temporal engine (#377)
+values: [./run-storage.yaml]
 release:
   name: scf
   namespace: scf

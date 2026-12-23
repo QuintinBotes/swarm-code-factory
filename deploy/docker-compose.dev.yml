@@ -64,6 +64,10 @@ x-python-env: &python-env
   <<: *persistence-env
   # Set it to force supervised mode everywhere, whatever the database says (#610).
   SCF_AUTONOMY_DISABLED: ${SCF_AUTONOMY_DISABLED:-}
+  # The vulnerability lookup at api.osv.dev: `false` turns it off; or a directory with a
+  # copy of OSV's data to read instead (docs/trust-layer.md).
+  SCF_OSV_LOOKUP: ${SCF_OSV_LOOKUP:-true}
+  SCF_OSV_MIRROR_DIR: ${SCF_OSV_MIRROR_DIR:-}
   SCF_ENV: development
   SCF_ENVIRONMENT: development
   SCF_DEBUG: "true"
@@ -113,6 +117,7 @@ x-python-env: &python-env
   # (SCF_ALLOW_SCRIPTED_AGENT=1 opts into the offline stub).
   SCF_MODEL_PROVIDER: ${SCF_MODEL_PROVIDER:-${FORGE_MODEL_PROVIDER:-}}
   SCF_MODEL_NAME: ${SCF_MODEL_NAME:-${FORGE_MODEL_NAME:-}}
+  SCF_MODEL_FALLBACKS: ${SCF_MODEL_FALLBACKS:-}
   SCF_MODEL_API_KEY: ${SCF_MODEL_API_KEY:-${FORGE_MODEL_API_KEY:-}}
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   OPENAI_API_KEY: ${OPENAI_API_KEY:-}

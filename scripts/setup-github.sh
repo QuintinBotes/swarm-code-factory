@@ -42,7 +42,13 @@ BRANCH="${2:-${BRANCH:-main}}"
 # path-filtered (deploy/helm/**), so requiring them would leave every non-Helm PR
 # stuck on a check that never runs.
 REQUIRED_CHECKS=(
-  "python (lint + types + tests)"
+  "python (lint + types)"
+  "python tests (api)"
+  "python tests (api n-z)"
+  "python tests (worker)"
+  "python tests (world)"
+  "python tests (agent-runtime)"
+  "python tests (rest)"
   "web (lint + build)"
   "security (sast + deps + secrets + sbom + matrix)"
   "secrets-config (fail-closed preflight)"

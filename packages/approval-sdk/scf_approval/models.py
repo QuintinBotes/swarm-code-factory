@@ -202,9 +202,13 @@ class ApprovalSummary(BaseModel, _Provenance):
     status: GateStatus
     title: str
     project_id: UUID | None = None
+    task_id: UUID | None = None
+    workflow_run_id: UUID | None = None
     risk_level: str = "info"
     requested_actor: str = "system"
     requested_at: datetime | None = None
+    #: Why the caller may not decide this pending gate; ``None`` when they may.
+    cannot_decide: str | None = None
 
 
 class ApprovalDecisionRequest(BaseModel):

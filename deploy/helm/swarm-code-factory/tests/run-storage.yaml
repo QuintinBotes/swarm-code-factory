@@ -1,0 +1,9 @@
+# What a render without a cluster must be told (#242): the storage that per-run Jobs share
+# and the cluster API's address. Placeholders for the render checks.
+sandbox:
+  kubernetes:
+    worktreeClaim: scf-worktrees
+runs:
+  egress:
+    clusterApi:
+      - { cidr: 10.0.0.1/32, port: 6443 }

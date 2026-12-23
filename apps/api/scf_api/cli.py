@@ -113,7 +113,7 @@ ADMIN_GROUP = "admin"
 SIGN_IN_LINK_COMMAND = "sign-in-link"
 
 
-def _admin_sign_in_link(workspace: str, email: str) -> int:
+def _admin_sign_in_link(workspace: str | None, email: str) -> int:
     """Print a single-use sign-in link for an administrator of ``workspace``, and its expiry.
 
     Whoever can run this on the server can become an administrator of any workspace
@@ -358,7 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     link = asub.add_parser(
         SIGN_IN_LINK_COMMAND, help="print a single-use sign-in link for a workspace administrator"
     )
-    link.add_argument("--workspace", required=True, help="workspace slug")
+    link.add_argument("--workspace", help="workspace slug; may be left out when only one exists")
     link.add_argument(
         "--email", required=True, help="an active administrator, or the first one to create"
     )

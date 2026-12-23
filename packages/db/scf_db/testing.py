@@ -53,6 +53,7 @@ _VALUES: dict[str, Any] = {
     "world_phrase_link.state": "active",
     "world_proposal.kind": "fact",
     "world_removal.reason_kind": "other",
+    "world_scenario_change.action": "withdraw",
 }
 #: Foreign keys that only the migrations make, by ``table.column``: the table referred to.
 _MIGRATED_KEYS = {

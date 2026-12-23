@@ -18,6 +18,9 @@ CHART_DIR = Path(__file__).resolve().parents[1] / "swarm-code-factory"
 VALUES_DEFAULT = CHART_DIR / "values.yaml"
 VALUES_EXAMPLE = CHART_DIR / "values.example.yaml"
 VALUES_PRODUCTION = CHART_DIR / "values-production.yaml"
+# The storage and cluster address that the default executor needs (#242): every render
+# without a cluster names them.
+RUN_STORAGE = ["-f", str(CHART_DIR / "tests" / "run-storage.yaml")]
 # Managed-cloud reference values (#409), each layered on the production profile.
 PLATFORM_EXAMPLES = {
     name: CHART_DIR / "examples" / f"values-{name}.yaml" for name in ("eks", "gke", "aks")
@@ -76,7 +79,7 @@ def require_helm() -> str:
 @cache
 def _render_text(profile: str) -> str:
     helm = require_helm()
-    args = [helm, "template", "scf", str(CHART_DIR), *PROFILES[profile]]
+    args = [helm, "template", "scf", str(CHART_DIR), *RUN_STORAGE, *PROFILES[profile]]
     result = subprocess.run(args, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise AssertionError(f"helm template ({profile}) failed:\n{result.stderr}")

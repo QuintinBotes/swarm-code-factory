@@ -162,8 +162,17 @@ export function disputedFacts(
  * A fact's valid time as `from – to` ("unknown" start, "open" end), or the day it was
  * known true on when nobody knows its start.
  */
-export function formatValidRange(fact: FactOut): string {
-  const known = formatValidBound(fact.known_on, fact.known_on_precision);
+export function formatValidRange(
+  fact: Pick<
+    FactOut,
+    "valid_from" | "valid_from_precision" | "valid_to" | "valid_to_precision"
+  > &
+    Partial<Pick<FactOut, "known_on" | "known_on_precision">>,
+): string {
+  const known = formatValidBound(
+    fact.known_on ?? null,
+    fact.known_on_precision ?? "unknown",
+  );
   if (!fact.valid_from && known) {
     const end = formatValidBound(fact.valid_to, fact.valid_to_precision);
     return `known true on ${known}${end ? `, until ${end}` : ""}`;

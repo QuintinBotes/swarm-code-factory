@@ -1,4 +1,5 @@
 suite: the in-chart evaluation datastores (#382)
+values: [./run-storage.yaml]
 release:
   name: scf
   namespace: scf

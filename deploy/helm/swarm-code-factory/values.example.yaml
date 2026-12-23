@@ -2,7 +2,8 @@
 #
 # Used by CI (`helm template`/render-contract) and referenced by
 # docs/self-hosting/kubernetes.md. Layered on top of values.yaml defaults; only
-# the values an evaluator must set are listed here.
+# the values an evaluator must set are listed here. It also needs either
+# sandbox.kubernetes.worktreeClaim (shared storage for runs) or runs.executor=inline.
 #
 #   helm install scf deploy/helm/swarm-code-factory -n scf -f values.example.yaml \
 #     --set secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \

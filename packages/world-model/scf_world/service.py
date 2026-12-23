@@ -459,6 +459,107 @@ def _in_use(what: str, facts: str, named_by: Sequence[str]) -> str:
 REFRESH_ACTOR = "scf:refresh"
 
 
+def named_among(
+    things: Iterable[tuple[EntityData, Sequence[str]]],
+    name: str,
+    *,
+    type_key: str | None,
+    classes: Mapping[str, ClassDef],
+) -> EntityData | None:
+    """The first of ``things`` that ``name`` stands for: exactly, or else but for a suffix."""
+    compatible = [
+        (entity, names)
+        for entity, names in things
+        if types_compatible(entity.type_key, type_key, classes)
+    ]
+    target = normalise_name(name)
+    if target:
+        for entity, candidate_names in compatible:
+            if any(
+                candidate.strip() and normalise_name(candidate) == target
+                for candidate in candidate_names
+            ):
+                return entity
+    for entity, candidate_names in compatible:
+        if any(names_match(name, candidate) for candidate in candidate_names):
+            return entity
+    return None
+
+
+def as_held(statement: Statement, fact_id: uuid.UUID, *, now: datetime) -> FactData:
+    """The fact that ``statement`` would be, for what is only worked out with."""
+    return FactData(
+        id=fact_id,
+        subject_id=statement.subject_id,
+        phrase=statement.phrase,
+        predicate_key=statement.predicate_key,
+        object_id=statement.object_id,
+        value=statement.value,
+        value_norm=statement.value_norm,
+        layer=statement.layer,
+        mood=statement.mood,
+        qualifiers=dict(statement.qualifiers),
+        confidence=statement.confidence,
+        valid_from=statement.valid_from.instant,
+        valid_from_precision=statement.valid_from.precision,
+        valid_to=statement.valid_to.instant,
+        valid_to_precision=statement.valid_to.precision,
+        end_derived=statement.end_derived,
+        end_after_period=statement.valid_to.end_after_period,
+        source_kind=SourceKind.PERSON,
+        actor="",
+        proposal_id=None,
+        supersedes_id=None,
+        dedup_key=dedup_key(statement),
+        recorded_at=now,
+        invalidated_at=None,
+        invalidated_reason=None,
+    )
+
+
+def contradictions(
+    held: Sequence[FactData],
+    relations: Mapping[str, RelationDef],
+    *,
+    ruled_out: Iterable[Conflict],
+    violations: Iterable[Violation],
+    tick: Callable[[], object] = lambda: None,
+) -> list[Conflict]:
+    """What is ``ruled_out`` among the facts of a moment, successions without an order among
+    the stated facts ``held`` at any, and what follows from those against what is stated."""
+    found = list(ruled_out)
+    states = [relation for relation in relations.values() if relation.kind is RelationKind.STATE]
+    sides: list[tuple[Literal["subject", "object"], set[str]]] = [
+        ("subject", {relation.key for relation in states if relation.functional}),
+        ("object", {relation.key for relation in states if relation.inverse_functional}),
+    ]
+    for side, keys in sides:
+        of_keys = [f for f in held if f.predicate_key in keys]
+        found.extend(compute_ends(of_keys, side=side, tick=tick)[1])
+    typed = {fact.id for fact in held if fact.layer is Layer.TYPED}
+    found.extend(
+        Conflict(
+            kind="reasoning_violation",
+            predicate_key=violation.predicate_key,
+            subject_id=violation.subject_id,
+            object_id=violation.object_id,
+            fact_ids=(
+                violation.asserted_fact_id,
+                *(
+                    premise
+                    for premise in violation.premise_ids
+                    if premise in typed and premise != violation.asserted_fact_id
+                ),
+            ),
+            detail=violation.detail,
+        )
+        for violation in violations
+    )
+    return sorted(
+        found, key=lambda c: (c.kind, c.predicate_key or "", tuple(str(i) for i in c.fact_ids))
+    )
+
+
 class WorldModelService:
     """Orchestrates the pure domain modules over the repository."""
 
@@ -871,27 +972,23 @@ class WorldModelService:
         normalised match always wins, even over an older entity that only
         matches after corporate-suffix stripping.
         """
-        classes = self._classes_map(workspace_id)
+        return named_among(
+            self._nameable(workspace_id, now=now),
+            name,
+            type_key=type_key,
+            classes=self._classes_map(workspace_id),
+        )
+
+    def _nameable(
+        self, workspace_id: uuid.UUID, *, now: datetime
+    ) -> list[tuple[EntityData, list[str]]]:
+        """The things a name can stand for, each with its names, the earliest first."""
         names = self._names_by_entity(workspace_id, now=now)
-        compatible: list[tuple[EntityData, list[str]]] = []
-        for entity in self._repo.list_entities(workspace_id):
-            if entity.described:
-                continue  # described things are never recalled
-            if not types_compatible(entity.type_key, type_key, classes):
-                continue
-            compatible.append((entity, [entity.label, *names.get(entity.id, [])]))
-        target = normalise_name(name)
-        if target:
-            for entity, candidate_names in compatible:
-                if any(
-                    candidate.strip() and normalise_name(candidate) == target
-                    for candidate in candidate_names
-                ):
-                    return entity
-        for entity, candidate_names in compatible:
-            if any(names_match(name, candidate) for candidate in candidate_names):
-                return entity
-        return None
+        return [
+            (entity, [entity.label, *names.get(entity.id, [])])
+            for entity in self._repo.list_entities(workspace_id)
+            if not entity.described  # described things are never recalled
+        ]
 
     def _assert_known_as(
         self,
@@ -1052,6 +1149,16 @@ class WorldModelService:
     def _validate_statement(
         self, workspace_id: uuid.UUID, statement: Statement
     ) -> tuple[Statement, RelationDef | None]:
+        fitted = self._fitted(workspace_id, statement)
+        self._entity_or_404(workspace_id, statement.subject_id)
+        if statement.object_id is not None:
+            self._entity_or_404(workspace_id, statement.object_id)
+        return fitted
+
+    def _fitted(
+        self, workspace_id: uuid.UUID, statement: Statement
+    ) -> tuple[Statement, RelationDef | None]:
+        """``statement`` as its relation has it, and that relation; its things are not checked."""
         if statement.layer is Layer.DERIVED:
             raise WorldValidationError("derived facts are written only by reasoning")
         relation: RelationDef | None = None
@@ -1083,15 +1190,12 @@ class WorldModelService:
                 raise WorldValidationError("a state span needs valid_to after valid_from")
         elif statement.layer is Layer.TYPED:
             raise WorldValidationError("a typed fact needs a predicate_key")
-        self._entity_or_404(workspace_id, statement.subject_id)
-        if statement.object_id is not None:
-            self._entity_or_404(workspace_id, statement.object_id)
         return self._adjust_for_relation(statement, relation), relation
 
     def _parse_input_bound(self, text: str | None, *, is_end: bool) -> WorldBound:
         try:
             return parse_bound(text, is_end=is_end)
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             raise WorldValidationError(str(exc)) from exc
 
     def _check_type(self, workspace_id: uuid.UUID, type_key: str | None) -> None:
@@ -1111,10 +1215,38 @@ class WorldModelService:
         proposal_id: uuid.UUID | None,
         now: datetime,
     ) -> tuple[Statement, tuple[uuid.UUID, ...], tuple[uuid.UUID, ...]]:
-        self._check_type(workspace_id, inp.subject_type)
-        self._check_type(workspace_id, inp.object_type)
         created_ids: list[uuid.UUID] = []
         typed_ids: list[uuid.UUID] = []
+
+        def named(name: str, type_key: str | None) -> uuid.UUID:
+            thing, made, typed = self._recall_or_create(
+                workspace_id,
+                name,
+                type_key=type_key,
+                source_kind=source_kind,
+                actor=actor,
+                proposal_id=proposal_id,
+                evidence=None,
+                now=now,
+            )
+            if made:
+                created_ids.append(thing.id)
+            if typed:
+                typed_ids.append(thing.id)
+            return thing.id
+
+        statement = self._statement_of(workspace_id, inp, named)
+        return statement, tuple(created_ids), tuple(typed_ids)
+
+    def _statement_of(
+        self,
+        workspace_id: uuid.UUID,
+        inp: StatementInput,
+        named: Callable[[str, str | None], uuid.UUID],
+    ) -> Statement:
+        """What a caller claims, with ``named`` giving the thing of a name and a kind."""
+        self._check_type(workspace_id, inp.subject_type)
+        self._check_type(workspace_id, inp.object_type)
         if (inp.subject_id is None) == (inp.subject_name is None):
             raise WorldValidationError("give exactly one of subject_id and subject_name")
         targets = sum(
@@ -1126,42 +1258,14 @@ class WorldModelService:
             subject_id = self._entity_or_404(workspace_id, inp.subject_id).id
         else:
             assert inp.subject_name is not None
-            subject, made, typed = self._recall_or_create(
-                workspace_id,
-                inp.subject_name,
-                type_key=inp.subject_type,
-                source_kind=source_kind,
-                actor=actor,
-                proposal_id=proposal_id,
-                evidence=None,
-                now=now,
-            )
-            if made:
-                created_ids.append(subject.id)
-            if typed:
-                typed_ids.append(subject.id)
-            subject_id = subject.id
+            subject_id = named(inp.subject_name, inp.subject_type)
         object_id: uuid.UUID | None = None
         if inp.object_id is not None:
             object_id = self._entity_or_404(workspace_id, inp.object_id).id
         elif inp.object_name is not None:
-            found, made, typed = self._recall_or_create(
-                workspace_id,
-                inp.object_name,
-                type_key=inp.object_type,
-                source_kind=source_kind,
-                actor=actor,
-                proposal_id=proposal_id,
-                evidence=None,
-                now=now,
-            )
-            if made:
-                created_ids.append(found.id)
-            if typed:
-                typed_ids.append(found.id)
-            object_id = found.id
+            object_id = named(inp.object_name, inp.object_type)
         layer = inp.layer or (Layer.TYPED if inp.predicate_key else Layer.OPEN)
-        statement = Statement(
+        return Statement(
             subject_id=subject_id,
             phrase=inp.phrase,
             predicate_key=inp.predicate_key,
@@ -1174,7 +1278,6 @@ class WorldModelService:
             valid_from=self._parse_input_bound(inp.valid_from_text, is_end=False),
             valid_to=self._parse_input_bound(inp.valid_to_text, is_end=True),
         )
-        return statement, tuple(created_ids), tuple(typed_ids)
 
     # --- writes -------------------------------------------------------- #
 
@@ -1227,33 +1330,7 @@ class WorldModelService:
             sides.append("subject")
         if relation.inverse_functional:
             sides.append("object")
-        provisional = FactData(
-            id=uuid.uuid4(),
-            subject_id=statement.subject_id,
-            phrase=statement.phrase,
-            predicate_key=statement.predicate_key,
-            object_id=statement.object_id,
-            value=statement.value,
-            value_norm=statement.value_norm,
-            layer=statement.layer,
-            mood=statement.mood,
-            qualifiers=dict(statement.qualifiers),
-            confidence=statement.confidence,
-            valid_from=statement.valid_from.instant,
-            valid_from_precision=statement.valid_from.precision,
-            valid_to=statement.valid_to.instant,
-            valid_to_precision=statement.valid_to.precision,
-            end_derived=statement.end_derived,
-            end_after_period=statement.valid_to.end_after_period,
-            source_kind=SourceKind.PERSON,
-            actor="",
-            proposal_id=None,
-            supersedes_id=None,
-            dedup_key=dedup_key(statement),
-            recorded_at=now,
-            invalidated_at=None,
-            invalidated_reason=None,
-        )
+        provisional = as_held(statement, uuid.uuid4(), now=now)
         live = [
             fact
             for fact in self._repo.group_facts(workspace_id, as_of=now, predicate_key=relation.key)
@@ -2106,15 +2183,29 @@ class WorldModelService:
         workspace_id: uuid.UUID,
         entity_id: uuid.UUID | None = None,
         *,
+        entity_ids: Sequence[uuid.UUID] | None = None,
         since: datetime | None = None,
         until: datetime | None = None,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[ChangeEvent]:
-        """Facts recorded or invalidated, about one thing or any, newest first."""
+        """Facts recorded or invalidated, about one thing, some or any, newest first."""
+        about = None
+        if entity_id is not None:
+            about = self._all_of(workspace_id, entity_id)
+        elif entity_ids is not None:
+            merges = self._merge_map(workspace_id, as_of=self._now())
+            about = sorted(
+                {
+                    same
+                    for thing in entity_ids
+                    for same in self._closure_ids(self._resolve_id(thing, merges), merges)
+                },
+                key=str,
+            )
         rows = self._repo.fact_changes(
             workspace_id,
-            self._all_of(workspace_id, entity_id) if entity_id is not None else None,
+            about,
             since=ensure_utc(since) if since is not None else None,
             until=ensure_utc(until) if until is not None else None,
             limit=limit,
@@ -2198,16 +2289,9 @@ class WorldModelService:
             if entity_id is not None:
                 self._entity_or_404(workspace_id, entity_id)
         now = self._now()
-        removals = self._repo.removals(workspace_id)
-        if removals.refuses(
-            removals.statement(
-                _given(inp.subject_id, inp.subject_name),
-                _given(inp.phrase, inp.predicate_key),
-                _given(inp.object_id, inp.object_name, inp.value),
-            )
-        ):
-            raise RemovedError("this fact was removed for good, so it can't be suggested again")
-        self._proposal_type_conflict(workspace_id, inp, now=now)  # refuses an unknown relation
+        self.refuse_removed(workspace_id, inp)
+        if inp.predicate_key is not None and not self.get_relation(workspace_id, inp.predicate_key):
+            raise WorldValidationError(f"unknown relation key {inp.predicate_key!r}")
         payload: dict[str, Any] = {"statement": inp.to_payload(), "identity": inp.identity()}
         if evidence is not None:
             payload["evidence"] = dict(evidence)
@@ -2220,6 +2304,42 @@ class WorldModelService:
             rationale=rationale,
             gate={},
             now=now,
+        )
+
+    def refuse_removed(self, workspace_id: uuid.UUID, inp: StatementInput) -> None:
+        """Raise when ``inp`` says what was removed for good."""
+        removals = self._repo.removals(workspace_id)
+        if removals.refuses(
+            removals.statement(
+                _given(inp.subject_id, inp.subject_name),
+                _given(inp.phrase, inp.predicate_key),
+                _given(inp.object_id, inp.object_name, inp.value),
+            )
+        ):
+            raise RemovedError("this fact was removed for good, so it can't be suggested again")
+
+    def suggest_withdrawal(
+        self,
+        workspace_id: uuid.UUID,
+        fact_id: uuid.UUID,
+        *,
+        proposer_kind: SourceKind,
+        proposer: str,
+        rationale: str,
+    ) -> ProposalData:
+        """Suggest that a fact is withdrawn; somebody else decides."""
+        if not self.get_fact(workspace_id, fact_id).is_live:
+            raise ConflictError(f"fact {fact_id} is already withdrawn")
+        return self._repo.insert_proposal(
+            workspace_id,
+            kind="withdraw",
+            payload={},
+            proposer_kind=proposer_kind,
+            proposer=proposer,
+            rationale=rationale,
+            gate={},
+            now=self._now(),
+            fact_id=fact_id,
         )
 
     def gate_inputs(
@@ -3059,58 +3179,25 @@ class WorldModelService:
         merged = self._merged_view(
             workspace_id, [known_by(fact, now) for fact in holding], as_of=now
         )
-        found = functional_conflicts(merged, relations)
-        found.extend(self._ruled_out(workspace_id, merged, relations, as_of=now))
-
         held = self._merged_view(
             workspace_id,
             [fact for fact in held_all if fact.layer is not Layer.DERIVED],
             as_of=now,
         )
-        functional_keys = {
-            relation.key
-            for relation in relations.values()
-            if relation.kind is RelationKind.STATE and relation.functional
-        }
-        inverse_keys = {
-            relation.key
-            for relation in relations.values()
-            if relation.kind is RelationKind.STATE and relation.inverse_functional
-        }
-        _, unordered_subject = compute_ends(
-            [fact for fact in held if fact.predicate_key in functional_keys],
-            side="subject",
+        _, violations, _ = _derive_pure(
+            [fact for fact in held if fact.layer is Layer.TYPED], list(relations.values())
         )
-        _, unordered_object = compute_ends(
-            [fact for fact in held if fact.predicate_key in inverse_keys],
-            side="object",
+        found = contradictions(
+            held,
+            relations,
+            ruled_out=[
+                *functional_conflicts(merged, relations),
+                *self._ruled_out(workspace_id, merged, relations, as_of=now),
+            ],
+            violations=violations,
         )
-        found.extend(unordered_subject)
-        found.extend(unordered_object)
-
-        asserted = [fact for fact in held if fact.layer is Layer.TYPED]
-        _, violations, _ = _derive_pure(asserted, list(relations.values()))
-        asserted_ids = {fact.id for fact in asserted}
-        for violation in violations:
-            fact_ids = [violation.asserted_fact_id]
-            fact_ids.extend(
-                premise
-                for premise in violation.premise_ids
-                if premise in asserted_ids and premise != violation.asserted_fact_id
-            )
-            found.append(
-                Conflict(
-                    kind="reasoning_violation",
-                    predicate_key=violation.predicate_key,
-                    subject_id=violation.subject_id,
-                    object_id=violation.object_id,
-                    fact_ids=tuple(fact_ids),
-                    detail=violation.detail,
-                )
-            )
         dismissed = self._repo.dismissed_conflicts(workspace_id)
         found = [conflict for conflict in found if conflict.key not in dismissed]
-        found.sort(key=lambda c: (c.kind, c.predicate_key or "", tuple(str(i) for i in c.fact_ids)))
         return found
 
     def dismiss_conflict(

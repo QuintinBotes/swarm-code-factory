@@ -23,8 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from scf_reader.child import OUTPUT_BYTES
-from scf_reader.kinds import KINDS, MAX_FILE_BYTES, Kind, Refused, kind_of, named
+from scf_reader.kinds import KINDS, MAX_FILE_BYTES, OUTPUT_BYTES, Kind, Refused, kind_of, named
 
 __all__ = ["PORT", "read_apart", "serve"]
 

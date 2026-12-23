@@ -28,7 +28,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "swarm-code-factory.workerServiceAccountName" . }}
-      {{- if .Values.sandbox.kubernetes.enabled }}
+      {{- if include "swarm-code-factory.podSandboxes" . }}
       automountServiceAccountToken: true
       {{- end }}
       {{- include "swarm-code-factory.imagePullSecrets" . | nindent 6 }}

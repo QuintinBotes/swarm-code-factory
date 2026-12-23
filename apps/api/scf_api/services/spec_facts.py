@@ -25,7 +25,7 @@ from typing import Any
 from urllib.parse import quote
 
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, event, select, text
+from sqlalchemy import Row, delete, event, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -750,20 +750,19 @@ def _not_recorded(
             )
 
 
-def inbox_items(session: Session, workspace_id: uuid.UUID, user_id: uuid.UUID) -> list[InboxItem]:
-    """What this person is told of the specs they approved or last wrote.
-
-    That a fact changed since the approval, or that the facts could not be recorded.
-    """
-    items = list(_not_recorded(session, workspace_id, user_id))
-    world = make_world_service(session)
+def newest_approvals(
+    session: Session, workspace_id: uuid.UUID
+) -> list[tuple[DecisionData, Row[Any]]]:
+    """The last approval of each spec, with the version it approved: its ``spec_id``,
+    ``version_number``, ``spec_key``, ``name`` and ``created_by``."""
     newest: dict[uuid.UUID, DecisionData] = {}
-    for decision in world.repository.decisions_about(workspace_id, "spec:"):
+    repository = make_world_service(session).repository
+    for decision in repository.decisions_about(workspace_id, "spec:"):
         spec_id = _spec_of(decision)
         if spec_id not in newest or _version_of(newest[spec_id]) < _version_of(decision):
             newest[spec_id] = decision
     if not newest:
-        return items
+        return []
     versions = {
         (row.spec_id, row.version_number): row
         for row in session.execute(
@@ -776,10 +775,23 @@ def inbox_items(session: Session, workspace_id: uuid.UUID, user_id: uuid.UUID) -
             ).where(SpecVersion.workspace_id == workspace_id, SpecVersion.spec_id.in_(newest))
         )
     }
+    return [
+        (decision, version)
+        for spec_id, decision in newest.items()
+        if (version := versions.get((spec_id, _version_of(decision)))) is not None
+    ]
+
+
+def inbox_items(session: Session, workspace_id: uuid.UUID, user_id: uuid.UUID) -> list[InboxItem]:
+    """What this person is told of the specs they approved or last wrote.
+
+    That a fact changed since the approval, or that the facts could not be recorded.
+    """
+    items = list(_not_recorded(session, workspace_id, user_id))
+    world = make_world_service(session)
     mine = {}
-    for spec_id, decision in newest.items():
-        version = versions.get((spec_id, _version_of(decision)))
-        if version is not None and str(user_id) in (
+    for decision, version in newest_approvals(session, workspace_id):
+        if str(user_id) in (
             str(version.created_by),
             *_approvers(decision.links.get("approvals") or [{"actor": decision.actor}]),
         ):

@@ -141,6 +141,9 @@ class SandboxSettings(BaseModel):
     #: Where the worker mounts ``worktree_volume``; run checkouts are made under it so a
     #: container sandbox can mount one run's directory. Empty: the system temp directory.
     worktree_root: str = ""
+    #: Which directory of the volume is mounted there; empty for the whole volume. A run
+    #: Job sees only its own area, and its sandbox pods mount from the whole claim (#241).
+    worktree_subpath: str = ""
     #: Mount the run's checkout read-only: set by a report run, never from env (#649).
     read_only_workspace: bool = False
     cpus: float = 2.0
@@ -223,6 +226,7 @@ class SandboxSettings(BaseModel):
             allowed_images=tuple(_split_csv(e.get("SCF_SANDBOX_ALLOWED_IMAGES"))),
             worktree_volume=e.get("SCF_SANDBOX_WORKTREE_VOLUME", defaults.worktree_volume),
             worktree_root=e.get("SCF_SANDBOX_WORKTREE_ROOT", defaults.worktree_root),
+            worktree_subpath=e.get("SCF_SANDBOX_WORKTREE_SUBPATH", defaults.worktree_subpath),
             cpus=float(e.get("SCF_SANDBOX_CPUS", defaults.cpus)),
             memory_mb=int(e.get("SCF_SANDBOX_MEMORY_MB", defaults.memory_mb)),
             pids_limit=int(e.get("SCF_SANDBOX_PIDS_LIMIT", defaults.pids_limit)),

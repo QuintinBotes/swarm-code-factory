@@ -45,12 +45,15 @@ from scf_db.models.world import (
     WorldProposal,
     WorldRemoval,
     WorldRule,
+    WorldScenario,
+    WorldScenarioChange,
     WorldSpeaker,
 )
 from scf_knowledge.removed import (
     Removals,
     least_words,
     mask_passages,
+    one_row,
     strings,
     title_of,
     widened,
@@ -211,12 +214,16 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
+        repeats = self._repeats(covered, names, match)
+        edits["world_scenario"], edits["world_scenario_change"] = self._scenarios(
+            covered, names, repeats, match
+        )
         # A thing that nothing else is said of loses its names too.
         lost = {words(name) for thing in things for name in names[thing]}
         read = self._read_in_database(covered, names, lost, match)
         asked = self._asked(read)
         edits["world_message"], edits["world_conversation"] = self._chats(
-            covered, names, match, read, set(asked.values())
+            covered, repeats, match, read, set(asked.values())
         )
         edits["world_database_question"] = dict.fromkeys(asked, REMOVED_TEXT)
         documents = list(edits["world_document"])
@@ -685,21 +692,14 @@ class _Planner:
             for source_id, path in self.session.execute(query)
         }
 
-    def _chats(
+    def _repeats(
         self,
         covered: dict[uuid.UUID, FactData],
         names: dict[uuid.UUID, set[str]],
         match: _Match,
-        read: _Read,
-        asked: set[str],
-    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
-        """The chat messages and titles that go (#774), in every conversation of the workspace.
-
-        Those that rest on such a fact, for they say it in their own words, and those that
-        repeat a quote, or a fact's value beside a name of what it is about, in their sources
-        too. A value alone says nothing of that fact: the words can be a person's own notes.
-        Only a chat that read a database is held to more, as the question itself is: its rows
-        name no fact.
+    ) -> Callable[[object], bool]:
+        """Whether something repeats a quote, or a fact's value beside a name of what it is
+        about. A value alone says nothing of that fact: the words can be a person's own notes.
         """
         pairs = []
         for fact in covered.values():
@@ -709,11 +709,8 @@ class _Planner:
             if fact.predicate_key == KNOWN_AS_KEY:
                 about -= values
             pairs.append((about, values))
-        of = WorldMessage
-        cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
-        ids = {str(fact_id) for fact_id in covered}
 
-        def goes(item: object) -> bool:
+        def repeats(item: object) -> bool:
             texts = [f" {words(text)} " for text in strings(item)]
             return match.holds(item) or any(
                 any(f" {name} " in text for name in about)
@@ -721,6 +718,70 @@ class _Planner:
                 for text in texts
                 for about, values in pairs
             )
+
+        return repeats
+
+    def _scenarios(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        repeats: Callable[[object], bool],
+        match: _Match,
+    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
+        """The scenarios' names, and what their changes say, that go (#783): what replaces such
+        a fact, says it again, or has its value beside a thing it is about."""
+        titles = self.session.execute(
+            select(WorldScenario.id, WorldScenario.name).where(
+                WorldScenario.workspace_id == self.workspace_id,
+                holds_any(match.all_needles, WorldScenario.name),
+            )
+        )
+        of = WorldScenarioChange
+        # A change names a thing by its id, or by a name.
+        about = {str(thing) for thing in self._named_in(covered)}
+        about |= {words(name) for fact in covered.values() for name in names[fact.subject_id]}
+        rows = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                or_(of.fact_id.in_(list(covered)), holds_any(match.all_needles, of.payload)),
+            )
+        )
+
+        def goes(change: WorldScenarioChange) -> bool:
+            return bool(change.payload) and (
+                change.fact_id in covered
+                or match.holds(change.payload)
+                or match.quotes.stated_in(change.payload)
+                or (
+                    match.says_any(change.payload)
+                    and any(
+                        text in about or words(text) in about for text in strings(change.payload)
+                    )
+                )
+            )
+
+        return (
+            {row_id: REMOVED_TEXT for row_id, name in titles if repeats(name)},
+            {row.id: REMOVED_TEXT for row in rows if goes(row)},
+        )
+
+    def _chats(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        repeats: Callable[[object], bool],
+        match: _Match,
+        read: _Read,
+        asked: set[str],
+    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
+        """The chat messages and titles that go (#774), in every conversation of the workspace.
+
+        Those that rest on such a fact, for they say it in their own words, and those that
+        repeat it, in their sources too. Only a chat that read a database is held to more, as
+        the question itself is: its rows name no fact.
+        """
+        of = WorldMessage
+        cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
+        ids = {str(fact_id) for fact_id in covered}
 
         # An answer need not cite the rows, and an earlier removal took the sources of what it
         # blanked: a chat with one of the questions that go, or a blank message, counts too.
@@ -751,14 +812,14 @@ class _Planner:
             {
                 row.id: REMOVED_TEXT
                 for row in messages
-                if goes((row.text, row.sources))
+                if repeats((row.text, row.sources))
                 or any(s["id"] in ids for s in row.sources)
                 or (row.conversation_id in in_database and read.goes((row.text, row.sources)))
             },
             {
                 row_id: REMOVED_TEXT
                 for row_id, title in titles
-                if goes(title) or (row_id in in_database and read.goes(title))
+                if repeats(title) or (row_id in in_database and read.goes(title))
             },
         )
 
@@ -868,11 +929,14 @@ def _masked_then(match: _Match, path: str | None, rows: Sequence[Passage]) -> di
     sizes: dict[uuid.UUID, int] = {}
 
     def reach(at: int, step: int) -> int:
-        """The last of the neighbours on one side that can share a quote with a passage."""
+        """The last of the neighbours on one side that can share a quote with a passage, or
+        the cells of a row."""
         room = match.quotes.longest - 1
-        while room > 0 and 0 <= at + step < len(then):
+        while 0 <= at + step < len(then):
+            row = then[at + step]
+            if room <= 0 and not one_row(path, then[at], row):
+                break
             at += step
-            row = then[at]
             if row.id not in sizes:
                 sizes[row.id] = least_words(path, row.content)
             room -= sizes[row.id]
@@ -1045,6 +1109,16 @@ def remove_fact(
         .where(WorldConversation.id.in_(plan.rows["world_conversation"]))
         .values(title=REMOVED_TEXT, updated_at=now)
     )
+    session.execute(
+        update(WorldScenario)
+        .where(WorldScenario.id.in_(plan.rows["world_scenario"]))
+        .values(name=REMOVED_TEXT, updated_at=now)
+    )
+    session.execute(
+        update(WorldScenarioChange)
+        .where(WorldScenarioChange.id.in_(plan.rows["world_scenario_change"]))
+        .values(payload={}, updated_at=now)
+    )
     for asked in session.scalars(
         select(WorldDatabaseQuestion).where(
             WorldDatabaseQuestion.id.in_(plan.rows["world_database_question"])
@@ -1162,6 +1236,10 @@ def _forget_responses(session: Session, plan: RemovalPlan) -> None:
     judged = select(WorldOpinion.proposal_id).where(WorldOpinion.id.in_(plan.rows["world_opinion"]))
     changed = {str(row_id) for ids in plan.rows.values() for row_id in ids}
     changed |= {str(proposal_id) for proposal_id in session.scalars(judged)}
+    # An answer with a scenario's changes names the scenario, and an added fact by its words only.
+    of = WorldScenarioChange
+    tried = select(of.scenario_id).where(of.id.in_(plan.rows["world_scenario_change"]))
+    changed |= {str(scenario_id) for scenario_id in session.scalars(tried)}
     for row in session.scalars(select(IdempotencyKey)):
         body = base64.b64decode(row.response.get("body_b64", "")).decode(errors="replace")
         if plan.match.holds(body) or any(row_id in body for row_id in changed):

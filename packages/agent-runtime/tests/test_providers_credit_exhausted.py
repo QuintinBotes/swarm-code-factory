@@ -15,6 +15,7 @@ from scf_agent.providers import (
     AnthropicModelClient,
     ModelClientError,
     ModelCreditExhausted,
+    ModelProviderBusy,
     OpenAIModelClient,
 )
 from scf_api.observability.redaction import redact_text
@@ -63,7 +64,7 @@ ANTHROPIC_CASES = [
             status_code=429,
             body=_anthropic_body("rate_limit_error", "Number of request tokens has exceeded."),
         ),
-        ModelClientError,
+        ModelProviderBusy,
         id="rate_limit",
     ),
     pytest.param(
@@ -86,7 +87,7 @@ OPENAI_CASES = [
     ),
     pytest.param(
         _SDKError("Error code: 429", status_code=429, code="rate_limit_exceeded"),
-        ModelClientError,
+        ModelProviderBusy,
         id="rate_limit",
     ),
     pytest.param(RuntimeError("connection reset"), ModelClientError, id="unmapped"),

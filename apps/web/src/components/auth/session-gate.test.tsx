@@ -113,16 +113,16 @@ describe("SessionGate", () => {
       </SessionGate>,
     );
 
-    await user.type(await screen.findByLabelText("Work email"), "ada@nowhere.com");
+    await user.type(await screen.findByLabelText("Work email"), "o'neil@nowhere.com");
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
     const message = await screen.findByTestId("sign-in-no-provider");
     expect(message).toHaveTextContent(/No identity provider/);
     expect(message).toHaveTextContent(
-      "scf-cli admin sign-in-link --workspace <workspace> --email <administrator's email>",
+      "scf-cli admin sign-in-link --email='o'\\''neil@nowhere.com'",
     );
-    // The command's arguments are placeholders: nothing of the server or the address typed.
-    expect(message).not.toHaveTextContent(/scf\.test|nowhere\.com/);
+    // Only what the visitor typed, quoted for a shell: nothing of the server.
+    expect(message).not.toHaveTextContent(/scf\.test|--workspace/);
     expect(screen.queryByTestId("sign-in-error")).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/api key/i)).not.toBeInTheDocument();
     expect(navigate).not.toHaveBeenCalled();

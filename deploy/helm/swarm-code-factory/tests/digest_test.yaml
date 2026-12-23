@@ -6,6 +6,7 @@ templates:
   - templates/mcp-gateway/deployment.yaml
   - templates/job-migrate.yaml
 values:
+  - ./run-storage.yaml
   - ../values-production.yaml
 tests:
   - it: every workload + hook image is digest-pinned (@sha256:...)

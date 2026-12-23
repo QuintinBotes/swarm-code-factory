@@ -466,6 +466,13 @@ async def test_inbox_filters(service: ApprovalService) -> None:
     assert await service.list(workspace_id=OTHER_WS, actor=admin, agent_run_id=run) == []
 
 
+async def test_an_inbox_row_names_its_task_and_run(service: ApprovalService) -> None:
+    task, run = uuid.uuid4(), uuid.uuid4()
+    await _create(service, GateType.SPEC, task_id=task, workflow_run_id=run)
+    (row,) = await service.list(workspace_id=WS, actor=make_principal())
+    assert (row.task_id, row.workflow_run_id) == (task, run)
+
+
 async def test_expire_pending_marks_and_emits(
     service: ApprovalService, fake_bus: InMemoryActivityBus
 ) -> None:

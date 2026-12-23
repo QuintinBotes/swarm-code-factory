@@ -198,6 +198,11 @@ import type {
   WorldRuleIn,
   WorldRuleMatchesOut,
   WorldRuleOut,
+  WorldScenarioChangeIn,
+  WorldScenarioDetailOut,
+  WorldScenarioIn,
+  WorldScenarioOut,
+  WorldScenarioResultOut,
   WorldTimeQuery,
   WorldStatementIn,
   WorldVocabularyImportIn,
@@ -2407,6 +2412,57 @@ export class ScfApiClient {
   ): Promise<WorldRuleMatchesOut> {
     return this.request(`/world/rules/${encodeURIComponent(key)}/matches`, {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** The workspace's scenarios, the last changed first. */
+  listWorldScenarios(): Promise<{ items: WorldScenarioOut[] }> {
+    return this.request("/world/scenarios");
+  }
+
+  createWorldScenario(body: WorldScenarioIn): Promise<WorldScenarioDetailOut> {
+    return this.request("/world/scenarios", { method: "POST", body });
+  }
+
+  getWorldScenario(id: string): Promise<WorldScenarioDetailOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}`);
+  }
+
+  updateWorldScenario(
+    id: string,
+    body: WorldScenarioIn,
+  ): Promise<WorldScenarioDetailOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  deleteWorldScenario(id: string): Promise<void> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** Set all the changes of a scenario, in place of those before. */
+  setWorldScenarioChanges(
+    id: string,
+    changes: WorldScenarioChangeIn[],
+  ): Promise<WorldScenarioDetailOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}/changes`, {
+      method: "PUT",
+      body: { changes },
+    });
+  }
+
+  getWorldScenarioResult(id: string): Promise<WorldScenarioResultOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}/result`);
+  }
+
+  /** Suggest its changes for real. Somebody else decides on each. */
+  suggestWorldScenario(id: string): Promise<{ proposal_ids: string[] }> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}/suggest`, {
+      method: "POST",
     });
   }
 

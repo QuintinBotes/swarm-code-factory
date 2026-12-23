@@ -4,6 +4,8 @@ The dependency gate's :class:`~scf_policy.dependency_gate.AdvisorySource`: the p
 OSV API, or, with ``SCF_OSV_MIRROR_DIR``, a local copy of OSV's data dumps, which needs
 no network. The API is sent package names and versions, and nothing else of the change.
 Either raises when it cannot answer, which the gate reports as ``could_not_verify``.
+``SCF_OSV_LOOKUP=false`` turns the API off: without a copy the gate then says that the
+lookup did not run, and never that a change is free of vulnerabilities.
 """
 
 from __future__ import annotations
@@ -19,12 +21,27 @@ import httpx
 from packaging.version import Version
 
 from scf_contracts.env import getenv
-from scf_policy.dependency_gate import SEVERITIES, Advisory, AdvisorySource, Release
+from scf_policy.dependency_gate import (
+    SEVERITIES,
+    Advisory,
+    AdvisorySource,
+    LookupTurnedOff,
+    Release,
+)
 
-__all__ = ["OSV_MIRROR_DIR_ENV", "OsvApi", "OsvMirror", "advisory_source"]
+__all__ = [
+    "OSV_LOOKUP_ENV",
+    "OSV_MIRROR_DIR_ENV",
+    "OsvApi",
+    "OsvMirror",
+    "OsvOff",
+    "advisory_source",
+]
 
 #: A directory of OSV's dumps, one ``<ecosystem>/all.zip`` each, read instead of the API.
 OSV_MIRROR_DIR_ENV = "SCF_OSV_MIRROR_DIR"
+#: Whether the API may be asked. Anything but yes is no: a typo never sends a name.
+OSV_LOOKUP_ENV = "SCF_OSV_LOOKUP"
 _OSV_QUERY = "https://api.osv.dev/v1/query"
 #: The gate's ecosystems by OSV's names, which are also the dumps' directories.
 _ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "go": "Go", "crates": "crates.io", "nuget": "NuGet"}
@@ -32,7 +49,17 @@ _ECOSYSTEMS = {"pypi": "PyPI", "npm": "npm", "go": "Go", "crates": "crates.io", 
 
 def advisory_source() -> AdvisorySource:
     mirror = getenv(OSV_MIRROR_DIR_ENV, "").strip()
-    return OsvMirror(Path(mirror)) if mirror else OsvApi()
+    if mirror:
+        return OsvMirror(Path(mirror))
+    lookup = getenv(OSV_LOOKUP_ENV, "").strip().lower()
+    return OsvApi() if lookup in ("", "true", "1", "yes", "on") else OsvOff()
+
+
+class OsvOff:
+    """The operator turned the lookup off: nothing is sent, and nothing is verified."""
+
+    def known(self, releases: Collection[Release]) -> dict[Release, list[Advisory]]:
+        raise LookupTurnedOff
 
 
 def _advisories(records: list[dict[str, Any]]) -> list[Advisory]:

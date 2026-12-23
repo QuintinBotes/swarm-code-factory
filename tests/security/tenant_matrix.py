@@ -90,6 +90,7 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("MCPConnection", "POST /mcp/connections", {"id": "a-conn", "name": "a-conn"}),
     ("MarketplaceRegistry", "POST /marketplace/registries", {"name": "a-reg", "url": "x"}),
     ("WorldConversation", "POST /world/conversations", {"title": "a-conversation"}),
+    ("WorldScenario", "POST /world/scenarios", {"name": "a-scenario"}),
     (
         "WorldDatabase",
         "WorldDatabase",
@@ -559,6 +560,12 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/conversations/{conversation_id}": ("WorldConversation",),
     "PATCH /world/conversations/{conversation_id}": ("WorldConversation",),
     "DELETE /world/conversations/{conversation_id}": ("WorldConversation",),
+    "GET /world/scenarios/{scenario_id}": ("WorldScenario",),
+    "PATCH /world/scenarios/{scenario_id}": ("WorldScenario",),
+    "DELETE /world/scenarios/{scenario_id}": ("WorldScenario",),
+    "PUT /world/scenarios/{scenario_id}/changes": ("WorldScenario",),
+    "GET /world/scenarios/{scenario_id}/result": ("WorldScenario",),
+    "POST /world/scenarios/{scenario_id}/suggest": ("WorldScenario",),
     "GET /world/databases/{database_id}": ("WorldDatabase",),
     "PATCH /world/databases/{database_id}": ("WorldDatabase",),
     "DELETE /world/databases/{database_id}": ("WorldDatabase",),
@@ -945,6 +952,9 @@ NAMED: dict[str, str] = {
     "POST /world/facts/{fact_id}/supersede subject_id": "WorldEntity",
     "POST /world/facts/{fact_id}/supersede object_id": "WorldEntity",
     "POST /world/proposals object_id": "WorldEntity2",
+    "PUT /world/scenarios/{scenario_id}/changes changes[].fact_id": "WorldFact",
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.subject_id": "WorldEntity",
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.object_id": "WorldEntity2",
     "PUT /spec/specs/{spec_id} epic_id": "Epic",
     "POST /workflow/runs task_id": "Task",
     "POST /agent/runs task_id": "Task",
@@ -1025,6 +1035,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
     "GET /world/conversations": ("WorldConversation",),
+    "GET /world/scenarios": ("WorldScenario",),
     "GET /world/databases": ("WorldDatabase",),
     "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
@@ -1117,6 +1128,15 @@ BODIES: dict[str, Any] = {
         "subject_id": "{WorldEntity}",
     },
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
+    "PUT /world/scenarios/{scenario_id}/changes changes[].fact_id": {
+        "changes": [{"action": "withdraw"}]
+    },
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.subject_id": {
+        "changes": [{"action": "add", "statement": {"phrase": "x", "value": "x"}}]
+    },
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.object_id": {
+        "changes": [{"action": "add", "statement": {"phrase": "x", "subject_id": "{WorldEntity}"}}]
+    },
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
     "POST /world/proposals/decisions decisions[].proposal_id": {"decisions": [{"accept": True}]},
@@ -1239,6 +1259,7 @@ B_SEEDS = {
     "WorldEntity",
     "WorldEntity2",
     "WorldFact",
+    "WorldScenario",
     "Spec",
     "AgentRun",
     "RunRecording",
@@ -1319,6 +1340,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorldDecisionDue": ("GET /spec/specs/{spec_id}/facts",),
     "WorldAllowance": ("GET /knowledge/sources/{source_id}/reading",),
     "WorldDocument": ("POST /world/ingest",),
+    "WorldScenarioChange": ("GET /world/scenarios/{scenario_id}",),
     "WorldMessage": ("GET /world/conversations/{conversation_id}",),
     "WorldEntityPast": ("PATCH /world/entities/{entity_id}", "GET /world/entities"),
     "WorldEvidence": ("GET /world/entities/{entity_id}",),

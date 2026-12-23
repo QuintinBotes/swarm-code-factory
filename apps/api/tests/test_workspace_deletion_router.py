@@ -81,9 +81,11 @@ def client_for(
     return _make
 
 
-def _audited(factory: sessionmaker[Session]) -> list[tuple[str, Any]]:
+def _audited(factory: sessionmaker[Session], workspace: uuid.UUID) -> list[tuple[str, Any]]:
+    # Of this workspace: an earlier test file may have left its own rows.
+    mine = select(AuditLog).where(AuditLog.workspace_id == workspace)
     with factory() as session:
-        return [(r.action, r.actor_label) for r in session.scalars(select(AuditLog))]
+        return [(r.action, r.actor_label) for r in session.scalars(mine)]
 
 
 def test_the_typed_name_queues_it_and_is_audited(
@@ -93,11 +95,11 @@ def test_the_typed_name_queues_it_and_is_audited(
     for name in ("", "acme ltd", "Acme Ltd ", "acme-949"):
         assert client.post(PATH, json={"confirm_name": name}).status_code == 422
     assert client.post(PATH, json={}).status_code == 422
-    assert queued == [] and _audited(factory) == []
+    assert queued == [] and _audited(factory, workspace) == []
 
     assert client.post(PATH, json={"confirm_name": "Acme Ltd"}).status_code == 202
     assert queued == [workspace]
-    assert _audited(factory) == [("workspace.deletion_requested", "user:test@scf.local")]
+    assert _audited(factory, workspace) == [("workspace.deletion_requested", "user:test@scf.local")]
 
 
 def test_only_an_admin_may(client_for: Any, queued: list[uuid.UUID]) -> None:

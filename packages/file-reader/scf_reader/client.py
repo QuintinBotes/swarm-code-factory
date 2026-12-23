@@ -8,13 +8,17 @@ so asking again won't help; :class:`FileWaitsError` that this one can be, but no
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from typing import Any
 from urllib.parse import quote
 
+import httpcore
 import httpx
 
-from scf_reader.kinds import KINDS, named
+from scf_reader.kinds import KINDS, MAX_TEXT_CHARS, OUTPUT_BYTES, named
+from scf_reader.timed import Clock, TimedTransport
 
 __all__ = [
     "READER_URL_ENV",
@@ -27,6 +31,10 @@ __all__ = [
 ]
 
 READER_URL_ENV = "SCF_FILE_READER_URL"
+MAX_REASON = 500
+#: Beside the reading itself: the wait for its turn, and some room.
+MORE_SECONDS = 90
+_NO_USE = "the file reader gave no answer that can be used"
 
 
 class ReaderUnavailableError(RuntimeError):
@@ -34,7 +42,7 @@ class ReaderUnavailableError(RuntimeError):
 
 
 class ReaderLostError(ReaderUnavailableError):
-    """The reader had this file and never answered: it may be what stopped the reader."""
+    """The reader had this file and gave no answer that can be used: the file may be why."""
 
 
 class FileRefusedError(ValueError):
@@ -59,12 +67,7 @@ def readable(name: str) -> bool:
 
 
 def ask_reader(
-    name: str,
-    data: bytes,
-    *,
-    scans: int | None = None,
-    url: str | None = None,
-    transport: httpx.BaseTransport | None = None,
+    name: str, data: bytes, *, scans: int | None = None, url: str | None = None
 ) -> dict[str, Any]:
     """What is in the file ``data`` called ``name``: for a document, its ``text``.
 
@@ -76,34 +79,67 @@ def ask_reader(
     base = (url if url is not None else os.environ.get(READER_URL_ENV, "")).rstrip("/")
     if not base:
         raise ReaderUnavailableError("the file reader is not set up")
-    # Its turn, the reading itself, and some room.
+    clock = Clock()
     kind = named(name)
-    seconds = (kind.seconds_for(scans) if kind else 0) + 90
+    seconds = (kind.seconds_for(scans) if kind else 0) + MORE_SECONDS
     asked = f"name={quote(name, safe='')}" + ("" if scans is None else f"&scans={scans}")
+    clock.until = time.monotonic() + seconds
+    sent = {"accept-encoding": "identity"}  # so that the limit is on what is unpacked too
     try:
-        with httpx.Client(
-            transport=transport, trust_env=False, timeout=httpx.Timeout(seconds, connect=5)
-        ) as client:
-            answer = client.post(f"{base}/read?{asked}", content=data)
-        found = answer.json()
-    except (
-        httpx.NetworkError,
-        httpx.ReadTimeout,
-        httpx.WriteTimeout,
-        httpx.RemoteProtocolError,
-    ) as exc:
-        if isinstance(exc, httpx.ConnectError):
-            raise ReaderUnavailableError("the file reader did not answer") from exc
-        raise ReaderLostError("the file reader stopped while it read this file") from exc
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
+        with (
+            httpx.Client(
+                transport=TimedTransport(clock),
+                trust_env=False,
+                timeout=httpx.Timeout(seconds, connect=5),
+            ) as client,
+            client.stream("POST", f"{base}/read?{asked}", content=data, headers=sent) as answer,
+        ):
+            status, body = answer.status_code, _body(answer)
+    except (httpcore.ConnectError, httpcore.ConnectTimeout, httpx.InvalidURL) as exc:
         raise ReaderUnavailableError("the file reader did not answer") from exc
-    if answer.status_code == 422:
-        reason = str(found.get("reason") or "it could not be read")
-        refused = FileWaitsError(reason) if found.get("later") else FileRefusedError(reason)
-        refused.scanned = int(found.get("scanned", 0))
-        if isinstance(refused, FileWaitsError):
-            refused.pages = int(found.get("pages", 0))
-        raise refused
-    if answer.status_code != 200:
+    except (httpcore.NetworkError, httpcore.TimeoutException, httpcore.RemoteProtocolError) as exc:
+        raise ReaderLostError("the file reader stopped while it read this file") from exc
+    except (httpcore.ProtocolError, httpcore.UnsupportedProtocol, httpx.HTTPError) as exc:
+        raise ReaderUnavailableError("the file reader did not answer") from exc
+    if status not in (200, 422):
         raise ReaderUnavailableError("the file reader is busy")
-    return dict(found["result"])
+    try:
+        found = json.loads(body)
+        if status == 422:
+            reason = str(found.get("reason") or "it could not be read")[:MAX_REASON]
+            refused = FileWaitsError(reason) if found.get("later") else FileRefusedError(reason)
+            refused.scanned = _count(found, "scanned")
+            if isinstance(refused, FileWaitsError):
+                refused.pages = _count(found, "pages")
+        else:
+            result = dict(found["result"])
+            text = result["text"] if readable(name) else ""
+            if not isinstance(text, str):
+                raise TypeError
+            _count(result, "scanned")
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        raise ReaderLostError(_NO_USE) from exc
+    if status == 422:
+        raise refused
+    if len(text) > MAX_TEXT_CHARS:
+        raise FileRefusedError(f"it holds more than {MAX_TEXT_CHARS:,} characters of text")
+    return result
+
+
+def _count(found: dict[str, Any], name: str) -> int:
+    count = found.get(name, 0)
+    if not isinstance(count, int) or count < 0:
+        raise TypeError
+    return count
+
+
+def _body(answer: httpx.Response) -> bytes:
+    """All of an answer that isn't packed and isn't larger than the reader's own limit."""
+    if answer.headers.get("content-encoding", "identity") != "identity":
+        raise ReaderLostError(_NO_USE)
+    body = bytearray()
+    for part in answer.iter_raw():
+        body += part
+        if len(body) > OUTPUT_BYTES:
+            raise ReaderLostError(_NO_USE)
+    return bytes(body)

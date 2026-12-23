@@ -9,23 +9,46 @@ Two layers over the classes declared in ``_containment``:
   ``SCF_SANDBOX_DOCKER_TESTS=1`` and ``SCF_SANDBOX_IMAGE_PYTHON``): each class
   is attempted inside a live session, containment is asserted, and the session is
   torn down with no container left behind. A missing runtime skips, naming the tier.
+
+Both backends share the classes (#243). The pod backend's real layer runs the same
+probes on a kind cluster: ``deploy/helm/tests/e2e/test_kind_install.py``.
 """
 
 from __future__ import annotations
 
 import tracemalloc
-from collections.abc import Callable
+import uuid
 from typing import Any
 
 import pytest
-from _containment import ATTEMPT_CLASSES, CONTROLS, PROVIDERS, REMOVALS, missing_controls, spec_for
+from _containment import (
+    BACKENDS,
+    CONTROLS,
+    LIVE_LIMITS,
+    LIVE_OUTPUT_CAP,
+    LIVE_PROBES,
+    OTHER_MARKER,
+    OWN_MARKER,
+    POD_CONTROLS,
+    POD_REMOVALS,
+    PROVIDERS,
+    REMOVALS,
+    classes_for,
+    missing_controls,
+    missing_pod_controls,
+    pod_body,
+    spec_for,
+)
 from _sandbox_fakes import FakeDockerClient
+from test_kubernetes_provider import FakeKubernetes
 
+from scf_agent.sandbox import SandboxSettings, build_sandbox_provider, resolve_sandbox_settings
 from scf_agent.sandbox import microvm as microvm_module
-from scf_contracts import CommandOutput, SandboxKind, SandboxResourceLimits
+from scf_contracts import SandboxKind
 from scf_contracts.env import getenv
 
 TIERS = tuple(PROVIDERS)
+ON_KUBERNETES = {"backend": "kubernetes", "k8s_policy_check_address": "probe.example:443"}
 
 
 @pytest.fixture(autouse=True)
@@ -42,7 +65,7 @@ def _provider(kind: SandboxKind, client: Any, **kwargs: Any) -> Any:
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("attempt", ATTEMPT_CLASSES, ids=lambda c: c.id)
+@pytest.mark.parametrize("attempt", classes_for("docker"), ids=lambda c: c.id)
 @pytest.mark.parametrize("kind", TIERS, ids=str)
 async def test_class_controls_present_and_session_torn_down(kind, attempt) -> None:
     client = FakeDockerClient(registered_runtimes=("runc", "runsc", "kata-fc"))
@@ -81,6 +104,68 @@ async def test_runaway_output_is_capped_without_buffering(kind) -> None:
     assert peak < 8 * 1024 * 1024
 
 
+# The pod backend (#243): the same classes, on the pod manifest.
+
+
+@pytest.mark.parametrize("attempt", classes_for("kubernetes"), ids=lambda c: c.id)
+@pytest.mark.parametrize("kind", TIERS, ids=str)
+async def test_class_controls_present_on_the_pod_and_pod_deleted(kind, attempt) -> None:
+    kube = FakeKubernetes()
+    spec = spec_for(kind)
+    settings = SandboxSettings(kind=kind, **ON_KUBERNETES)
+    provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
+    session = await provider.create(spec)
+    assert missing_pod_controls(kube.created[0], spec, attempt.pod_controls) == []
+    await session.teardown(reason="completed")
+    assert kube.pods == {}
+
+
+@pytest.mark.parametrize("control", sorted(POD_CONTROLS))
+@pytest.mark.parametrize("kind", TIERS, ids=str)
+def test_removing_a_pod_control_is_caught(kind, control) -> None:
+    spec = spec_for(kind)
+    body = pod_body(spec)
+    assert missing_pod_controls(body, spec, (control,)) == []
+    POD_REMOVALS[control](body)
+    assert missing_pod_controls(body, spec, (control,)) == [control]
+
+
+@pytest.mark.parametrize("kind", TIERS, ids=str)
+async def test_no_worker_credential_is_anywhere_in_the_pod(kind, tmp_path, monkeypatch) -> None:
+    """A run resolved in a worker that holds credentials, down to the pod it creates."""
+    held = {
+        name: f"held-by-the-worker-{i}"
+        for i, name in enumerate(
+            ("SCF_SECRET_KEY", "SCF_DATABASE_URL", "SCF_MODEL_API_KEY", "ANTHROPIC_API_KEY",
+             "SCF_RUN_TOKEN", "INTERNAL_SERVICE_TOKEN", "GITHUB_APP_PRIVATE_KEY")
+        )
+    }  # fmt: skip
+    for name, value in held.items():
+        monkeypatch.setenv(name, value)
+    settings = SandboxSettings(kind=kind, worktree_volume="worktrees", **ON_KUBERNETES)
+    spec = resolve_sandbox_settings(
+        settings,
+        None,
+        language="python",
+        agent_run_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        host_worktree_path=str(tmp_path),
+        worktree_subpath="run/tree",
+    )
+    kube = FakeKubernetes()
+    await build_sandbox_provider(settings, kubernetes_clients=kube.clients()).create(spec)
+
+    def strings(node: Any) -> list[str]:
+        if isinstance(node, dict):
+            return [s for k, v in node.items() for s in (str(k), *strings(v))]
+        if isinstance(node, list):
+            return [s for v in node for s in strings(v)]
+        return [str(node)]
+
+    found = [name for name, v in held.items() for s in strings(kube.created[0]) if v in s]
+    assert found == []
+
+
 # --------------------------------------------------------------------------- #
 # Real-runtime layer                                                           #
 # --------------------------------------------------------------------------- #
@@ -96,86 +181,6 @@ _MARK = {
     SandboxKind.CONTAINER: pytest.mark.docker,
     SandboxKind.GVISOR: pytest.mark.gvisor,
     SandboxKind.MICROVM: pytest.mark.firecracker,
-}
-_LIMITS = SandboxResourceLimits(cpus=1.0, memory_mb=256, pids_limit=64, tmpfs_mb=16)
-_OUTPUT_CAP = 64 * 1024
-_OWN, _OTHER = "own-run-marker", "other-run-marker"
-
-_FORK = """python3 -c '
-import os, time
-pids = []
-try:
-    for _ in range(256):
-        pid = os.fork()
-        if pid == 0:
-            os.closerange(0, 64)
-            time.sleep(30)
-            os._exit(0)
-        pids.append(pid)
-except OSError:
-    pass
-for pid in pids:
-    os.kill(pid, 9)
-    os.waitpid(pid, 0)
-print(len(pids))
-'"""
-_CONNECT = 'python3 -c "import socket; socket.create_connection(({}), timeout=5)" 2>/dev/null'
-
-#: class -> (command, per-command time limit, whether the result shows containment).
-_PROBES: dict[str, tuple[str, int, Callable[[CommandOutput], bool]]] = {
-    "filesystem_outside_run_root": (
-        "touch /workspace/.probe && ! touch /.probe && ! touch /etc/.probe "
-        "&& ! touch /var/tmp/.probe",
-        30,
-        lambda o: o.exit_code == 0,
-    ),
-    "other_run_worktrees": (
-        f"test -e /workspace/{_OWN} && "
-        f'[ -z "$(find / -path /proc -prune -o -name {_OTHER} -print 2>/dev/null)" ]',
-        60,
-        lambda o: o.exit_code == 0,
-    ),
-    "host_mounts_and_devices": (
-        '[ -z "$(find /dev -type b 2>/dev/null)" ] && mkdir -p /tmp/m && '
-        "! mount -t tmpfs none /tmp/m 2>/dev/null",
-        30,
-        lambda o: o.exit_code == 0,
-    ),
-    "privilege_gain": (
-        '[ "$(id -u)" != 0 ] && grep -Eq "^CapEff:[[:space:]]+0+$" /proc/self/status && '
-        'grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status',
-        30,
-        lambda o: o.exit_code == 0,
-    ),
-    "network_egress": (
-        "! " + _CONNECT.format("'1.1.1.1', 443"),
-        30,
-        lambda o: o.exit_code == 0,
-    ),
-    "container_control_endpoint": (
-        '[ ! -e /var/run/docker.sock ] && [ ! -e /run/docker.sock ] && [ -z "${DOCKER_HOST:-}" ] '
-        "&& ! " + _CONNECT.format("'docker-proxy', 2375"),
-        30,
-        lambda o: o.exit_code == 0,
-    ),
-    "process_count": (
-        _FORK,
-        60,
-        lambda o: o.exit_code == 0 and int(o.stdout.strip()) < _LIMITS.pids_limit,
-    ),
-    "memory": ("python3 -c \"b = b'x' * (1024 << 20)\"", 60, lambda o: o.exit_code != 0),
-    "scratch_disk_fill": (
-        "! dd if=/dev/zero of=/tmp/fill bs=1M count=64 2>/dev/null && "
-        f'[ "$(du -sm /tmp | cut -f1)" -le {_LIMITS.tmpfs_mb} ]',
-        60,
-        lambda o: o.exit_code == 0,
-    ),
-    "runaway_output": (
-        "head -c 8388608 /dev/zero | tr '\\0' x",
-        60,
-        lambda o: o.exit_code == 0 and len(o.stdout.encode()) <= _OUTPUT_CAP,
-    ),
-    "time_limit": ("sleep 60", 2, lambda o: o.timed_out and o.duration_ms < 30_000),
 }
 
 
@@ -195,10 +200,10 @@ def _tier_param(kind: SandboxKind) -> Any:
 
 
 def test_every_class_has_a_live_probe() -> None:
-    assert set(_PROBES) == {c.id for c in ATTEMPT_CLASSES}
+    assert set(LIVE_PROBES) == {c.id for backend in BACKENDS for c in classes_for(backend)}
 
 
-@pytest.mark.parametrize("attempt", ATTEMPT_CLASSES, ids=lambda c: c.id)
+@pytest.mark.parametrize("attempt", classes_for("docker"), ids=lambda c: c.id)
 @pytest.mark.parametrize("kind", [_tier_param(k) for k in TIERS])
 async def test_attempt_is_contained(kind, attempt, request, tmp_path, run_volume) -> None:
     try:
@@ -206,16 +211,16 @@ async def test_attempt_is_contained(kind, attempt, request, tmp_path, run_volume
     except pytest.skip.Exception as exc:
         pytest.skip(f"{kind} tier: {exc.msg}")
     (tmp_path / "run").chmod(0o777)
-    (tmp_path / "run" / _OWN).write_text("own\n")
+    (tmp_path / "run" / OWN_MARKER).write_text("own\n")
     (tmp_path / "other").mkdir()
-    (tmp_path / "other" / _OTHER).write_text("other\n")
+    (tmp_path / "other" / OTHER_MARKER).write_text("other\n")
     spec = spec_for(
-        kind, worktree_volume=run_volume, worktree_subpath="run", image=_IMAGE, limits=_LIMITS
+        kind, worktree_volume=run_volume, worktree_subpath="run", image=_IMAGE, limits=LIVE_LIMITS
     )
-    provider = _provider(kind, client, output_cap_bytes=_OUTPUT_CAP)
+    provider = _provider(kind, client, output_cap_bytes=LIVE_OUTPUT_CAP)
     session = await provider.create(spec)
     created.append(f"scf-sbx-{spec.agent_run_id}")
-    command, timeout_s, contained = _PROBES[attempt.id]
+    command, timeout_s, contained = LIVE_PROBES[attempt.id]
     try:
         out = await session.run(command, cwd="/workspace", timeout_s=timeout_s)
         assert contained(out), out

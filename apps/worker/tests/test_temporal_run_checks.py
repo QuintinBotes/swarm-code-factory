@@ -925,6 +925,60 @@ async def test_without_a_reviewer_the_run_pauses_for_a_person(
     assert review["refused"] == "reviewer_not_configured" and "verdict" not in review
 
 
+def _builder_fell_back(factory: sessionmaker[Session], run_id: uuid.UUID, to: str) -> None:
+    with factory() as s:
+        [builder] = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).all()
+        output = dict(builder.output or {})
+        fell_back = {"from": builder.model, "to": to}
+        builder.output = {
+            **output,
+            "artifacts": {**output["artifacts"], "model_fallback": fell_back},
+        }
+        s.commit()
+
+
+async def test_a_reviewer_of_the_builders_fallback_family_is_refused(
+    factory: sessionmaker[Session], repo: tuple[Path, Path], reviewer: Reviewer
+) -> None:
+    """#944: the reviewer is independent of every model that wrote the change."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id)
+    _builder_fell_back(factory, run_id, "gpt-6.1-sol")
+
+    result = await _checks(factory, run_id)
+
+    assert result.pause_reason == "reviewer_same_family"
+    assert reviewer.models == []
+
+
+async def test_the_reviewers_fallback_judges_when_only_it_is_independent(
+    factory: sessionmaker[Session],
+    repo: tuple[Path, Path],
+    reviewer: Reviewer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#944: a builder on the second provider is reviewed by a model of the first."""
+    _, mirror = repo
+    run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
+    _configure_review(factory, run_id)
+    with factory() as s:
+        [builder] = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).all()
+        builder.model = "gpt-6.1-sol"
+        s.commit()
+    monkeypatch.setenv("SCF_MODEL_FALLBACKS", "builder=x, reviewer=claude-sonnet-5-5")
+
+    result = await _checks(factory, run_id)
+
+    assert result.all_passed
+    assert reviewer.models == ["claude-sonnet-5-5"]
+    [review] = _context(factory, run_id)["reviews"]
+    assert (review["reviewer_model"], review["builder_model"]) == (
+        "claude-sonnet-5-5",
+        "gpt-6.1-sol",
+    )
+
+
 async def test_a_reviewer_of_the_builders_family_is_refused_before_any_model_call(
     factory: sessionmaker[Session], repo: tuple[Path, Path], reviewer: Reviewer
 ) -> None:

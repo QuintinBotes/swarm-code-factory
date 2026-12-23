@@ -23,8 +23,64 @@ jobs:
   # Python: lint + type-check + tests (against a real pgvector Postgres) #
   # ------------------------------------------------------------------- #
   python:
-    name: python (lint + types + tests)
+    name: python (lint + types)
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install ${{ env.PYTHON_VERSION }}
+
+      - name: Sync workspace
+        run: uv sync --all-packages
+
+      - name: Lint (ruff check)
+        run: uv run ruff check .
+
+      - name: Format check (ruff format)
+        run: uv run ruff format --check .
+
+      - name: Type-check (mypy)
+        # Single source of truth: the package list + module-mode invocation live
+        # in the Makefile (module mode avoids the dual source-root ambiguity of
+        # `mypy packages apps`). CI and local stay in lockstep this way.
+        run: make typecheck
+
+  # The suite in parts that run side by side; as one job it took over an hour. Each part
+  # but `rest` names its folders, and `rest` leaves exactly those out, so a new folder is
+  # tested without a change here.
+  python-tests:
+    name: python tests (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # HARD-11 (G-COVERAGE): the two most side-effecty units, the Celery tasks and the
+        # agent runtime, must stay >= 90% so untested error/retry/cleanup branches cannot
+        # creep back in.
+        include:
+          - part: api
+            run: uv run pytest -q apps/api --ignore-glob='apps/api/tests/test_[n-z]*.py'
+          - part: api n-z
+            run: uv run pytest -q apps/api/tests/test_[n-z]*.py
+          - part: worker
+            run: uv run pytest -q apps/worker --cov=scf_worker --cov-report= --cov-fail-under=90
+          - part: world
+            run: uv run pytest -q packages/db packages/world-model packages/knowledge-core
+          - part: agent-runtime
+            run: >-
+              uv run pytest -q packages/agent-runtime
+              --cov=scf_agent --cov-report= --cov-fail-under=90
+          - part: rest
+            run: >-
+              uv run pytest -q --ignore=apps/api --ignore=apps/worker --ignore=packages/db
+              --ignore=packages/world-model --ignore=packages/knowledge-core
+              --ignore=packages/agent-runtime
     services:
       postgres:
         image: pgvector/pgvector:pg16
@@ -77,29 +133,8 @@ jobs:
             -c "ALTER SYSTEM SET full_page_writes = off" \
             -c "SELECT pg_reload_conf()"
 
-      - name: Lint (ruff check)
-        run: uv run ruff check .
-
-      - name: Format check (ruff format)
-        run: uv run ruff format --check .
-
-      - name: Type-check (mypy)
-        # Single source of truth: the package list + module-mode invocation live
-        # in the Makefile (module mode avoids the dual source-root ambiguity of
-        # `mypy packages apps`). CI and local stay in lockstep this way.
-        run: make typecheck
-
       - name: Test (pytest)
-        run: uv run pytest -q
-
-      # HARD-11 (G-COVERAGE): the two most side-effecty units — the Celery tasks
-      # and the agent runtime — must stay >= 90% so untested error/retry/cleanup
-      # branches cannot creep back in. The whole-repo suite above stays the
-      # overall gate; these enforce the per-package floors.
-      - name: Coverage floor (worker + agent-runtime >= 90%)
-        run: |
-          uv run pytest apps/worker --cov=scf_worker --cov-report= --cov-fail-under=90 -q
-          uv run pytest packages/agent-runtime --cov=scf_agent --cov-report= --cov-fail-under=90 -q
+        run: ${{ matrix.run }}
 
   # ------------------------------------------------------------------- #
   # Honest real-corpus retrieval eval (HARD-04): learned local embedder #

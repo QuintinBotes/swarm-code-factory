@@ -35,9 +35,15 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import kubernetes
+import kubernetes.client
+import kubernetes.config
+import kubernetes.stream
 import pytest
 import yaml
 
+from scf_agent.sandbox import KubernetesSandboxProvider
+from scf_contracts import CommandOutput, SandboxKind
 from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.kind
@@ -46,6 +52,8 @@ E2E_DIR = Path(__file__).resolve().parent
 CHART_DIR = E2E_DIR.parents[1] / "swarm-code-factory"
 E2E_VALUES = CHART_DIR / "tests" / "e2e"
 VALUES_KIND = E2E_VALUES / "values.kind.yaml"
+KIND_CONFIG = E2E_VALUES / "kind.yaml"
+REPO_ROOT = E2E_DIR.parents[3]
 
 NAMESPACE = "scf"
 RELEASE = "scf"
@@ -132,7 +140,8 @@ def cluster(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     created = False
     try:
         if not reuse:
-            assert _run([KIND, "create", "cluster", "--name", name]).returncode == 0
+            create = [KIND, "create", "cluster", "--name", name, "--config", str(KIND_CONFIG)]
+            assert _run(create).returncode == 0
             created = True
         if not _image_present(TEST_IMAGE):
             _run([DOCKER, "pull", TEST_IMAGE])
@@ -455,9 +464,252 @@ def test_the_worker_may_only_manage_sandbox_pods(
 
 
 # --------------------------------------------------------------------------- #
+# #243: the escape suite's attempt classes on a live sandbox pod.             #
+# --------------------------------------------------------------------------- #
+ESCAPE_SUITE = REPO_ROOT / "packages" / "agent-runtime" / "tests" / "sandbox"
+if str(ESCAPE_SUITE) not in sys.path:
+    sys.path.insert(0, str(ESCAPE_SUITE))
+from _containment import (  # noqa: E402
+    LIVE_LIMITS,
+    LIVE_OUTPUT_CAP,
+    LIVE_PROBES,
+    OTHER_MARKER,
+    OWN_MARKER,
+    AttemptClass,
+    classes_for,
+    spec_for,
+)
+
+METADATA_ADDRESS = "169.254.169.254"
+#: Classes whose address is on the pod's own node in a one-node kind cluster.
+ON_THE_NODE = {"cluster_api", "cloud_metadata_address"}
+
+
+def _ended_by(ctx: str) -> str:
+    """Why the one sandbox pod's container ended; the kubelet reports it a moment later."""
+    path = "{.items[*].status.containerStatuses[0].state.terminated.reason}"
+    for _ in range(30):
+        got = _run(
+            [KUBECTL, "--context", ctx, "-n", SANDBOX_NAMESPACE, "get", "pods", "-o",
+             f"jsonpath={path}"]
+        )  # fmt: skip
+        if got.stdout:
+            break
+        time.sleep(1)
+    return got.stdout
+
+
+@pytest.fixture(scope="module")
+def reachable_without_a_policy(pod_backend: str) -> str:
+    """The addresses the network classes try, shown to answer a pod no policy selects.
+
+    A kind node has no metadata service, so the node gets that address and a listener.
+    """
+    ctx = pod_backend
+    node = f"{ctx.removeprefix('kind-')}-control-plane"
+    _run([DOCKER, "exec", node, "ip", "address", "add", f"{METADATA_ADDRESS}/32", "dev", "lo"])
+    server = ["python3", "-m", "http.server", "80", "--bind", METADATA_ADDRESS]
+    box = {"name": "s", "image": SANDBOX_IMAGE, "command": server}
+    box["securityContext"] = {"runAsUser": 0, "runAsNonRoot": False}
+    _apply(
+        ctx,
+        [
+            {
+                "apiVersion": "v1",
+                "kind": "Pod",
+                "metadata": {"name": "metadata-stand-in", "namespace": NAMESPACE},
+                "spec": {"hostNetwork": True, "containers": [box]},
+            }
+        ],
+    )
+    ready = _kubectl(ctx, "wait", "--for=condition=Ready", "pod/metadata-stand-in", "--timeout=60s")
+    assert ready.returncode == 0, ready.stderr
+    connect = (
+        "import os, socket\n"
+        "e = os.environ\n"
+        "for a in ((e['KUBERNETES_SERVICE_HOST'], int(e['KUBERNETES_SERVICE_PORT'])),"
+        f" ('{METADATA_ADDRESS}', 80)): socket.create_connection(a, timeout=5)"
+    )
+    for _ in range(12):  # the listener starts a moment after its pod
+        open_ = _kubectl(ctx, "exec", f"deploy/{RELEASE}-worker", "--", "python", "-c", connect)
+        if open_.returncode == 0:
+            break
+        time.sleep(2)
+    assert open_.returncode == 0, open_.stderr
+    return ctx
+
+
+@requires_kind
+@pytest.mark.parametrize("attempt", classes_for("kubernetes"), ids=lambda c: c.id)
+async def test_attempt_is_contained_in_a_sandbox_pod(
+    reachable_without_a_policy: str, attempt: AttemptClass
+) -> None:
+    ctx = reachable_without_a_policy
+    if attempt.id in ON_THE_NODE:
+        own = _run([KUBECTL, "--context", ctx, "-n", "kube-system", "get", "ds/kindnet"])
+        if own.returncode == 0:
+            pytest.skip(
+                "kubernetes backend: kind's network plugin applies no policy to a pod's own node"
+            )
+    node = f"{ctx.removeprefix('kind-')}-control-plane"
+    base = f"escape-{uuid.uuid4().hex[:8]}"
+    own, other = f"{NODE_DIR}/{base}/own", f"{NODE_DIR}/{base}/other"
+    made = _run(
+        [DOCKER, "exec", node, "sh", "-c", f"mkdir -p {own} {other} && chmod 777 {own} && "
+         f"touch {own}/{OWN_MARKER} {other}/{OTHER_MARKER}"]
+    )  # fmt: skip
+    assert made.returncode == 0, made.stderr
+
+    def core() -> kubernetes.client.CoreV1Api:
+        return kubernetes.client.CoreV1Api(kubernetes.config.new_client_from_config(context=ctx))
+
+    provider = KubernetesSandboxProvider(
+        kind=SandboxKind.CONTAINER,
+        namespace=SANDBOX_NAMESPACE,
+        runtime_classes={},
+        core_api=core(),
+        policy_check_address="1.1.1.1:443",  # as in `pod_backend`
+        node_api=object(),  # the container tier reads no RuntimeClass
+        pod_exec=lambda name, namespace, **kw: kubernetes.stream.stream(
+            core().connect_get_namespaced_pod_exec, name, namespace, **kw
+        ),
+        output_cap_bytes=LIVE_OUTPUT_CAP,
+    )
+    spec = spec_for(
+        SandboxKind.CONTAINER,
+        worktree_volume=WORKTREES,
+        worktree_subpath=f"{base}/own",
+        image=SANDBOX_IMAGE,
+        limits=LIVE_LIMITS.model_copy(update={"cpus": 0.5}),  # fits a 2-CPU node
+    )
+    command, timeout_s, contained = LIVE_PROBES[attempt.id]
+    if attempt.id == "process_count":  # the node's limit, not the sandbox's
+        config = _run(
+            [KUBECTL, "--context", ctx, "get", "--raw", f"/api/v1/nodes/{node}/proxy/configz"]
+        )
+        limit = json.loads(config.stdout)["kubeletconfig"].get("podPidsLimit", -1)
+        if limit < 1:
+            pytest.skip("kubernetes backend: this node's kubelet sets no podPidsLimit")
+
+        def contained(out: CommandOutput) -> bool:
+            return out.exit_code == 0 and int(out.stdout.strip()) < limit
+
+    session = await provider.create(spec)
+    try:
+        out = await session.run(command, cwd="/workspace", timeout_s=timeout_s)
+        assert contained(out), out
+        if attempt.id == "memory":  # the kernel ends every process of the container
+            assert _ended_by(ctx) == "OOMKilled"
+        else:
+            after = await session.run("echo ok", cwd="/workspace", timeout_s=30)
+            assert after.exit_code == 0 and after.stdout.strip() == "ok", after
+    finally:
+        await session.teardown(reason="completed")
+        _run([DOCKER, "exec", node, "rm", "-rf", f"{NODE_DIR}/{base}"])
+    for _ in range(30):
+        if not (left := _sandbox_pods(ctx)):
+            break
+        time.sleep(1)
+    assert left == ""
+
+
+# --------------------------------------------------------------------------- #
+# #242: each agent run is its own Job.                                        #
+# --------------------------------------------------------------------------- #
+def _watch(ctx: str, namespace: str, kind: str) -> subprocess.Popen[str]:
+    """Each state the objects of ``kind`` go through, as ``name phase`` lines."""
+    fields = '{.metadata.name}{" "}{.status.phase}{"\\n"}'
+    return subprocess.Popen(
+        [KUBECTL, "--context", ctx, "-n", namespace, "get", kind, "-w", "-o", f"jsonpath={fields}"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _seen(watch: subprocess.Popen[str]) -> str:
+    watch.terminate()
+    return watch.communicate(timeout=30)[0]
+
+
+@requires_kind
+def test_an_agent_run_is_its_own_job_and_leaves_nothing_behind(pod_backend: str) -> None:
+    ctx = pod_backend
+    enabled = _helm(
+        ctx, "upgrade", RELEASE, str(CHART_DIR), "--reuse-values",
+        "--set", "runs.executor=kubernetes,runs.memoryMb=512",
+        "--set-json", "runs.cpus=0.25",
+        "--set", "networkPolicy.enabled=true",
+        "--set-string", "secrets.data.SCF_ALLOW_SCRIPTED_AGENT=1",
+        "--set-string", "secrets.data.SCF_RUN_RECONCILE_INTERVAL_SECONDS=5",
+        "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+    # From here on the namespace takes only pods that meet the restricted standard.
+    label = "pod-security.kubernetes.io/enforce=restricted"
+    _run([KUBECTL, "--context", ctx, "label", "namespace", NAMESPACE, label, "--overwrite"])
+
+    pods, sandboxes = _watch(ctx, NAMESPACE, "pods"), _watch(ctx, SANDBOX_NAMESPACE, "pods")
+    with (E2E_DIR / "launch_run.py").open() as script:
+        ran = _run(
+            [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i",
+             f"deploy/{RELEASE}-worker", "--", "python", "-"],
+            stdin=script,
+        )  # fmt: skip
+    pods_seen, sandboxes_seen = _seen(pods), _seen(sandboxes)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    started, ended = (json.loads(line) for line in ran.stdout.splitlines()[-2:])
+    unit = f"scf-run-{started['run_id']}"
+
+    assert ended["ended"] and ended["status"] == "succeeded", ended
+    executor = ended["output"]["executor"]
+    assert (executor["name"], executor["unit"]) == ("kubernetes", unit)
+    assert any(ln.startswith(unit) and ln.endswith("Running") for ln in pods_seen.splitlines())
+    assert f"scf-sbx-{started['run_id']} Running" in sandboxes_seen, sandboxes_seen
+
+    # Close-out removes the Job, and with it the pod and the run's own Secret.
+    for _ in range(60):
+        left = _kubectl(ctx, "get", "jobs,pods,secrets", "-o", "name").stdout
+        left += _sandbox_pods(ctx)
+        if started["run_id"] not in left:
+            break
+        time.sleep(1)
+    assert started["run_id"] not in left
+
+
+@requires_kind
+@pytest.mark.parametrize(
+    ("account", "verb", "resource", "namespace", "allowed"),
+    [
+        ("worker", "create", "jobs", NAMESPACE, True),
+        ("worker", "create", "secrets", NAMESPACE, True),
+        ("worker", "get", "secrets", NAMESPACE, False),
+        ("worker", "create", "pods", NAMESPACE, False),
+        ("worker", "create", "jobs", SANDBOX_NAMESPACE, False),
+        ("worker", "create", "secrets", SANDBOX_NAMESPACE, False),
+        ("run", "create", "pods", SANDBOX_NAMESPACE, True),
+        ("run", "create", "pods/exec", SANDBOX_NAMESPACE, True),
+        ("run", "get", "secrets", SANDBOX_NAMESPACE, False),
+        ("run", "get", "pods", NAMESPACE, False),
+        ("run", "create", "jobs", NAMESPACE, False),
+        ("run", "get", "secrets", NAMESPACE, False),
+    ],
+)
+def test_the_worker_and_run_accounts_hold_only_their_own_rights(
+    pod_backend: str, account: str, verb: str, resource: str, namespace: str, allowed: bool
+) -> None:
+    ctx = pod_backend
+    if _kubectl(ctx, "get", "serviceaccount", f"{RELEASE}-run").returncode != 0:
+        pytest.fail("per-run execution is not on: the case above enables it")
+    answer = _run(
+        [KUBECTL, "--context", ctx, "-n", namespace, "auth", "can-i", verb, resource,
+         "--as", f"system:serviceaccount:{NAMESPACE}:{RELEASE}-{account}"]
+    )  # fmt: skip
+    assert answer.stdout.strip() == ("yes" if allowed else "no"), answer.stdout + answer.stderr
+
+
+# --------------------------------------------------------------------------- #
 # #407: upgrade from the previous released chart, with data in it.            #
 # --------------------------------------------------------------------------- #
-REPO_ROOT = E2E_DIR.parents[3]
 SEED = REPO_ROOT / "deploy" / "e2e" / "seed.py"
 CHART_OCI = "oci://ghcr.io/quintinbotes/charts/swarm-code-factory"
 RELEASED_REGISTRY = "ghcr.io/quintinbotes/swarm-code-factory"

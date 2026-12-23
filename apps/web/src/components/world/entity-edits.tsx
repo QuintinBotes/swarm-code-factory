@@ -5,13 +5,14 @@
  * each of its facts. Only for people with write access.
  */
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { ScfApiClient } from "@/lib/api/client";
 import type {
   EntityOut,
   FactOut,
   WorldRelationOut,
+  WorldStatementIn,
   WorldWithdrawReason,
 } from "@/lib/api/types";
 import {
@@ -304,13 +305,12 @@ function typedBounds(fact: FactOut): { from: string; to: string } {
   };
 }
 
-function CorrectForm({
-  fact,
-  object,
-  client,
-  onSubmit,
-  ...form
-}: FormProps & { fact: FactOut; object: string; client: ScfApiClient }) {
+/** The fields that say a fact differently, and what they say. */
+export function useCorrection(
+  fact: FactOut,
+  object: string,
+  client: ScfApiClient,
+): [fields: ReactNode, statement: WorldStatementIn] {
   const relation = useWorldVocabulary(client).data?.relations.find(
     (entry) => entry.key === fact.predicate_key,
   );
@@ -325,28 +325,8 @@ function CorrectForm({
       : value === object
         ? { object_id: fact.object_id }
         : { object: value };
-  return (
-    <EntryForm
-      {...form}
-      title="Correct a fact"
-      description="What it says now stays in the thing's changes."
-      submitLabel="Save"
-      onSubmit={() =>
-        onSubmit((api) =>
-          api.correctWorldFact(fact.id, {
-            subject_id: fact.subject_id,
-            phrase,
-            predicate_key: fact.predicate_key,
-            layer: fact.layer,
-            mood: fact.mood,
-            qualifiers: fact.qualifiers,
-            valid_from: from || null,
-            valid_to: to || null,
-            ...says,
-          }),
-        )
-      }
-    >
+  const fields = (
+    <>
       {fact.predicate_key === null ? (
         <TextField
           label="Relation"
@@ -371,12 +351,49 @@ function CorrectForm({
         value={to}
         onChange={setTo}
       />
+    </>
+  );
+  return [
+    fields,
+    {
+      subject_id: fact.subject_id,
+      phrase,
+      predicate_key: fact.predicate_key,
+      layer: fact.layer,
+      mood: fact.mood,
+      qualifiers: fact.qualifiers,
+      valid_from: from || null,
+      valid_to: to || null,
+      ...says,
+    },
+  ];
+}
+
+function CorrectForm({
+  fact,
+  object,
+  client,
+  onSubmit,
+  ...form
+}: FormProps & { fact: FactOut; object: string; client: ScfApiClient }) {
+  const [fields, statement] = useCorrection(fact, object, client);
+  return (
+    <EntryForm
+      {...form}
+      title="Correct a fact"
+      description="What it says now stays in the thing's changes."
+      submitLabel="Save"
+      onSubmit={() =>
+        onSubmit((api) => api.correctWorldFact(fact.id, statement))
+      }
+    >
+      {fields}
     </EntryForm>
   );
 }
 
 /** The control for what a relation's values are. */
-function ValueField({
+export function ValueField({
   relation,
   value,
   onChange,

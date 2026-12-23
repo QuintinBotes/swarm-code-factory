@@ -264,7 +264,9 @@ Follow it live in the **[run-trace viewer](http://localhost:8080/runs)**: every
 step, tool call, and decision is recorded, so you can see exactly what the agent
 did and why. Sensitive actions pause at the
 **[approvals](http://localhost:8080/approvals)** queue for a human decision
-before they proceed.
+before they proceed. A task whose run waits there says so on the board and in the
+task list, with a link to its approval. After you decide, the approvals screen
+shows the run's next approval when it opens.
 
 ### Getting a run's branch out without push credentials
 

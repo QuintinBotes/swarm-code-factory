@@ -9,11 +9,11 @@ from __future__ import annotations
 import subprocess
 
 import yaml
-from helm_chart_lib import CHART_DIR, require_helm
+from helm_chart_lib import CHART_DIR, RUN_STORAGE, require_helm
 
 
 def _render(*sets: str) -> subprocess.CompletedProcess[str]:
-    args = [require_helm(), "template", "scf", str(CHART_DIR)]
+    args = [require_helm(), "template", "scf", str(CHART_DIR), *RUN_STORAGE]
     for item in sets:
         args += ["--set", item]
     return subprocess.run(args, capture_output=True, text=True, check=False)
