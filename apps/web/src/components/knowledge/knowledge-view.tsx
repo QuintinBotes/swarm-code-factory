@@ -28,6 +28,7 @@ import { AddDocument, FIELD, Library as DocumentLibrary } from "./library";
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
 import { BoardSourceForm } from "./board-source";
+import { DriveKey, DriveSourceForm } from "./drive-source";
 import { SourceRefresh, WebSourceForm } from "./web-source";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
@@ -91,6 +92,7 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
         <SourceForm client={client} />
         <WebSourceForm client={client} />
         <BoardSourceForm client={client} />
+        <DriveSourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
@@ -411,6 +413,7 @@ function SourceRow({
               </div>
             </>
           ) : null}
+          <DriveKey source={source} client={client} />
           {remove.isSuccess ? null : (
             <ConfirmButton
               label="Delete"

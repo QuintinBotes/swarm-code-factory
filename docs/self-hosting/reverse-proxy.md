@@ -134,7 +134,7 @@ origin.
   equivalent — request bodies of any size pass through uncapped. Stock nginx
   defaults `client_max_body_size` to 1m, which would silently 413 any >1 MB
   webhook/API payload Caddy would have let through. `swarm-code-factory.conf` sets an
-  explicit `client_max_body_size 50m;` at the `server` level instead of
+  explicit `client_max_body_size 100m;` at the `server` level instead of
   relying on the 1m default; tune it for your actual max payload.
 - **TLS is not automatic.** Caddy's ACME integration has no nginx equivalent
   in this file. Run certbot/acme.sh alongside nginx, or terminate TLS

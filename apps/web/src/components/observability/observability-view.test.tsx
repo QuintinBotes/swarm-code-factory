@@ -159,6 +159,28 @@ describe("ObservabilityView", () => {
     expect(breakdown).toHaveTextContent("3 calls");
   });
 
+  it("never shows calls without a price as free (#1074)", async () => {
+    const unpriced = { prompt_tokens: 8, completion_tokens: 5, request_count: 3, unpriced_calls: 3 };
+    renderView(
+      makeClient({
+        getCostSummary: vi.fn(() =>
+          Promise.resolve({
+            ...SUMMARY,
+            total_cost_usd: "0",
+            unpriced_calls: 3,
+            buckets: [{ key: "local_cli", cost_usd: "0", ...unpriced }],
+          }),
+        ),
+      }),
+    );
+    for (const id of ["kpi-spend", "cost-breakdown"]) {
+      const shown = await screen.findByTestId(id);
+      expect(shown).toHaveTextContent("cost unknown");
+      expect(shown).toHaveTextContent("3 calls without a price, not counted");
+      expect(shown).not.toHaveTextContent("$0.00");
+    }
+  });
+
   it("reveals the spend-over-time data table for accessibility", async () => {
     renderView(makeClient());
     await screen.findByTestId("cost-trend");

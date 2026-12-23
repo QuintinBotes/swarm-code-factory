@@ -30,13 +30,15 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy import cast as cast_
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.enums import ChunkType, KnowledgeSourceKind
-from scf_db.models.world import WorldAllowance, WorldDocument, WorldEvidence, WorldFact
+from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
+from scf_knowledge.allowance import pages_per_day as pages_per_day
+from scf_knowledge.allowance import reserve as reserve
+from scf_knowledge.allowance import used_today as used_today
 from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.extraction import table_row
 from scf_world.reading import split_pages
@@ -69,15 +71,13 @@ _TEXT_SUFFIXES = (
     ".pptx",
     ".xlsx",
     ".csv",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".tif",
+    ".tiff",
 )
 _MCP_TEXT = (None, "text/markdown", "text/x-markdown", "text/plain", "text/html")
-
-
-def pages_per_day(config: Mapping[str, Any] | None) -> int:
-    """A source's daily limit in pages; 0, the default, means it is not read."""
-    world = (config or {}).get("world")
-    pages = world.get("pages_per_day") if isinstance(world, Mapping) else None
-    return pages if type(pages) is int and pages > 0 else 0
 
 
 def versions_kept(config: Mapping[str, Any] | None) -> int:
@@ -162,10 +162,17 @@ def _source_documents(session: Session, source_id: uuid.UUID) -> list[tuple[str,
     return [(path, text) for _, path, text in documents]
 
 
+def _clock(seconds: int) -> str:
+    return f"{seconds // 3_600}:{seconds // 60 % 60:02}:{seconds % 60:02}"
+
+
 def _mark(place: Mapping[str, Any]) -> str:
     """The line that says where in its file a piece is from (``scf_reader.marks``)."""
     if "sheet" in place:
         return f"<!-- sheet {place['sheet']} {place['cells']} -->"
+    if "speaker" in place:
+        start, end = (_clock(place[at]) for at in ("start", "end"))
+        return f"<!-- time {start} {end} {place['speaker']} -->"
     kind = next((kind for kind in ("page", "slide") if kind in place), None)
     return f"<!-- {kind} {place[kind]} -->" if kind else ""
 
@@ -408,41 +415,6 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     )
 
 
-def reserve(
-    session: Session, workspace_id: uuid.UUID, bucket: str, pages: int, *, limit: int, now: datetime
-) -> bool:
-    """Take ``pages`` from today's ``limit`` of ``bucket``, all of them or none."""
-    row = (
-        WorldAllowance.workspace_id == workspace_id,
-        WorldAllowance.bucket == bucket,
-        WorldAllowance.day == now.date(),
-    )
-    if session.scalar(select(WorldAllowance.id).where(*row)) is None:
-        try:
-            with session.begin_nested():
-                session.add(
-                    WorldAllowance(workspace_id=workspace_id, bucket=bucket, day=now.date(), used=0)
-                )
-        except IntegrityError:
-            pass  # another worker just added it
-    return _changed(
-        session,
-        update(WorldAllowance)
-        .where(*row, WorldAllowance.used + pages <= limit)
-        .values(used=WorldAllowance.used + pages),
-    )
-
-
-def used_today(session: Session, source_id: uuid.UUID, *, now: datetime) -> int:
-    """The pages of today's limit a source has used."""
-    used = session.scalar(
-        select(WorldAllowance.used).where(
-            WorldAllowance.bucket == f"source:{source_id}", WorldAllowance.day == now.date()
-        )
-    )
-    return used or 0
-
-
 # --- switching on, and looking -------------------------------------------- #
 
 
@@ -472,6 +444,16 @@ def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> 
         )
         .values(status="pending", attempts=0, next_attempt_at=None, error=None)
     )
+
+
+def set_read_recordings(source: KnowledgeSource, on: bool) -> None:
+    """Switch writing out what is said in a source's recordings on or off (#785)."""
+    _configure(source, read_recordings=on)
+
+
+def set_read_scans(source: KnowledgeSource, on: bool) -> None:
+    """Switch reading a source's scans and pictures on or off (#785)."""
+    _configure(source, read_scans=on)
 
 
 def is_newest() -> ColumnElement[bool]:

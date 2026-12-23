@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -39,7 +40,13 @@ from scf_db.models.world import (
     WorldFact,
 )
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
-from scf_reader.client import FileRefusedError, ReaderLostError, ReaderUnavailableError
+from scf_knowledge.allowance import used_today
+from scf_reader.client import (
+    FileRefusedError,
+    FileWaitsError,
+    ReaderLostError,
+    ReaderUnavailableError,
+)
 from scf_worker import world_reading
 from scf_worker.syncer import sync_files
 from scf_worker.world_reading import MAX_READINGS, Reader, index_documents, read_document, sweep
@@ -58,7 +65,13 @@ from scf_world.documents import (
     set_pages_per_day,
 )
 from scf_world.ledger import ConflictError
-from scf_world.uploads import KEPT_FOR, add_upload, refuse_upload, retry_upload
+from scf_world.uploads import (
+    KEPT_FOR,
+    MAX_RECORDINGS_WAITING,
+    add_upload,
+    refuse_upload,
+    retry_upload,
+)
 from scf_world.versions import UNDO_FOR, delete_document, forget_deleted, restore_document
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
@@ -898,13 +911,11 @@ def test_a_handed_in_document_a_dead_worker_left_is_taken_again(
 
 
 def _uploaded(
-    factory: sessionmaker[Session], data: bytes, ref: str | None = None
+    factory: sessionmaker[Session], data: bytes, ref: str | None = None, name: str = "Plan.PDF"
 ) -> tuple[uuid.UUID, bool]:
     with factory() as s:
         world = WorldModelService(WorldRepository(s))
-        row, created = add_upload(
-            world, WS, name="Plan.PDF", data=data, client_ref=ref, added_by="me"
-        )
+        row, created = add_upload(world, WS, name=name, data=data, client_ref=ref, added_by="me")
         s.commit()
         return row.id, created
 
@@ -914,12 +925,12 @@ def _reads(monkeypatch: pytest.MonkeyPatch, *answers: str | Exception) -> list[t
     asked: list[tuple[str, bytes]] = []
     left = list(answers)
 
-    def ask(name: str, data: bytes) -> dict[str, str]:
+    def ask(name: str, data: bytes, *, scans: int | None = None) -> dict[str, Any]:
         asked.append((name, data))
         answer = left.pop(0)
         if isinstance(answer, Exception):
             raise answer
-        return {"text": answer}
+        return {"text": answer, "scanned": 0 if scans is None else 2}
 
     monkeypatch.setattr(world_reading, "ask_reader", ask)
     return asked
@@ -1079,6 +1090,87 @@ def test_a_file_that_is_never_read_is_let_go(
     assert "add it again" in (document.index_error or "")
     with factory() as s, pytest.raises(ConflictError, match="add it again"):
         retry_upload(WorldModelService(WorldRepository(s)), s.get_one(WorldDocument, document_id))
+
+
+def test_an_uploaded_scan_counts_its_pages_and_waits_when_there_are_none_left(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for data in (b"%PDF-1", b"%PDF-2", b"%PDF-3"):
+        _uploaded(factory, data)
+    with factory() as s:
+        [source] = s.scalars(select(KnowledgeSource).where(KnowledgeSource.uri == "scf:added"))
+        source.config = {"world": {"pages_per_day": 3, "read_scans": True}}
+        s.commit()
+    waits, never = (FileWaitsError("the daily limit is reached") for _ in range(2))
+    waits.pages, never.pages = 2, 9
+    asked = _reads(monkeypatch, "Hello.", waits, never, "Late.")
+    assert index_documents(knowledge) == 1
+    assert {(d.index_state, d.index_error) for d in _documents(factory)} == {
+        ("done", None),
+        ("pending", "the daily limit is reached"),
+        ("failed", "it has 9 scanned pages, more than the daily limit of 3"),
+    }
+    with factory() as s:
+        assert used_today(s, source.id, now=datetime.now(UTC)) == 2
+    index_documents(knowledge)
+    assert len(asked) == 3  # not again before the hour is over
+    later = datetime.now(UTC) + timedelta(hours=1, minutes=1)
+    monkeypatch.setattr(world_reading, "utc_now", lambda: later)
+    assert index_documents(knowledge) == 1
+
+
+def test_recordings_are_read_apart_one_at_a_time_with_a_lease_that_is_renewed(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = [_uploaded(factory, f"ID3{n}".encode(), name=f"{n}.mp3")[0] for n in range(3)]
+    with factory() as s:
+        [source] = s.scalars(select(KnowledgeSource).where(KnowledgeSource.uri == "scf:added"))
+        source.config = {"world": {"pages_per_day": 3, "read_recordings": True}}
+        s.commit()
+    too_long = FileWaitsError("the daily limit is reached")
+    too_long.pages = 9
+    said = "<!-- time 0:01:05 0:01:09 Speaker 1 -->\n\nWe renew the contract."
+    answers: list[str | Exception] = [said, too_long, RuntimeError()]
+    allowed: list[int | None] = []
+    monkeypatch.setattr(world_reading, "RENEW_EVERY", 0.01)
+    renewed = threading.Event()
+
+    def renew(session: Session, document_id: uuid.UUID, **now: Any) -> None:
+        renewed.set()
+
+    monkeypatch.setattr(world_reading, "renew_lease", renew)
+
+    def ask(name: str, _: bytes, *, scans: int | None = None) -> dict[str, Any]:
+        assert name == "file.mp3"
+        assert index_documents(knowledge, recordings=True) == 0  # another worker's turn
+        assert renewed.wait(5)
+        allowed.append(scans)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"text": answer, "scanned": 2}
+
+    monkeypatch.setattr(world_reading, "ask_reader", ask)
+    assert index_documents(knowledge) == 0
+    assert allowed == []  # not by the task that reads the other files
+    assert index_documents(knowledge, recordings=True) == 1
+    assert allowed[:2] == [3, 1]
+    states = {d.id: (d.index_state, d.index_error) for d in _documents(factory)}
+    assert states[calls[0]] == ("done", None)
+    assert states[calls[1]] == (
+        "failed",
+        "it takes 9 pages of 10 minutes, more than the daily limit of 3",
+    )
+    [hit] = knowledge.search("renew the contract", KnowledgeScope(workspace_id=str(WS)))
+    assert (hit.metadata["start"], hit.metadata["speaker"]) == (65, "Speaker 1")
+
+
+def test_only_so_many_recordings_wait(factory: sessionmaker[Session]) -> None:
+    for n in range(MAX_RECORDINGS_WAITING):
+        _uploaded(factory, f"ID3{n}".encode(), name="a.mp3")
+    with pytest.raises(ConflictError, match="recordings are waiting"):
+        _uploaded(factory, b"ID3", name="a.mp3")
+    _uploaded(factory, b"%PDF-1")
 
 
 def test_the_text_of_a_file_is_masked(

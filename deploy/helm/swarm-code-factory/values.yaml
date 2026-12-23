@@ -34,18 +34,21 @@ scf:
   logLevel: info
   # BYOK model provider. `modelProvider` (anthropic|openai) is the master switch,
   # rendered as SCF_MODEL_PROVIDER. The key itself is a Secret
-  # (secrets.data.SCF_MODEL_API_KEY); with that key BLANK the worker runs the
-  # offline deterministic ScriptedModelClient (canned output, no network) and logs
-  # a WARNING each run — set the key to drive a real provider. `modelName` is
-  # optional for anthropic (a reference default is applied) and REQUIRED for openai.
+  # (secrets.data.SCF_MODEL_API_KEY); with that key BLANK every agent run fails and
+  # says that no model provider is configured (see allowScriptedAgent). `modelName`
+  # is optional for anthropic (a reference default is applied) and REQUIRED for openai.
   #
   # UPGRADE NOTE (pre-1.0): earlier charts shipped the DEAD keys `MODEL_PROVIDER`
   # (ConfigMap) and `secrets.data.MODEL_PROVIDER_KEY` — nothing read them, so a
-  # deploy silently fell back to the scripted client. They are replaced by
+  # deploy had no model. They are replaced by
   # SCF_MODEL_PROVIDER / SCF_MODEL_NAME (env) and secrets.data.SCF_MODEL_API_KEY.
   # Rename any --set secrets.data.MODEL_PROVIDER_KEY=... to SCF_MODEL_API_KEY.
   modelProvider: anthropic
   modelName: ""
+  # EVALUATION ONLY: without a model key, run the offline scripted model (canned
+  # output, no change to any repository) instead of failing. Refused with an external
+  # database, so also with values-production.yaml.
+  allowScriptedAgent: false
   # F27 multi-agent coordinator (supervised runs). Rendered as MULTI_AGENT_ENABLED
   # in the ConfigMap and read by scf_coordinator's CoordinatorSettings. `false`
   # (default) keeps supervised runs single-agent (they escalate to a human with
@@ -252,6 +255,14 @@ mcpGateway:
 # Opens PDF and Office files apart from everything else (#784), from the worker's image.
 fileReader:
   enabled: true
+  # The worker's image when empty. One that also reads scans and pictures is built from
+  # deploy/docker/file-reader.Dockerfile: {repository: file-reader, tag: "0.1.0"}.
+  image: {}
+  # With the recordings target of that file: a claim with the speech models in it, which the
+  # reader gets read-only, and room for one recording: tmpSize 512Mi, limits.memory 5Gi.
+  speechModels:
+    existingClaim: ""
+  tmpSize: 256Mi
   replicaCount: 1
   resources:
     requests:
@@ -281,8 +292,8 @@ secrets:
     SCF_VAULT_KEYS: "1:ZGV2LWNoYW5nZS1tZS0zMi1ieXRlLXZhdWx0LWtleS0xMjM="
     API_KEY_PEPPER: "dev-change-me-API_KEY_PEPPER"
     INTERNAL_SERVICE_TOKEN: "dev-change-me-INTERNAL_SERVICE_TOKEN"
-    # BYOK model key (OPTIONAL — not boot-critical). Blank -> the worker runs the
-    # offline scripted model (see scf.modelProvider). Provider-agnostic fallback:
+    # BYOK model key (OPTIONAL — not boot-critical). Blank -> every agent run fails
+    # (see scf.modelProvider). Provider-agnostic fallback:
     # ANTHROPIC_API_KEY / OPENAI_API_KEY take precedence if you set them instead.
     SCF_MODEL_API_KEY: ""
     # Temporal payload codec key. Required when temporal.enabled=true.

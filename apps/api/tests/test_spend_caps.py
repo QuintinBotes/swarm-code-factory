@@ -216,14 +216,23 @@ def test_unpriced_usage_counts_toward_no_cap(agent_session: Session) -> None:
     _cap(agent_session, amount="1")
     _spend(agent_session, "0")
     assert len(_admit(agent_session)) == 1
+    # Not counted, and the budget says so (#1074), whichever way its spend is read.
+    repo = _cap(agent_session, repository="acme/widgets")
+    repo.scope = BudgetScope.REPOSITORY
+    run = agent_session.scalars(select(AgentRun)).one()
+    run.inputs = {**run.inputs, "context": {"repo_full_name": "acme/widgets"}}
+    agent_session.scalars(select(CostEvent)).one().agent_run_id = run.id
+    agent_session.commit()
+    statuses = session_analytics(agent_session).list_budget_statuses(workspace_id=WS)
+    assert [(s.unpriced_calls, s.alert) for s in statuses] == [(1, True), (1, True)]
 
 
-def test_a_refusal_over_only_unpriced_usage_says_the_cap_could_not_apply(
+def test_a_refusal_says_which_calls_it_does_not_count(
     agent_session: Session,
 ) -> None:
     _cap(agent_session, currency="EUR")
     _spend(agent_session, "0")
-    with pytest.raises(SpendCapRefused, match="could not be applied"):
+    with pytest.raises(SpendCapRefused, match="not counted: 1 call"):
         _admit(agent_session)
 
 

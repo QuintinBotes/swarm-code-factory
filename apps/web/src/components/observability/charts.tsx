@@ -128,6 +128,8 @@ export interface BreakdownBar {
   key: string;
   label: string;
   value: number;
+  /** Shown in place of the formatted value. */
+  valueText?: string;
   secondary?: string;
 }
 
@@ -160,7 +162,7 @@ export function BarBreakdown({
                 {bar.label}
               </span>
               <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                {formatValue(bar.value)}
+                {bar.valueText ?? formatValue(bar.value)}
                 {bar.secondary ? (
                   <span className="ml-2 text-muted-foreground/70">
                     {bar.secondary}
@@ -172,7 +174,7 @@ export function BarBreakdown({
               <div
                 className="h-full rounded-full"
                 style={{ width: `${pct}%`, backgroundColor: colorVar }}
-                title={`${bar.label}: ${formatValue(bar.value)}`}
+                title={`${bar.label}: ${bar.valueText ?? formatValue(bar.value)}`}
               />
             </div>
           </li>

@@ -140,6 +140,10 @@ def test_github_signature_rejects_missing_header() -> None:
     assert verify_github_signature("s", b"x", "md5=abc") is False
 
 
+def test_github_signature_needs_a_secret() -> None:
+    assert verify_github_signature("", b"x", sign_github_payload("", b"x")) is False
+
+
 def test_slack_signature_roundtrip() -> None:
     secret = "slacksecret"
     ts = "1700000000"

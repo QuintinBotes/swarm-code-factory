@@ -179,6 +179,12 @@ class PMConnectionResponse(BaseModel):
     updated_at: datetime
 
 
+class PMConnectionWithSecret(PMConnectionResponse):
+    """The answer to the admin who just made a webhook secret; no other answer has it."""
+
+    webhook_secret: str
+
+
 class PMConnectionDetail(PMConnectionResponse):
     link_counts: dict[str, int] = {}
     # #380 connection health: when the latest webhook arrived and the board

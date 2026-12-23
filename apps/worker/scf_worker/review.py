@@ -30,7 +30,7 @@ from scf_api.services.external_runs import RUNNER_REPORT_KEY
 from scf_contracts import AgentObjective, AgentRunResult, ModelClient, RunStatus, RunStopReason
 from scf_contracts.orchestration_config import AgentRole
 from scf_contracts.review import ReviewVerdict
-from scf_contracts.run_context import REPOSITORIES_KEY
+from scf_contracts.run_context import MODEL_FALLBACK_KEY, REPOSITORIES_KEY
 from scf_db.models import AgentRun, Task
 from scf_db.role_config import SqlRoleConfigStore
 from scf_orchestration_policy.role_config import resolve_effective_config
@@ -43,7 +43,6 @@ from scf_worker.agent_runner import (
     run_objective,
 )
 from scf_worker.model_fallback import (
-    MODEL_FALLBACK_KEY,
     REVIEWER,
     config_for,
     fallback_model,

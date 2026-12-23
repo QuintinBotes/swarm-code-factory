@@ -141,10 +141,12 @@ def _cmd_summary(args: argparse.Namespace) -> int:
     )
     print(
         f"total=${summary.total_cost_usd} prompt_tokens={summary.total_prompt_tokens} "
-        f"completion_tokens={summary.total_completion_tokens}"
+        f"completion_tokens={summary.total_completion_tokens} "
+        f"unpriced_calls={summary.unpriced_calls}"
     )
     for bucket in summary.buckets:
-        print(f"  {bucket.key}: ${bucket.cost_usd}")
+        note = f" (not counted: {bucket.unpriced_calls} call(s) without a price)"
+        print(f"  {bucket.key}: ${bucket.cost_usd}{note if bucket.unpriced_calls else ''}")
     return 0
 
 

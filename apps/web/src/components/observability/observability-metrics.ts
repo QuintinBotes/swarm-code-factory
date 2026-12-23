@@ -50,6 +50,17 @@ export function formatUsd(value: number | string | null | undefined): string {
   })}`;
 }
 
+/** A cost that leaves out calls without a price: never "$0.00" for those alone. */
+export function formatCost(value: number | string | null | undefined, unpriced: number): string {
+  return toNum(value) === 0 && unpriced > 0 ? "cost unknown" : formatUsd(value);
+}
+
+/** What a cost leaves out: " · 3 calls without a price, not counted", or nothing. */
+export function unpricedNote(calls: number | undefined): string {
+  if (!calls) return "";
+  return ` · ${compactNumber(calls)} call${calls === 1 ? "" : "s"} without a price, not counted`;
+}
+
 /** Token counts, always compact. */
 export function formatTokens(value: number | string | null | undefined): string {
   return compactNumber(toNum(value));
@@ -263,6 +274,7 @@ export interface BreakdownRow {
   costUsd: number;
   tokens: number;
   requestCount: number;
+  unpricedCalls: number;
 }
 
 /** Human labels for the phase/provider group keys (fallback: title-case). */
@@ -284,6 +296,7 @@ export function toBreakdownRows(summary: CostSummary | undefined): BreakdownRow[
       costUsd: toNum(b.cost_usd),
       tokens: toNum(b.prompt_tokens) + toNum(b.completion_tokens),
       requestCount: toNum(b.request_count),
+      unpricedCalls: toNum(b.unpriced_calls),
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
 }

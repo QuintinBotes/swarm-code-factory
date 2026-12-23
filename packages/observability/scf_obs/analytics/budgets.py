@@ -101,6 +101,8 @@ class BudgetStatus(BaseModel):
     hard_cap: bool = True
     alert: bool = False
     fx_unavailable: bool = False
+    #: Calls without a price: the spend leaves them out (#1074).
+    unpriced_calls: int = 0
 
 
 def evaluate_budget(
@@ -109,6 +111,7 @@ def evaluate_budget(
     *,
     fx: FxRateBook,
     at: datetime,
+    unpriced_calls: int = 0,
 ) -> BudgetStatus:
     """Compare ``spend_usd`` against ``budget``, converting currency via ``fx``.
 
@@ -116,7 +119,8 @@ def evaluate_budget(
     and ``pct_used`` are left ``None`` and ``fx_unavailable=True`` — the caller
     never silently compares mismatched currencies, and (per the "hard-cap alerts
     can never be silently skipped" principle) a hard-cap budget with unresolved
-    FX still raises ``alert`` so an operator is not left blind by a pricing gap.
+    FX still raises ``alert`` so an operator is not left blind by a pricing gap. So
+    does one whose spend leaves out ``unpriced_calls``: it cannot bound those.
     """
     converted = convert(spend_usd, base="USD", quote=budget.currency, at=at, book=fx)
     if converted is None:
@@ -129,6 +133,7 @@ def evaluate_budget(
             hard_cap=budget.hard_cap,
             alert=budget.hard_cap,
             fx_unavailable=True,
+            unpriced_calls=unpriced_calls,
         )
 
     pct_used = float(converted / budget.amount) if budget.amount else None
@@ -143,7 +148,8 @@ def evaluate_budget(
         pct_used=pct_used,
         over_budget=over_budget,
         hard_cap=budget.hard_cap,
-        alert=budget.hard_cap and over_budget,
+        alert=budget.hard_cap and (over_budget or unpriced_calls > 0),
+        unpriced_calls=unpriced_calls,
     )
 
 
@@ -155,24 +161,19 @@ class CapRefusal(BaseModel):
     status: BudgetStatus | None = None
 
 
-#: Appended when a scope's or run's usage is entirely unpriced (#230): a currency
-#: cap cannot bound it, and only the token budget does.
-UNPRICED_NOTE = "the cap could not be applied: its usage is unpriced"
-
-
-def hard_cap_reason(
-    budget: Budget, status: BudgetStatus, *, unpriced_only: bool = False
-) -> str | None:
+def hard_cap_reason(budget: Budget, status: BudgetStatus) -> str | None:
     """Why ``budget`` refuses spending now, or ``None`` while it has headroom.
 
     Only a hard cap refuses. A cap is spent once spend reaches its amount; a cap
     with no exchange rate for its currency cannot be evaluated, which refuses too
-    (ADR-0007). Unpriced usage counts as nothing toward the spend.
+    (ADR-0007). A call without a price is no reason to refuse, or a hard cap would stop
+    every local CLI: the token budget bounds it, and the status says it is not counted.
     """
     if not budget.hard_cap:
         return None
     cap = f"budget {budget.name!r} ({budget.id})"
-    note = f"; {UNPRICED_NOTE}" if unpriced_only else ""
+    unpriced = status.unpriced_calls
+    note = f"; not counted: {unpriced} call(s) without a price" if unpriced else ""
     if status.fx_unavailable or status.spend_in_budget_currency is None:
         return f"spend_cap_unavailable: {cap} has no exchange rate for {budget.currency}{note}"
     if status.spend_in_budget_currency >= budget.amount:
@@ -201,6 +202,7 @@ class RunSpend:
     task_id: UUID | None
     cost_usd: Decimal
     active: bool
+    unpriced_calls: int = 0
 
 
 def projected_spend(
@@ -244,6 +246,7 @@ class SqlRunSpendReader:
                 AgentRun.task_id,
                 func.coalesce(WorkflowRun.status, AgentRun.status),
                 func.sum(CostEvent.cost_usd),
+                func.count(CostEvent.id) - func.count(CostEvent.price_id),
             )
             .select_from(AgentRun)
             .outerjoin(
@@ -279,12 +282,13 @@ class SqlRunSpendReader:
         done = {RunStatus.SUCCEEDED, RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.ESCALATED}
         out: dict[UUID, RunSpend] = {}
         with self._session_factory() as session:
-            for run_id, task_id, status, cost in session.execute(stmt):
+            for run_id, task_id, status, cost, unpriced in session.execute(stmt):
                 cost, active = Decimal(str(cost or 0)), RunStatus(status) not in done
                 seen = out.get(run_id)
                 if seen is not None:
                     cost, active = cost + seen.cost_usd, active or seen.active
-                out[run_id] = RunSpend(run_id, task_id, cost, active)
+                    unpriced += seen.unpriced_calls
+                out[run_id] = RunSpend(run_id, task_id, cost, active, unpriced)
         return list(out.values())
 
 

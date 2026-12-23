@@ -149,8 +149,8 @@ def test_each_run_is_listed_once_with_what_it_spent_in_the_period(
     runs = SqlRunSpendReader(factory).runs(workspace_id=WS, since=SINCE)
 
     assert {run.run_id: run for run in runs} == {
-        direct: RunSpend(direct, None, Decimal(3), False),
-        flow.id: RunSpend(flow.id, task.id, Decimal(9), True),
+        direct: RunSpend(direct, None, Decimal(3), False, unpriced_calls=2),
+        flow.id: RunSpend(flow.id, task.id, Decimal(9), True, unpriced_calls=2),
         started: RunSpend(started, None, Decimal(0), True),
     }
 

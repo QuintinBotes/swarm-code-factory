@@ -20,13 +20,14 @@ helm install scf deploy/helm/swarm-code-factory -n scf --create-namespace \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
-  --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # optional; omit for offline scripted model
+  --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # agent runs need it
 ```
 
 `scf.modelProvider` (default `anthropic`) sets the master switch
-`SCF_MODEL_PROVIDER`; leave `secrets.data.SCF_MODEL_API_KEY` blank to run the
-offline deterministic model, or set it (plus `scf.modelName` for openai) to
-drive a real provider.
+`SCF_MODEL_PROVIDER`; set `secrets.data.SCF_MODEL_API_KEY` (plus `scf.modelName`
+for openai) to drive a real provider. With the key blank SCF starts, but every agent
+run fails. For an evaluation without a key, `scf.allowScriptedAgent=true` runs the
+offline scripted model instead: canned output, no change to any repository.
 
 ## Retrieval embedder (spec J, ADR-0018)
 
@@ -74,6 +75,8 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `redis.enabled` / `externalRedis.host` | bundled on | Bundled (one pod, evaluation only) XOR external Redis. |
 | `reranker.enabled` / `reranker.external.url` | disabled | Self-hosted or external Jina reranker (F05). |
 | `fileReader.enabled` | `true` | The service that opens PDF and Office files (#784); it runs from the worker's image. |
+| `fileReader.image` | `{}` | The worker's image when empty; name one built from `deploy/docker/file-reader.Dockerfile` to read scans and recordings (#785). |
+| `fileReader.speechModels.existingClaim` | `""` | A claim with the speech models, for recordings (#785). |
 | `temporal.enabled` / `temporal.host` | disabled | Durable engine on an external Temporal frontend, plus a Temporal worker; needs `TEMPORAL_CODEC_KEY` in the Secret. Off, production refuses repository-changing runs (#277). No bundled Temporal server. |
 | `ingress.enabled` | `true` | Render the edge. |
 | `ingress.api` | `ingress` | `ingress` (classic `Ingress`) or `gateway` (Gateway API `HTTPRoute`). |

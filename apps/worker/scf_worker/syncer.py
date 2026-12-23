@@ -38,6 +38,8 @@ from pydantic import ValidationError
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.auth.service import get_auth_service
+from scf_api.services.drives import forget_key
 from scf_contracts import IndexResult
 from scf_contracts import env as scf_env
 from scf_contracts.enums import SyncMode
@@ -51,19 +53,21 @@ from scf_knowledge.history import forget_past
 from scf_knowledge.interrupts import SyncStopped
 from scf_knowledge.schedule import settle
 from scf_knowledge.sync import (
-    NO_FILE_READER,
     PageClient,
     SyncProgress,
     checkout_commit,
     commit_limit,
     git_changed_files,
     is_tracker_source,
+    left_for_later,
     resolve_commit,
     resolve_sync_root,
     sync_tracker,
     tracker_repo,
 )
+from scf_knowledge.web_sources import drive_kind
 from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH
+from scf_reader.client import READER_URL_ENV
 from scf_worker import finalizer
 from scf_worker.beat import FORGET_PAST_TASK, SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
@@ -150,6 +154,7 @@ def sync_repo(
     prune: bool = True,
     max_commits: int | None = None,
     progress: SyncProgress | None = None,
+    retry_slow: bool = False,
 ) -> IndexResult:
     """Full / incremental (git-diff) sync from a checked-out repository ``root``."""
     return sync_source(
@@ -162,6 +167,7 @@ def sync_repo(
         prune=prune,
         max_commits=max_commits,
         progress=progress,
+        retry_slow=retry_slow,
     )
 
 
@@ -271,19 +277,46 @@ def _load_source(store: KnowledgeService, source_id: str) -> KnowledgeSource | N
         return session.get(KnowledgeSource, uuid.UUID(source_id))
 
 
-def _commit_read(result: IndexResult, commit: str | None) -> str | None:
-    """``commit``, or none when files still wait for the file reader (#784): the next push has
-    to read everything, for their changes are not in its own."""
-    return None if result.files_skipped.get(NO_FILE_READER) else commit
+#: In a source's ``config``: files were left out because the file reader is switched off.
+_UNREAD = "files_unread"
 
 
-def _record_sync(store: KnowledgeService, source_id: str, commit: str | None) -> None:
-    """Stamp ``last_synced_at`` after a successful sync, and the commit it read, if known."""
+def _reader_is_off() -> bool:
+    return not os.environ.get(READER_URL_ENV)
+
+
+def _last_commit(source: KnowledgeSource) -> str | None:
+    """The commit that the index matches. None once a file reader is there for files that were
+    left out without one, so that everything is read again (#784)."""
+    if (source.config or {}).get(_UNREAD) and not _reader_is_off():
+        return None
+    return source.last_synced_commit
+
+
+def _record_sync(
+    store: KnowledgeService, source_id: str, result: IndexResult, commit: str | None
+) -> None:
+    """Stamp ``last_synced_at`` after a successful sync, and the commit it read, if known.
+
+    With files that still wait to be read (#784) there is no such commit: the next push
+    has to read everything, for their changes are not in its own. But where the reader is
+    switched off that would be so at every push, so their waiting is noted instead.
+    """
+    waiting = left_for_later(result)
+    off = _reader_is_off()
+    if waiting and not off:
+        commit = None
     with store.session_factory() as session:
         source = session.get(KnowledgeSource, uuid.UUID(source_id))
         if source is not None:
             source.last_synced_at = datetime.now(UTC)
             source.last_synced_commit = commit
+            config = dict(source.config or {})
+            if not off:
+                config.pop(_UNREAD, None)
+            elif waiting:
+                config[_UNREAD] = True
+            source.config = config
             session.commit()
 
 
@@ -455,6 +488,7 @@ def sync_source_task(
     idempotency_key: str | None = None,
     sync_run_id: str | None = None,
     pushed: bool = False,
+    retry_slow: bool = False,
 ) -> dict[str, Any]:
     """Celery entrypoint: full / incremental sync for ``source_id``.
 
@@ -468,7 +502,8 @@ def sync_source_task(
     after every written batch, and it ends succeeded or failed (also on the time
     limit, :data:`SYNC_TIME_LIMIT_ENV`). A run that is no longer pending is refused.
     A ``pushed`` one reads the connected repository (:func:`_sync_pushed`), after any sync of
-    the source that already runs.
+    the source that already runs. A person's full sync has ``retry_slow``: files that the
+    file reader refused for the time they took are tried again.
     """
     if self.is_duplicate(idempotency_key):
         return {"deduplicated": True, "idempotency_key": idempotency_key}
@@ -492,6 +527,7 @@ def sync_source_task(
                 head_ref,
                 prune,
                 sync_run_id,
+                retry_slow,
             )
         _update_run(
             service,
@@ -526,6 +562,7 @@ def _sync(
     head_ref: str | None,
     prune: bool,
     sync_run_id: str | None,
+    retry_slow: bool,
 ) -> IndexResult:
     commit = None
     if files is not None:
@@ -545,9 +582,9 @@ def _sync(
             whole = prune
         else:  # the index matches the new commit only when it matched the one diffed from
             whole = (
-                source.last_synced_commit is not None
+                (last := _last_commit(source)) is not None
                 and base_ref is not None
-                and resolve_commit(root, base_ref) == source.last_synced_commit
+                and resolve_commit(root, base_ref) == last
                 and (head_ref is None or resolve_commit(root, head_ref) == commit)
             )
         if not whole:
@@ -565,13 +602,14 @@ def _sync(
             progress=lambda done, totals: _update_run(
                 service, sync_run_id, resources_seen=done, **_counts(totals)
             ),
+            retry_slow=retry_slow,
         )
     elif (source := _load_source(service, source_id)) is not None and is_tracker_source(source):
         result = sync_tracker_source(service, source, tracker_client_factory)
     else:
         raise ValueError("sync_source_task requires either 'files' or 'root'")
     if not result.errors:  # a sync that raised or reported errors is not fresh
-        _record_sync(service, source_id, _commit_read(result, commit))
+        _record_sync(service, source_id, result, commit)
     return result
 
 
@@ -601,7 +639,7 @@ def _sync_pushed(service: KnowledgeService, source_id: str, sync_run_id: str) ->
     commit = resolve_commit(mirror, f"refs/heads/{connection.default_branch}")
     if commit is None:
         raise ValueError(f"the repository has no branch {connection.default_branch}")
-    base = source.last_synced_commit
+    base = _last_commit(source)
     result = IndexResult(source_id=source_id)
     if base != commit:
         with detached_worktree(mirror, commit) as tree:
@@ -627,7 +665,7 @@ def _sync_pushed(service: KnowledgeService, source_id: str, sync_run_id: str) ->
                 ),
             )
     if not result.errors:
-        _record_sync(service, source_id, _commit_read(result, commit))
+        _record_sync(service, source_id, result, commit)
     return result
 
 
@@ -648,12 +686,16 @@ def delete_source_task(self: ScfTask, source_id: str, *, sync_run_id: str) -> di
     service = build_knowledge_service()
     if (refusal := _start_run(service, sync_run_id)) is not None:
         return refusal
+    with service.session_factory() as session:
+        source = session.get(KnowledgeSource, uuid.UUID(source_id))
     previous = signal.signal(signal.SIGUSR2, _stop)
     try:
         deleted = service.delete_source(
             source_id,
             progress=lambda done: _update_run(service, sync_run_id, chunks_deleted=done),
         )
+        if source is not None and drive_kind(source):  # last, for a deletion can be carried on
+            forget_key(source, get_auth_service().vault)
     except Exception as exc:
         _fail_run(service, sync_run_id, exc)
         raise

@@ -135,7 +135,7 @@ def test_which_files_are_for_the_reader() -> None:
 
 def limited(code: str) -> str:
     """What ``code`` prints in a process with the limits of the one that reads a file."""
-    start = "import os, sys, types; from scf_reader import child, kinds; child._limits(5);"
+    start = "import os, sys, types; from scf_reader import child, kinds; child._limits(5, 10**9);"
     run = subprocess.run(  # nosec B603  # our own code
         [sys.executable, "-c", f"{start} {code}"], capture_output=True, text=True, timeout=60
     )
@@ -150,7 +150,7 @@ def test_too_much_text_is_refused_not_cut() -> None:
 
 @pytest.mark.skipif(sys.platform != "linux", reason="macOS does not set these limits")
 def test_one_that_needs_too_much_memory_is_refused() -> None:
-    big = "types.SimpleNamespace(read=lambda _: bytearray(2 * child.MEMORY_BYTES))"
+    big = "types.SimpleNamespace(read=lambda _: bytearray(2 * 10**9))"
     said = limited(f"sys.modules['big'] = {big}; print(child._read('big:read', b''))")
     assert "too much memory" in said
 
@@ -178,7 +178,7 @@ def test_what_a_parser_prints_is_dropped_and_only_the_kind_of_error_is_logged(
 
 def test_a_parser_logs_nothing() -> None:
     said = limited(
-        "import io, logging; sys.argv = ['', 'x:y', '5'];"
+        "import io, logging; sys.argv = ['', 'x:y', '5', '1000000000'];"
         "sys.stdin = io.TextIOWrapper(io.BytesIO());"
         "child._read = lambda *_: {'logged': logging.getLogger('pdfminer').isEnabledFor(40)};"
         "child.main()"

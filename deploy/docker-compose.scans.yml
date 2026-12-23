@@ -1,0 +1,16 @@
+# The file reader with Tesseract, so that scans and pictures can be read (#785).
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scans.yml \
+#     up -d --build file-reader
+#
+# It is built on this machine from the worker's image. An admin then switches it on for
+# each source: docs/self-hosting/knowledge-sync.md#scans-and-pictures.
+services:
+  file-reader:
+    build:
+      context: ..
+      dockerfile: deploy/docker/file-reader.Dockerfile
+      target: scans
+      args:
+        WORKER_IMAGE: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/file-reader:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}

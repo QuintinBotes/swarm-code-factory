@@ -61,6 +61,7 @@ from scf_contracts.sandbox import SandboxKind
 __all__ = [
     "CHANGESET_PROVENANCE_PREDICATE_TYPE",
     "CHANGESET_PROVENANCE_PREDICATE_TYPES",
+    "CHANGE_PROVENANCE_PREDICATE_TYPE",
     "DSSE_PAYLOAD_TYPE_INTOTO",
     "INTOTO_STATEMENT_TYPE",
     "SCF_AGENT",
@@ -107,6 +108,12 @@ CHANGESET_PROVENANCE_PREDICATE_TYPE = (
 CHANGESET_PROVENANCE_PREDICATE_TYPES = (
     "https://github.com/QuintinBotes/forge/attestations/changeset-provenance/v1",
     CHANGESET_PROVENANCE_PREDICATE_TYPE,
+)
+#: The predicate type of the Software Factory Specification v0.1 (section 5.4). SCF signs
+#: a statement of this type beside its own, for tools that know only the specification.
+CHANGE_PROVENANCE_PREDICATE_TYPE = (
+    "https://github.com/QuintinBotes/swarm-code-factory/blob/main/"
+    "docs/software-factory-spec/v0.1/spec.md#54-attestation"
 )
 
 
@@ -389,8 +396,9 @@ class ChangesetProvenance(_Model):
       agent's prompt was built against.
     - ``sandbox_tier`` — :attr:`SandboxSpec.kind`, the isolation the run's
       commands actually executed under.
-    - ``policy_version_hash`` — content hash of the policy version in effect
-      for the run.
+    - ``policy_version_hash`` — the SHA-256 of the policy file the run read. In a
+      statement signed before #1068, or for a repository without that file, it is
+      the hash of an empty policy.
     - ``tool_calls`` — tool names invoked, in order, distilled from
       ``AgentRun.steps``. Names only (no arguments): an attestation may be
       exported/published outside the trust boundary the raw step log lives in.

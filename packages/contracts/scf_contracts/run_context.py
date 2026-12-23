@@ -18,8 +18,10 @@ __all__ = [
     "INSTRUCTION_FILES_KEY",
     "KNOWLEDGE_FAILED_KEY",
     "MERGE_GUARD_KEY",
+    "MODEL_FALLBACK_KEY",
     "PLAN_KEY",
     "POLICY_HELD_KEY",
+    "POLICY_SHA256_KEY",
     "PRECONDITIONS_UNMET_KEY",
     "PR_GROUP_KEY",
     "PULL_REQUESTS_KEY",
@@ -27,6 +29,8 @@ __all__ = [
     "RED_TEAM_CHECK",
     "REPOSITORIES_KEY",
     "REVIEWS_KEY",
+    "REVISION_BRANCHES_KEY",
+    "REVISION_BRANCH_KEY",
     "SCOPE_KEY",
     "SPEC_FACTS_TOLD_KEY",
     "TESTS_MODIFIED_KEY",
@@ -100,3 +104,12 @@ INSTRUCTION_FILES_KEY = "instruction_files"
 #: ``{"status": "ran", "killed", "survived", "no_coverage", "timed_out", "survivors"}``,
 #: ``{"status": "not_run", "reason"}`` or ``{"status": "none_declared"}``. It blocks nothing.
 MUTATION_KEY = "mutation"
+#: The run artifact that says a fallback model took over: ``{"from", "to", ...}`` (#944).
+MODEL_FALLBACK_KEY = "model_fallback"
+#: The run artifact with the SHA-256 hex digest of the policy file at the commit the run's
+#: policy is read at (#1068). Absent when that commit has no policy file.
+POLICY_SHA256_KEY = "policy_sha256"
+#: Server-owned objective context: the branch and head a revision continues from (#387).
+REVISION_BRANCH_KEY = "revision_branch"
+#: The same for a run over several repositories, by repository (#381).
+REVISION_BRANCHES_KEY = "revision_branches"

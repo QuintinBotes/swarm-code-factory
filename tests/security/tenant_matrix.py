@@ -577,6 +577,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/documents/{document_id}": ("WorldDocument",),
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
+    "PUT /world/documents/{document_id}/speakers/{label}": ("WorldDocument", "=Speaker 1"),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/retry": ("WorldDocument",),
@@ -764,6 +765,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "PATCH /integrations/pm/connections/{connection_id}",
             "DELETE /integrations/pm/connections/{connection_id}",
             "POST /integrations/pm/connections/{connection_id}/test",
+            "POST /integrations/pm/connections/{connection_id}/webhook-secret",
             "GET /integrations/pm/connections/{connection_id}/links",
             "GET /integrations/pm/connections/{connection_id}/queue",
         ],
@@ -850,6 +852,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "PUT /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PATCH /knowledge/sources/{source_id}": ("KnowledgeSource",),
+    "PUT /knowledge/sources/{source_id}/key": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(
@@ -1371,6 +1374,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 
 #: Workspace-scoped models with no API surface, each with the reviewed reason.
 NO_API_SURFACE: dict[str, str] = {
+    "WorldSpeaker": "Read and written only through the recording it belongs to, whose routes are "
+    "swept as WorldDocument",
     "WorldDatabaseQuestion": "Written when a database is asked and blanked by a removal, both in "
     "the caller's own workspace; no route serves it",
     "KnowledgeUpload": "The bytes of an added file until the worker has read them; written with "

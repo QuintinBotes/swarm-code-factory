@@ -118,9 +118,9 @@ reason = "The tervin client's own token variable; scf-cli reads it when pointed 
 
 [[spans]]
 pattern = '\b[A-Z0-9_]*FORGE_[A-Z0-9_]*'
-paths = '^(\.github/|packages/contracts/(scf_contracts/env|tests/test_env)\.py$|scripts/lib/scf-env\.sh$|scripts/rename_env_prefix\.py$|tests/test_(scf_env_sh|rename_env_prefix)\.py$|apps/api/(scf_api/cli_migrate_env|tests/test_cli_migrate_env|tests/test_settings_env_prefix)\.py$|apps/worker/tests/test_env_prefix_filters\.py$|apps/worker/scf_worker/review\.py$|deploy/(docker-compose[\w.-]*\.yml|sandbox/\w+\.Dockerfile|helm/swarm-code-factory/templates/_helpers\.tpl|helm/tests/test_env_prefix_alias\.py|scripts/images_txt\.py|load/locustfile\.py)$|tests/test_dev_script\.py$)'
+paths = '^(\.github/|docs/self-hosting/testing-installs\.md$|packages/contracts/(scf_contracts/env|tests/test_env)\.py$|scripts/lib/scf-env\.sh$|scripts/rename_env_prefix\.py$|tests/test_(scf_env_sh|rename_env_prefix)\.py$|apps/api/(scf_api/cli_migrate_env|tests/test_cli_migrate_env|tests/test_settings_env_prefix)\.py$|apps/worker/tests/test_env_prefix_filters\.py$|apps/worker/scf_worker/review\.py$|deploy/(docker-compose[\w.-]*\.yml|sandbox/\w+\.Dockerfile|helm/swarm-code-factory/templates/_helpers\.tpl|helm/tests/test_env_prefix_alias\.py|scripts/images_txt\.py|load/locustfile\.py)$|tests/test_dev_script\.py$)'
 category = "compatibility"
-reason = "The deprecated FORGE_* environment names, read as fallbacks for SCF_* until 0.2.0 (#595): the helper, its shell twin and their tests, the rename script, migrate-env, the Compose and Dockerfile fallbacks, the Helm secrets alias, and the CI workflows the maintainer renames."
+reason = "The deprecated FORGE_* environment names, read as fallbacks for SCF_* until 0.2.0 (#595): the helper, its shell twin and their tests, the rename script, migrate-env, the Compose and Dockerfile fallbacks, the Helm secrets alias, and the CI workflows the maintainer renames, with the page that names their secrets."
 
 [[spans]]
 pattern = '(?i)\bx-forge-[a-z-]+'

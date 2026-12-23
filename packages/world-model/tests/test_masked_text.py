@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 from conftest import WS, FakeClock, FakeModelClient
 from sqlalchemy import select
@@ -38,6 +39,49 @@ def test_a_document_is_read_and_quoted_with_credentials_masked(
     masked = "The deploy job signs in with [redacted] every night."
     assert masked[evidence.start_offset : evidence.end_offset] == evidence.quote == good["quote"]
     assert TOKEN not in _stored(session)
+
+
+def test_what_an_unclear_scan_says_is_suggested_and_not_a_fact(
+    session: Session, clock: FakeClock
+) -> None:
+    unclear = {
+        "quote": "Acme[?] owes 4,000[?] euros since March 2026",
+        "subject": "Acme[?]",
+        "phrase": "owes",
+        "value": "4,000[?] euros",
+        "object_kind": "value",
+        "time": {"from": "2026-03", "words": "since March 2026"},
+    }
+    clear = {"quote": "Globex owes nothing", "subject": "Globex", "phrase": "owes"} | {
+        "value": "nothing",
+        "object_kind": "value",
+    }
+    reply = json.dumps({"statements": [unclear, clear]})
+    service = WorldModelService(
+        WorldRepository(session), model_client=FakeModelClient([reply] * 3), clock=clock
+    )
+    text = "Acme[?] owes 4,000[?] euros since March 2026. Globex owes nothing."
+
+    def read(more: str = "") -> None:
+        service.ingest(WS, source_ref="scan.png", title="Scan", text=text + more, actor="reader")
+        clock.tick(minutes=1)
+
+    read()
+    read(" More.")
+    assert [fact.value for fact in service.query_facts(WS) if fact.phrase == "owes"] == ["nothing"]
+    assert [entity.label for entity in service.search_entities(WS)] == ["Globex"]
+    [asked] = service.list_proposals(WS)
+    assert "[?]" in asked.rationale
+    accepted = service.decide_proposal(WS, asked.id, decider="user:a", accept=True)
+    assert accepted.fact is not None
+    assert (accepted.fact.value, accepted.fact.valid_from) == (
+        "4,000 euros",
+        datetime(2026, 3, 1, tzinfo=UTC),
+    )
+    [quote] = service.evidence_for(WS, [accepted.fact.id])[accepted.fact.id]
+    assert quote.quote == unclear["quote"]
+    read(" Even more.")
+    assert len(service.list_proposals(WS)) == 1, "a person decided on it"
 
 
 def test_what_people_and_agents_say_is_masked_too(

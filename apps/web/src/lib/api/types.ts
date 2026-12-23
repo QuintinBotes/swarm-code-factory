@@ -256,6 +256,8 @@ export interface KnowledgeSourceSummary {
   kind: string;
   uri: string;
   tracker: string | null;
+  /** Which shared drive or cloud storage it is; null for any other source. */
+  drive: DriveKind | null;
   /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker or a local checkout). */
   syncable: boolean;
   sync_mode: string;
@@ -277,6 +279,12 @@ export interface KnowledgeSourceSummary {
   failures: number;
 }
 
+/** A shared drive or cloud storage that can be a knowledge source. */
+export type DriveKind = "webdav" | "s3" | "notion" | "gdrive";
+
+/** A drive with its key, as it is sent and never answered. */
+export type DriveInput = { connector: DriveKind } & Record<string, string>;
+
 /** What is at the address of a web source. */
 export type WebFormat = "page" | "feed" | "json_feed";
 
@@ -285,6 +293,10 @@ export interface KnowledgeReading {
   pages_per_day: number;
   /** How many versions of each document keep their text. */
   versions_kept: number;
+  /** Whether scans and pictures are read too; each of their pages counts as one. */
+  read_scans: boolean;
+  /** Whether what is said in its recordings is written out; only for the documents added by hand. */
+  read_recordings: boolean;
   /** Today in UTC. */
   pages_today: number;
   cost_usd: number;
@@ -332,6 +344,8 @@ export interface WorldDocumentPageOut extends WorldDocumentOut {
     phrase: string;
     target: string;
   }[];
+  /** Who speaks in a recording: "Speaker 1", and the name a person gave. Empty for other files. */
+  speakers: Record<string, string | null>;
 }
 
 // --- Chat with the world model (`/world/chat`, `/world/conversations`) ------- //
@@ -955,6 +969,8 @@ export interface BudgetStatus {
   /** A fraction: 0.5 is half. */
   pct_used: number | null;
   over_budget: boolean;
+  /** Calls without a price: the spend leaves them out. */
+  unpriced_calls?: number;
 }
 
 // --- Repositories and board routes (/integration, #427 / #373) ------------ //
@@ -1938,8 +1954,10 @@ export interface CostBucket {
   cost_usd: string | number;
   prompt_tokens: number;
   completion_tokens: number;
-  /** Number of priced calls folded into this bucket. */
+  /** Number of calls folded into this bucket. */
   request_count?: number;
+  /** Calls without a price: the cost leaves them out. */
+  unpriced_calls?: number;
 }
 
 /** Aggregate spend for a scope, with a grouped breakdown (GET /cost/summary). */
@@ -1949,6 +1967,8 @@ export interface CostSummary {
   total_cost_usd: string | number;
   total_prompt_tokens: number;
   total_completion_tokens: number;
+  /** Calls without a price: the total leaves them out. */
+  unpriced_calls?: number;
   group_by: string;
   buckets: CostBucket[];
   from?: string | null;
@@ -2851,6 +2871,11 @@ export interface PmConnection {
   has_webhook_secret: boolean;
   created_at: string;
   updated_at: string;
+}
+
+/** The answer to making a webhook secret: the only one that carries it. */
+export interface PmConnectionWithSecret extends PmConnection {
+  webhook_secret: string;
 }
 
 /** A connection plus its per-state link tallies (keyed by {@link PmSyncState}). */

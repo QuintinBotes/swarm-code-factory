@@ -11,6 +11,7 @@ and its audit event commit atomically.
 
 from __future__ import annotations
 
+import contextlib
 import time
 import uuid
 from collections import defaultdict
@@ -37,7 +38,7 @@ from scf_world.documents import (
     latest_version,
     prune_versions,
 )
-from scf_world.extraction import DropReason
+from scf_world.extraction import DropReason, VerifiedStatement
 from scf_world.governance import Precedent
 from scf_world.identity import (
     ancestors,
@@ -95,7 +96,7 @@ from scf_world.reasoning import DerivedFact, Violation
 from scf_world.reasoning import derive as _derive_pure
 from scf_world.repository import Link, WorldRepository
 from scf_world.temporal import Closure, compute_ends
-from scf_world.time import WorldBound, ensure_utc, holds_at, parse_bound, period_end
+from scf_world.time import WorldBound, bound_text, ensure_utc, holds_at, parse_bound, period_end
 from scf_world.values import ValueType, canonical_unit
 from scf_world.vocabulary import VocabularyProblem, check_vocabulary
 
@@ -120,6 +121,10 @@ _MAX_MERGE_HOPS = 8
 # has fire-and-forget worker tasks (no job record to report progress through);
 # move it to a worker job with a progress row when longer documents are needed.
 MAX_INGEST_CHARS = 50_000
+
+
+#: What the file reader puts after a word of a scan it is unsure of (``scf_reader.marks``).
+UNSURE = "[?]"
 
 
 def _given(*values: object) -> list[str]:
@@ -2276,8 +2281,8 @@ class WorldModelService:
         ``evidence``, the quote it is made from and where that stands, becomes the fact's
         when it is accepted.
         """
-        if proposer_kind not in (SourceKind.PERSON, SourceKind.AGENT, SourceKind.MCP):
-            raise WorldValidationError("proposer_kind must be person, agent or mcp")
+        if proposer_kind is SourceKind.RULE:
+            raise WorldValidationError("proposer_kind must be person, agent, mcp or document")
         self._check_type(workspace_id, inp.subject_type)
         self._check_type(workspace_id, inp.object_type)
         for entity_id in (inp.subject_id, inp.object_id):
@@ -2698,8 +2703,13 @@ class WorldModelService:
         source_ref: str,
         actor: str,
         document_id: uuid.UUID,
+        suggest_unsure: bool = True,
     ) -> IngestResult:
-        """Write a reading's drops and facts."""
+        """Write a reading's drops and facts.
+
+        What a scan says with a word that may have been read wrong is only suggested, unless
+        whoever states it vouches for it (``suggest_unsure`` is false).
+        """
         self._repo.lock_names(workspace_id)
         now = self._now()
         dated = reading.document_date
@@ -2810,6 +2820,10 @@ class WorldModelService:
                 "doc_time": dated.instant if dated else None,
                 "document_id": document_id,
             }
+            if suggest_unsure and UNSURE in verified.quote:
+                self._suggest_unsure(workspace_id, verified, evidence, actor=actor)
+                stored.append((None, False))
+                continue
             if verified.subject_kind == "described":
                 subject = described_entity(verified.subject)
             else:
@@ -2875,6 +2889,46 @@ class WorldModelService:
             document_id=document_id,
             stored=tuple(stored),
         )
+
+    def _suggest_unsure(
+        self,
+        workspace_id: uuid.UUID,
+        verified: VerifiedStatement,
+        evidence: Mapping[str, Any],
+        *,
+        actor: str,
+    ) -> None:
+        """Suggest what an unclear scan states, for a person to compare with it (#785)."""
+
+        def sure(text: str | None) -> str | None:
+            return text.replace(UNSURE, "") if text is not None else None
+
+        inp = StatementInput(
+            phrase=sure(verified.phrase) or "",
+            subject_name=sure(verified.subject),
+            object_name=sure(verified.object_name),
+            value=sure(verified.value),
+            mood=verified.mood,
+            valid_from_text=bound_text(verified.valid_from),
+            valid_to_text=bound_text(verified.valid_to),
+        )
+        if self._repo.was_proposed(workspace_id, inp.identity()):
+            return  # another version of the document says it again, or a person decided on it
+        with contextlib.suppress(RemovedError):
+            self.create_proposal(
+                workspace_id,
+                inp,
+                proposer_kind=SourceKind.DOCUMENT,
+                proposer=actor,
+                rationale=f"“{verified.quote}”: {UNSURE} follows a word that may be read wrong",
+                evidence={
+                    "quote": verified.quote,
+                    "start_offset": verified.start_offset,
+                    "end_offset": verified.end_offset,
+                    "source_ref": evidence["source_ref"],
+                    "document_id": str(evidence["document_id"]),
+                },
+            )
 
     def _known_since(
         self, workspace_id: uuid.UUID, fact: FactData, day: WorldBound, *, now: datetime

@@ -140,8 +140,10 @@ class ObservabilityAnalyticsService:
                 found.append((budget, reason))
         return found
 
-    def _evaluate(self, budget: Budget) -> BudgetStatus:
-        return self._evaluate_with_spend(budget)[0]
+    def _evaluate(self, budget: Budget, *, task_id: UUID | None = None) -> BudgetStatus:
+        now = datetime.now(UTC)
+        spent, unpriced = self._spend(budget, now=now, task_id=task_id)
+        return evaluate_budget(budget, spent, fx=self._fx, at=now, unpriced_calls=unpriced)
 
     def _runs(self, budget: Budget, since: datetime) -> list[RunSpend]:
         assert self._run_spend is not None, "build_analytics_service sets it"
@@ -155,23 +157,24 @@ class ObservabilityAnalyticsService:
 
     def _spend(
         self, budget: Budget, *, now: datetime, task_id: UUID | None = None
-    ) -> tuple[Decimal, bool]:
-        """The budget's spend this period, and whether it was used and all of it unpriced.
+    ) -> tuple[Decimal, int]:
+        """The budget's spend this period, and how many calls without a price it leaves out.
 
         A ``change`` budget's is the task's, or the costliest one's without a task.
         """
         since = period_start(budget.period, now)
         if budget.scope == "change":
             spent: dict[UUID, Decimal] = {}
+            unpriced = 0
             for run in self._runs(budget, since):
                 if run.task_id is not None and task_id in (None, run.task_id):
                     spent[run.task_id] = spent.get(run.task_id, Decimal(0)) + run.cost_usd
-            most = max(spent.values(), default=Decimal(0))
-            return most, bool(spent) and most == 0
+                    unpriced += run.unpriced_calls
+            return max(spent.values(), default=Decimal(0)), unpriced
         if budget.scope == "repository" or budget.automatic_only:
             runs = self._runs(budget, since)
             total = sum((run.cost_usd for run in runs), Decimal(0))
-            return total, bool(runs) and total == 0
+            return total, sum(run.unpriced_calls for run in runs)
         scope, scope_id = (
             ("project", budget.project_id)
             if budget.project_id
@@ -185,19 +188,7 @@ class ObservabilityAnalyticsService:
             frm=since,
             to=now,
         )
-        # shortcut: zero-cost ledger rows stand for unpriced usage; the summary
-        # carries no price ids. Read ``price_id`` if priced zero-cost calls appear.
-        unpriced_only = spend.total_cost_usd == 0 and any(
-            bucket.request_count for bucket in spend.buckets
-        )
-        return Decimal(spend.total_cost_usd), unpriced_only
-
-    def _evaluate_with_spend(
-        self, budget: Budget, *, task_id: UUID | None = None
-    ) -> tuple[BudgetStatus, bool]:
-        now = datetime.now(UTC)
-        spent, unpriced_only = self._spend(budget, now=now, task_id=task_id)
-        return evaluate_budget(budget, spent, fx=self._fx, at=now), unpriced_only
+        return Decimal(spend.total_cost_usd), spend.unpriced_calls
 
     def automatic_start_hold(
         self,
@@ -299,14 +290,14 @@ class ObservabilityAnalyticsService:
             return CapRefusal(reason="spend_cap_unavailable: the budget store could not be read")
         for budget in caps:
             try:
-                status, unpriced_only = self._evaluate_with_spend(budget, task_id=task_id)
+                status = self._evaluate(budget, task_id=task_id)
             except Exception:
                 return CapRefusal(
                     reason=f"spend_cap_unavailable: budget {budget.name!r} ({budget.id}) "
                     "could not be evaluated: the cost ledger could not be read",
                     budget=budget,
                 )
-            reason = hard_cap_reason(budget, status, unpriced_only=unpriced_only)
+            reason = hard_cap_reason(budget, status)
             if reason is not None:
                 return CapRefusal(reason=reason, budget=budget, status=status)
         return None

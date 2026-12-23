@@ -14,7 +14,7 @@ from scf_integrations.webhooks import verify_github_signature
 
 def verify_github_issues(body: bytes, headers: dict[str, str], secret: str) -> bool:
     signature = {k.lower(): v for k, v in headers.items()}.get("x-hub-signature-256")
-    return bool(secret) and verify_github_signature(secret, body, signature)
+    return verify_github_signature(secret, body, signature)
 
 
 def parse_github_issues(body: bytes, headers: dict[str, str], *, repo: str) -> WebhookEvent:

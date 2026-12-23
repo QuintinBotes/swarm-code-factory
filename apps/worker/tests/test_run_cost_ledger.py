@@ -27,7 +27,7 @@ from scf_db.base import Base
 from scf_db.models import AgentRun, CostEvent, ModelPrice, Project, Task, Workspace
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import CostRecord, ModelUsage
-from scf_obs.cost.repository import SqlCostLedger
+from scf_obs.cost.repository import SqlCostLedger, SqlCostReader
 from scf_obs.metrics import RecordingMetrics
 from scf_worker.agent_runner import run_agent_task
 from scf_worker.observability import build_usage_meter
@@ -209,6 +209,16 @@ def test_an_unpriced_model_is_recorded_unpriced_and_costs_nothing(
     assert len(rows) == 3
     assert all(r.price_id is None and r.cost_usd == 0 for r in rows)
     assert {r.model for r in rows} == {"local-cli:claude"}
+    # #1074: the cost page can say so.
+    summary = SqlCostReader(factory).summary(
+        workspace_id=rows[0].workspace_id,
+        scope="workspace",
+        scope_id=rows[0].workspace_id,
+        group_by="model",
+        frm=None,
+        to=None,
+    )
+    assert (summary.unpriced_calls, summary.buckets[0].unpriced_calls) == (3, 3)
 
 
 def test_canned_scripted_output_calls_no_model_and_records_nothing(

@@ -108,8 +108,10 @@ import type {
   PmConnectionConfigInput,
   PmConnectionDetail,
   PmConnectionPatch,
+  PmConnectionWithSecret,
   PmHealthResult,
   PmLink,
+  PmProvider,
   PmSyncState,
   PortfolioVelocity,
   Principal,
@@ -176,6 +178,7 @@ import type {
   TaskStatus,
   ValidationReport,
   WebFormat,
+  DriveInput,
   WorldChangeQuery,
   WorldClassEditIn,
   WorldActivityListOut,
@@ -582,6 +585,33 @@ export class ScfApiClient {
     });
   }
 
+  /** Admin: read a shared drive or cloud storage; its first sync starts at once. */
+  createDriveKnowledgeSource(
+    drive: DriveInput,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { drive, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: try the key of a drive, and name the first documents; nothing is kept. */
+  checkDrive(drive: DriveInput): Promise<{ names: string[] }> {
+    return this.request<{ names: string[] }>("/knowledge/sources/check", {
+      method: "POST",
+      body: { drive },
+    });
+  }
+
+  /** Admin: give a drive another key in the place of the one it has. */
+  changeDriveKey(sourceId: string, key: Record<string, string>): Promise<void> {
+    return this.request<void>(`/knowledge/sources/${encodeURIComponent(sourceId)}/key`, {
+      method: "PUT",
+      body: { key },
+    });
+  }
+
   /** Choose how often a source is read again; null is only by hand. */
   updateKnowledgeSource(
     sourceId: string,
@@ -628,16 +658,20 @@ export class ScfApiClient {
 
   /**
    * Set how many pages of a source are read a day, 0 switching it off, and how many
-   * versions of each document are kept (admin).
+   * versions of each document are kept, and whether its scans and recordings are read too (admin).
    */
   setSourceReading(
     sourceId: string,
     pagesPerDay: number,
     versionsKept: number,
+    also: { read_scans?: boolean; read_recordings?: boolean } = {},
   ): Promise<KnowledgeReading> {
     return this.request<KnowledgeReading>(
       `/knowledge/sources/${encodeURIComponent(sourceId)}/reading`,
-      { method: "PUT", body: { pages_per_day: pagesPerDay, versions_kept: versionsKept } },
+      {
+        method: "PUT",
+        body: { pages_per_day: pagesPerDay, versions_kept: versionsKept, ...also },
+      },
     );
   }
 
@@ -698,6 +732,14 @@ export class ScfApiClient {
     return this.request(`/world/documents/${encodeURIComponent(id)}/restore`, {
       method: "POST",
     });
+  }
+
+  /** Say who a speaker in a recording is; null takes the name away. */
+  nameSpeaker(id: string, label: string, name: string | null): Promise<unknown> {
+    return this.request(
+      `/world/documents/${encodeURIComponent(id)}/speakers/${encodeURIComponent(label)}`,
+      { method: "PUT", body: { name } },
+    );
   }
 
   /** One document's chunks in order (`source` is a source id, uri or `kind:uri`). */
@@ -1820,12 +1862,30 @@ export class ScfApiClient {
     );
   }
 
-  /** Create (connect) an external PM adapter (admin-only). */
-  createPmConnection(body: PmConnectionConfigInput): Promise<PmConnection> {
-    return this.request<PmConnection>("/integrations/pm/connections", {
+  /** Create (connect) an external PM adapter (admin-only); shows its webhook secret once. */
+  createPmConnection(
+    body: PmConnectionConfigInput,
+  ): Promise<PmConnectionWithSecret> {
+    return this.request<PmConnectionWithSecret>("/integrations/pm/connections", {
       method: "POST",
       body,
     });
+  }
+
+  /** Make a new webhook secret, shown once (admin-only); the old one stops working. */
+  replacePmWebhookSecret(connectionId: string): Promise<PmConnectionWithSecret> {
+    return this.request<PmConnectionWithSecret>(
+      `/integrations/pm/connections/${encodeURIComponent(connectionId)}/webhook-secret`,
+      { method: "POST" },
+    );
+  }
+
+  /** The address a provider sends a connection's webhook to. */
+  pmWebhookUrl(provider: PmProvider, connectionId: string): string {
+    return buildUrl(
+      this.baseUrl,
+      `/integrations/pm/webhooks/${provider}/${encodeURIComponent(connectionId)}`,
+    );
   }
 
   /** Patch a connection's mapping / policy / enabled flag (admin-only). */

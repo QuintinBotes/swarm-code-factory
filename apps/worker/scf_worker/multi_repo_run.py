@@ -40,6 +40,7 @@ from scf_contracts.run_context import (
     PULL_REQUESTS_KEY,
     REPOSITORIES_KEY,
     REVIEWS_KEY,
+    REVISION_BRANCHES_KEY,
 )
 from scf_db.line_claims import claim_paths
 from scf_db.models import AgentRepoWorkspace, AgentRun, PRGroup, Task, WorkflowRun
@@ -65,9 +66,6 @@ from scf_workflow.temporal.payloads import (
 
 logger = logging.getLogger(__name__)
 
-#: On an objective's context, ``{repository: {"branch", "head"}}``: the pull request
-#: branches a revision (#387) continues from.
-REVISION_BRANCHES_KEY = "revision_branches"
 #: On the run's context, the failures its open pull requests were told of, once each.
 GROUP_FAILURES_KEY = "pr_group_failures"
 #: What a run over several repositories claims in each when its task limits no path.

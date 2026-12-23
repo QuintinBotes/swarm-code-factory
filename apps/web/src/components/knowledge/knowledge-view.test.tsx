@@ -24,6 +24,7 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     kind: "repo",
     uri: "github.com/o/forge",
     tracker: null,
+    drive: null,
     syncable: false,
     sync_mode: "full",
     sync_status: null,
@@ -46,6 +47,8 @@ function reading(over: Partial<KnowledgeReading> = {}): KnowledgeReading {
   return {
     pages_per_day: 0,
     versions_kept: 5,
+    read_scans: false,
+    read_recordings: false,
     pages_today: 0,
     cost_usd: 0,
     documents: {},
@@ -422,6 +425,69 @@ describe("KnowledgeView", () => {
     expect(await screen.findByText(/Added Platform issues\./)).toBeInTheDocument();
   });
 
+  it("checks a drive, adds it, and never shows what was typed for another service", async () => {
+    const drive = source({ id: "s10", name: "papers", drive: "s3", syncable: true });
+    const client = makeClient({
+      me: asAdmin(),
+      checkDrive: vi.fn(() => Promise.resolve({ names: ["team/plan.md"] })),
+      createDriveKnowledgeSource: vi.fn(() => Promise.resolve(drive)),
+    });
+    const user = userEvent.setup();
+    renderView(client);
+    const kind = await screen.findByLabelText("Service");
+    await user.selectOptions(kind, "webdav");
+    await user.type(screen.getByLabelText("App password"), "first");
+    await user.selectOptions(kind, "s3");
+    await user.type(screen.getByLabelText("Address of the service"), "https://s3.example.com ");
+    await user.type(screen.getByLabelText("Bucket"), "papers");
+    const check = screen.getByRole("button", { name: "Check" });
+    expect(check).toBeDisabled();
+    await user.type(screen.getByLabelText("Access key"), "someone");
+    const secret = screen.getByLabelText("Secret key");
+    expect(secret).toHaveAttribute("type", "password");
+    await user.type(secret, "second");
+    const body = {
+      connector: "s3",
+      url: "https://s3.example.com",
+      bucket: "papers",
+      access_key: "someone",
+      secret_key: "second",
+    };
+
+    await user.click(check);
+    expect(client.checkDrive).toHaveBeenCalledWith(body);
+    expect(await screen.findByText("team/plan.md")).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add drive" });
+    expect(add).toBeDisabled();
+    await user.click(
+      screen.getByRole("checkbox", { name: /Everyone in this workspace will be able to read/ }),
+    );
+    await user.click(add);
+    expect(client.createDriveKnowledgeSource).toHaveBeenCalledWith(body, 1440);
+    expect(await screen.findByText(/Added papers\./)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Secret key")).toBeNull();
+  });
+
+  it("gives a drive another key, and only a drive", async () => {
+    const drive = source({ id: "s10", name: "Cloud", drive: "webdav", syncable: true });
+    const client = makeClient({
+      me: asAdmin(),
+      listKnowledgeSources: vi.fn(() => Promise.resolve([source(), drive])),
+      changeDriveKey: vi.fn(() => Promise.resolve()),
+    });
+    const user = userEvent.setup();
+    renderView(client);
+    await user.click(await screen.findByRole("button", { name: "Change the key of Cloud" }));
+    expect(screen.getAllByRole("button", { name: /Change the key/ })).toHaveLength(1);
+    const form = within(screen.getByRole("form", { name: "New key of Cloud" }));
+    expect(form.queryByLabelText("Address of the folder")).toBeNull();
+    await user.type(form.getByLabelText("User name"), "bob");
+    await user.type(form.getByLabelText("App password"), "new");
+    await user.click(form.getByRole("button", { name: "Save key" }));
+    expect(client.changeDriveKey).toHaveBeenCalledWith("s10", { user: "bob", password: "new" });
+    expect(await screen.findByText(/The next sync uses it/)).toBeInTheDocument();
+  });
+
   it("shows why a source failed and when it is tried again, and changes how often", async () => {
     const failing = source({
       id: "s8",
@@ -587,6 +653,49 @@ describe("KnowledgeView", () => {
     await user.click(toggle);
     expect(setSourceReading).toHaveBeenLastCalledWith("s1", 0, 5);
     expect(await screen.findByText("Not read for facts")).toBeInTheDocument();
+  });
+
+  it("lets an admin switch scans on once the source is read", async () => {
+    const setSourceReading = vi.fn((_id: string, pages: number, _kept: number, also = {}) =>
+      Promise.resolve(reading({ pages_per_day: pages, ...also })),
+    );
+    renderView(
+      makeClient({
+        me: asAdmin(),
+        listKnowledgeSources: vi.fn(() => Promise.resolve([source()])),
+        setSourceReading,
+      }),
+    );
+    const user = userEvent.setup();
+    const name = "Read scans and pictures of forge repo";
+    const read = await screen.findByRole("switch", { name: "Read forge repo for facts" });
+    expect(screen.queryByRole("switch", { name })).toBeNull();
+    await user.click(read);
+    await user.click(await screen.findByRole("switch", { name }));
+    expect(setSourceReading).toHaveBeenLastCalledWith("s1", 100, 5, { read_scans: true });
+    await waitFor(() => expect(screen.getByRole("switch", { name })).toBeChecked());
+  });
+
+  it("lets an admin switch recordings on for what is added by hand", async () => {
+    const setSourceReading = vi.fn((_id: string, pages: number, _kept: number, also = {}) =>
+      Promise.resolve(reading({ pages_per_day: pages, ...also })),
+    );
+    renderView(
+      makeClient({
+        me: asAdmin(),
+        listKnowledgeSources: vi.fn(() =>
+          Promise.resolve([source(), source({ id: "s2", name: "Added by hand", uri: "scf:added" })]),
+        ),
+        getSourceReading: vi.fn(() => Promise.resolve(reading({ pages_per_day: 10 }))),
+        setSourceReading,
+      }),
+    );
+    await screen.findByRole("switch", { name: "Read scans and pictures of forge repo" });
+    const [recordings, ...others] = await screen.findAllByRole("switch", { name: /^Write out/ });
+    expect(others).toEqual([]);
+    expect(recordings).toHaveAccessibleName("Write out recordings of Added by hand");
+    await userEvent.setup().click(recordings!);
+    expect(setSourceReading).toHaveBeenLastCalledWith("s2", 10, 5, { read_recordings: true });
   });
 
   it("shows a member the reading without a switch", async () => {
@@ -767,7 +876,7 @@ describe("KnowledgeView", () => {
     expect(
       await screen.findByText("No model is configured, so nothing is read."),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("switch"));
+    await user.click(screen.getByRole("switch", { name: "Read forge repo for facts" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("admins only");
   });
 
@@ -1099,6 +1208,34 @@ describe("where in a file a result is from", () => {
     expect(within(list).getByRole("button", { name: "Plan.pdf" })).toBeInTheDocument();
     expect(within(list).getByText("page 12")).toBeInTheDocument();
     expect(within(list).getByText("Budget, B4:F19")).toBeInTheDocument();
+  });
+
+  it("opens a recording at the time of the result", async () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const at = (id: string, start: number, speaker: string) =>
+      passage({ id, content: `words of ${id}`, metadata: { title: "Call.mp3", start, speaker } });
+    const [first, late] = [at("a", 0, "Speaker 1"), at("b", 3725, "Speaker 2")];
+    const getKnowledgeDocument = vi.fn((_s: string, _p: string, { cursor }: { cursor?: string } = {}) =>
+      Promise.resolve({
+        ...documentResponse,
+        passages: [cursor ? late : first],
+        next_cursor: cursor ? null : "1.x",
+      }),
+    );
+    renderView(
+      makeClient({
+        searchKnowledge: vi.fn(() => Promise.resolve({ ...searchResponse, results: [late] })),
+        getKnowledgeDocument,
+      }),
+    );
+    const user = await searchFor("rotation");
+    expect(screen.getByText("1:02:05, Speaker 2")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Call.mp3" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("words of b")).toBeInTheDocument();
+    await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+    expect((scrollIntoView.mock.contexts[0] as HTMLElement).textContent).toContain("1:02:05");
   });
 });
 

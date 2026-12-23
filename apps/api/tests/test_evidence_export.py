@@ -19,10 +19,22 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api.cli_verify import main
 from scf_api.services.attestation_service import AttestationService
 from scf_api.services.evidence_export import EvidenceUnavailable, export_evidence
+from scf_contracts.attestation import (
+    CHANGE_PROVENANCE_PREDICATE_TYPE,
+    CHANGESET_PROVENANCE_PREDICATE_TYPE,
+)
 from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.base import Base
-from scf_db.models import AgentRun, ApprovalDecision, ApprovalRequest, Task, User, WorkflowRun
+from scf_db.models import (
+    AgentRun,
+    ApprovalDecision,
+    ApprovalRequest,
+    Attestation,
+    Task,
+    User,
+    WorkflowRun,
+)
 from scf_obs.attest.signing import DsseSigner, EnvSigningKeyProvider
 
 SCHEMAS = Path(__file__).resolve().parents[3] / "docs/software-factory-spec/v0.1/schemas"
@@ -422,3 +434,110 @@ def test_the_command_writes_a_new_directory_only(
     monkeypatch.delenv("SCF_DATABASE_URL", raising=False)
     out = tmp_path / "other"
     assert export(db="") == 3
+
+
+# --- the specification's own statement (#1068) --- #
+
+
+def _record_change(workflow_db: Any, run_id: uuid.UUID, head: str, **recorded: Any) -> None:
+    """Give the run that left ``head`` what a run records since #1068, and ``recorded``."""
+    with workflow_db.factory() as session:
+        [row] = [
+            r
+            for r in session.query(AgentRun).filter_by(workflow_run_id=run_id)
+            if r.output["artifacts"].get("head_commit") == head
+        ]
+        for column in ("model", "inputs"):
+            if column in recorded:
+                setattr(row, column, recorded.pop(column))
+        artifacts = {**row.output["artifacts"], "policy_sha256": "e" * 64, **recorded}
+        row.output = {"artifacts": artifacts}
+        session.commit()
+
+
+def _attest(workflow_db: Any, run_id: uuid.UUID, phase: Any = "pr") -> dict[str, Any]:
+    with workflow_db.factory() as session:
+        row = AttestationService(session, signer=SIGNER).attest_pull_request(
+            run_id, repository=REPO, head_commit=HEAD, phase=phase
+        )
+        session.commit()
+        assert row.predicate_type == CHANGESET_PROVENANCE_PREDICATE_TYPE
+        return dict(row.envelope)
+
+
+def _stored(workflow_db: Any, run_id: uuid.UUID, kind: str) -> list[dict[str, Any]]:
+    with workflow_db.factory() as session:
+        rows = session.query(Attestation).filter_by(workflow_run_id=run_id, predicate_type=kind)
+        return [dict(r.envelope) for r in rows]
+
+
+def _statement(envelope: dict[str, Any]) -> dict[str, Any]:
+    return dict(json.loads(base64.b64decode(envelope["payload"])))
+
+
+def test_the_specifications_statement_is_signed_once_beside_scfs_own(workflow_db) -> None:
+    run_id = _seed(workflow_db, attested=False)
+    _record_change(workflow_db, run_id, HEAD)
+    own = [_attest(workflow_db, run_id, phase) for phase in ("pr", "merge", "pr", "merge")]
+    assert own[0] == own[2] != own[1] == own[3]
+
+    assert len(_stored(workflow_db, run_id, CHANGESET_PROVENANCE_PREDICATE_TYPE)) == 2
+    [envelope] = _stored(workflow_db, run_id, CHANGE_PROVENANCE_PREDICATE_TYPE)
+    files = _export(workflow_db, run_id)
+    manifest, items = json.loads(files["manifest.json"]), _items(files)
+    assert items["attestation"] == envelope, "exported as signed"
+    assert [e["type"] for e in manifest["evidence"]].count("attestation") == 1
+    assert manifest["claimed_level"] == "attested"
+    statement = _statement(envelope)
+    assert _errors("statement", statement) == []
+    assert _errors("change-provenance", statement["predicate"]) == []
+    assert statement["subject"] == [{"name": REPO, "digest": {"gitCommit": HEAD}}]
+    assert statement["predicate"] == {
+        "work_item": manifest["work_item"],
+        **manifest["change"],
+        "run_id": str(run_id),
+        "builders": [{"identity": "scf-agent:claude-sonnet-5", "model": "claude-sonnet-5"}],
+        "policy_digest": {"sha256": "e" * 64},
+        "isolation_tier": "worktree",
+    }
+
+
+def test_the_statement_names_every_model_whose_commits_are_in_the_change(workflow_db) -> None:
+    """HEAD continues a run that fell back; an attempt whose commit was dropped, and one
+    that left the head as it found it, wrote none of it (ATT-07)."""
+    run_id = _seed(workflow_db, attested=False)
+    continued = {"key": "K", "context": {"revision_branch": {"branch": "b", "head": OLD}}}
+    _record_change(workflow_db, run_id, HEAD, inputs=continued)
+    fell_back = {"from": "gpt-6-sable", "to": "gpt-6-lyra"}
+    _record_change(workflow_db, run_id, OLD, model="gpt-6-sable", model_fallback=fell_back)
+    left_it = {"key": "K", "context": {"revision_branch": {"branch": "b", "head": HEAD}}}
+    with workflow_db.factory() as session:
+        for minute, model, head, inputs in (
+            (5, "dropped-model", "f" * 40, {"key": "K"}),
+            (6, "idle-model", HEAD, left_it),
+        ):
+            artifacts = {"head_commit": head, "base_commit": BASE, "policy_sha256": "e" * 64}
+            session.add(
+                AgentRun(
+                    workspace_id=WS,
+                    workflow_run_id=run_id,
+                    model=model,
+                    inputs=inputs,
+                    output={"artifacts": artifacts},
+                    created_at=T0 + timedelta(minutes=minute),
+                )
+            )
+        session.commit()
+    _attest(workflow_db, run_id)
+    [envelope] = _stored(workflow_db, run_id, CHANGE_PROVENANCE_PREDICATE_TYPE)
+    named = [b["model"] for b in _statement(envelope)["predicate"]["builders"]]
+    assert named == ["claude-sonnet-5", "gpt-6-lyra", "gpt-6-sable"]
+
+
+def test_a_bundle_whose_record_differs_from_the_signed_statement_claims_less(workflow_db) -> None:
+    run_id = _seed(workflow_db, attested=False)
+    _record_change(workflow_db, run_id, HEAD)
+    _attest(workflow_db, run_id)
+    _record_change(workflow_db, run_id, HEAD, inputs={"key": "K", "objective": "Another"})
+    manifest = json.loads(_export(workflow_db, run_id)["manifest.json"])
+    assert manifest["claimed_level"] == "traceable"

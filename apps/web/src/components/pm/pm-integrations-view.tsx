@@ -7,6 +7,7 @@ import {
   Check,
   GitMerge,
   Inbox,
+  KeyRound,
   Loader2,
   Plug,
   PlugZap,
@@ -49,6 +50,7 @@ import {
   type PmConflictPolicy,
   type PmConnection,
   type PmConnectionConfigInput,
+  type PmConnectionWithSecret,
   type PmHealthResult,
   type PmProvider,
   type PmSyncDirection,
@@ -72,6 +74,7 @@ import {
   type StatusMapRow,
   type Tone,
 } from "./pm-meta";
+import { WebhookSecretDialog } from "./webhook-secret-dialog";
 
 const FIELD =
   "w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -142,9 +145,12 @@ export function PmIntegrationsView({
   const openNew = useCallback(() => setMode("new"), []);
   const closeNew = useCallback(() => setMode("detail"), []);
 
-  const onConnected = useCallback((conn: PmConnection) => {
+  const [created, setCreated] = useState<PmConnectionWithSecret | null>(null);
+  const onConnected = useCallback((conn: PmConnectionWithSecret) => {
     setSelectedId(conn.id);
     setMode("detail");
+    // `generic` has no webhook intake, so there is nowhere to enter a secret.
+    if (conn.provider !== "generic") setCreated(conn);
   }, []);
 
   // Keyboard-first: open the connect form from the command palette.
@@ -231,6 +237,16 @@ export function PmIntegrationsView({
           ) : null}
         </div>
       )}
+
+      {created ? (
+        <WebhookSecretDialog
+          connection={created}
+          created={created}
+          client={client}
+          errorMessage={mutationMessage}
+          onClose={() => setCreated(null)}
+        />
+      ) : null}
     </div>
   );
 }
@@ -331,6 +347,7 @@ function ConnectionDetail({
   const [seeded, setSeeded] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [replacingSecret, setReplacingSecret] = useState(false);
 
   // Seed the status-map editor from the loaded config exactly once, so a
   // background refetch never clobbers an in-progress edit.
@@ -458,7 +475,7 @@ function ConnectionDetail({
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Toggle
               testid="pm-enable-toggle"
               checked={enabled}
@@ -480,6 +497,17 @@ function ConnectionDetail({
               )}
               Test connection
             </button>
+            {detail.provider !== "generic" ? (
+              <button
+                type="button"
+                data-testid="pm-webhook-secret-new"
+                onClick={() => setReplacingSecret(true)}
+                className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <KeyRound className="h-4 w-4" aria-hidden />
+                New webhook secret
+              </button>
+            ) : null}
             <button
               type="button"
               data-testid="pm-disconnect"
@@ -523,6 +551,15 @@ function ConnectionDetail({
           />
         </dl>
       </section>
+
+      {replacingSecret ? (
+        <WebhookSecretDialog
+          connection={detail}
+          client={client}
+          errorMessage={mutationMessage}
+          onClose={() => setReplacingSecret(false)}
+        />
+      ) : null}
 
       {/* Sync health */}
       <Card
@@ -935,7 +972,7 @@ function ConnectionForm({
 }: {
   client: ScfApiClient;
   onCancel?: () => void;
-  onConnected: (conn: PmConnection) => void;
+  onConnected: (conn: PmConnectionWithSecret) => void;
 }) {
   const create = useCreatePmConnection(client);
   const [form, setForm] = useState<ConnectForm>(emptyForm);
