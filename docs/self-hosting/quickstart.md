@@ -101,14 +101,14 @@ repository.
    docker compose -f deploy/docker-compose.yml exec api python -m scf_api.scripts.seed
    ```
 
-   This creates the workspace `demo`, its administrator `admin@forge.local` and
+   This creates the workspace `demo`, its administrator `admin@scf.local` and
    a demo project. Its last line says no API key was minted and points to the
    sign-in link of the next step.
 
 7. **Sign in.**
 
    ```bash
-   docker compose -f deploy/docker-compose.yml exec api scf-cli admin sign-in-link --workspace demo --email admin@forge.local
+   docker compose -f deploy/docker-compose.yml exec api scf-cli admin sign-in-link --workspace demo --email admin@scf.local
    ```
 
    The command prints a link and the time it expires (15 minutes). Open the
