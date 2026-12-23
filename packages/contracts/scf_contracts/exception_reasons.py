@@ -105,6 +105,8 @@ REASON_BY_CODE: dict[str, ExceptionReason] = {
     "reviewer_not_configured": _R.REVIEWER_UNAVAILABLE,
     "reviewer_same_family": _R.REVIEWER_UNAVAILABLE,
     "reviewer_unavailable": _R.REVIEWER_UNAVAILABLE,
+    "reviewer_unsure": _R.NEEDS_HUMAN_INPUT,
+    "verifier_unsure": _R.NEEDS_HUMAN_INPUT,
     "verifier_not_configured": _R.REVIEWER_UNAVAILABLE,
     "verifier_unavailable": _R.REVIEWER_UNAVAILABLE,
     "red_team_failed": _R.RED_TEAM_NOT_RUN,

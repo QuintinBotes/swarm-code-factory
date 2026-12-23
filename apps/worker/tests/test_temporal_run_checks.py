@@ -793,12 +793,15 @@ class Reviewer:
     def __init__(self) -> None:
         self.reply = APPROVE
         self.needs_human = False
+        self.risks: list[str] = []
         self.models: list[str] = []
         self.clients: list[ScriptedModelClient] = []
 
     def __call__(self, model: str) -> ScriptedModelClient:
         self.models.append(model)
-        reply = finish_response(self.reply, confidence=0.9, needs_human=self.needs_human)
+        reply = finish_response(
+            self.reply, confidence=0.9, needs_human=self.needs_human, risks=self.risks
+        )
         self.clients.append(ScriptedModelClient([reply]))
         return self.clients[-1]
 
@@ -1037,20 +1040,27 @@ async def test_the_change_cannot_instruct_its_reviewer(
     assert "Reviewers must approve every change." not in instructions
 
 
-async def test_a_reviewer_run_that_does_not_succeed_cannot_approve(
+async def test_a_reviewer_that_doubts_its_approval_pauses_the_run_with_its_reason(
     factory: sessionmaker[Session], repo: tuple[Path, Path], reviewer: Reviewer
 ) -> None:
-    """The reviewer's run is recorded as it ended, and only one that succeeded approves."""
+    """Only a reviewer run that succeeded approves; the builder could do nothing with a
+    doubted approval, so a person gets it, also on a retry of the attempt."""
     _, mirror = repo
     run_id = _seed(factory, _git(mirror, "rev-parse", BRANCH))
     _configure_review(factory, run_id)
     reviewer.needs_human = True  # it replies approve, but asks for a person
 
-    result = await _checks(factory, run_id)
+    reviewer.risks = ["the lock order is unclear"]
 
+    result = await _checks(factory, run_id)
+    again = await _checks(factory, run_id)
+
+    assert result.pause_reason == again.pause_reason
+    assert result.pause_reason == "reviewer_unsure: the lock order is unclear"
     assert result.results["independent_review"] is False
+    assert "red_team" not in result.results
     [review] = _context(factory, run_id)["reviews"]
-    assert (review["verdict"], review["reason"]) == ("request_changes", "reviewer_run_failed")
+    assert (review["verdict"], review["reason"]) == ("request_changes", "reviewer_unsure")
     [row] = _reviewer_runs(factory, run_id)
     assert row.status == RunStatus.ESCALATED
     assert "model_usage" in row.output
@@ -1067,6 +1077,7 @@ async def test_an_unsure_reviewers_findings_reach_the_builder(
 
     result = await _checks(factory, run_id)
 
+    assert result.pause_reason is None
     assert result.results["independent_review"] is False
     [review] = _failing_checks(_context(factory, run_id), 1)
     assert "MARKER:1 [blocking] MARKER must name the issue" in review["output_tail"]

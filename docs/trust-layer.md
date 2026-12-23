@@ -259,8 +259,10 @@ binds every activity except `scf.resume_agent`:
     that does not parse, as `unparseable_verdict`, and a reviewer run that did
     not succeed, as `reviewer_run_failed`) fails the checks, so the
     builder's next attempt sees the findings within the retry budget. A reviewer
-    that is only unsure (low confidence, or asking for a person) never approves,
-    but the changes it asks for keep their findings.
+    that is only unsure (low confidence, or asking for a person) never approves.
+    The changes it asks for go to the builder with their findings. A doubted
+    approval leaves the builder nothing to act on, so the run moves to
+    `needs_human_input` with `reviewer_unsure` and the reviewer's own reason.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
     the reason: `reviewer_not_configured`, `reviewer_same_family`,
     `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
@@ -740,6 +742,9 @@ sees the implementation, the diff, the plan or the builder's report.
   `truncated`, and the verifier is not asked) leaves the criterion unproven with
   reason `audit_failed`. So does a verifier that is only unsure (low confidence, or
   asking for a person); the reason it gave for a `yes` is kept.
+- **A doubted `no`** proves nothing, and the builder could do nothing with it. When
+  that is all that failed, the run pauses with `verifier_unsure`, the criterion ids and
+  the verifier's reason. When another criterion failed for sure, the builder goes on.
 - **The check:** `criterion_audit`, before the independent review, through the
   existing `checks_failed` route. The builder's next attempt gets each failed
   criterion id with the verifier's reason. A retry of the same attempt reuses the

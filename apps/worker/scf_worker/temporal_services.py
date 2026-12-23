@@ -161,9 +161,11 @@ from scf_worker.readiness import REPOSITORY_GAPS, Gap, readiness_gaps
 from scf_worker.red_team import ADVERSARY_OFF, RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
+    REVIEWER_UNSURE,
     HomogeneousReviewerError,
     ReviewerRefused,
     builder_models,
+    doubt,
     independent_model,
     metered_check_client,
     refuse_silent_cli,
@@ -1578,7 +1580,7 @@ def run_checks_service(
             (_TESTS_MODIFIED_WHY, facts.get(TESTS_MODIFIED_KEY) or []),
         ]
         try:
-            review = _independent_review(
+            review, pause = _independent_review(
                 factory,
                 inp,
                 mirror=mirror,
@@ -1595,7 +1597,6 @@ def run_checks_service(
             _record_review(factory, inp, {"refused": refused.reason, "detail": str(refused)})
             return ChecksResult(results={r.id: r.passed for r in runs}, pause_reason=refused.reason)
         runs = [*runs, review]
-        pause = None
         if review.passed:
             scan, pause = _red_team(
                 factory,
@@ -1871,11 +1872,12 @@ def _independent_review(
     reviewer: Callable[[str], ModelClient],
     read_first: list[tuple[str, list[str]]],
     survivors: list[dict[str, Any]],
-) -> CheckRun:
+) -> tuple[CheckRun, str | None]:
     """Judge the change with a reviewer of another model family, as one check (#173).
 
     The reviewer's run is an ``agent_run`` with role ``reviewer`` on the workflow run,
     its verdict in ``output``; a retry of the same attempt reuses a recorded verdict.
+    Also returns the reason to pause for a person: the reviewer doubts its own approval.
     """
     review_id = uuid.uuid5(inp.workflow_run_id, f"{inp.idempotency_key}:review")
     with factory() as session:
@@ -1888,6 +1890,7 @@ def _independent_review(
     if recorded is not None:
         assert row is not None
         verdict = ReviewVerdict.model_validate(row.output)
+        why = (row.output or {}).get("unsure")
     else:
         criteria = [
             f"{c.get('id')}: {c.get('text')}"
@@ -1905,6 +1908,7 @@ def _independent_review(
             survivors=survivors,
         )
         refuse_silent_cli(model, result.status, result.error)
+        why = doubt(result) if verdict.reason == REVIEWER_UNSURE else None
         with factory() as session:
             session.merge(
                 AgentRun(
@@ -1919,13 +1923,20 @@ def _independent_review(
                         **verdict.model_dump(mode="json"),
                         "error": result.error,
                         "model_usage": result.artifacts.get("model_usage"),
+                        **({"unsure": why} if why else {}),
                     },
                     status=RunStatus(result.status.value),
                 )
             )
             session.commit()
     _record_review(
-        factory, inp, {**verdict.model_dump(mode="json"), "agent_run_id": str(review_id)}
+        factory,
+        inp,
+        {
+            **verdict.model_dump(mode="json"),
+            "agent_run_id": str(review_id),
+            **({"unsure": why} if why else {}),
+        },
     )
     approved = verdict.verdict == "approve"
     return CheckRun(
@@ -1935,7 +1946,7 @@ def _independent_review(
         started_at=started_at,
         duration_ms=int((datetime.now(UTC) - started_at).total_seconds() * 1000),
         output_tail=_findings_text(verdict),
-    )
+    ), (f"reviewer_unsure: {why}" if why else None)
 
 
 def _findings_text(verdict: ReviewVerdict) -> str:

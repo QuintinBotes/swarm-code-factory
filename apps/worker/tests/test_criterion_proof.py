@@ -283,13 +283,15 @@ class Verifier:
     def __init__(self) -> None:
         self.answer = HOLDS
         self.needs_human = False
+        #: Answered before ``answer`` takes over.
+        self.first: list[Any] = []
         self.models: list[str] = []
         self.requests: list[Any] = []
 
     def __call__(self, model: str) -> ScriptedModelClient:
         self.models.append(model)
         client = ScriptedModelClient(
-            [], default=finish_response(self.answer, needs_human=self.needs_human)
+            list(self.first), default=finish_response(self.answer, needs_human=self.needs_human)
         )
         client.requests = self.requests  # every run's request, in order
         return client
@@ -717,7 +719,6 @@ def test_the_verifier_reads_the_criterion_and_its_tests_and_nothing_of_the_chang
     [
         (WEAK, False, "it checks a constant"),
         (WEAK, True, "it checks a constant"),
-        (HOLDS, True, "verifier_run_failed"),  # an unsure "no" proves nothing
         ("they look fine", False, "unparseable"),
     ],
 )
@@ -756,6 +757,42 @@ async def test_tests_that_would_still_pass_leave_the_criterion_unproven_and_the_
         "failed": 2,
         "failed_ids": ["AC-1", "AC-2"],
     }
+
+
+async def test_a_no_the_verifier_doubts_proves_nothing_and_pauses_for_a_person(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    verifier: Verifier,
+) -> None:
+    verifier.answer, verifier.needs_human = HOLDS, True
+    mirror = _mirror(tmp_path, monkeypatch)
+    run_id, result = await _seeded_checks(factory, mirror, PROVING)
+    again = await _checks(factory, run_id)  # the same attempt: the recorded answers
+
+    assert result.pause_reason == again.pause_reason
+    assert (result.pause_reason or "").startswith("verifier_unsure: AC-1: ")
+    assert "asked for a person" in (result.pause_reason or "")
+    assert (result.results["criterion_audit"], reviews) == (False, [])
+    [attempt] = _context(factory, run_id)["checks"]
+    recorded = {c["id"]: c for c in attempt["criteria"]}["AC-1"]
+    assert (recorded["verdict"], recorded["audit"]["would_still_pass"]) == ("unproven", None)
+
+
+async def test_a_criterion_that_failed_for_sure_still_goes_back_to_the_builder(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reviews: list[str],
+    verifier: Verifier,
+) -> None:
+    """A doubted ``no`` beside it does not pause the run: there is work to do."""
+    verifier.first = [finish_response(HOLDS, needs_human=True)]
+    verifier.answer = WEAK
+    _, result = await _seeded_checks(factory, _mirror(tmp_path, monkeypatch), PROVING)
+
+    assert (result.pause_reason, result.results["criterion_audit"]) == (None, False)
 
 
 async def test_tests_too_long_to_read_whole_are_never_a_pass(

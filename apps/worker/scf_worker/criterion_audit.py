@@ -40,6 +40,7 @@ from scf_worker.model_fallback import REVIEWER, model_used
 from scf_worker.review import (
     ReviewerRefused,
     builder_models,
+    doubt,
     independent_model,
     only_unsure,
     refuse_silent_cli,
@@ -64,6 +65,8 @@ CRITERION_AUDIT_CHECK = "criterion_audit"
 AUDIT_FAILED = "audit_failed"
 #: Why the run pauses: no verifier model, or none of a family other than the builder's.
 VERIFIER_NOT_CONFIGURED = "verifier_not_configured"
+#: How the reason of a ``no`` that the verifier itself doubts begins; it proves nothing.
+_UNSURE = "verifier_unsure: "
 #: The most test text one audit reads; more is never audited as a pass.
 AUDIT_CAP_CHARS = 60_000
 
@@ -162,9 +165,11 @@ def _audit_one(
         return objective, RunStatus.FAILED, None, "verifier_run_failed"
     refuse_silent_cli(model, result.status, result.error)
     answer, reason = parse_audit(result.output)
-    # An unsure "no" proves nothing; an unsure "yes" still tells the builder why.
-    if result.status != RunStatus.SUCCEEDED and not (only_unsure(result) and answer == "yes"):
+    if result.status != RunStatus.SUCCEEDED and not (only_unsure(result) and answer):
         return objective, result.status, None, "verifier_run_failed"
+    # An unsure "no" proves nothing; an unsure "yes" still tells the builder why.
+    if result.status != RunStatus.SUCCEEDED and answer == "no":
+        return objective, result.status, None, _UNSURE + doubt(result)
     return objective, result.status, answer, reason
 
 
@@ -185,8 +190,9 @@ def audit_criteria(
     ``model``, ``agent_run_id``) and, unless the answer is ``no``, becomes unproven with
     reason ``audit_failed``. Returns the check ``criterion_audit`` (none when nothing is
     audited) and the reason to pause for a person: ``verifier_not_configured``, with
-    nothing audited, or ``verifier_unavailable`` when its local CLI gave no answer. A
-    retry of the same attempt reuses each recorded answer.
+    nothing audited, ``verifier_unavailable`` when its local CLI gave no answer, or
+    ``verifier_unsure`` when all that failed is a ``no`` the verifier itself doubts:
+    the builder could do nothing with that. A retry of the same attempt reuses each recorded answer.
     """
     audited = [c for c in criteria if c["verdict"] == PROVEN and c["kind"] in ("change", "keep")]
     if not audited:
@@ -244,6 +250,13 @@ def audit_criteria(
         if answer != "no":
             entry["verdict"], entry["reason"] = UNPROVEN, AUDIT_FAILED
     failed = [e for e in audited if e["verdict"] == UNPROVEN]
+    unsure = [e for e in failed if e["audit"]["reason"].startswith(_UNSURE)]
+    pause = None
+    if failed and len(unsure) == len(failed):
+        named = "; ".join(
+            f"{e['id']}: {e['audit']['reason'].removeprefix(_UNSURE)}" for e in unsure
+        )
+        pause = f"verifier_unsure: {named[:500]}"
     lines = [f"- {e['id']}: {AUDIT_FAILED}: {e['audit']['reason']}" for e in failed]
     return CheckRun(
         id=CRITERION_AUDIT_CHECK,
@@ -254,4 +267,4 @@ def audit_criteria(
         output_tail="\n".join(
             [f"{len(audited) - len(failed)} of {len(audited)} audited criteria hold", *lines]
         ),
-    ), None
+    ), pause

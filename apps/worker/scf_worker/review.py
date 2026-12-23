@@ -66,10 +66,12 @@ __all__ = [
     "DIFF_CAP_CHARS",
     "READ_ONLY_TOOLS",
     "REVIEWER_ROLE",
+    "REVIEWER_UNSURE",
     "HomogeneousReviewerError",
     "ReviewerRefused",
     "builder_models",
     "builder_that_runs",
+    "doubt",
     "ensure_heterogeneous",
     "independent_model",
     "metered_check_client",
@@ -88,6 +90,8 @@ REVIEWER_ROLE = "reviewer"
 DIFF_CAP_CHARS = 60_000
 #: The reviewer's whole tool registry: it reads, and nothing else.
 READ_ONLY_TOOLS = ("read_file", "list_dir", "search_code")
+#: Why a verdict is for a person: the reviewer would approve, but doubts it.
+REVIEWER_UNSURE = "reviewer_unsure"
 _TIERS = frozenset({"junior", "medior", "senior"})
 
 _INSTRUCTIONS = (
@@ -382,6 +386,16 @@ def only_unsure(result: AgentRunResult) -> bool:
     )
 
 
+def doubt(result: AgentRunResult) -> str:
+    """Why an :func:`only_unsure` run doubts its answer, in the model's words if it gave any."""
+    why = (
+        "; ".join(result.artifacts.get("risks") or [])
+        or result.stop_detail
+        or str(result.stop_reason)
+    )
+    return _default_redactor()(why)[:500]
+
+
 def parse_verdict(output: str | None) -> ReviewVerdict:
     """The reviewer's verdict, or ``request_changes`` when its output does not parse."""
     text = (output or "").strip()
@@ -415,7 +429,8 @@ def review_change(
     ``survivors`` are the mutants on added lines that no test caught (#401).
     Only a reviewer run that succeeded can approve; one that failed or escalated
     requests changes (``reviewer_run_failed``), with its findings when it was only unsure
-    of the changes it asked for.
+    of the changes it asked for. One only unsure of its approval gives no verdict to act
+    on (``reviewer_unsure``): that is for a person.
     """
 
     def diff_of(*pathspecs: str) -> str:
@@ -457,11 +472,13 @@ def review_change(
         )
         result = run_objective(runner, objective)
     verdict = parse_verdict(result.output)
-    unsure_changes = (
-        only_unsure(result) and verdict.verdict == "request_changes" and verdict.reason is None
-    )
-    if result.status != RunStatus.SUCCEEDED and not unsure_changes:
-        verdict = ReviewVerdict(verdict="request_changes", reason="reviewer_run_failed")
+    if result.status != RunStatus.SUCCEEDED:
+        if not only_unsure(result) or verdict.reason is not None:
+            verdict = ReviewVerdict(verdict="request_changes", reason="reviewer_run_failed")
+        elif verdict.verdict == "approve":
+            verdict = verdict.model_copy(
+                update={"verdict": "request_changes", "reason": REVIEWER_UNSURE}
+            )
     station = {
         "truncated": truncated,
         "reviewer_model": model_used(client, reviewer),
