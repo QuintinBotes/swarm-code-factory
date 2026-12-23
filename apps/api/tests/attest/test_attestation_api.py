@@ -710,6 +710,7 @@ def test_the_specifications_statement_is_listed_but_never_stands_in_for_scfs_own
         agent.inputs = {"key": "APP-1", "objective": "Add a page"}
         run, own = s.get(WorkflowRun, run_id), s.get(Attestation, own_id)
         assert run is not None and own is not None
+        own.created_at -= timedelta(minutes=1)  # SQLite keeps whole seconds: no tie
         AttestationService(s, signer=signer)._attest_for_specification(
             own, run, "acme/app", HEAD, None
         )

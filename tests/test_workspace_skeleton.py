@@ -8,12 +8,16 @@ These tests are the green gate for the workspace + tooling skeleton.
 from __future__ import annotations
 
 import importlib
+import tomllib
 from importlib import util as importlib_util
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+VERSION = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+    "version"
+]
 
 # (workspace directory, import package name) for every Python member.
 PYTHON_MEMBERS: list[tuple[str, str]] = [
@@ -42,7 +46,7 @@ IMPORT_NAMES = [pkg for _, pkg in PYTHON_MEMBERS]
 @pytest.mark.parametrize("import_name", IMPORT_NAMES)
 def test_member_is_importable_and_versioned(import_name: str) -> None:
     module = importlib.import_module(import_name)
-    assert module.__version__ == "0.1.0"
+    assert module.__version__ == VERSION
 
 
 @pytest.mark.parametrize(("member_dir", "import_name"), PYTHON_MEMBERS)

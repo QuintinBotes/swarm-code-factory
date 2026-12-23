@@ -38,3 +38,16 @@ jobs:
 
       - name: Install from images already pulled
         run: deploy/scripts/offline-install.sh
+
+  # Skips itself, with a notice, until there is a release to upgrade from.
+  upgrade:
+    name: upgrade (from the previous release, with data)
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the tags, and the previous release's files
+
+      - name: Upgrade a populated stack, then restore its backup
+        run: deploy/scripts/upgrade-test.sh

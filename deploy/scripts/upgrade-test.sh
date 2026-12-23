@@ -27,8 +27,9 @@ SEED=(python3 "$REPO_ROOT/deploy/e2e/seed.py")
 TO="$(git -C "$REPO_ROOT" rev-parse "${UPGRADE_TO:-HEAD}")"
 FROM="${UPGRADE_FROM:-$(git -C "$REPO_ROOT" describe --tags --abbrev=0 --match 'v*' "$TO^" 2>/dev/null || true)}"
 if [[ -z "$FROM" ]]; then
-  echo "UPGRADE SKIP: no previous release to upgrade from (no v* tag before ${TO:0:12})." \
-    "Set UPGRADE_FROM=<git ref> to test from a commit."
+  skip="UPGRADE SKIP: no previous release to upgrade from (no v* tag before ${TO:0:12})."
+  echo "$skip Set UPGRADE_FROM=<git ref> to test from a commit."
+  [[ -z "${GITHUB_ACTIONS:-}" ]] || echo "::notice title=Upgrade test skipped::$skip"
   exit 0
 fi
 
@@ -45,6 +46,7 @@ SCF_SECRET_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
 export SCF_SECRET_KEY
 export SCF_BACKUP_WITHOUT_KEYS=true # this script keeps the key itself
 API="https://localhost:${CADDY_HTTPS_PORT}/api"
+export SCF_PUBLIC_URL="$API"
 SCRATCH="$(mktemp -d)"
 WORK="$SCRATCH/checkout"
 STATE="$SCRATCH/seed.json"

@@ -233,7 +233,35 @@ version_files = [
     "package.json:version",
     "apps/web/package.json:version",
     "deploy/docker-compose.yml:SCF_VERSION",
+    "deploy/docker-compose.single-user.yml:SCF_VERSION",
+    "deploy/docker-compose.scans.yml:SCF_VERSION",
+    "deploy/docker-compose.recordings.yml:SCF_VERSION",
+    "deploy/docker-compose.integration.yml:SCF_VERSION",
+    "deploy/helm/swarm-code-factory/Chart.yaml:^(version|appVersion):",
+    # Only SCF's own tags are quoted there; tests/test_versioning.py keeps it so.
+    "deploy/helm/swarm-code-factory/values.yaml:tag: \"",
+    "deploy/helm/swarm-code-factory/tests/datastores_test.yaml:helm.sh/chart: swarm-code-factory-",
+    "deploy/helm/swarm-code-factory/tests/e2e/values.kind.yaml:tag: \"",
+    "deploy/helm/swarm-code-factory/tests/e2e/values.install-e2e.yaml:SCF_SANDBOX_IMAGE",
+    "deploy/helm/tests/test_run_jobs_render.py:registry.example/worker",
+    "deploy/scripts/pin-digests.sh:^SCF_VERSION=",
+    "deploy/scripts/sbom.sh:^SCF_VERSION=",
+    "deploy/scripts/smoke.sh:SCF_VERSION \\(",
+    "deploy/tests/e2e/test_compose_issue_to_pr.py:SCF_VERSION",
+    "tests/test_build_integration.py:^SCF_VERSION",
+    "packages/agent-runtime/scf_agent/sandbox/settings.py:^DEFAULT_IMAGE_",
+    "packages/mcp-sdk/scf_mcp/reference_server.py:^SERVER_INFO",
+    "packages/mcp-sdk/scf_mcp/transports/http.py:clientInfo",
+    "packages/mcp-sdk/scf_mcp/transports/stdio.py:clientInfo",
+    "apps/cli-bridge/scf_cli_bridge/app.py:FastAPI\\(",
+    ".env.example:SCF_SANDBOX_IMAGE",
+    "docs/self-hosting/docker-compose.md:^SCF_VERSION=",
+    "docs/self-hosting/kubernetes.md:swarm-code-factory(/api:|:| --version )[0-9]|--version .* -n scf",
+    "docs/self-hosting/single-user.md:SCF_VERSION",
+    "docs/self-hosting/testing-installs.md:swarm-code-factory/<name>",
 ]
+# uv.lock has the version of every member. `cz bump` commits what this changes.
+pre_bump_hooks = ["uv lock"]
 
 # Keep-a-Changelog section headings: render the conventional-commit types under
 # human-facing groupings (feat -> Added, fix -> Fixed, …).
