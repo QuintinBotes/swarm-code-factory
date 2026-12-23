@@ -56,6 +56,7 @@ def test_each_page_starts_with_its_number() -> None:
     found = read(pdf([(50, 100, "On one.")], [(50, 100, "On two.")]))
     assert found == {
         "text": "<!-- page 1 -->\n\nOn one.\n\n<!-- page 2 -->\n\nOn two.",
+        "scanned": 0,
     }
 
 

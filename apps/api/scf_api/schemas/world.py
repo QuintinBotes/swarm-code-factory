@@ -394,6 +394,14 @@ class DocumentPageOut(DocumentOut):
     #: Null when it is no longer kept.
     text: str | None
     read_facts: list[DocumentFactOut]
+    #: Who speaks, for a recording: ``Speaker 1`` and the name a person gave, or null.
+    speakers: dict[str, str | None]
+
+
+class SpeakerIn(BaseModel):
+    """``PUT /world/documents/{id}/speakers/{label}``: who it is; null takes the name away."""
+
+    name: str | None = Field(max_length=200)
 
 
 class DocumentChangeOut(BaseModel):

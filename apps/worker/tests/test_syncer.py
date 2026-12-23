@@ -1183,7 +1183,7 @@ def test_a_file_that_waited_for_the_reader_is_read_after_the_next_push(
     source_id: uuid.UUID,
     origin: Path,
 ) -> None:
-    monkeypatch.delenv("SCF_FILE_READER_URL", raising=False)
+    monkeypatch.setenv("SCF_FILE_READER_URL", "http://127.0.0.1:1")  # it is down
     (origin / "plan.pdf").write_bytes(b"%PDF-1.7")
     _commit(origin, a_md="# A\n\none\n")
     assert _pushed(session_factory, source_id).status == RunStatus.SUCCEEDED
@@ -1194,6 +1194,31 @@ def test_a_file_that_waited_for_the_reader_is_read_after_the_next_push(
     _pushed(session_factory, source_id)
     assert _paths(session_factory, source_id) == {"a.md", "plan.pdf"}
     assert _synced_commit(session_factory, source_id) == last
+
+
+def test_without_a_file_reader_a_push_reads_what_changed_and_with_one_everything_once(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    origin: Path,
+) -> None:
+    monkeypatch.setenv("SCF_FILE_READER_URL", "")
+    (origin / "plan.pdf").write_bytes(b"%PDF-1.7")
+    modes = []
+    for said in ("one", "two", "three", "four", "five"):
+        if said == "four":  # it is switched on
+            monkeypatch.setenv("SCF_FILE_READER_URL", "http://reader")
+            monkeypatch.setitem(
+                FileReading.__init__.__kwdefaults__, "ask", lambda *_: {"text": "May."}
+            )
+        commit = _commit(origin, a_md=f"# A\n\n{said}\n")  # and never the PDF
+        run = _pushed(session_factory, source_id)
+        modes.append(run.mode.value)
+        assert run.status == RunStatus.SUCCEEDED
+        assert _synced_commit(session_factory, source_id) == commit
+        read = {"a.md", "plan.pdf"} if said in ("four", "five") else {"a.md"}
+        assert _paths(session_factory, source_id) == read
+    assert modes == ["full", "incremental", "incremental", "full", "incremental"]
 
 
 def test_a_push_reads_everything_when_the_last_commit_is_gone_or_the_policy_changed(

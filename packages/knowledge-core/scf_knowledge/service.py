@@ -253,6 +253,14 @@ class KnowledgeService:
         """What the file reader has read, and from which bytes (see the store)."""
         return self._require_store().files_read(source_id)
 
+    def scan_pages(self, source_id: str) -> tuple[int, int] | None:
+        """How many pages of scans may be read, today still and in a day (see the store)."""
+        return self._require_store().scan_pages(source_id)
+
+    def scans_used(self, source_id: str, pages: int) -> None:
+        """Count ``pages`` of scans that were read (see the store)."""
+        self._require_store().scans_used(source_id, pages)
+
     def files_refused(self, source_id: str) -> dict[str, tuple[str, str | None, int]]:
         """What the file reader did not read, and why (see the store)."""
         return self._require_store().files_refused(source_id)

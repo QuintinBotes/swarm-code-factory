@@ -14,9 +14,7 @@ import os
 import resource
 import sys
 
-from scf_reader.kinds import MAX_TEXT_CHARS, OUTPUT_BYTES, Refused
-
-MEMORY_BYTES = 1_000_000_000
+from scf_reader.kinds import MAX_RECORDING_BYTES, MAX_TEXT_CHARS, OUTPUT_BYTES, Refused
 
 
 def _limit(kind: int, value: int) -> None:
@@ -25,22 +23,24 @@ def _limit(kind: int, value: int) -> None:
         resource.setrlimit(kind, (value, value))
 
 
-def _limits(seconds: int) -> None:
-    _limit(resource.RLIMIT_AS, MEMORY_BYTES)
+def _limits(seconds: int, memory: int, *, programs: bool = False) -> None:
+    _limit(resource.RLIMIT_AS, memory)
     _limit(resource.RLIMIT_CORE, 0)
-    _limit(resource.RLIMIT_CPU, seconds)
-    _limit(resource.RLIMIT_FSIZE, OUTPUT_BYTES)
-    _limit(resource.RLIMIT_NPROC, 0)  # it starts no other program
+    _limit(resource.RLIMIT_CPU, 2 * seconds)  # speech takes two threads
+    # ffmpeg reads a recording from a file of its own.
+    _limit(resource.RLIMIT_FSIZE, MAX_RECORDING_BYTES if programs else OUTPUT_BYTES)
+    if not programs:  # else the container's own limit holds: this one counts all of the host's
+        _limit(resource.RLIMIT_NPROC, 0)
 
 
-def _read(handler: str, data: bytes) -> dict[str, object]:
+def _read(handler: str, data: bytes, *scans: int | None) -> dict[str, object]:
     module, _, function = handler.partition(":")
     try:
-        result = getattr(importlib.import_module(module), function)(data)
+        result = getattr(importlib.import_module(module), function)(data, *scans)
         if len(result.get("text", "")) > MAX_TEXT_CHARS:
             raise Refused(f"it holds more than {MAX_TEXT_CHARS:,} characters of text")
     except Refused as exc:
-        return {"reason": str(exc)}
+        return {"reason": str(exc)} | {name: value for name, value in vars(exc).items() if value}
     except MemoryError:
         return {"reason": "it needs too much memory to read"}
     except Exception as exc:  # a parser's own trouble with a file from anywhere
@@ -52,10 +52,11 @@ def _read(handler: str, data: bytes) -> dict[str, object]:
 
 
 def main() -> None:
-    handler, seconds = sys.argv[1], int(sys.argv[2])
-    _limits(seconds)
+    handler, seconds, memory, *scans = sys.argv[1:]
+    allowed = [int(pages) if pages else None for pages in scans]
+    _limits(int(seconds), int(memory), programs=any(pages is not None for pages in allowed))
     logging.disable()  # nobody reads it, and making it takes time
-    answer = json.dumps(_read(handler, sys.stdin.buffer.read())).encode()
+    answer = json.dumps(_read(handler, sys.stdin.buffer.read(), *allowed)).encode()
     sys.stdout.buffer.write(answer)
     sys.stdout.buffer.flush()
     os._exit(0)  # nothing a parser left behind runs

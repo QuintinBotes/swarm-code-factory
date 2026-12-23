@@ -49,12 +49,14 @@ from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api._stubs import NotImplementedResponse
 from scf_api.auth.rbac import Permission, PermissionDeniedError, ensure
+from scf_api.auth.service import AuthServiceDep
+from scf_api.auth.vault import SecretVault
 from scf_api.db import get_session_factory
 from scf_api.deps import (
     CurrentPrincipal,
@@ -85,6 +87,16 @@ from scf_api.schemas.world import DocumentOut
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url, is_public_host
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
+from scf_api.services.drives import (
+    Drive,
+    check_address,
+    first_names,
+    forget_key,
+    keep_key,
+    open_place,
+    service_client,
+    with_key,
+)
 from scf_api.services.source_sync import (
     SYNC_CONNECTOR_TASK,
     SYNC_SOURCE_TASK,
@@ -126,6 +138,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
+from scf_knowledge.allowance import reads_recordings, reads_scans
 from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
 from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
@@ -146,15 +159,31 @@ from scf_knowledge.sync import (
     tracker_repo,
 )
 from scf_knowledge.text import strip_uri_credentials
-from scf_knowledge.web_sources import BOARD_TRACKERS, read_by_fetcher, web_format
+from scf_knowledge.web_sources import (
+    BOARD_TRACKERS,
+    drive_kind,
+    read_by_fetcher,
+    web_format,
+)
 from scf_reader.client import READER_URL_ENV, readable
-from scf_reader.kinds import KINDS, MAX_FILE_BYTES, MAX_TEXT_CHARS, Refused, kind_of
+from scf_reader.kinds import (
+    KINDS,
+    MAX_FILE_BYTES,
+    MAX_RECORDING_BYTES,
+    MAX_TEXT_CHARS,
+    Refused,
+    is_picture,
+    is_recording,
+    kind_of,
+)
 from scf_world import WorldModelService
-from scf_world.added import add_document, add_statements
+from scf_world.added import ADDED_NAME, ADDED_URI, add_document, add_statements, added_config
 from scf_world.documents import (
     document_counts,
     pages_per_day,
     set_pages_per_day,
+    set_read_recordings,
+    set_read_scans,
     set_versions_kept,
     used_today,
     versions_kept,
@@ -593,6 +622,7 @@ def _enqueue_tree_sync(
             head_ref=request.head_ref,
             prune=request.prune,
             sync_run_id=run_id,
+            retry_slow=mode is SyncMode.FULL,
         ),
     )
 
@@ -691,6 +721,7 @@ def _summary(
         kind=source.kind.value,
         uri=strip_uri_credentials(source.uri),
         tracker=tracker if isinstance(tracker, str) else None,
+        drive=drive_kind(source),
         syncable=syncable(source),
         sync_mode=source.sync_mode.value,
         sync_status=run.status.value if run else None,
@@ -775,6 +806,19 @@ def set_source_reading(
         set_pages_per_day(session, source, request.pages_per_day)
         if request.versions_kept is not None:
             set_versions_kept(session, source, request.versions_kept)
+        if request.read_scans is not None:
+            set_read_scans(source, request.read_scans)
+        if request.read_recordings is not None:
+            if request.read_recordings and source.uri != ADDED_URI:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"only recordings at the source {ADDED_NAME!r} are read",
+                )
+            set_read_recordings(source, request.read_recordings)
+        after = _reading_settings(source)
+        if after != before and (after["read_scans"] or before["read_scans"]):
+            # The next push looks at every scan again, not only at those it changed.
+            source.last_synced_commit = None
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=principal.workspace_id,
@@ -783,17 +827,19 @@ def set_source_reading(
                 target_type="knowledge_source",
                 target_id=source.id,
                 before=before,
-                after=_reading_settings(source),
+                after=after,
             )
         )
         session.commit()
         return _reading(session, source)
 
 
-def _reading_settings(source: KnowledgeSource) -> dict[str, int]:
+def _reading_settings(source: KnowledgeSource) -> dict[str, Any]:
     return {
         "pages_per_day": pages_per_day(source.config),
         "versions_kept": versions_kept(source.config),
+        "read_scans": reads_scans(source.config),
+        "read_recordings": reads_recordings(source.config),
     }
 
 
@@ -868,7 +914,12 @@ def add_file(
     if readable(name):
         return _add_upload(principal, session, name, body, client_ref)
     if suffix not in TEXT_FILES:
-        files = [*TEXT_FILES, *(end for end in KINDS if readable(f"a{end}"))]
+        others = (
+            end
+            for end, kind in KINDS.items()
+            if kind.document and not (kind.picture or kind.recording)
+        )
+        files = [*TEXT_FILES, *others]
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"{suffix or 'a file without an ending'} can't be added; "
@@ -918,14 +969,25 @@ def _add_upload(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="the file reader is not set up, so only text files can be added",
         )
-    if len(body) > MAX_FILE_BYTES:
-        raise _too_large(MAX_FILE_BYTES)
+    recording = is_recording(name)
+    if len(body) > (limit := MAX_RECORDING_BYTES if recording else MAX_FILE_BYTES):
+        raise _too_large(limit)
     try:
         kind_of(name, body)
     except Refused as exc:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
         ) from None
+    config = added_config(session, principal.workspace_id)
+    if (is_picture(name) and not reads_scans(config)) or (
+        recording and not reads_recordings(config)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail=f"{'recordings' if recording else 'pictures'} are not read: "
+            "an admin can switch that on, "
+            f"with a daily limit, at the source {ADDED_NAME!r}",
+        )
     world = make_world_service(session)
     with world_router._world_errors():
         document, created = add_upload(
@@ -1085,7 +1147,8 @@ RefreshMinutes = Literal[60, 1440, 10080]
 class SourceCreateRequest(BaseModel):
     """Body for ``POST /knowledge/sources``: a repository source on a connection, or a
     local checkout source named by its ``root`` in the workspace's sync directory, or a
-    web page or feed by its ``url``, or the issues of a connected GitLab or Jira board.
+    web page or feed by its ``url``, or the issues of a connected GitLab or Jira board, or
+    a shared drive or cloud storage with its key.
     ``content`` says what of a connected repository is read: its files, or its issues and
     pull requests."""
 
@@ -1096,23 +1159,32 @@ class SourceCreateRequest(BaseModel):
     #: What is at ``url``: a page, an RSS or Atom feed, or SCF's own JSON feed.
     format: Literal["page", "feed", "json_feed"] = "page"
     pm_connection_id: uuid.UUID | None = None
+    drive: Drive | None = None
     refresh_minutes: RefreshMinutes | None = None
     name: str | None = Field(default=None, min_length=1, max_length=255)
     freshness_sla_minutes: int | None = Field(default=None, ge=1)
 
     @model_validator(mode="after")
     def _one_target(self) -> Self:
-        targets = [self.repository_connection_id, self.root, self.url, self.pm_connection_id]
-        if targets.count(None) != 3:
+        targets = [
+            self.repository_connection_id,
+            self.root,
+            self.url,
+            self.pm_connection_id,
+            self.drive,
+        ]
+        if targets.count(None) != 4:
             raise ValueError(
-                "give exactly one of 'repository_connection_id', 'root', 'url' "
-                "or 'pm_connection_id'"
+                "give exactly one of 'repository_connection_id', 'root', 'url', "
+                "'pm_connection_id' or 'drive'"
             )
         if self.content == "issues" and self.repository_connection_id is None:
             raise ValueError("issues are read from a 'repository_connection_id'")
-        if self.refresh_minutes is not None and not (self.url or self.pm_connection_id):
+        by_id = self.url or self.pm_connection_id or self.drive
+        if self.refresh_minutes is not None and not by_id:
             raise ValueError(
-                "'refresh_minutes' is for a 'url' or a board; set it after the first sync"
+                "'refresh_minutes' is for a 'url', a board or a 'drive'; "
+                "set it after the first sync"
             )
         return self
 
@@ -1123,6 +1195,7 @@ def create_source(
     request: SourceCreateRequest,
     factory: KnowledgeSessionFactoryDep,
     settings: SettingsDep,
+    auth: AuthServiceDep,
 ) -> KnowledgeSourceSummary:
     """Create a knowledge source (WRITE).
 
@@ -1150,8 +1223,16 @@ def create_source(
     workspace can then find what that key can see, so this one needs ADMIN. Its first sync
     starts at once.
 
+    On a ``drive``: the files of a WebDAV folder, an S3 bucket, a Notion integration or a
+    Google Drive folder, once (409; Notion's can't be told apart). The key is kept encrypted
+    and never shown again. Needs ADMIN, as a board does. Its first sync starts at once.
+
     Fill any other with ``POST /knowledge/sync``.
     """
+    if request.drive is not None:
+        return _create_drive_source(
+            principal, request, factory, settings, auth.vault, request.drive
+        )
     if request.pm_connection_id is not None:
         return _create_board_source(principal, request, factory, request.pm_connection_id)
     if request.url is not None:
@@ -1361,6 +1442,158 @@ def _create_board_source(
         session.add(source)
         session.commit()
     return _first_sync(factory, source)
+
+
+def _allowed_drive(principal: Principal, drive: Drive, settings: Settings) -> None:
+    """403 for who may not connect a drive, 422 for an address its key isn't sent to."""
+    try:
+        ensure(principal.role, Permission.ADMIN)
+    except PermissionDeniedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    try:
+        check_address(drive.uri, settings)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+
+
+def _create_drive_source(
+    principal: Principal,
+    request: SourceCreateRequest,
+    factory: sessionmaker[Session],
+    settings: Settings,
+    vault: SecretVault,
+    drive: Drive,
+) -> KnowledgeSourceSummary:
+    _allowed_drive(principal, drive, settings)
+    with factory() as session:
+        # The workspace's lock, as for a web page; the vault adds a key to the workspace in a
+        # session of its own, which a full lock would keep waiting.
+        session.execute(
+            select(Workspace.id)
+            .where(Workspace.id == principal.workspace_id)
+            .with_for_update(key_share=True)
+        )
+        same = session.scalars(
+            select(KnowledgeSource).where(
+                KnowledgeSource.workspace_id == principal.workspace_id,
+                KnowledgeSource.kind == KnowledgeSourceKind.URL,
+                KnowledgeSource.uri == drive.uri,
+            )
+        )
+        for other in same:
+            if drive_kind(other) == drive.connector != "notion":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"knowledge source {other.id} already reads this place",
+                )
+        source = KnowledgeSource(
+            workspace_id=principal.workspace_id,
+            kind=KnowledgeSourceKind.URL,
+            name=request.name or drive.uri.partition("://")[2][:255],
+            uri=drive.uri,
+            freshness_sla_minutes=request.freshness_sla_minutes,
+            refresh_minutes=request.refresh_minutes,
+            config=drive.config(),
+        )
+        schedule(source, now=datetime.now(UTC))
+        keep_key(source, drive, vault)
+        try:
+            session.add(source)
+            session.flush()
+            _audit_drive(session, principal, source, "knowledge_source.drive_connected")
+            session.commit()
+        except Exception:
+            forget_key(source, vault)
+            raise
+    return _first_sync(factory, source)
+
+
+def _audit_drive(
+    session: Session, principal: Principal, source: KnowledgeSource, action: str
+) -> None:
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action=action,
+            actor_id=principal.user_id,
+            target_type="knowledge_source",
+            target_id=source.id,
+            after={"connector": drive_kind(source), "uri": source.uri},
+        )
+    )
+
+
+class DriveCheckRequest(BaseModel):
+    """Body for ``POST /knowledge/sources/check``."""
+
+    drive: Drive
+
+
+class DriveChecked(BaseModel):
+    #: The first files that would be read, ten at most.
+    names: list[str]
+
+
+@router.post("/sources/check", response_model=DriveChecked)
+def check_drive(
+    principal: AdminDep, request: DriveCheckRequest, settings: SettingsDep
+) -> DriveChecked:
+    """Try the key of a drive and name the first files, without keeping anything (ADMIN).
+
+    422 when the place can't be read, with the reason.
+    """
+    _allowed_drive(principal, request.drive, settings)
+    client = service_client(settings, total_seconds=10.0)
+    try:
+        return DriveChecked(names=first_names(open_place(request.drive, client)))
+    except ValueError as exc:
+        refused = getattr(exc, "status", None) in (401, 403)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"access was refused: {exc}" if refused else str(exc),
+        ) from exc
+    finally:
+        client.close()
+
+
+class DriveKeyRequest(BaseModel):
+    """Body for ``PUT /knowledge/sources/{id}/key``: what this kind of drive needs, such as
+    ``user`` and ``password``."""
+
+    key: dict[str, SecretStr]
+
+
+@router.put("/sources/{source_id}/key", status_code=status.HTTP_204_NO_CONTENT)
+def change_drive_key(
+    principal: AdminDep,
+    source_id: str,
+    request: DriveKeyRequest,
+    factory: KnowledgeSessionFactoryDep,
+    auth: AuthServiceDep,
+) -> None:
+    """Give a drive another key, in the place of the one it has (ADMIN).
+
+    What was read stays. 422 for a source without a key of its own, or a key that doesn't fit.
+    """
+    found = _assert_source_in_workspace(factory, source_id, principal.workspace_id)
+    with factory() as session:
+        source = session.get(KnowledgeSource, found.id, with_for_update=True)
+        if source is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="knowledge source not found"
+            )
+        try:
+            if drive_kind(source) is None:
+                raise ValueError("this source has no key of its own")
+            keep_key(source, with_key(source, request.key), auth.vault)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+            ) from exc
+        _audit_drive(session, principal, source, "knowledge_source.key_changed")
+        session.commit()
 
 
 class SourceUpdateRequest(BaseModel):

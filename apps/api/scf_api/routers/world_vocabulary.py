@@ -6,6 +6,7 @@ Preview, import, list and take out. Only a person signed in on the web changes a
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from collections.abc import Callable
 from typing import Annotated, Any
@@ -70,6 +71,10 @@ VOCABULARY_IMPORT_PATH = r"/world/ontology/imports(/preview)?"
 VocabularyReader = Callable[[bytes, FileFormat], VocabularyFile]
 
 
+#: Files opened at once. Each keeps one of the API's threads for as long as the reader takes.
+#: shortcut: for each API process; a limit in Redis once an installation runs many.
+_OPENING = threading.BoundedSemaphore(2)
+
 #: The ending by which the file reader knows each format.
 _ENDINGS: dict[FileFormat, str] = {"turtle": ".ttl", "xml": ".rdf", "json-ld": ".jsonld"}
 
@@ -95,12 +100,19 @@ def _read_file(file: VocabularyFileIn, reader: VocabularyReader | None) -> Vocab
             status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="the file reader is not set up, so only a pack can be imported",
         )
+    if not _OPENING.acquire(blocking=False):
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="other vocabularies are being opened; try again in a minute",
+        )
     try:
         return reader(file.content.encode(), file.format)
     except FileRefusedError as exc:
         raise WorldValidationError(str(exc)) from exc
     except ReaderUnavailableError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    finally:
+        _OPENING.release()
 
 
 def _opened(

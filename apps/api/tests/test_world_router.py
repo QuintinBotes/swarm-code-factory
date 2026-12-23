@@ -15,6 +15,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -2173,6 +2174,46 @@ def test_a_quote_names_the_version_it_was_read_from(library) -> None:
     assert client.delete(f"/world/documents/{ids['v1']}", headers=theirs).status_code == 404
 
 
+def test_a_speaker_is_named_in_one_recording_by_a_person(factory, library) -> None:
+    client, ids = library
+    url = f"/world/documents/{ids['v2']}"
+    assert client.get(url).json()["speakers"] == {}
+    assert client.put(f"{url}/speakers/Speaker 1", json={"name": "Ada"}).status_code == 404
+    marks = [f"<!-- time 0:00:0{n} 0:00:0{n + 1} Speaker {n % 2 + 1} -->" for n in range(4)]
+    with factory() as session:
+        document = session.get_one(WorldDocument, uuid.UUID(ids["v2"]))
+        document.text = "\n\nYes.\n\n".join(marks)
+        session.commit()
+    unnamed = {"Speaker 1": None, "Speaker 2": None}
+    assert client.get(url).json()["speakers"] == unnamed
+
+    for name in ("Ada", " Ada  Lovelace "):
+        named = client.put(f"{url}/speakers/Speaker 2", json={"name": name})
+        assert named.status_code == 200, named.text
+    assert named.json() == {"Speaker 1": None, "Speaker 2": "Ada Lovelace"}
+    assert client.get(url).json()["speakers"] == named.json()
+    assert client.get(f"/world/documents/{ids['v1']}").json()["speakers"] == {}
+
+    for label, name, status in (
+        ("Speaker 3", "Bo", 404),
+        ("Speaker 1", "  ", 422),
+        ("Speaker 1", "x" * 201, 422),
+        ("Speaker 1", "ghp_" + "a1B2" * 9, 422),
+    ):
+        refused = client.put(f"{url}/speakers/{label}", json={"name": name})
+        assert refused.status_code == status, name
+    theirs = _bearer(_jwt(MEMBER2, WS2))
+    other = client.put(f"{url}/speakers/Speaker 1", json={"name": "Eve"}, headers=theirs)
+    assert other.status_code == 404
+
+    assert client.put(f"{url}/speakers/Speaker 2", json={"name": None}).json() == unnamed
+    with factory() as session:
+        of = AuditLog.action == "world.speaker_named"
+        entries = session.scalars(select(AuditLog.details).where(of).order_by(AuditLog.seq)).all()
+        assert entries[-1] == {"label": "Speaker 2", "named": False}
+        assert "Ada" not in str(entries)
+
+
 def test_a_document_is_deleted_and_brought_back(factory, library) -> None:
     client, ids = library
     url = f"/world/documents/{ids['v2']}"
@@ -2461,6 +2502,34 @@ def test_a_file_reader_that_answers_something_else_is_not_available(
         resp = client.post(f"{IMPORTS}/preview", json=body)
         assert resp.status_code == 503, resp.text
         assert "the words" not in resp.text
+
+
+def test_two_vocabularies_are_opened_at_a_time_and_a_third_does_not_wait(
+    factory, clock, monkeypatch
+) -> None:
+    client = _client(factory, clock, _principal())
+    monkeypatch.setenv(READER_URL_ENV, "http://127.0.0.1:1")
+    opening, go_on = threading.Semaphore(0), threading.Event()
+
+    def ask(*_: object) -> dict:
+        opening.release()
+        assert go_on.wait(30)
+        return {"kinds": [], "relations": [], "unused": [], "imports": []}
+
+    monkeypatch.setattr(world_vocabulary, "ask_reader", ask)
+    body = {"file": {"name": "crew.ttl", "format": "turtle", "content": A_FILE}}
+    with ThreadPoolExecutor(2) as pool:
+        first = [pool.submit(client.post, f"{IMPORTS}/preview", json=body) for _ in range(2)]
+        try:
+            assert all(opening.acquire(timeout=30) for _ in first)
+            third = client.post(f"{IMPORTS}/preview", json=body)
+            pack = client.post(f"{IMPORTS}/preview", json=PACK)
+        finally:
+            go_on.set()
+        assert [one.result().status_code for one in first] == [200, 200]
+    assert (third.status_code, pack.status_code) == (503, 200)
+    assert "try again" in third.json()["detail"]
+    assert client.post(f"{IMPORTS}/preview", json=body).status_code == 200
 
 
 def test_only_these_routes_take_a_body_larger_than_the_rest(factory, clock) -> None:

@@ -256,6 +256,8 @@ export interface KnowledgeSourceSummary {
   kind: string;
   uri: string;
   tracker: string | null;
+  /** Which shared drive or cloud storage it is; null for any other source. */
+  drive: DriveKind | null;
   /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker or a local checkout). */
   syncable: boolean;
   sync_mode: string;
@@ -277,6 +279,12 @@ export interface KnowledgeSourceSummary {
   failures: number;
 }
 
+/** A shared drive or cloud storage that can be a knowledge source. */
+export type DriveKind = "webdav" | "s3" | "notion" | "gdrive";
+
+/** A drive with its key, as it is sent and never answered. */
+export type DriveInput = { connector: DriveKind } & Record<string, string>;
+
 /** What is at the address of a web source. */
 export type WebFormat = "page" | "feed" | "json_feed";
 
@@ -285,6 +293,10 @@ export interface KnowledgeReading {
   pages_per_day: number;
   /** How many versions of each document keep their text. */
   versions_kept: number;
+  /** Whether scans and pictures are read too; each of their pages counts as one. */
+  read_scans: boolean;
+  /** Whether what is said in its recordings is written out; only for the documents added by hand. */
+  read_recordings: boolean;
   /** Today in UTC. */
   pages_today: number;
   cost_usd: number;
@@ -332,6 +344,8 @@ export interface WorldDocumentPageOut extends WorldDocumentOut {
     phrase: string;
     target: string;
   }[];
+  /** Who speaks in a recording: "Speaker 1", and the name a person gave. Empty for other files. */
+  speakers: Record<string, string | null>;
 }
 
 // --- Chat with the world model (`/world/chat`, `/world/conversations`) ------- //

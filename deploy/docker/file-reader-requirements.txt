@@ -1,0 +1,8 @@
+# Only in the `recordings` target of file-reader.Dockerfile: Linux on x86-64 and arm64.
+# At least 2.0.4: before 2.0 it held espeak-ng, which is GPL.
+sherpa-onnx==2.0.4 \
+    --hash=sha256:4b624339ed3d98a72b76625d4dfde0743b191812e581227bbafb3301e6afad2a \
+    --hash=sha256:2995513aec4686ff2f47b50550a08455120543bf7093abdf69c0dc2aa13da901
+sherpa-onnx-core==2.0.4 \
+    --hash=sha256:a3660eb06de68740740877fc9362ef871f2ea37f9bc4b9daf1b6309f5ede54a0 \
+    --hash=sha256:085a997fd0d12f1b0dcc98c72dfeed8127be31d88399fb28122c524cb4585698

@@ -1804,6 +1804,14 @@ class WorldRepository:
         ).all()
         return [_proposal_data(row) for row in rows]
 
+    def was_proposed(self, workspace_id: uuid.UUID, identity: str) -> bool:
+        """Whether the same fact was suggested before, decided on or not."""
+        found = select(WorldProposal.id).where(
+            WorldProposal.workspace_id == workspace_id,
+            WorldProposal.payload["identity"].as_string() == identity,
+        )
+        return self._session.scalar(found.limit(1)) is not None
+
     def list_decided_proposals(self, workspace_id: uuid.UUID) -> list[ProposalData]:
         rows = self._session.scalars(
             select(WorldProposal).where(

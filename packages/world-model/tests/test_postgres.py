@@ -69,6 +69,7 @@ from scf_db.models import (
     WorldRemoval,
     WorldScenario,
     WorldScenarioChange,
+    WorldSpeaker,
 )
 from scf_knowledge import KnowledgeService
 from scf_knowledge.chunking import chunk_markdown
@@ -849,6 +850,13 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
     for text_ in (DOCUMENT, f"{DOCUMENT}\n\nAcme was founded in 1990."):
         world.ingest(WS, source_ref=ref, title="Partners", text=text_, actor="reader")
     session.execute(update(WorldDocument).values(title=f"About {QUOTE}"))
+    document = session.scalars(select(WorldDocument.id)).first()
+    for label, name in (("Speaker 1", f"Ada, {QUOTE}"), ("Speaker 2", "Bo")):
+        session.add(
+            WorldSpeaker(
+                workspace_id=WS, document_id=document, label=label, name=name, named_by="user:a"
+            )
+        )
     world.derive(WS, actor="rules")
     stated = world.query_facts(WS, predicate="partner_of", layer=Layer.TYPED)[0]
     same = StatementInput(
@@ -1034,6 +1042,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_extraction_drop.item",
         "world_document.text",
         "world_document.title",
+        "world_speaker.name",
         "world_proposal.payload",
         "world_proposal.rationale",
         "world_opinion.reason",
@@ -1068,6 +1077,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     session.commit()
 
     assert _marked(session) == []
+    assert session.scalars(select(WorldSpeaker.name)).all() == ["Bo"]
     chat = session.scalars(select(WorldMessage.text)).all()
     assert sorted(chat) == ["It sells nails [1].", *["[removed]"] * 4]
     assert session.scalars(select(WorldEntityVector.id)).all() == [], "made from its words"

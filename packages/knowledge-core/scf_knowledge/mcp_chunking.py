@@ -51,6 +51,10 @@ _TEXT_APPLICATION_MIMES: frozenset[str] = frozenset(
 )
 
 
+#: What the Markdown splitter says of a passage that is kept with it.
+_KEPT = ("heading", "heading_path", "page", "slide", "sheet", "cells")
+
+
 class McpResourceSnapshot(BaseModel):
     """A fetched MCP resource (already redacted + size-capped by the gateway)."""
 
@@ -166,6 +170,6 @@ class McpResourceChunker:
             return [(content, {})]
         out: list[tuple[str, dict[str, Any]]] = []
         for c in md_chunks:
-            extra = {k: v for k, v in c.metadata.items() if k in ("heading", "heading_path")}
+            extra = {k: v for k, v in c.metadata.items() if k in _KEPT}
             out.append((c.content, extra))
         return out

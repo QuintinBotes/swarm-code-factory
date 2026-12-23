@@ -55,6 +55,25 @@ class WorldBound:
         return self.instant is None
 
 
+def bound_text(bound: WorldBound) -> str | None:
+    """``bound`` as :func:`parse_bound` reads it again."""
+    if bound.instant is None:
+        return None
+    day = bound.instant - timedelta(days=1) if bound.end_after_period else bound.instant
+    match bound.precision:
+        case Precision.YEAR:
+            return day.strftime("%Y")
+        case Precision.QUARTER:
+            return f"{day.year}-Q{(day.month + 2) // 3}"
+        case Precision.MONTH:
+            return day.strftime("%Y-%m")
+        case Precision.WEEK:
+            return day.strftime("%G-W%V")
+        case Precision.DAY:
+            return day.strftime("%Y-%m-%d")
+    return bound.instant.isoformat()
+
+
 def ensure_utc(value: datetime) -> datetime:
     """Return ``value`` as an aware UTC datetime (naive is assumed UTC).
 

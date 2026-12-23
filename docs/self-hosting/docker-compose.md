@@ -24,7 +24,7 @@ first, see [quickstart.md](quickstart.md).
 | `redis` | `redis:7.4-alpine` | Queue, cache, and session store |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
 | `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
-| `file-reader` | the `worker` image | Opens PDF and Office files, apart from everything else ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)) |
+| `file-reader` | the `worker` image | Opens PDF and Office files, apart from everything else ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)). With `docker-compose.scans.yml` its image has Tesseract too, for [scans and pictures](knowledge-sync.md#scans-and-pictures), and with `docker-compose.recordings.yml` what [recordings](knowledge-sync.md#recordings) need |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
 | `web` | built from `deploy/docker/web.Dockerfile` | Next.js frontend |
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |

@@ -415,6 +415,12 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 - Only Jira Cloud is read. A GitLab of your own on a private network needs its
   host in `SCF_OUTBOUND_ALLOWLIST`.
 
+## Shared drives and cloud storage
+
+A Nextcloud or other WebDAV folder, an S3 bucket, a Notion workspace and a
+Google Drive folder can be sources too: see
+[Shared drives and cloud storage](../integrations/shared-drives.md).
+
 ## Refresh times
 
 Every source that SCF can read by itself can be read again **hourly**,
@@ -636,7 +642,7 @@ three times on the same file, that file counts as one that can't be read; until 
 waits behind the others.
 
 Not read either: files locked with a password, files with macros, `.doc`, `.ppt` and
-`.xls` files, and scans: a PDF without any text.
+`.xls` files, and scans, unless [an admin has switched those on](#scans-and-pictures).
 
 These files can come from anyone, so they are opened only in the `file-reader`
 service. Every Compose file and the Helm chart start it. It runs from the worker's
@@ -652,7 +658,116 @@ On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin th
 enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
 value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Office file,
 or importing a vocabulary from a file of your own, then answers `503`, and a sync
-counts such files as `no_file_reader`.
+counts such files as `no_file_reader`. Once the reader is on, the next sync after
+a push reads the whole repository, those files too.
+
+A file that the reader refused is not asked for again until it changes. One of a
+repository that took too long is also tried again by a full sync that a person
+starts.
+
+## Scans and pictures
+
+SCF can also read the words in a scanned PDF page and in a PNG, JPEG or TIFF picture,
+in English and Simplified Chinese. That happens on your own server, with Tesseract,
+and nothing is sent anywhere. It is off until you do both of these:
+
+1. **Give the file reader Tesseract.** It is not in the worker's image. With Compose:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.scans.yml \
+     up -d --build file-reader
+   ```
+
+   For Kubernetes, build `deploy/docker/file-reader.Dockerfile` with `--target scans`
+   and `--build-arg WORKER_IMAGE=<your worker image>`, push it, and name it in
+   `fileReader.image`. Build it again with every upgrade.
+2. **Switch it on for a source.** An admin turns on **Read scans and pictures** on the
+   Knowledge page, below the switch that has the source read for facts. The source
+   "Added by hand" is there once it has its first document.
+
+- **Each page counts as one page of the source's daily limit**, the same limit that
+  reading for facts uses. A file with more pages than are left waits: an added one is
+  tried again every hour, and one in a repository at the next sync. A file with more
+  pages than the whole limit is not read.
+- **Every picture counts**, also a logo. In a repository with many of them, set
+  `index_paths` to the folders you want read. One that is under 100 dots wide or
+  high is refused without counting.
+- **`[?]` follows a word that may be read wrong**, one that Tesseract gives less than 60
+  out of 100. What such a passage states is never recorded as a fact: it becomes
+  a suggestion, for a person to compare with the original.
+- **Switched off again**, the next sync removes the text of a repository's scans and
+  pictures from search. Documents added by hand keep theirs.
+- **Limits**: 200 scanned pages in a file and 40 million dots in a picture, besides those
+  of [PDF and Office files](#pdf-and-office-files). A page takes about a second or
+  more.
+- Pictures inside a Word, PowerPoint or Excel file, and handwriting, are not read.
+
+## Recordings
+
+SCF can write out what is said in a WAV, MP3, M4A, OGG or FLAC file that a person adds:
+the words, when they were said, and by which speaker. A search result opens at its
+time. That happens on your own server and nothing is sent anywhere. It is off until you
+do these three things:
+
+1. **Download the speech models**, about 700 MB and twice that once unpacked, into one folder. SCF never
+   does this itself, and they are in none of its images:
+
+   ```bash
+   mkdir -p /srv/speech-models && cd /srv/speech-models
+   from=https://github.com/k2-fsa/sherpa-onnx/releases/download
+   curl -fLO $from/asr-models/sherpa-onnx-whisper-small.tar.bz2
+   curl -fLO $from/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+   curl -fLO $from/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+   sha256sum -c <<'SUMS'
+   486a46afbb7ba798507190ffe02fea2dd726049af212e774537efac6afb210a6  sherpa-onnx-whisper-small.tar.bz2
+   24615ee884c897d9d2ba09bb4d30da6bb1b15e685065962db5b02e76e4996488  sherpa-onnx-pyannote-segmentation-3-0.tar.bz2
+   53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b  3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
+   SUMS
+   for file in *.tar.bz2; do tar xjf "$file" && rm "$file"; done
+   ```
+
+   | Model | What it does | Made by | Licence |
+   | --- | --- | --- | --- |
+   | Whisper small | writes the words | [OpenAI](https://huggingface.co/openai/whisper-small) | Apache-2.0, says its model card. **The converted download has no licence file of its own.** |
+   | pyannote segmentation 3.0 | finds where a speaker starts and stops | [pyannote](https://huggingface.co/pyannote/segmentation-3.0) | MIT, in the download |
+   | 3D-Speaker CAM++ | tells the voices apart | [3D-Speaker](https://modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced) | Apache-2.0, says its model page; the download is a single file without a licence |
+
+   The [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases) project converted all three
+   and publishes the downloads.
+2. **Give the file reader what it needs.** With Compose, where `SCF_SPEECH_MODELS` is
+   that folder, which the reader gets read-only:
+
+   ```bash
+   SCF_SPEECH_MODELS=/srv/speech-models docker compose -f deploy/docker-compose.yml \
+     -f deploy/docker-compose.recordings.yml up -d --build file-reader
+   ```
+
+   For Kubernetes, build `deploy/docker/file-reader.Dockerfile` with
+   `--target recordings`, name it in `fileReader.image`, and put the models in a volume
+   claim named in `fileReader.speechModels.existingClaim`. Set `fileReader.tmpSize` to
+   `512Mi` and `fileReader.resources.limits.memory` to `5Gi`. This image reads scans too. It
+   adds `ffmpeg`, which Debian builds under the GPL and SCF runs as a separate program, and
+   `sherpa-onnx` (Apache-2.0).
+3. **Switch it on.** An admin turns on **Write out recordings** at the source "Added by
+   hand" on the Knowledge page. That source is there once it has its first document.
+
+- **Ten minutes count as one page** of that source's daily limit. A recording that needs
+  more than is left today waits and is tried again every hour. One that needs more than
+  the whole limit is not read.
+- **Limits**: 100 MB and 2 hours for a recording, and 10 waiting in a workspace. They are
+  read one at a time, which keeps one worker process busy for as long as it takes, 4
+  hours at most.
+- **Speakers are "Speaker 1" and "Speaker 2"**, in the order they speak, until a person
+  names them on the document's page. A name counts for that recording only. SCF keeps
+  nothing of a voice, so it recognises nobody in another recording.
+- **`[?]` follows a word that may be wrong.** Whisper doesn't say how sure it is, so SCF
+  has it listen twice, the second time to a softer copy, and marks the words that
+  differ. What such a passage states becomes a suggestion, never a fact.
+  **It does not find every mistake**: a word that is heard wrong both times has no mark, so
+  what a poor recording states can become a wrong fact.
+- SCF keeps the text and not the recording, so a result opens the text at its time and
+  plays nothing.
+- Recordings in a repository, video and live recording are not read.
 
 ## Versions of a document
 
