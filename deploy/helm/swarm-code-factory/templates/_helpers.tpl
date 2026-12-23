@@ -150,6 +150,14 @@ appVersion when tag is empty). Honours a shared image.registry / global registry
 {{- if eq .Values.runs.executor "kubernetes" -}}true{{- end -}}
 {{- end -}}
 
+{{/* host:port of the web app, which run pods wait for their own policy to close; empty without
+one, without policies, or where runs.policyCheckAddress names another address. */}}
+{{- define "swarm-code-factory.runPolicyCheckWeb" -}}
+{{- if and (include "swarm-code-factory.runJobs" .) .Values.networkPolicy.enabled .Values.web.enabled (not .Values.runs.policyCheckAddress) -}}
+{{- printf "%s-web:%d" (include "swarm-code-factory.fullname" .) (int .Values.web.service.port) -}}
+{{- end -}}
+{{- end -}}
+
 {{/* "true" when sandboxes are pods: asked for, or implied by run Jobs, which have no daemon. */}}
 {{- define "swarm-code-factory.podSandboxes" -}}
 {{- if or (include "swarm-code-factory.runJobs" .) .Values.sandbox.kubernetes.enabled -}}true{{- end -}}

@@ -150,6 +150,44 @@ def test_run_pods_reach_only_the_api_dns_the_cluster_api_and_the_model() -> None
     assert "egress" not in _one(docs, "NetworkPolicy", "scf-sandbox", "scf-sandbox")["spec"]
 
 
+def test_only_its_own_policy_keeps_a_run_pod_from_the_web_app() -> None:
+    """What a run pod waits for before it starts: allowing port 3000 out would end every run."""
+    docs = _render()
+    env = _one(docs, "ConfigMap", "scf-env")["data"]
+    assert env["SCF_RUN_K8S_POLICY_CHECK_ADDRESS"] == "scf-web:3000"
+    _, own = _one(docs, "NetworkPolicy", "scf-web")["spec"]["ingress"]
+    workers, runs = own["from"]
+    [release, component] = workers["podSelector"]["matchExpressions"]
+    assert release["values"] == ["scf"] and component["values"] == ["worker", "temporal-worker"]
+    assert runs == {"podSelector": {"matchLabels": {RUN_UNIT_LABEL: "true"}}}
+    assert own["ports"] == [{"protocol": "TCP", "port": 3000}]
+    for rule in _one(docs, "NetworkPolicy", "scf-run")["spec"]["egress"]:
+        ports = rule.get("ports")
+        assert ports, f"every port is open to {rule['to']}, the web app's among them"
+        for port in ports:
+            first = port["port"]
+            assert isinstance(first, int), f"name the port as a number: {port}"
+            assert not first <= 3000 <= port.get("endPort", first), f"the web app's port: {rule}"
+
+
+@pytest.mark.parametrize(
+    ("setting", "address"),
+    [
+        ("web.enabled=false", None),
+        ("networkPolicy.enabled=false", None),
+        ("runs.policyCheckAddress=probe.example:80", "probe.example:80"),
+    ],
+)
+def test_without_the_web_app_as_the_address_it_stays_closed_to_run_pods(
+    setting: str, address: str | None
+) -> None:
+    docs = _render(setting)
+    env = _one(docs, "ConfigMap", "scf-env")["data"]
+    assert env.get("SCF_RUN_K8S_POLICY_CHECK_ADDRESS") == address
+    web = [d for d in docs if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "scf-web"]
+    assert RUN_UNIT_LABEL not in str(web)
+
+
 def test_the_model_destinations_are_the_operators() -> None:
     docs = _render(
         "runs.egress.model[0].to[0].ipBlock.cidr=203.0.113.0/24",
