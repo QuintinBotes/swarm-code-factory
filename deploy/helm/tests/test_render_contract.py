@@ -129,9 +129,9 @@ def test_secret_and_config_keys_are_disjoint() -> None:
         "INTERNAL_SERVICE_TOKEN",
     }
     assert boot <= sec_keys
-    # The BYOK model key lives in the Secret but is OPTIONAL (blank -> offline
-    # scripted model), so it is present-not-required: assert it renders as a key,
-    # but do NOT require a non-blank value (that would break the offline default).
+    # The BYOK model key lives in the Secret but is OPTIONAL (blank -> agent
+    # runs fail), so it is present-not-required: assert it renders as a key, but do
+    # NOT require a non-blank value (SCF starts without one).
     assert "SCF_MODEL_API_KEY" in sec_keys
     assert "SCF_VAULT_ACTIVE_KEY_VERSION" in cm_keys
 

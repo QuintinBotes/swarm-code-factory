@@ -264,6 +264,7 @@ and every git call a run makes disables repository hooks.
 | Variable | Default | Bounds |
 |---|---|---|
 | `SCF_RUN_TIME_LIMIT` | `3600` | Seconds a run may take; past it plus `SCF_RUN_RECONCILE_GRACE_SECONDS`, the reconciler stops the container and escalates the run |
+| `SCF_AGENT_RUN_TOKEN_BUDGET` | `200000` | Model tokens a run may use |
 | `SCF_RUN_CPUS` | `2.0` | CPUs |
 | `SCF_RUN_MEMORY_MB` | `2048` | Memory |
 | `SCF_RUN_PIDS_LIMIT` | `512` | Processes |

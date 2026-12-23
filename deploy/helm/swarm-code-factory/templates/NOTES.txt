@@ -34,8 +34,8 @@ secrets.existingSecret instead. Never commit populated secret values to git.
 {{- $modelData := include "swarm-code-factory.secretData" . | fromYaml }}
 {{- if not (or (get $modelData "SCF_MODEL_API_KEY") (get $modelData "ANTHROPIC_API_KEY") (get $modelData "OPENAI_API_KEY")) }}
 
-WARNING: no model provider key configured — agent runs will use the
-offline scripted model (canned output, no network). Set the key via
+WARNING: no model provider key configured — {{ if eq (include "swarm-code-factory.setting" (list . "allowScriptedAgent")) "true" }}agent runs will use the
+offline scripted model (canned output, no network){{ else }}every agent run will fail{{ end }}. Set the key via
 secrets.data.SCF_MODEL_API_KEY, or point secrets.existingSecret at a
 Secret that carries it, to drive the real "{{ (include "swarm-code-factory.setting" (list . "modelProvider")) }}" provider.
 {{- end }}

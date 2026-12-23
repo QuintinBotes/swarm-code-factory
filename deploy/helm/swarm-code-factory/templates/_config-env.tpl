@@ -35,8 +35,8 @@ SCF_PUBLIC_URL: {{ include "swarm-code-factory.publicUrl" . | quote }}
 SCF_OUTBOUND_ALLOWLIST: {{ .Values.config.outboundAllowlist | default list | toJson | quote }}
 SCF_SSRF_ALLOW_PRIVATE: {{ .Values.config.ssrfAllowPrivate | default false | quote }}
 # --- BYOK model provider. SCF_MODEL_PROVIDER is the master switch; the key
-#     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank the
-#     worker runs the offline scripted model. SCF_MODEL_NAME is optional for
+#     itself is in the Secret (SCF_MODEL_API_KEY). With the key blank agent
+#     runs fail, unless scf.allowScriptedAgent. SCF_MODEL_NAME is optional for
 #     anthropic (a reference default is applied) and required for openai. ---
 SCF_MODEL_PROVIDER: {{ (include "swarm-code-factory.setting" (list . "modelProvider")) | quote }}
 {{- with (include "swarm-code-factory.setting" (list . "modelName")) }}
@@ -45,6 +45,7 @@ SCF_MODEL_NAME: {{ . | quote }}
 {{- with .Values.config.modelFallbacks }}
 SCF_MODEL_FALLBACKS: {{ . | quote }}
 {{- end }}
+SCF_ALLOW_SCRIPTED_AGENT: {{ (include "swarm-code-factory.setting" (list . "allowScriptedAgent")) | quote }}
 # --- F27 multi-agent coordinator (supervised runs). Read by CoordinatorSettings;
 #     the worker consumes this ConfigMap via envFrom. Default "false". ---
 MULTI_AGENT_ENABLED: {{ (include "swarm-code-factory.setting" (list . "multiAgentEnabled")) | quote }}

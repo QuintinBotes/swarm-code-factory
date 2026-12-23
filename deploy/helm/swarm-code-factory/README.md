@@ -20,13 +20,14 @@ helm install scf deploy/helm/swarm-code-factory -n scf --create-namespace \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
   --set-string secrets.data.INTERNAL_SERVICE_TOKEN="$(openssl rand -hex 32)" \
-  --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # optional; omit for offline scripted model
+  --set-string secrets.data.SCF_MODEL_API_KEY="$MODEL_KEY"   # agent runs need it
 ```
 
 `scf.modelProvider` (default `anthropic`) sets the master switch
-`SCF_MODEL_PROVIDER`; leave `secrets.data.SCF_MODEL_API_KEY` blank to run the
-offline deterministic model, or set it (plus `scf.modelName` for openai) to
-drive a real provider.
+`SCF_MODEL_PROVIDER`; set `secrets.data.SCF_MODEL_API_KEY` (plus `scf.modelName`
+for openai) to drive a real provider. With the key blank SCF starts, but every agent
+run fails. For an evaluation without a key, `scf.allowScriptedAgent=true` runs the
+offline scripted model instead: canned output, no change to any repository.
 
 ## Retrieval embedder (spec J, ADR-0018)
 
