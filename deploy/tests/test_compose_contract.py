@@ -838,3 +838,12 @@ def test_a_script_that_removes_volumes_names_them_after_its_project(
     assert any(" down -v " in call for call in calls)
     names = " mine_repos mine_sandbox_egress mine_run_units"
     assert all(call.endswith(names) for call in calls), calls
+
+
+@pytest.mark.parametrize("script", ["upgrade-test.sh", "restore-drill.sh"])
+def test_a_script_that_starts_the_stack_sets_every_required_variable(script: str) -> None:
+    compose = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
+    required = set(re.findall(r"\$\{(SCF_\w+):-\$\{\w+:\?", compose))
+    assert {"SCF_SECRET_KEY", "SCF_PUBLIC_URL"} <= required
+    text = (DEPLOY / "scripts" / script).read_text(encoding="utf-8")
+    assert {name for name in required if not re.search(rf"\b{name}=", text)} == set()

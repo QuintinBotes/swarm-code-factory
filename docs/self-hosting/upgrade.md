@@ -31,7 +31,7 @@ running is the version you intend and rollback is a one-line change:
 
 ```bash
 # in .env
-SCF_VERSION=0.2.0
+SCF_VERSION=X.Y.Z           # the release you move to
 ```
 
 Releases publish signed images to GHCR. Check the signature of the version you
@@ -47,7 +47,7 @@ release installed before the rename to scf also takes `-f values-pre-rename.yaml
 ```bash
 # 1. Fetch the new code / compose definitions
 git fetch --tags
-git checkout v0.2.0          # or your target tag
+git checkout vX.Y.Z          # the release you move to
 
 # 2. Pull the released images (SCF_VERSION in .env), or build from source
 docker compose -f deploy/docker-compose.yml pull
@@ -344,6 +344,12 @@ equals `heads`, every item reads back, the old API key still signs in and the
 vault secret still decrypts. It then restores the pre-upgrade backup into a
 fresh stack with the same `SCF_SECRET_KEY` ([restore.md](restore.md)) and
 checks the same again. It does not yet seed a completed run (#369).
+
+CI runs it every night (`deploy-nightly`). The Helm upgrade has its own job in
+`helm-chart`, which installs the previous release's published chart and images on kind
+and upgrades it to the new chart. Until there is a release, both skip with a notice; the
+Helm one also skips, with a warning, when the release's packages cannot be pulled without
+a login.
 
 ```bash
 deploy/scripts/upgrade-test.sh                       # from the previous release

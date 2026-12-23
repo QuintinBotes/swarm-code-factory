@@ -8,7 +8,7 @@ description: |
   Postgres and Redis.
 type: application
 
-# Chart SemVer (independent of the SCF release).
+# Chart SemVer: the same as the SCF release.
 version: 0.1.0
 # The SCF application release this chart is co-versioned with. Used as the
 # default image tag when a per-workload image.tag is not set.

@@ -121,8 +121,10 @@ When all of it is right:
 gh release edit v0.1.0 --draft=false --latest
 ```
 
-`deploy/scripts/upgrade-test.sh` skips until a release exists. From the first commit after
-the tag it upgrades from `v0.1.0`: run it once.
+From the first commit on `main` after the tag, two CI jobs upgrade from it: `deploy-nightly`
+(Compose, built from source) and `helm-chart` (kind, from the published packages). Start both
+once by hand, `gh workflow run <name>.yml --ref main`, and read the results. If the kind job is
+skipped with the warning that the release cannot be pulled, section 4 is not finished.
 
 ## 6. If a step fails
 

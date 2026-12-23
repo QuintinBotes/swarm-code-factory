@@ -9,6 +9,8 @@ on:
       - "deploy/backup/**"
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
+      - "deploy/e2e/build_images.sh"
+      - "deploy/e2e/seed.py"
       - "packages/db/migrations/**"
       - "packages/agent-runtime/scf_agent/sandbox/**"
       - "apps/worker/scf_worker/kubernetes_executor.py"  # the kind install starts a run Job
@@ -24,6 +26,8 @@ on:
       - "deploy/backup/**"
       - "deploy/docker/**"
       - "deploy/docker-compose.yml"
+      - "deploy/e2e/build_images.sh"
+      - "deploy/e2e/seed.py"
       - "packages/db/migrations/**"
       - "packages/agent-runtime/scf_agent/sandbox/**"
       - "apps/worker/scf_worker/kubernetes_executor.py"  # the kind install starts a run Job
@@ -98,7 +102,7 @@ jobs:
         run: uv run --with jsonschema --with pyyaml pytest deploy/helm/tests -q
 
   # ------------------------------------------------------------------- #
-  # Integration: kind smoke install + upgrade (required before tagging)  #
+  # Integration: kind smoke install (required before tagging)            #
   # ------------------------------------------------------------------- #
   helm-kind:
     name: helm (kind smoke install)
@@ -107,40 +111,37 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install Helm
+      - &install-helm
+        name: Install Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.17.3
 
-      - name: Create kind cluster
+      - &create-cluster
+        name: Create kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           cluster_name: forge-ci
           config: deploy/helm/swarm-code-factory/tests/e2e/kind.yaml
 
-      - name: Install uv
+      - &install-uv
+        name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # Build the four SCF images under the `swarm-code-factory/<svc>:<appVersion>` tags the
       # kind smoke overlay (deploy/helm/swarm-code-factory/tests/e2e/values.kind.yaml) expects.
       # The test fixture loads these + the chart's datastore images into the cluster.
-      - name: Build the four SCF images
-        run: |
-          for svc in api worker web mcp-gateway; do
-            docker build -t swarm-code-factory/$svc:0.1.0 -f deploy/docker/$svc.Dockerfile .
-          done
-          docker build -t swarm-code-factory/sandbox-base:0.1.0 \
-            -f deploy/sandbox/base.Dockerfile deploy/sandbox
-          docker build -t swarm-code-factory/sandbox-python:0.1.0 \
-            --build-arg SCF_SANDBOX_BASE=swarm-code-factory/sandbox-base:0.1.0 \
-            -f deploy/sandbox/python.Dockerfile deploy/sandbox
+      - &build-images
+        name: Build the SCF images
+        run: deploy/e2e/build_images.sh
 
-      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback + monitoring + backup)
+      - name: Run kind smoke tests (install + helm test + restart + upgrade/rollback of this version + monitoring + backup)
         env:
           FORGE_KIND_CLUSTER: forge-ci   # reuse the kind-action cluster
-        run: uv run --with pyyaml pytest deploy/helm/tests/e2e -q -m kind
+        run: uv run --with pyyaml pytest deploy/helm/tests/e2e -q -m "kind and not upgrade_e2e"
 
-      - name: Collect cluster diagnostics
+      - &collect-diagnostics
+        name: Collect cluster diagnostics
         if: failure()
         run: |
           mkdir -p kind-diagnostics
@@ -156,4 +157,79 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kind-diagnostics
+          path: kind-diagnostics/
+
+  # ------------------------------------------------------------------- #
+  # Upgrade from the previous release's published chart and images       #
+  # ------------------------------------------------------------------- #
+  previous-release:
+    name: helm (find the previous release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the tags, and the history that leads to them
+
+      - *install-helm
+
+      # No output means that helm-upgrade is skipped. A cluster pulls without a login, so
+      # this looks without one too.
+      - name: Find the previous release and check that anyone can pull it
+        id: find
+        run: |
+          tag="$(git describe --tags --abbrev=0 --match 'v*' 'HEAD^' 2>/dev/null || true)"
+          if [ -z "$tag" ]; then
+            echo "::notice title=Upgrade test skipped::There is no v* tag before this commit, so there is no release to upgrade from."
+            exit 0
+          fi
+          version="${tag#v}"
+          unreadable=""
+          helm show chart oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version "$version" > /dev/null ||
+            unreadable="charts/swarm-code-factory"
+          for svc in api worker web mcp-gateway; do
+            docker buildx imagetools inspect "ghcr.io/quintinbotes/swarm-code-factory/$svc:$version" > /dev/null ||
+              unreadable="$unreadable swarm-code-factory/$svc"
+          done
+          if [ -n "$unreadable" ]; then
+            echo "::warning title=Upgrade test skipped::Release $tag cannot be pulled without a login: ${unreadable# }. Its packages are still private, or were not published. Make them public (docs/runbooks/release.md, section 4), then rerun this workflow. The errors are in this step's log."
+            exit 0
+          fi
+          echo "Upgrading from $tag."
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  helm-upgrade:
+    name: helm (kind upgrade from the previous release)
+    needs: previous-release
+    if: needs.previous-release.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the test reads the tag and that release's kind values
+
+      - *install-helm
+      - *create-cluster
+      - *install-uv
+      - *build-images
+
+      - name: Upgrade a populated install
+        env:
+          FORGE_KIND_CLUSTER: forge-ci
+        shell: bash  # with pipefail
+        # A skipped test must not pass here: the release was found and can be pulled.
+        run: |
+          uv run --with pyyaml pytest deploy/helm/tests/e2e -q -rs -m upgrade_e2e | tee upgrade.log
+          grep -q '^1 passed' upgrade.log
+
+      - *collect-diagnostics
+
+      - name: Upload cluster diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-upgrade-diagnostics
           path: kind-diagnostics/

@@ -93,8 +93,11 @@ def test_contained_is_claimed_only_with_a_ci_job_that_attempts_it(backend: str) 
         else:
             assert kind is SandboxKind.CONTAINER  # kind nodes have no gVisor or Kata
             _, runs = _job("helm-chart.yml", entry["evidence"])
-            assert "deploy/helm/tests/e2e" in runs and "-m kind" in runs
-            assert "sandbox-python" in runs  # without the image those tests skip
+            assert "deploy/helm/tests/e2e" in runs and '-m "kind' in runs
+            build = "deploy/e2e/build_images.sh"
+            assert build in runs
+            # Without this image those tests skip.
+            assert "sandbox-python" in (WORKFLOWS.parents[1] / build).read_text()
 
 
 def test_the_published_table_matches_the_file() -> None:
