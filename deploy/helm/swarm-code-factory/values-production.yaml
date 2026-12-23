@@ -13,6 +13,14 @@
 # (docs/self-hosting/kubernetes.md, "Before you install"), then set
 # sandbox.kubernetes.worktreeClaim to their name, or runs.executor to inline. It is left out
 # here on purpose: the chart does not render until you choose.
+#
+# A tool that renders without the cluster (helm template, Argo CD) must also be told the
+# cluster API's addresses, from `kubectl -n default get endpoints kubernetes`:
+#
+# runs:
+#   egress:
+#     clusterApi:
+#       - { cidr: 10.0.0.1/32, port: 6443 }
 
 scf:
   domain: scf.example.com

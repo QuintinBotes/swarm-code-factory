@@ -172,3 +172,17 @@ def test_it_replaces_what_an_earlier_sandbox_left(
     assert not marker.exists()
     assert {p: p.read_bytes() for p in elsewhere.rglob("*") if p.is_file()} == before
     assert [p.name for p in tree.parent.iterdir()] == ["tree"]
+
+
+def test_nothing_is_written_to_the_mirror(origin: _Origin, box: WorktreeSandbox) -> None:
+    """It may be read-only, or on another volume, from which git can't rename a pack."""
+    folders = [p for p in (origin.path / ".git" / "objects").rglob("*") if p.is_dir()]
+    try:
+        for folder in folders:
+            folder.chmod(0o555)
+        tree = _own(box)
+    finally:
+        for folder in folders:
+            folder.chmod(0o755)
+    assert _git(tree, "log", "--format=%s", "main..HEAD").splitlines()
+    _git(tree, "fsck", "--no-dangling")
