@@ -34,11 +34,16 @@ def test_a_push_syncs_the_workspaces_source_once_and_never_reaches_the_board(
     board: list[object] = []
     pm_service._enqueue_process_webhook = lambda *args: board.append(args)
     host = RepoProvider.GITLAB if provider == "gitlab" else RepoProvider.GITHUB
+    server = "gitlab.example.com" if provider == "gitlab" else "github.com"
     sources = {}
     with session_factory() as s:
         for workspace_id in (WORKSPACE_ID, OTHER_WORKSPACE_ID):
             row = RepositoryConnection(
-                workspace_id=workspace_id, provider=host, repo_id="1", name="acme/widgets"
+                workspace_id=workspace_id,
+                provider=host,
+                host=server,
+                repo_id="1",
+                name="acme/widgets",
             )
             s.add(row)
             s.flush()

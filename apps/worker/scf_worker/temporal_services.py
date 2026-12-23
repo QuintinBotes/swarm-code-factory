@@ -2332,7 +2332,8 @@ def open_pr_service(
                 ) from exc
         if host is None and not branch_only:
             raise ApplicationError(
-                "this workspace has no GitHub App credentials: the pull request cannot be opened",
+                "this workspace has no GitHub App credentials or GitLab token for this repository: "
+                "the pull request cannot be opened",
                 type="GitHubAppNotConfigured",
                 non_retryable=True,
             )

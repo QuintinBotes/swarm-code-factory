@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from scf_api.auth.service import get_auth_service
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.context_service import _recorded_pr, _run_repo
+from scf_api.services.repositories import on_gitlab
 from scf_api.settings import get_settings
 from scf_contracts import PRState, PullRequest
 from scf_contracts.audit import AuditEvent
@@ -301,8 +302,11 @@ def workspace_github_client(
 
     The installation is the one the workspace's active connection of ``repo``
     names, else the stored one. Only development falls back to the process-wide
-    ``SCF_GITHUB_*`` App, as the worker's ``workspace_credentials`` does.
+    ``SCF_GITHUB_*`` App, as the worker's ``workspace_credentials`` does. ``None`` too
+    for a repository on GitLab: one of its name on GitHub is another one.
     """
+    if on_gitlab(session, workspace_id, repo):
+        return None
     settings = get_settings()
     vault = get_auth_service().vault
     stored = next(

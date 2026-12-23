@@ -1390,7 +1390,7 @@
   "Loading {what}…": "正在加载{what}…",
   "{what} didn't load": "{what}未加载",
   "No repositories yet": "还没有仓库",
-  "An admin registers one by its owner/name path.": "管理员按 owner/name 路径注册仓库。",
+  "An admin registers one from GitHub or GitLab by its path.": "管理员按路径注册 GitHub 或 GitLab 上的仓库。",
   "Default branch": "默认分支",
   "Active": "启用",
   "Inactive": "停用",
@@ -3281,5 +3281,13 @@
   "'{field}' must be a string or null": "'{field}' 必须是字符串或 null",
   "Workspace documents in runs": "运行中的工作区文档",
   "Workspace documents in runs on {name}": "{name} 的运行中的工作区文档",
-  "Workspace documents belong to no single repository: added files, web pages, shared drives, Jira boards and MCP servers. When this is on, SCF puts passages from them that fit the task in the agent's prompt, so they can end up in the code and the pull request. A run on several repositories needs it on for all of them.": "工作区文档不属于任何单个仓库：添加的文件、网页、共享云盘、Jira 看板和 MCP 服务器。开启后，SCF 会把其中与任务相关的段落放入智能体的提示词，因此这些内容可能出现在代码和拉取请求中。涉及多个仓库的运行需要所有这些仓库都开启。"
+  "Workspace documents belong to no single repository: added files, web pages, shared drives, Jira boards and MCP servers. When this is on, SCF puts passages from them that fit the task in the agent's prompt, so they can end up in the code and the pull request. A run on several repositories needs it on for all of them.": "工作区文档不属于任何单个仓库：添加的文件、网页、共享云盘、Jira 看板和 MCP 服务器。开启后，SCF 会把其中与任务相关的段落放入智能体的提示词，因此这些内容可能出现在代码和拉取请求中。涉及多个仓库的运行需要所有这些仓库都开启。",
+  "Code host": "代码托管平台",
+  "Access token": "访问令牌",
+  "Server address (empty for gitlab.com)": "服务器地址（gitlab.com 则留空）",
+  "group/project": "group/project",
+  "Replace token": "更换令牌",
+  "Replace the token of {name}": "更换 {name} 的令牌",
+  "Save token": "保存令牌",
+  "Use a project access token with the Developer role and the scopes api and write_repository. In GitLab: the project's Settings > Access tokens. On gitlab.com, project and group tokens need Premium or Ultimate. SCF keeps the token in its vault and never shows it again.": "请使用具有 Developer 角色以及 api 和 write_repository 权限范围的项目访问令牌。在 GitLab 中：项目的 Settings > Access tokens。在 gitlab.com 上，项目令牌和群组令牌需要 Premium 或 Ultimate。SCF 将令牌保存在保险库中，不会再次显示。"
 }

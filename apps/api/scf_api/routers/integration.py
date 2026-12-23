@@ -337,6 +337,8 @@ def sync_repo(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="repository connection not found",
         ) from None
+    if row.provider != DbRepoProvider.GITHUB:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "not a GitHub repository")
     connection = RepositoryConnection(
         id=row.id,
         provider=RepoProvider(row.provider.value),
@@ -359,7 +361,15 @@ def register_repository(
     service: AuthServiceDep,
     transport: HostTransportDep,
 ) -> RepositoryOut:
-    """Register a repository; its installation and repository ids come from the host."""
+    """Register a repository; its installation and repository ids come from the host.
+
+    A GitHub repository is read through the workspace's GitHub App. A GitLab project
+    (``provider`` ``gitlab``) needs a ``token``, and ``base_url`` for a self-managed
+    server. The token is kept in the vault and never returned; one that cannot read the
+    project is refused (422) and nothing is stored.
+    """
+    if body.token is not None:
+        service.audit.redactor.register_known_secret(body.token.get_secret_value())
     try:
         row = create_repository(
             session, service.vault, principal.workspace_id, body, transport=transport
@@ -407,17 +417,26 @@ def change_repository(
     principal: KeyManagerDep,
     session: SessionDep,
     service: AuthServiceDep,
+    transport: HostTransportDep,
 ) -> RepositoryOut:
-    """Change the default branch, policy profile, active flag, or whether runs on it may
-    read documents that belong to the whole workspace."""
-    return _update(service, session, principal, connection_id, patch, "repository.updated")
+    """Change the default branch, policy profile, active flag, whether runs on it may read
+    documents that belong to the whole workspace, or a GitLab connection's access token.
+
+    A new token must read the same project; one that does not is refused (422) and
+    nothing changes."""
+    return _update(
+        service, session, principal, connection_id, patch, "repository.updated", transport
+    )
 
 
 @router.delete("/repositories/{connection_id}", response_model=RepositoryOut)
 def remove_repository(
     connection_id: uuid.UUID, principal: KeyManagerDep, session: SessionDep, service: AuthServiceDep
 ) -> RepositoryOut:
-    """Deactivate the connection; runs and links that name it keep their history."""
+    """Deactivate the connection; runs and links that name it keep their history.
+
+    A GitLab connection's token stays in the vault, unused, until its secret is deleted.
+    """
     patch = RepositoryPatch(is_active=False)
     return _update(service, session, principal, connection_id, patch, "repository.removed")
 
@@ -429,9 +448,24 @@ def _update(
     connection_id: uuid.UUID,
     patch: RepositoryPatch,
     action: str,
+    transport: httpx.BaseTransport | None = None,
 ) -> RepositoryOut:
+    details = patch.model_dump(mode="json", exclude_unset=True, exclude={"token"})
+    if patch.token is not None:
+        service.audit.redactor.register_known_secret(patch.token.get_secret_value())
+        details["token_replaced"] = True
     try:
-        row = update_repository(session, principal.workspace_id, connection_id, patch)
+        row = update_repository(
+            session,
+            service.vault,
+            principal.workspace_id,
+            connection_id,
+            patch,
+            transport=transport,
+        )
+    except RepositoryRefused as exc:
+        session.rollback()  # the patch's other changes are refused with it
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
     except RepositoryNotFound as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"{exc} not found") from None
     service.audit.emit(
@@ -439,7 +473,7 @@ def _update(
         principal=principal,
         target_type="repository_connection",
         target_id=connection_id,
-        details=patch.model_dump(mode="json", exclude_unset=True),
+        details=details,
     )
     return RepositoryOut.model_validate(row)
 

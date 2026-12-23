@@ -355,9 +355,9 @@ def test_health_reports_an_app_github_refuses_without_its_key(
 
 
 def test_a_provider_without_a_code_host_is_refused_by_name(client: TestClient) -> None:
-    resp = client.post(ROUTE, json={"provider": "gitlab", "path": "acme/api"})
+    resp = client.post(ROUTE, json={"provider": "bitbucket", "path": "acme/api"})
     assert resp.status_code == 422
-    assert "'gitlab'" in resp.json()["detail"]
+    assert "'bitbucket'" in resp.json()["detail"]
 
 
 @pytest.mark.parametrize("path", ["acme", "acme/../admin", "acme/a b", "/acme/api"])

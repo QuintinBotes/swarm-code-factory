@@ -1271,7 +1271,7 @@ def create_source(
             uri = f"https://{uri}"
             same = KnowledgeSource.uri == uri
             try:
-                if connection.provider != RepoProvider.GITHUB:  # its host is not always stored
+                if connection.provider != RepoProvider.GITHUB:
                     raise ValueError("not on GitHub")
                 tracker_repo(uri)
             except ValueError as exc:

@@ -996,6 +996,12 @@ export interface RepositoryCreate {
   path: string;
   host?: string;
   default_branch?: string;
+  /** `github` unless given. */
+  provider?: "github" | "gitlab";
+  /** GitLab only: the project's access token; no answer ever holds it. */
+  token?: string;
+  /** GitLab only: a self-managed server's address; gitlab.com without one. */
+  base_url?: string;
 }
 
 /** What an item must have for a route to take it; no key set is the board's default. */

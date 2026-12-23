@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import subprocess
 import uuid
 from collections.abc import Iterator
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import StaticPool, create_engine
+from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.crypto import FernetCipher
@@ -22,12 +23,25 @@ from scf_contracts.enums import APIKeyKind
 from scf_db.base import Base
 from scf_db.models import RepositoryConnection, Workspace
 from scf_db.models.enums import RepoProvider
-from scf_integrations.code_hosts.gitlab import GitLabCodeHost, secret_name
+from scf_integrations.code_hosts.gitlab import GitLabCodeHost, GitLabError, secret_name
 from scf_worker import code_hosts, dispatch, finalizer
+from scf_worker.dispatch import RepositoryUnavailable
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000003b7")
 REPO = "acme/app"
 TOKEN = "glpat-" + "w" * 20
+
+
+@pytest.fixture(autouse=True)
+def address(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What every name resolves to."""
+    ips = ["93.184.216.34"]
+
+    def lookup(*_a: object, **_k: object) -> list[object]:
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (ip, 0)) for ip in ips]
+
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    return ips
 
 
 @pytest.fixture
@@ -125,6 +139,8 @@ def test_clone_and_push_never_put_the_token_in_argv_a_remote_url_the_env_or_a_lo
         assert TOKEN not in " ".join(argv)
         assert TOKEN not in json.dumps(env), "only the encoded auth header, never the token"
         assert "GIT_CONFIG_VALUE_0" in env
+        config = [env[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(env["GIT_CONFIG_COUNT"]))]
+        assert config[1:] == ["false", "gitlab.example.com:443:93.184.216.34"], "pinned"
     assert TOKEN not in json.dumps(dict(os.environ)) and "GIT_CONFIG_VALUE_0" not in os.environ
     assert TOKEN not in caplog.text
 
@@ -136,3 +152,56 @@ def test_a_gitlab_connection_without_its_vaulted_token_has_no_host(
     other.put_secret(workspace_id=WS, name="x", secret="y", kind=APIKeyKind.INTEGRATION_TOKEN)
     monkeypatch.setattr(finalizer, "_workspace_vault", lambda: other)
     assert code_hosts.run_code_host(WS, REPO, session_factory=factory) is None
+
+
+def test_a_server_that_moved_to_a_private_address_is_reached_by_no_step_of_a_run(
+    factory: sessionmaker[Session],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    address: list[str],
+) -> None:
+    """The address was public when the project was connected; every request asks again."""
+    monkeypatch.setenv("SCF_REPO_MIRRORS_DIR", str(tmp_path))
+    reached: list[object] = []
+    monkeypatch.setattr(subprocess, "run", lambda *a, **_k: reached.append(a))
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _s, r: reached.append(r))
+    address[:] = ["10.0.0.5"]
+    host = code_hosts.run_code_host(WS, REPO, session_factory=factory)
+    assert host is not None
+
+    with pytest.raises(GitLabError, match="not a public address"):
+        dispatch.run_mirror(WS, REPO, uuid.uuid4())
+    with pytest.raises(GitLabError, match="not a public address"):
+        host.find_pr(REPO, "scf/run-1", token=TOKEN)
+    with pytest.raises(GitLabError, match="not a public address"):
+        finalizer.push_branch(
+            repo_path=tmp_path, branch="b", repo_full_name=REPO, workspace_id=WS, host=host
+        )
+    assert reached == []
+
+
+def test_a_gitlab_repository_never_falls_back_to_the_workspaces_github_app(
+    factory: sessionmaker[Session],
+) -> None:
+    """Also once deactivated, while a run may still be going: GitHub's is another one."""
+    app = {"app_id": "1", "installation_id": "2", "private_key_pem": "k"}
+    finalizer._workspace_vault().put_secret(
+        workspace_id=WS,
+        name=finalizer.WORKSPACE_SECRET_NAME,
+        secret=json.dumps(app),
+        kind=APIKeyKind.INTEGRATION_TOKEN,
+    )
+    assert finalizer.workspace_credentials(WS, "acme/other") is not None
+    assert finalizer.workspace_credentials(WS, REPO) is None
+    with factory() as s:
+        s.scalars(select(RepositoryConnection)).one().is_active = False
+        s.commit()
+    assert code_hosts.run_code_host(WS, REPO, session_factory=factory) is None
+
+
+def test_a_path_on_two_servers_has_no_code_host(factory: sessionmaker[Session]) -> None:
+    with factory() as s:
+        s.add(RepositoryConnection(workspace_id=WS, repo_id="1", name=REPO))
+        s.commit()
+    with pytest.raises(RepositoryUnavailable, match="Deactivate all but one"):
+        dispatch.run_mirror(WS, REPO, uuid.uuid4())

@@ -873,6 +873,14 @@ export class ScfApiClient {
     );
   }
 
+  /** Replace a GitLab connection's access token; one that can't read the project is refused. */
+  replaceRepositoryToken(connectionId: string, token: string): Promise<RepositoryConnection> {
+    return this.request<RepositoryConnection>(
+      `/integration/repositories/${encodeURIComponent(connectionId)}`,
+      { method: "PATCH", body: { token } },
+    );
+  }
+
   /** Deactivate a connection; runs that name it keep their history. */
   deactivateRepository(connectionId: string): Promise<RepositoryConnection> {
     return this.request<RepositoryConnection>(
