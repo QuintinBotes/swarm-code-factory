@@ -794,8 +794,9 @@ def test_a_script_that_removes_volumes_names_them_after_its_project(
     # A docker that only notes its environment and fails: the script cleans up at once.
     docker = tmp_path / "docker"
     docker.write_text(
-        '#!/bin/sh\necho "$* $SCF_WORKTREE_VOLUME $SCF_SANDBOX_EGRESS_NETWORK" >>"$DOCKER_LOG"\n'
-        "exit 1\n",
+        "#!/bin/sh\n"
+        'echo "$* $SCF_WORKTREE_VOLUME $SCF_SANDBOX_EGRESS_NETWORK $SCF_RUN_NETWORK"'
+        ' >>"$DOCKER_LOG"\nexit 1\n',
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -814,4 +815,5 @@ def test_a_script_that_removes_volumes_names_them_after_its_project(
     assert result.returncode != 0
     calls = log.read_text(encoding="utf-8").splitlines()
     assert any(" down -v " in call for call in calls)
-    assert all(call.endswith(" mine_repos mine_sandbox_egress") for call in calls), calls
+    names = " mine_repos mine_sandbox_egress mine_run_units"
+    assert all(call.endswith(names) for call in calls), calls

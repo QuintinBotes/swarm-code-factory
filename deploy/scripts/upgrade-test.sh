@@ -35,8 +35,9 @@ fi
 PROJECT="${UPGRADE_PROJECT:-forge-upgrade}"
 export CADDY_HTTP_PORT="${CADDY_HTTP_PORT:-18080}" CADDY_HTTPS_PORT="${CADDY_HTTPS_PORT:-18443}"
 export DOMAIN=localhost
-# These two have one name for every stack on the machine: `down -v` must not remove another's.
+# These have one name for every stack on the machine: `down -v` must not remove another's.
 export SCF_WORKTREE_VOLUME="${PROJECT}_repos" SCF_SANDBOX_EGRESS_NETWORK="${PROJECT}_sandbox_egress"
+export SCF_RUN_NETWORK="${PROJECT}_run_units"
 # The names that a release from before the rename reads.
 export FORGE_WORKTREE_VOLUME="$SCF_WORKTREE_VOLUME" FORGE_SANDBOX_EGRESS_NETWORK="$SCF_SANDBOX_EGRESS_NETWORK"
 # One key for the whole run: the restore must decrypt the vault with it.

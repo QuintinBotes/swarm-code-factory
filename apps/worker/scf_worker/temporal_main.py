@@ -34,6 +34,7 @@ from temporalio.client import Client
 from temporalio.service import RPCError, RPCStatusCode
 from temporalio.worker import Worker
 
+from scf_agent.sandbox.settings import SandboxSettings
 from scf_contracts import RunStatus, WorkflowRun
 from scf_contracts.env import getenv
 from scf_contracts.legacy_names import warn_once
@@ -303,9 +304,9 @@ async def run(settings: TemporalSettings | None = None) -> None:
 
 
 def main() -> None:
-    # Refuses to start on an unknown tier, worktree outside development (#184), or a
-    # run executor the settings cannot serve (#239).
-    check_run_executor()
+    check_run_executor()  # refuses to start on one the settings cannot serve (#239)
+    # Refuses to start on an unknown tier, or worktree outside development (#184).
+    SandboxSettings.from_env()
     asyncio.run(run())
 
 
