@@ -222,8 +222,8 @@ policy's `setup` downloads are not kept for later runs. An automation line's
 agent stations do not run in a container of their own: they need `inline`, and read
 `not_configured` otherwise. A run over
 [several repositories](../trust-layer.md#one-run-over-several-repositories-381) needs
-`inline` too: with another executor it waits at admission, which says so. A task for an
-external runner starts no container.
+`inline` too: with another executor it is refused at admission, with a message that names the
+setting. A task for an external runner starts no container.
 
 The development stack (`docker-compose.dev.yml`) and the single-user profile
 (`docker-compose.single-user.yml`) are unchanged and run the loop inline.
@@ -236,7 +236,9 @@ dropped, `no-new-privileges`, and the limits below. It carries the labels
 `scf.sandbox=true` label of sandbox containers, so neither reaper touches the
 other's containers. It joins one network, `run_units` (`SCF_RUN_NETWORK`,
 default `scf_run_units`), which reaches the `api` service, `run-docker-proxy` and
-the internet (for the model provider).
+the internet (for the model provider). Change `SCF_RUN_NETWORK` only while no run is
+open: `worker` cleans up leftover run containers only on the network it is set to, so
+that it leaves those of another stack on the same daemon alone.
 
 **What it mounts.** Two directories of the `scf_repos` volume, at the paths
 `worker` sees them: its run's own area, `runs/<run>`, read-write, and the mirror
