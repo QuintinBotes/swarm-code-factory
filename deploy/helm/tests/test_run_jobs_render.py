@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from functools import cache
+from pathlib import Path
 
 import pytest
 import yaml
@@ -77,7 +79,7 @@ def test_the_worker_may_manage_jobs_and_only_create_secrets_in_the_release_names
     assert not [d for d in docs if d["kind"].startswith("ClusterRole")]
     role, binding = _one(docs, "Role", "scf-run"), _one(docs, "RoleBinding", "scf-run")
     assert _granted(role) == {
-        "jobs": {"create", "get", "list", "watch", "delete"},
+        "jobs": {"create", "get", "list", "delete"},
         "pods": {"get", "list"},
         # Each run's token (owner decision of 2026-12-22); it can read none back.
         "secrets": {"create"},
@@ -210,6 +212,18 @@ def test_a_render_that_lacks_what_run_jobs_need_names_the_value(
 ) -> None:
     result = _helm_template(*args)
     assert result.returncode != 0 and named in result.stderr
+
+
+def test_the_production_values_show_what_a_render_without_a_cluster_needs(tmp_path: Path) -> None:
+    text = (CHART_DIR / "values-production.yaml").read_text()
+    block = re.search(r"^# runs:\n(?:#  .*\n)+", text, re.MULTILINE)
+    assert block is not None
+    shown = tmp_path / "shown.yaml"
+    shown.write_text(re.sub(r"^# ", "", block[0], flags=re.MULTILINE))
+    result = _helm_template(
+        *PRODUCTION, "-f", str(shown), "--set", "sandbox.kubernetes.worktreeClaim=w"
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_without_network_policies_the_cluster_address_is_not_needed() -> None:

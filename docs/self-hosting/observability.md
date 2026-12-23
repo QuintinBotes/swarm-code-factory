@@ -324,6 +324,7 @@ restart `api`.
 ### Run queue
 
 An agent run has waited over 15 minutes for a worker. See Workers down and Task queue above.
+A run that waits for an [external runner](security.md#external-runners) does not count.
 
 ### Stuck run
 
