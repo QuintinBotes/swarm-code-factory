@@ -610,7 +610,7 @@ otelCollector:
   enabled: false
   image:
     repository: otel/opentelemetry-collector-contrib
-    tag: "0.115.1"
+    tag: 0.115.1
     digest: sha256:d2da12c4336a79758826700be9e21ecf4a9f7d945b7f8a58ba55ee3fa45427c8
   # A Secret whose keys become environment variables, for ${env:NAME} in `config`.
   existingSecret: ""
@@ -677,7 +677,7 @@ temporal:
     enabled: false
     image:
       repository: temporalio/temporal
-      tag: "1.10.1"
+      tag: 1.10.1
       digest: sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
     persistence:
       size: 1Gi

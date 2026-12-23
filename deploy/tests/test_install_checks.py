@@ -95,6 +95,7 @@ def test_no_job_can_pass_without_its_check() -> None:
         (release["check-images"], "check-release.sh"),
         (nightly["offline-install"], "offline-install.sh"),
         (nightly["restore-drill"], "restore-drill.sh"),
+        (nightly["upgrade"], "upgrade-test.sh"),
     ):
         assert "if" not in job and "continue-on-error" not in job
         [step] = [s for s in job["steps"] if script in s.get("run", "")]

@@ -165,3 +165,78 @@ def test_the_python_test_parts_leave_no_folder_out() -> None:
     assert sorted(named) == sorted(ignored)
     assert all((REPO_ROOT / folder).is_dir() for folder in named)
     assert [arg for arg in rest if not arg.startswith("--ignore=")] == ["uv", "run", "pytest", "-q"]
+
+
+def _find_previous_release(tmp_path: Path, tag: str | None, private: str = "") -> tuple[str, str]:
+    """Run helm-chart.yml's step in a repository of two commits: its log and its output."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = os.environ | {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        "PRIVATE": private,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    (tmp_path / "output").touch()
+    for tool in ("helm", "docker"):
+        stub = tmp_path / tool
+        stub.write_text(
+            '#!/bin/sh\n[ -z "$PRIVATE" ] && exit 0\n'
+            'case "$*" in *"$PRIVATE"*) echo "denied" >&2; exit 1 ;; esac\n'
+        )
+        stub.chmod(0o755)
+
+    def git(*args: str) -> None:
+        identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+        subprocess.run(["git", *identity, *args], cwd=repo, env=env, check=True)
+
+    git("init", "-q")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    if tag:
+        git("tag", tag)
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    git("tag", "v9.9.9")  # the release being made: not a previous one
+    step = next(
+        s for s in _gate_job("helm-chart.yml", "previous-release")["steps"] if s.get("id") == "find"
+    )
+    done = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout, (tmp_path / "output").read_text()
+
+
+def test_the_kind_upgrade_is_skipped_with_a_notice_until_there_is_a_release(tmp_path: Path) -> None:
+    log, output = _find_previous_release(tmp_path, None)
+    assert log.startswith("::notice ") and "no v* tag" in log
+    assert output == ""
+
+
+def test_the_kind_upgrade_starts_from_the_tag_before_this_commit(tmp_path: Path) -> None:
+    log, output = _find_previous_release(tmp_path, "v0.1.0")
+    assert output == "tag=v0.1.0\n"
+    assert "::" not in log
+
+
+@pytest.mark.parametrize("private", ["charts/swarm-code-factory", "swarm-code-factory/web"])
+def test_the_kind_upgrade_says_so_when_the_packages_are_private(
+    tmp_path: Path, private: str
+) -> None:
+    log, output = _find_previous_release(tmp_path, "v0.1.0", private)
+    assert log.startswith("::warning ") and "still private" in log
+    assert f"without a login: {private}." in log
+    assert output == ""
+
+
+def test_the_kind_upgrade_job_waits_for_a_release_and_the_smoke_job_does_not() -> None:
+    upgrade = _gate_job("helm-chart.yml", "helm-upgrade")
+    assert upgrade["needs"] == "previous-release"
+    assert upgrade["if"] == "needs.previous-release.outputs.tag != ''"
+    assert "needs" not in _gate_job("helm-chart.yml", "helm-kind")
+    # The tag is looked for in the history, so a shallow checkout would always skip.
+    for workflow, job in (
+        ("helm-chart.yml", "previous-release"),
+        ("helm-chart.yml", "helm-upgrade"),
+        ("deploy-nightly.yml", "upgrade"),
+    ):
+        assert _gate_job(workflow, job)["steps"][0]["with"]["fetch-depth"] == 0
