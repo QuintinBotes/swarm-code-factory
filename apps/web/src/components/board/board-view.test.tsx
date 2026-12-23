@@ -20,6 +20,12 @@ const tasks: TaskDTO[] = [
 
 function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
   return {
+    listApprovals: vi.fn(() =>
+      Promise.resolve([
+        { id: "a1", gate_type: "spec", status: "pending", title: "Add logout", task_id: "t2" },
+        { id: "a2", gate_type: "deploy", status: "pending", title: "Ship", task_id: null },
+      ]),
+    ),
     listTasks: vi.fn(() => Promise.resolve(tasks)),
     setTaskStatus: vi.fn((taskId: string, status: string) =>
       Promise.resolve({ id: taskId, title: "x", status } as TaskDTO),
@@ -62,6 +68,23 @@ describe("BoardView", () => {
     const inProgress = await screen.findByTestId("column-in_progress");
     expect(within(inProgress).getByText("Add logout")).toBeInTheDocument();
   });
+
+  it.each(["list", "board"] as const)(
+    "leads from a waiting task to its approval in the %s view, with one request",
+    async (view) => {
+      const client = makeClient();
+      renderBoard(client, view);
+      const link = await screen.findByRole("link", {
+        name: "Waits for approval: Spec of Add logout",
+      });
+      expect(link).toHaveAttribute("href", "/approvals?id=a1");
+      expect(screen.getAllByRole("link")).toHaveLength(1);
+      // The title is no control: there is no task page for it to open.
+      expect(screen.queryByRole("button", { name: "Add logout" })).toBeNull();
+      expect(client.listApprovals).toHaveBeenCalledTimes(1);
+      expect(client.listApprovals).toHaveBeenCalledWith({ status: "pending" });
+    },
+  );
 
   it("calls the API to change status when a card is moved", async () => {
     const client = makeClient();

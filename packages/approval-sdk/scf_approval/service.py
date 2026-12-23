@@ -237,6 +237,8 @@ class ApprovalService:
                 status=r.status,
                 title=r.title or f"{r.gate_type.value} approval",
                 project_id=r.project_id,
+                task_id=r.task_id,
+                workflow_run_id=r.workflow_run_id,
                 risk_level=r.risk_level,
                 requested_actor=r.requested_actor,
                 requested_at=r.requested_at,

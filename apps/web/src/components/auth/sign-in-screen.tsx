@@ -35,9 +35,13 @@ export const CALLBACK_ERROR_MESSAGES: Record<string, string> = {
   unavailable: "Sign-in through your identity provider is not available right now. Ask your administrator.",
 };
 
-/** How an administrator gets in without an identity provider; the arguments are placeholders. */
-const SIGN_IN_LINK_COMMAND =
-  "scf-cli admin sign-in-link --workspace <workspace> --email <administrator's email>";
+/**
+ * How an administrator gets in without an identity provider. It holds only the address
+ * the visitor typed, quoted for a shell: nothing here says what exists on the server.
+ */
+function signInLinkCommand(email: string): string {
+  return `scf-cli admin sign-in-link --email='${email.replaceAll("'", `'\\''`)}'`;
+}
 
 /** The message for the `error` the sign-in callback left on the address, if any. */
 function callbackError(): string | null {
@@ -63,7 +67,8 @@ export function SignInScreen({
 }: SignInScreenProps) {
   const [email, setEmail] = useState("");
   const [checking, setChecking] = useState(false);
-  const [noProvider, setNoProvider] = useState(false);
+  /** The address no identity provider owns, as it was when checked. */
+  const [noProvider, setNoProvider] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(callbackError);
   const fieldId = useId();
 
@@ -76,14 +81,14 @@ export function SignInScreen({
     }
     setChecking(true);
     setError(null);
-    setNoProvider(false);
+    setNoProvider(null);
     try {
       const found = await client.discoverSso({ email: address });
       if (found.sso && found.redirect) {
         navigate(client.signInUrl(found.redirect, currentPath()));
         return;
       }
-      setNoProvider(true);
+      setNoProvider(address);
     } catch {
       setError(`Could not reach the API at ${client.baseUrl}. Check that the stack is up.`);
     } finally {
@@ -115,7 +120,7 @@ export function SignInScreen({
               {error}
             </p>
           ) : null}
-          {noProvider ? (
+          {noProvider !== null ? (
             <div
               role="status"
               data-testid="sign-in-no-provider"
@@ -127,8 +132,12 @@ export function SignInScreen({
                 prints in the API container:
               </p>
               <code className="select-all break-words rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground">
-                {SIGN_IN_LINK_COMMAND}
+                {signInLinkCommand(noProvider)}
               </code>
+              <p>
+                The address must be the administrator&apos;s. If the installation has
+                several workspaces, the command asks for one.
+              </p>
               <p>
                 Open the link it prints. Once signed in, they can set up an identity
                 provider under Settings, SSO.

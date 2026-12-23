@@ -800,6 +800,12 @@ The command prints one link and the time it expires. Open the link in a browser:
 it sets the same session cookie an SSO sign-in sets (12 hours) and redirects to
 the app.
 
+`--workspace` may be left out when the installation has exactly one workspace.
+With several, the command refuses and names some of them. The sign-in page shows
+this command, without `--workspace`, for an address that no identity provider
+owns: it fills in only the address the visitor typed, and says nothing about
+which workspaces or accounts exist.
+
 The link is built from `SCF_PUBLIC_URL`: the address at which the browser
 reaches the API. The Docker Compose stacks set it for the API. The full stack
 requires it, and behind the edge proxy it ends in the `/api` prefix the proxy

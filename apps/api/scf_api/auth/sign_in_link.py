@@ -68,7 +68,7 @@ def _refusal(session: Session, link: SignInLink, user: User | None) -> str | Non
 def issue(
     session: Session,
     *,
-    workspace_slug: str,
+    workspace_slug: str | None,
     email: str,
     public_url: str,
     ttl_seconds: int,
@@ -78,11 +78,18 @@ def issue(
 
     A workspace with no administrator gets one with ``email``; otherwise ``email`` must
     name an active administrator. The user's earlier unredeemed links stop working.
+    Without ``workspace_slug`` it is the only workspace there is, else refused.
     """
     now = now or datetime.now(UTC)
     email = email.strip()
     if "@" not in email:
         raise SignInLinkRefused(f"{email!r} is not an email address")
+    if workspace_slug is None:
+        slugs = session.scalars(select(Workspace.slug).order_by(Workspace.slug).limit(10)).all()
+        if len(slugs) != 1:
+            found = f"several exist, such as {', '.join(slugs)}" if slugs else "none exists"
+            raise SignInLinkRefused(f"name the workspace with --workspace: {found}")
+        workspace_slug = slugs[0]
     workspace = session.scalar(select(Workspace).where(Workspace.slug == workspace_slug))
     if workspace is None:
         raise SignInLinkRefused(f"no workspace {workspace_slug!r}")

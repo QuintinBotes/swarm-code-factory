@@ -365,6 +365,8 @@ export interface ApprovalSummary {
   status: GateStatus;
   title: string;
   project_id?: string | null;
+  task_id?: string | null;
+  workflow_run_id?: string | null;
   risk_level?: string;
   requested_actor?: string;
   requested_at?: string | null;
