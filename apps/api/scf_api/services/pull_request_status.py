@@ -305,8 +305,6 @@ def workspace_github_client(
     ``SCF_GITHUB_*`` App, as the worker's ``workspace_credentials`` does. ``None`` too
     for a repository on GitLab: one of its name on GitHub is another one.
     """
-    if on_gitlab(session, workspace_id, repo):
-        return None
     settings = get_settings()
     vault = get_auth_service().vault
     stored = next(
@@ -323,6 +321,8 @@ def workspace_github_client(
         else:
             return None
     except (KeyError, TypeError, ValueError, GitHubError):  # malformed: unusable, never echoed
+        return None
+    if on_gitlab(session, workspace_id, repo):
         return None
     connected = session.scalar(
         select(RepositoryConnection.installation_id)
