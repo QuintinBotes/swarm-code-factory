@@ -28,7 +28,9 @@ from scf_api.services.approval_service import (
     build_gate_registry,
     get_approval_service,
     requester_may_decide,
+    runner_owners,
 )
+from scf_api.settings import get_settings
 from scf_approval import (
     ApprovalAuthorizer,
     ApprovalService,
@@ -38,7 +40,17 @@ from scf_approval import (
 from scf_approval.models import GateType
 from scf_approval.providers import InMemoryGrantStore, action_fingerprint
 from scf_contracts import UserRole
-from scf_db.models import AgentRun, AuditLog, Workspace
+from scf_db.models import (
+    AgentRun,
+    AuditLog,
+    ExternalRun,
+    ExternalRunner,
+    Project,
+    Task,
+    User,
+    WorkflowRun,
+    Workspace,
+)
 
 OTHER_WORKSPACE = uuid.UUID("00000000-0000-0000-0000-0000000000f9")
 
@@ -436,6 +448,131 @@ def test_the_caller_is_the_requester_and_cannot_decide_it(
     other = make_client(role=UserRole.MEMBER, user_id=PRODUCER_ID)
     resp = other.post(f"/approvals/{created['id']}/decision", json={"decision": "approve"})
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("gate_names", ["workflow run", "agent run", "subject", "revision"])
+def test_the_runner_that_made_a_change_leaves_its_pr_gate_to_another_person(
+    gate_names: str,
+    authenticate_app: Callable[..., FastAPI],
+    agent_session: Session,
+    grant_store: InMemoryGrantStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refused and shown beforehand for whoever's runner made a commit in any attempt; a
+    lease that brought none, a run of another workflow and other people are unaffected."""
+    monkeypatch.setattr(
+        scf_api.db, "get_session_factory", lambda: sessionmaker(bind=agent_session.get_bind())
+    )
+    s = agent_session
+    first, second, idle, elsewhere, other = people = [uuid.uuid4() for _ in range(5)]
+    s.add_all(
+        User(id=p, workspace_id=TEST_WORKSPACE_ID, email=f"{p}@a.test", role="member")
+        for p in people
+    )
+    project = Project(workspace_id=TEST_WORKSPACE_ID, name="Core", key="C")
+    s.add(project)
+    s.flush()
+    tasks = [
+        Task(workspace_id=TEST_WORKSPACE_ID, project_id=project.id, key=f"C-{n}", title="t")
+        for n in range(2)
+    ]
+    s.add_all(tasks)
+    s.flush()
+    workflows = [WorkflowRun(workspace_id=TEST_WORKSPACE_ID, task_id=t.id) for t in tasks]
+    s.add_all(workflows)
+    s.flush()
+
+    def leased(
+        owner: uuid.UUID, workflow: WorkflowRun | None, artifacts: dict[str, str]
+    ) -> uuid.UUID:
+        runner = ExternalRunner(workspace_id=TEST_WORKSPACE_ID, owner_user_id=owner, name="r")
+        run = AgentRun(
+            workspace_id=TEST_WORKSPACE_ID,
+            workflow_run_id=workflow.id if workflow else None,
+            role="implementer",
+            output={"artifacts": artifacts},
+        )
+        s.add_all([runner, run])
+        s.flush()
+        s.add(
+            ExternalRun(
+                agent_run_id=run.id,
+                workspace_id=TEST_WORKSPACE_ID,
+                started_by=owner,
+                runner_id=runner.id,
+                repo="acme/app",
+                base_commit="b" * 40,
+                branch="scf/run",
+            )
+        )
+        s.flush()
+        return run.id
+
+    made = {"base_commit": "b" * 40, "head_commit": "c" * 40}
+    first_run = leased(first, workflows[0], made)
+    second_run = leased(second, workflows[0], {**made, "head_commit": "d" * 40})
+    leased(idle, workflows[0], {})
+    leased(idle, workflows[0], {**made, "head_commit": made["base_commit"]})
+    leased(elsewhere, workflows[1], made)
+    leased(elsewhere, None, made)
+    s.commit()
+
+    service = ApprovalService(
+        InMemoryApprovalRepository(),
+        build_gate_registry(grant_store),
+        ApprovalAuthorizer(requester_may_decide=lambda _ws: True, runner_owners=runner_owners),
+    )
+    names: dict[str, dict[str, uuid.UUID]] = {
+        "workflow run": {"subject_id": uuid.uuid4(), "workflow_run_id": workflows[0].id},
+        "agent run": {"subject_id": uuid.uuid4(), "agent_run_id": first_run},
+        "subject": {"subject_id": first_run},
+        "revision": {"subject_id": uuid.uuid4(), "agent_run_id": second_run},
+    }
+    gate = asyncio.run(
+        service.create(
+            workspace_id=TEST_WORKSPACE_ID,
+            gate_type=GateType.PR,
+            subject_type="agent_run" if gate_names == "subject" else "changeset",
+            **names[gate_names],
+        )
+    )
+
+    def client_of(user_id: uuid.UUID) -> TestClient:
+        app = authenticate_app(
+            create_app(), make_test_principal(role=UserRole.MEMBER, user_id=user_id)
+        )
+        app.dependency_overrides[get_approval_service] = lambda: service
+        app.dependency_overrides[get_db] = lambda: agent_session
+        return TestClient(app)
+
+    for owner in (first, second):
+        client = client_of(owner)
+        [row] = client.get("/approvals", params={"status": "pending"}).json()
+        assert "your runner made this change" in row["cannot_decide"]
+        assert client.get("/approvals", params={"mine": True}).json() == []
+        for decision in ("approve", "reject", "request_changes", "escalate"):
+            resp = client.post(
+                f"/approvals/{gate.id}/decision", json={"decision": decision, "note": "x"}
+            )
+            assert resp.status_code == 403, decision
+            assert resp.json()["detail"] == row["cannot_decide"]
+
+    for person in (idle, elsewhere, other):
+        [row] = client_of(person).get("/approvals", params={"mine": True}).json()
+        assert row["cannot_decide"] is None
+
+
+@pytest.mark.parametrize("backend", ["db", "memory"])
+def test_the_api_asks_who_made_a_change_where_approvals_are_stored(
+    backend: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "approval_backend", backend)
+    get_approval_service.cache_clear()
+    try:
+        authorizer = get_approval_service()._authorizer
+    finally:
+        get_approval_service.cache_clear()
+    assert authorizer._runner_owners is (runner_owners if backend == "db" else None)
 
 
 def test_a_workspace_setting_lets_requesters_decide_their_own_requests(

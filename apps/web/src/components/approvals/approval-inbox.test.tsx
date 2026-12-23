@@ -99,6 +99,25 @@ describe("ApprovalInbox", () => {
     expect(screen.getByTestId("pending-count")).toHaveTextContent("2 pending");
   });
 
+  it("says beforehand why a person can't decide a gate, and sends nothing", async () => {
+    const reason = "your runner made this change, so another person must decide it";
+    const client = makeClient({
+      listApprovals: vi.fn(() => Promise.resolve([{ ...gates[0], cannot_decide: reason }])),
+    });
+    renderInbox(client);
+    await screen.findByTestId("review-panel");
+
+    expect(screen.getByTestId("cannot-decide")).toHaveTextContent(
+      `You can't decide this gate: ${reason}.`,
+    );
+    expect(screen.getByTestId("approval-row-a1")).toHaveTextContent("You can't decide this");
+    expect(screen.getByTestId("decision-approve")).toBeDisabled();
+    fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+    fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "x" });
+    expect(client.decideApproval).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("reason-composer")).not.toBeInTheDocument();
+  });
+
   it("opens the gate the link names, not the top of the queue", async () => {
     renderInbox(makeClient(), "a2");
     await screen.findByTestId("review-panel");

@@ -315,6 +315,11 @@ config:
   # The model that takes over per role when a provider stays busy, such as
   # "builder=gpt-6.1-sol,reviewer=claude-opus-5-5" (docs/runbooks/live-model.md).
   modelFallbacks: ""
+  # The vulnerability lookup of added dependencies at api.osv.dev, which is sent their
+  # names and versions. false turns it off; osvMirrorDir reads a copy of OSV's data in
+  # the workers instead (docs/trust-layer.md).
+  osvLookup: true
+  osvMirrorDir: ""
   # Private hosts SCF may call, by exact name: a code host or an embedder on your
   # network. ssrfAllowPrivate allows every private address instead.
   outboundAllowlist: []

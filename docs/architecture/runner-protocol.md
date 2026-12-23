@@ -82,7 +82,8 @@ outside development it must (#277). `POST /agent/runs` then starts the workflow,
 its gates come first. Its agent step parks the run and waits while a runner leases it and hands in its
 change (#264). Everything after the step is as for SCF's own agent: the declared checks, the diff gates,
 the proof of each criterion, the independent reviewer, the adversary, the attestation, one pull request
-and one `pr` gate. A person decides that gate. A failed check or a requested change parks a new run,
+and one `pr` gate. A person decides that gate, and never one whose runner made a commit in the change
+([security](../self-hosting/security.md#external-runners)). A failed check or a requested change parks a new run,
 which a runner leases like the first.
 
 A lease names one repository, so a run whose task names several is refused with `409`.

@@ -134,6 +134,12 @@ with `{"requester_may_decide": true}` to allow both decisions. The change is
 audited as `approvals.settings_updated`. Read the current setting with
 `GET /approvals/settings`.
 
+If your own [external runner](self-hosting/security.md#external-runners) made any
+commit in a change, you can't decide that change's `pr` gate: another person who
+may approve must. `requester_may_decide` does not lift this. If nobody else in
+the workspace may approve, the run waits until someone can. The approvals list
+says beforehand which gates you can't decide, and why.
+
 ## Trust layer
 
 Four features make an autonomous change *verifiable*, not merely recorded — each

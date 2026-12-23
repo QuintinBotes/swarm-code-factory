@@ -207,6 +207,8 @@ class ApprovalSummary(BaseModel, _Provenance):
     risk_level: str = "info"
     requested_actor: str = "system"
     requested_at: datetime | None = None
+    #: Why the caller may not decide this pending gate; ``None`` when they may.
+    cannot_decide: str | None = None
 
 
 class ApprovalDecisionRequest(BaseModel):

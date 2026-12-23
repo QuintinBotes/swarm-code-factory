@@ -160,7 +160,9 @@
       "properties": {
         "outboundAllowlist": {"type": "array", "items": {"type": "string"}},
         "githubApiUrl": {"type": "string", "pattern": "^(https?://.+)?$"},
-        "ssrfAllowPrivate": {"type": "boolean"}
+        "ssrfAllowPrivate": {"type": "boolean"},
+        "osvLookup": {"type": "boolean"},
+        "osvMirrorDir": {"type": "string"}
       }
     },
     "postgresql": {
