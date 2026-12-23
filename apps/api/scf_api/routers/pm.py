@@ -17,6 +17,7 @@ conflict ``resolve`` execution, and the outbound ``activity_events`` scan.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated
 
@@ -89,13 +90,14 @@ def _to_response(service: PMConnectionService, conn: PMConnection) -> PMConnecti
         dispatch = PMDispatchConfig.model_validate((conn.config or {}).get("dispatch") or {})
     except ValidationError:
         dispatch = PMDispatchConfig()
+    until = (conn.config or {}).get("webhook_setup_until")
     resp = resp.model_copy(
         update={
             "has_credential": bool(conn.credential_ref),
             "has_webhook_secret": bool(conn.webhook_secret_ref),
             "dispatch": dispatch,
             "webhook_url": webhook_url(conn),
-            "webhook_setup_until": (conn.config or {}).get("webhook_setup_until"),
+            "webhook_setup_until": datetime.fromisoformat(until) if until else None,
         }
     )
     return resp
@@ -391,7 +393,9 @@ _SIGNATURE_HEADERS: dict[PMProvider, tuple[str, ...]] = {
 _WANTS_200 = frozenset({PMProvider.asana, PMProvider.linear})
 
 
-@router.api_route("/webhooks/{provider}/{connection_id}", methods=["GET", "HEAD"])
+@router.api_route(
+    "/webhooks/{provider}/{connection_id}", methods=["GET", "HEAD"], include_in_schema=False
+)
 def webhook_address_exists(provider: PMProvider, connection_id: uuid.UUID) -> Response:
     """Trello asks this before it makes a webhook. The answer says nothing about the connection."""
     return Response(status_code=200)
