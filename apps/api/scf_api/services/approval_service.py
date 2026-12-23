@@ -12,7 +12,8 @@ Builds the process-wide ``scf_approval.ApprovalService`` with:
   hook-less gate returns a ``not_implemented`` outcome — never a crash);
 * the single :class:`ApprovalAuthorizer` (agents/viewers never resolve,
   ``policy_override`` is admin-only, review/deploy rules apply, a person never
-  decides a request they raised unless the workspace's approval settings allow it);
+  decides a request they raised unless the workspace's approval settings allow it,
+  nor the ``pr`` gate of a change their external runner made);
 * the foundation redactor (``scf_api.observability.redaction``) applied to
   every ``gate_payload`` before persist/audit/emit;
 * the process-wide observability :class:`AuditLog` (immutable, hash-chained)
@@ -44,6 +45,7 @@ from scf_approval import (
     InMemoryApprovalRepository,
     NullAuditSink,
 )
+from scf_approval.models import ApprovalRequest
 from scf_approval.models import Principal as ApprovalPrincipal
 from scf_approval.models import Role as ApprovalRole
 from scf_approval.providers import (
@@ -214,13 +216,37 @@ def requester_may_decide(workspace_id: uuid.UUID) -> bool:
         return approval_settings(session, workspace_id).requester_may_decide
 
 
+def runner_owners(request: ApprovalRequest) -> set[uuid.UUID]:
+    """The people whose external runners made commits in the change ``request`` is for."""
+    from scf_api.db import get_session_factory
+    from scf_api.services import external_runs
+
+    agent_run_id = request.agent_run_id
+    if agent_run_id is None and request.subject_type == "agent_run":
+        agent_run_id = request.subject_id
+    with get_session_factory()() as session:
+        return external_runs.runner_owners(
+            session,
+            request.workspace_id,
+            agent_run_id=agent_run_id,
+            workflow_run_id=request.workflow_run_id,
+        )
+
+
 @lru_cache(maxsize=1)
 def get_approval_service() -> ApprovalService:
     """Process-wide unified approval service (override in tests via DI)."""
+    from scf_api.settings import get_settings
+
+    # The ``memory`` backend is the hermetic default with no database to read.
+    durable = get_settings().approval_backend == "db"
     return ApprovalService(
         build_approval_repository(),
         get_gate_registry(),
-        ApprovalAuthorizer(requester_may_decide=requester_may_decide),
+        ApprovalAuthorizer(
+            requester_may_decide=requester_may_decide,
+            runner_owners=runner_owners if durable else None,
+        ),
         events=InMemoryActivityBus(),
         audit=_approval_audit(),
         redactor=redact_mapping,
@@ -314,6 +340,7 @@ __all__ = [
     "get_gate_registry",
     "get_override_grant_store",
     "owner_role",
+    "runner_owners",
     "to_approval_principal",
     "to_decider",
 ]

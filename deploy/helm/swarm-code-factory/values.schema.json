@@ -159,7 +159,9 @@
       "type": "object",
       "properties": {
         "outboundAllowlist": {"type": "array", "items": {"type": "string"}},
-        "ssrfAllowPrivate": {"type": "boolean"}
+        "ssrfAllowPrivate": {"type": "boolean"},
+        "osvLookup": {"type": "boolean"},
+        "osvMirrorDir": {"type": "string"}
       }
     },
     "postgresql": {

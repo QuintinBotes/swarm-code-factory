@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Select, false, select, update
+from sqlalchemy import CursorResult, Select, false, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, permissions_for
@@ -60,6 +60,7 @@ __all__ = [
     "may_run",
     "observer_of",
     "renew_lease",
+    "runner_owners",
     "runner_sink",
     "runners_allowed",
     "verify_runner_token",
@@ -132,6 +133,37 @@ def _opt_in(session: Session, workspace_id: uuid.UUID) -> ExternalRunnerOptIn | 
     return session.scalar(
         select(ExternalRunnerOptIn).where(ExternalRunnerOptIn.workspace_id == workspace_id)
     )
+
+
+def runner_owners(
+    session: Session,
+    workspace_id: uuid.UUID,
+    *,
+    agent_run_id: uuid.UUID | None,
+    workflow_run_id: uuid.UUID | None,
+) -> set[uuid.UUID]:
+    """The people whose runners made commits in a change: its agent run's, and those of every
+    attempt and revision of its workflow run. Read off SCF's own lease rows and import."""
+    if agent_run_id is None and workflow_run_id is None:
+        return set()
+    workflow = select(AgentRun.workflow_run_id).where(
+        AgentRun.id == agent_run_id, AgentRun.workflow_run_id.is_not(None)
+    )
+    change = [AgentRun.id == agent_run_id, AgentRun.workflow_run_id.in_(workflow)]
+    if workflow_run_id is not None:  # compared with None it would match every ungoverned run
+        change.append(AgentRun.workflow_run_id == workflow_run_id)
+    rows = session.execute(
+        select(ExternalRunner.owner_user_id, AgentRun.output)
+        .join(ExternalRun, ExternalRun.runner_id == ExternalRunner.id)
+        .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
+        .where(ExternalRun.workspace_id == workspace_id, or_(*change))
+    )
+    owners = set()
+    for owner, output in rows:
+        imported = (output or {}).get("artifacts") or {}
+        if imported.get("head_commit") not in (None, imported.get("base_commit")):
+            owners.add(owner)
+    return owners
 
 
 def runners_allowed(session: Session, workspace_id: uuid.UUID, environment: str) -> bool:

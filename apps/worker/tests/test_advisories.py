@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
-from scf_policy.dependency_gate import Advisory
+from scf_policy.dependency_gate import Advisory, LookupTurnedOff
 from scf_worker.advisories import OsvApi, OsvMirror, advisory_source
 
 
@@ -141,3 +141,21 @@ def test_the_setting_picks_the_mirror(tmp_path: Path, monkeypatch: pytest.Monkey
     assert isinstance(advisory_source(), OsvApi)
     monkeypatch.setenv("SCF_OSV_MIRROR_DIR", str(tmp_path))
     assert isinstance(advisory_source(), OsvMirror)
+    # The copy needs no network, so turning the API off leaves it in use.
+    monkeypatch.setenv("SCF_OSV_LOOKUP", "false")
+    assert isinstance(advisory_source(), OsvMirror)
+
+
+@pytest.mark.parametrize("value", ["", "true", "ON"])
+def test_the_lookup_is_on_by_default(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SCF_OSV_MIRROR_DIR", raising=False)
+    monkeypatch.setenv("SCF_OSV_LOOKUP", value)
+    assert isinstance(advisory_source(), OsvApi)
+
+
+@pytest.mark.parametrize("value", ["false", "0", "off", "disabled"])
+def test_turned_off_it_answers_nothing(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SCF_OSV_MIRROR_DIR", raising=False)
+    monkeypatch.setenv("SCF_OSV_LOOKUP", value)
+    with pytest.raises(LookupTurnedOff):
+        advisory_source().known([("pypi", "rich", "1.0")])

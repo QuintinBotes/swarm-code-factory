@@ -34,7 +34,7 @@ import {
   STATUS_LABELS,
 } from "./approval-meta";
 import { ApprovalList } from "./approval-list";
-import { DecisionBar, type ComposedAction } from "./decision-bar";
+import { cannotDecideMessage, DecisionBar, type ComposedAction } from "./decision-bar";
 import { actorLabel, relativeTime } from "./format";
 import { HELD_OUT_SECTION_ID, HeldOutScenarios } from "./held-out-scenarios";
 import { ReviewPanel } from "./review-panel";
@@ -66,7 +66,7 @@ export function decisionErrorMessage(error: unknown): string {
       // The API says why: an owner of the changed paths must decide, or it is your own request.
       const detail = (error.body as { detail?: unknown } | null)?.detail;
       return typeof detail === "string" && detail
-        ? `You can't decide this gate: ${detail}.`
+        ? cannotDecideMessage(detail)
         : "You don't have permission to decide this gate.";
     }
     if (undecidedScenarios(error))
@@ -183,7 +183,8 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
   const triggerAction = useCallback(
     (action: ApprovalAction) => {
       // No one decides a gate whose details are still on their way (#723).
-      if (!selected || decide.isPending || contextQuery.isLoading) return;
+      if (!selected || selected.cannot_decide) return;
+      if (decide.isPending || contextQuery.isLoading) return;
       if (!availableActions.includes(action)) return;
       if (ACTION_META[action].requiresNote || (action === "approve" && detailsMissing)) {
         // The composer keeps any reason already typed in the decision bar.
@@ -369,6 +370,7 @@ export function ApprovalInbox({ client = apiClient, linkedId }: ApprovalInboxPro
                 pending={decide.isPending}
                 disabled={contextQuery.isLoading}
                 detailsMissing={detailsMissing}
+                cannotDecide={selected.cannot_decide}
                 errorMessage={
                   undecided ? (
                     <>

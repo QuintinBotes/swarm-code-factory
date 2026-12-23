@@ -66,6 +66,8 @@ Optional variables, read from the same file:
 | `SCF_EMBEDDING_PROVIDER`, `SCF_EMBEDDING_MODEL`, `SCF_EMBEDDING_BASE_URL`, `SCF_EMBEDDING_DIMENSION`, `SCF_EMBEDDING_API_KEY` | unset | The embedder. Unset, knowledge search is keyword (BM25) only |
 | `SCF_OUTBOUND_ALLOWLIST` | `[]` | JSON list of private hostnames SCF may call, such as a code host or an embedder on your own network: `["embedder"]` ([security.md](security.md)) |
 | `SCF_SSRF_ALLOW_PRIVATE` | `false` | Let SCF call every private host on your network, not only listed ones ([security.md](security.md)) |
+| `SCF_OSV_LOOKUP` | `true` | Look up the dependencies a change adds at `api.osv.dev`, which is sent their names and versions. `false` turns it off, and such a change then waits for a person ([trust layer](../trust-layer.md)) |
+| `SCF_OSV_MIRROR_DIR` | unset | A directory in the worker with a copy of OSV's data, read instead of `api.osv.dev` |
 | `POSTGRES_USER`, `POSTGRES_DB` | `scf` | Database user and name. An install from before the rename keeps `forge`: set both, or rename them ([the rename](rename-to-swarm-code-factory.md#data-names)) |
 | `SCF_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
 | `SCF_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
@@ -165,6 +167,11 @@ curl -fsS -X PUT http://127.0.0.1:8100/approvals/settings \
   -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
   -d '{"requester_may_decide": true}'
 ```
+
+This does not cover a change your own external runner made
+([security](security.md#external-runners)): another person must decide its `pr`
+gate, so on a one-person instance such a run waits there. Add a second person who
+may approve, or let SCF's own agent make the change.
 
 ## What is left out
 

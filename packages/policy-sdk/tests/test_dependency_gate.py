@@ -12,7 +12,13 @@ import pytest
 
 from scf_contracts import Policy
 from scf_contracts.dtos import MIN_DEPENDENCY_AGE_DAYS
-from scf_policy.dependency_gate import Advisory, Ecosystem, Release, check_dependencies
+from scf_policy.dependency_gate import (
+    Advisory,
+    Ecosystem,
+    LookupTurnedOff,
+    Release,
+    check_dependencies,
+)
 from scf_policy.diff_gate import GateResult
 from scf_policy.loader import load_policy
 
@@ -889,7 +895,20 @@ def test_advisories_that_do_not_answer_never_pass() -> None:
     )
 
     assert result.status == "could_not_verify"
-    assert result.unavailable == ["the vulnerability advisories did not answer (TimeoutError)"]
+    assert result.unavailable == [
+        "the vulnerability lookup did not run: the advisories did not answer (TimeoutError)"
+    ]
+
+
+def test_a_lookup_that_is_turned_off_never_passes() -> None:
+    result = _gate(
+        {"requirements.txt": ("", REQUIREMENTS)},
+        HTTPX_0_27,
+        advisories=FakeAdvisories(LookupTurnedOff()),
+    )
+
+    assert result.status == "could_not_verify"
+    assert result.unavailable == ["the vulnerability lookup did not run: it is turned off"]
 
 
 def test_only_a_published_dependency_the_change_adds_is_looked_up() -> None:

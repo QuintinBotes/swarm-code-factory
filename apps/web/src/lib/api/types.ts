@@ -368,6 +368,8 @@ export interface ApprovalSummary {
   risk_level?: string;
   requested_actor?: string;
   requested_at?: string | null;
+  /** Why the caller may not decide this pending gate; null when they may. */
+  cannot_decide?: string | null;
 }
 
 /** One full approval-request row (GET /approvals/{id}). */

@@ -52,6 +52,7 @@ __all__ = [
     "Advisory",
     "AdvisorySource",
     "Ecosystem",
+    "LookupTurnedOff",
     "RegistryClient",
     "Release",
     "check_dependencies",
@@ -97,6 +98,10 @@ class AdvisorySource(Protocol):
         no version, those known in any version of the package. Raises when it cannot
         answer for them all."""
         ...
+
+
+class LookupTurnedOff(Exception):  # a setting, not an error
+    """An :class:`AdvisorySource` raises this when an operator turned the lookup off."""
 
 
 #: Each lockfile, by the manifest it pairs with in its own directory.
@@ -718,9 +723,12 @@ def check_dependencies(
             known = advisories.known({release for *_, release in added})
             vulnerable = [(*entry, known[entry[2]]) for entry in added]
         except Exception as exc:  # never a pass: what is not looked up is not verified
-            unavailable.append(
-                f"the vulnerability advisories did not answer ({type(exc).__name__})"
+            why = (
+                "it is turned off"
+                if isinstance(exc, LookupTurnedOff)
+                else f"the advisories did not answer ({type(exc).__name__})"
             )
+            unavailable.append(f"the vulnerability lookup did not run: {why}")
             vulnerable = []
         floor = SEVERITIES.index(vulnerability_severity)
         for path, line, (_, package, version), found in vulnerable:

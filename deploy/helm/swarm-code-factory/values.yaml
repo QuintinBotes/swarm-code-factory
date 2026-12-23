@@ -296,6 +296,11 @@ config:
   rerankEnabled: "false"
   # "true" forces supervised mode in every workspace (docs/self-hosting/factory-pause.md).
   autonomyDisabled: ""
+  # The vulnerability lookup of added dependencies at api.osv.dev, which is sent their
+  # names and versions. false turns it off; osvMirrorDir reads a copy of OSV's data in
+  # the workers instead (docs/trust-layer.md).
+  osvLookup: true
+  osvMirrorDir: ""
   # Private hosts SCF may call, by exact name: a code host or an embedder on your
   # network. ssrfAllowPrivate allows every private address instead.
   outboundAllowlist: []

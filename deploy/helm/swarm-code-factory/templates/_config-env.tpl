@@ -22,6 +22,13 @@ SCF_REALTIME_BACKEND: "redis"
 SCF_SPEC_ROOT: "/srv/scf/specs"
 # Set it to force supervised mode everywhere, whatever the database says (#610).
 SCF_AUTONOMY_DISABLED: {{ .Values.config.autonomyDisabled | quote }}
+{{- if not .Values.config.osvLookup }}
+# The vulnerability lookup at api.osv.dev is off (docs/trust-layer.md).
+SCF_OSV_LOOKUP: "false"
+{{- end }}
+{{- with .Values.config.osvMirrorDir }}
+SCF_OSV_MIRROR_DIR: {{ . | quote }}
+{{- end }}
 # Knowledge sync from checkouts: a sync's root must lie in <root>/<workspace_id>/.
 # Uncomment with the knowledge-sync mount in the api and worker deployments
 # (docs/self-hosting/knowledge-sync.md). Unset, such a sync is refused.
