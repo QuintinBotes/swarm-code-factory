@@ -643,7 +643,10 @@ service. Every Compose file and the Helm chart start it. It runs from the worker
 image, as a user without rights, on a read-only disk. It is given no secret, no
 settings and no volume. Its network has only the API and the worker on it, and no
 route to the internet; ports that your host publishes may still be reachable from
-there. Each file is read in a process of its own that ends with it.
+there. From it, the API answers on port 8000, where it asks for a key as it does
+anywhere, and with Compose on port 9100, which gives its
+[metrics](observability.md) without one. Each file is read in a process of its own
+that ends with it.
 
 On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin that
 enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
