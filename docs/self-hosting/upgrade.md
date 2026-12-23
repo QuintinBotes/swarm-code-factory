@@ -300,6 +300,19 @@ store each server's token in its workspace's vault and add private host names to
 `SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
 `auth.token_ref` through the API. Registering one that authenticates needs the admin role.
 
+## Boards on a private address
+
+SCF now sends requests to a connected board (Jira, GitLab, GitHub and the others) only to a
+public address, or to one the operator allows. If your board is on a private network, add its
+host name to `SCF_OUTBOUND_ALLOWLIST` on the API and every worker before you upgrade, for
+example `["jira.internal"]`; `SCF_SSRF_ALLOW_PRIVATE=true` allows every private address.
+Until you do, its connection stops syncing, and **Test connection** says that the host is not
+a public address and names both settings. You don't need to connect it again.
+
+A new connection's address must begin with `https://`, unless its host is allowed in the same
+way. A board that answers with a redirect is refused: connect it at the address it redirects
+to. These requests no longer go through a proxy that `HTTP_PROXY` or `HTTPS_PROXY` names.
+
 ## Sandbox pods wait for their network policy
 
 With `SCF_SANDBOX_BACKEND=kubernetes`, a run now fails when its sandbox pod can still reach

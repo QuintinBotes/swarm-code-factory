@@ -149,6 +149,8 @@ class ApiRunRecord:
                 "kind",
                 "prompt_tokens",
                 "completion_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
             },
         )
         try:

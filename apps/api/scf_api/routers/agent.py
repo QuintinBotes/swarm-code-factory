@@ -81,7 +81,7 @@ from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelCl
 from scf_db.models import AgentRun, RunRecording
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_integrations.code_hosts import RepositoryOnOtherServer
-from scf_integrations.pm.errors import ExternalNotFound
+from scf_integrations.pm.errors import ExternalNotFound, ProviderError
 from scf_policy import (
     SkillProfileNotAllowedError,
     enforce_skill_profile_allowed,
@@ -465,6 +465,8 @@ def _objective_from_tracker_ref(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="tracker ref not found"
         ) from exc
+    except ProviderError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     # The board's routes choose the repository (#374); a caller may pick another of
     # the board's targets, never a repository outside them.

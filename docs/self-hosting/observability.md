@@ -125,7 +125,11 @@ and a hard cap does not refuse because of it. It is never shown as free: the cos
 page, the budget (`unpriced_calls`, and `alert` on a hard cap) and a refusal's reason
 say how many such calls the spend leaves out. The token budget
 (`SCF_AGENT_RUN_TOKEN_BUDGET`) still bounds them. Tokens read from or written to a
-provider's prompt cache are not in the ledger, so spend reads a little low. The budget charges each model call the input it adds over the
+provider's prompt cache count at the model's cache prices. Where a price has none, a
+read costs the prompt price and a write 1.25 times it, so spend reads too high rather
+than too low; `scf cost price-set` takes `--cache-read-usd-per-1k` and
+`--cache-write-usd-per-1k`. Calls recorded before SCF counted cached tokens keep their
+cost: `scf cost reprice` cannot add what was not recorded. The budget charges each model call the input it adds over the
 previous call plus its output, not the whole re-sent conversation, so it grows
 with what a run reads and writes rather than with the square of its calls; past
 80% of it the model is asked to wrap up and finish. A run also stops after

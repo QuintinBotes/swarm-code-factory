@@ -1,9 +1,8 @@
 """Per-model USD pricing + a derived ``cost_usd`` helper (HARD-02).
 
-Cost is **derived and recorded outside the frozen contracts**: ``TokenUsage``
-carries only ``input_tokens`` / ``output_tokens``; the USD amount and any
-cache-read discount are computed here and surfaced via the run ``artifacts`` /
-observability path — never added to the DTO.
+Cost is **derived and recorded outside the contracts**: ``TokenUsage`` carries only
+token counts; the USD amount is computed here and surfaced via the run ``artifacts`` /
+observability path, never added to the DTO.
 
 The table maps ``model -> (input_usd_per_mtok, output_usd_per_mtok)``. An unknown
 model yields ``0.0`` (cost is best-effort, never a hard failure), so a run
@@ -54,23 +53,28 @@ MODEL_PRICING: dict[str, tuple[float, float]] = {
     "o3": (2.0, 8.0),
 }
 
-#: Cache reads are billed at a tenth of the base input rate, but for these models (same
-#: page and date). Only Anthropic's are reported to ``cost_usd``.
-#: shortcut: cache writes (1.25x input) are not counted; add them when a client reports them.
-_CACHE_READ_RATE = 0.1
+#: What a cached token costs, as a share of the input rate (same pages and date). A model
+#: not listed here pays the full rate for a read, so an unknown share is never too low.
 _CACHE_READ_RATES = {
+    **dict.fromkeys(MODEL_PRICING.keys() - {"gpt-4.1-nano", "o4-mini", "o3"}, 0.1),
     "claude-fable-5-1": 0.025,
     "claude-opus-5-5": 0.05,
     "claude-sonnet-5-5": 0.05,
+    "gpt-6.1-sol": 0.05,
+    "gpt-4o": 0.5,
+    "gpt-4o-mini": 0.5,
+    "gpt-4.1": 0.25,
+    "gpt-4.1-mini": 0.25,
 }
+#: A write to the cache SCF asks for: Anthropic's 5 minutes, OpenAI's 30.
+_CACHE_WRITE_RATE = 1.25
 
 
-def cost_usd(model: str, usage: TokenUsage | None, *, cache_read_tokens: int = 0) -> float:
+def cost_usd(model: str, usage: TokenUsage | None) -> float:
     """Return the derived USD cost of ``usage`` for ``model``.
 
-    ``input_tokens`` is the *uncached* remainder (Anthropic reports cache reads
-    separately), so full-rate input tokens and ``cache_read_tokens`` (at a
-    fraction of it) are priced independently. An unknown model or ``None`` usage yields ``0.0``.
+    The cached parts of ``input_tokens`` are priced at their own share of the input
+    rate. An unknown model or ``None`` usage yields ``0.0``.
     """
     if usage is None:
         return 0.0
@@ -78,9 +82,10 @@ def cost_usd(model: str, usage: TokenUsage | None, *, cache_read_tokens: int = 0
     if pricing is None:
         return 0.0
     input_rate, output_rate = pricing
-    per_mtok = (
-        usage.input_tokens * input_rate
-        + cache_read_tokens * input_rate * _CACHE_READ_RATES.get(model, _CACHE_READ_RATE)
-        + usage.output_tokens * output_rate
+    read, write = usage.cache_read_tokens, usage.cache_write_tokens
+    billed_input = (
+        max(usage.input_tokens - read - write, 0)
+        + read * _CACHE_READ_RATES.get(model, 1.0)
+        + write * _CACHE_WRITE_RATE
     )
-    return per_mtok / 1_000_000.0
+    return (billed_input * input_rate + usage.output_tokens * output_rate) / 1_000_000.0

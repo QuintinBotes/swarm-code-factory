@@ -39,6 +39,7 @@ from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.auth.service import get_auth_service
+from scf_api.services.board_transport import tracker_transport
 from scf_api.services.drives import forget_key
 from scf_contracts import IndexResult
 from scf_contracts import env as scf_env
@@ -197,6 +198,7 @@ def github_tracker_client(
                 token=header.removeprefix("Bearer "),
                 base_url=connection.external_base_url or DEFAULT_BASE_URL,
                 retry=RetryPolicy(),
+                transport=tracker_transport(),
             )
     raise TrackerNotConnectedError(
         f"{TRACKER_NOT_CONNECTED}: no connected GitHub Issues integration for {repo}"

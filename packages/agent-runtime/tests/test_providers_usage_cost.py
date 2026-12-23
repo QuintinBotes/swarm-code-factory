@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+import pytest
+
 from scf_agent import AgentRunner
 from scf_agent.providers import MODEL_PRICING, UsageAccumulator, cost_usd
 from scf_agent.tools import FINISH_TOOL, ToolRegistry, ToolResult
@@ -29,18 +31,42 @@ def test_cost_usd_matches_pricing_table() -> None:
 
 def test_cost_usd_cache_reads_lower_cost() -> None:
     usage = TokenUsage(input_tokens=1000, output_tokens=500)
-    with_cache = cost_usd(_MODEL, usage, cache_read_tokens=4000)
-    # Cache reads are billed extra-but-cheap; still strictly less than pricing
-    # the same 4000 tokens at the full input rate would cost.
-    in_rate, _ = MODEL_PRICING[_MODEL]
-    full = cost_usd(_MODEL, usage) + 4000 * in_rate / 1_000_000
-    assert cost_usd(_MODEL, usage) < with_cache < full
+    more = TokenUsage(input_tokens=5000, output_tokens=500)
+    cached = more.model_copy(update={"cache_read_tokens": 4000})
+    assert cost_usd(_MODEL, usage) < cost_usd(_MODEL, cached) < cost_usd(_MODEL, more)
 
 
-def test_a_cache_read_costs_the_model_s_published_share() -> None:
-    nothing_new = TokenUsage(input_tokens=0, output_tokens=0)
-    for model, usd in (("claude-opus-4-8", 0.5), ("claude-opus-5-5", 0.2)):
-        assert abs(cost_usd(model, nothing_new, cache_read_tokens=1_000_000) - usd) < 1e-9
+@pytest.mark.parametrize(
+    ("model", "read_usd", "write_usd"),
+    [
+        ("claude-fable-5-1", 0.25, 12.5),
+        ("claude-opus-4-8", 0.5, 6.25),
+        ("claude-opus-5-5", 0.2, 5.0),
+        ("claude-sonnet-5-5", 0.1, 2.5),
+        ("gpt-6.1-sol", 0.1, 2.5),
+        ("gpt-6-astra", 1.0, 12.5),
+        ("o3", 2.0, 2.5),  # no share known: a read is never cheaper than plain input
+    ],
+)
+def test_a_cached_token_costs_the_model_s_published_price(
+    model: str, read_usd: float, write_usd: float
+) -> None:
+    million = 1_000_000
+    read = TokenUsage(input_tokens=million, cache_read_tokens=million)
+    write = TokenUsage(input_tokens=million, cache_write_tokens=million)
+    assert cost_usd(model, read) == pytest.approx(read_usd)
+    assert cost_usd(model, write) == pytest.approx(write_usd)
+
+
+def test_a_runs_total_prices_cached_tokens_of_every_turn() -> None:
+    acc = UsageAccumulator()
+    for read, write in ((0, 4000), (4000, 0)):
+        turn = TokenUsage(input_tokens=5000, cache_read_tokens=read, cache_write_tokens=write)
+        acc.add(turn, model="claude-sonnet-5-5")
+    artifact = acc.to_artifact(_MODEL)
+    # 2,000 plain at $2, 4,000 read at $0.10 and 4,000 written at $2.50 a million.
+    assert artifact["cost_usd"] == pytest.approx(0.0144)
+    assert artifact["cache_read_input_tokens"] == artifact["cache_write_input_tokens"] == 4000
 
 
 def test_unknown_model_costs_zero() -> None:

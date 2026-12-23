@@ -130,7 +130,7 @@ class AnthropicModelClient:
             getattr(message, "stop_reason", None),
             getattr(usage, "input_tokens", None),
             getattr(usage, "output_tokens", None),
-            translate.anthropic_cache_read_tokens(message),
+            getattr(usage, "cache_read_input_tokens", None),
             getattr(message, "_request_id", None),
         )
 

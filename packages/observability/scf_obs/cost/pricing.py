@@ -26,20 +26,35 @@ __all__ = ["DbPriceBook", "InMemoryPriceBook", "PriceBook", "compute_cost"]
 #: A provider may answer as a dated snapshot of the model it was asked for.
 _SNAPSHOT = re.compile(r"-\d{4}-?\d{2}-?\d{2}$")
 _ONE_K = Decimal(1000)
+_UNKNOWN_WRITE_RATE = Decimal("1.25")
 _CENTI_MICRO = Decimal("0.00000001")  # numeric(14,8) scale
 
 
 def compute_cost(usage: ModelUsage, price: ModelPrice | None) -> Decimal:
-    """``(prompt/1k)*prompt_usd_per_1k + (completion/1k)*completion_usd_per_1k``.
+    """Each kind of token at its own price per 1k.
+
+    ``prompt_tokens`` includes the cached ones; only the rest pays the prompt price.
+    Without a cache price of its own, a read pays the prompt price and a write 1.25
+    times it, the most the providers charge for the caches SCF uses: too high rather
+    than too low.
 
     ``price=None`` -> ``Decimal(0)`` (the caller marks ``priced=False`` and
     increments ``scf_unpriced_model_total`` — a gap is visible, never silent).
     """
     if price is None:
         return Decimal(0)
-    cost = (Decimal(usage.prompt_tokens) / _ONE_K) * price.prompt_usd_per_1k + (
-        Decimal(usage.completion_tokens) / _ONE_K
-    ) * price.completion_usd_per_1k
+    read, write = price.cache_read_usd_per_1k, price.cache_write_usd_per_1k
+    if read is None:
+        read = price.prompt_usd_per_1k
+    if write is None:
+        write = price.prompt_usd_per_1k * _UNKNOWN_WRITE_RATE
+    uncached = max(usage.prompt_tokens - usage.cache_read_tokens - usage.cache_write_tokens, 0)
+    cost = (
+        uncached * price.prompt_usd_per_1k
+        + usage.cache_read_tokens * read
+        + usage.cache_write_tokens * write
+        + usage.completion_tokens * price.completion_usd_per_1k
+    ) / _ONE_K
     return cost.quantize(_CENTI_MICRO, rounding=ROUND_HALF_UP)
 
 
@@ -146,6 +161,8 @@ class DbPriceBook:
                 kind=row.kind.value if hasattr(row.kind, "value") else row.kind,
                 prompt_usd_per_1k=row.prompt_usd_per_1k,
                 completion_usd_per_1k=row.completion_usd_per_1k,
+                cache_read_usd_per_1k=row.cache_read_usd_per_1k,
+                cache_write_usd_per_1k=row.cache_write_usd_per_1k,
                 currency=row.currency,
                 effective_from=row.effective_from,
             )

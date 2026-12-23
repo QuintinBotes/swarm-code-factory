@@ -38,7 +38,7 @@ from scf_db.models.enums import PMProvider as DbPMProvider
 from scf_db.models.pm import PMConnection, PMTaskLink
 from scf_db.models.routing import BoardRoute, BoardRouteTarget
 from scf_db.models.runs import WorkflowRun
-from scf_integrations.pm.errors import ExternalNotFound
+from scf_integrations.pm.errors import ExternalNotFound, ProviderError
 
 TEST_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 OTHER_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c9")
@@ -244,6 +244,25 @@ def test_tracker_ref_resolves_through_link_store_to_task(
     assert resp.status_code == 202, resp.text
     assert resp.json()["task_id"] == str(task_id)
     assert enqueued[0].task_id == task_id
+
+
+def test_a_tracker_that_cannot_be_reached_says_why(
+    client: TestClient,
+    agent_session: Session,
+    enqueued: list[AgentObjective],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def refused(_self: FakeTrackerAdapter, _external_id: str) -> ExternalTask:
+        raise ProviderError("ghe.internal is not a public address")
+
+    monkeypatch.setattr(FakeTrackerAdapter, "fetch_external", refused)
+    _seed_tracker(agent_session)
+    resp = client.post("/agent/runs", json={"tracker_ref": "github_issues:acme/widgets#42"})
+    assert (resp.status_code, resp.json()["detail"]) == (
+        502,
+        "ghe.internal is not a public address",
+    )
+    assert enqueued == []
 
 
 @pytest.mark.parametrize(

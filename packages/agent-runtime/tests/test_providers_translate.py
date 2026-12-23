@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from _provider_fakes import anthropic_message, openai_completion
 
 from scf_agent.providers import translate
-from scf_contracts import ModelMessage, ModelRequest
+from scf_contracts import ModelMessage, ModelRequest, TokenUsage
 
 _TOOLS = [
     {
@@ -66,6 +68,21 @@ def test_anthropic_tool_use_maps_to_single_model_tool_call() -> None:
         {"path": "x.py", "content": "y"},
     )
     assert response.usage is not None and response.usage.input_tokens == 11
+
+
+def test_both_providers_report_everything_sent_and_the_cached_parts_of_it() -> None:
+    message = anthropic_message(input_tokens=100, output_tokens=5, cache_read_input_tokens=700)
+    message.usage.cache_creation_input_tokens = 200
+    completion = openai_completion(prompt_tokens=1000, completion_tokens=5)
+    completion.usage.prompt_tokens_details = SimpleNamespace(
+        cached_tokens=700, cache_write_tokens=200
+    )
+    # Anthropic counts cached tokens beside ``input_tokens``, OpenAI inside ``prompt_tokens``.
+    expected = TokenUsage(
+        input_tokens=1000, output_tokens=5, cache_read_tokens=700, cache_write_tokens=200
+    )
+    assert translate.from_anthropic_message(message).usage == expected
+    assert translate.from_openai_completion(completion).usage == expected
 
 
 def test_anthropic_text_only_maps_to_content() -> None:

@@ -7,14 +7,16 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from scf_agent.providers.config import _DEFAULT_MODEL
-from scf_agent.providers.pricing import MODEL_PRICING
+from scf_agent.providers.pricing import MODEL_PRICING, cost_usd
 from scf_agent.providers.router import DEFAULT_TIER_MODELS
+from scf_contracts import TokenUsage
 from scf_obs.cost.models import ModelPrice
 from scf_obs.cost.pricing import DbPriceBook
 
@@ -55,6 +57,10 @@ def test_every_default_model_has_the_same_price_in_the_table_and_the_code(tmp_pa
                 Decimal(str(sent)),
                 Decimal(str(got)),
             ), model
+            for kind in ("read", "write"):  # and the same for a cached token (#1076)
+                tokens = {"input_tokens": 1000, f"cache_{kind}_tokens": 1000}
+                cached = getattr(price, f"cache_{kind}_usd_per_1k")
+                assert float(cached) == pytest.approx(cost_usd(model, TokenUsage(**tokens))), model
             # A provider may name the dated snapshot that answered.
             assert resolve(provider, f"{model}-2026-10-01") == price
         assert resolve("openai", "gpt-6.1-sol-mini") is None

@@ -167,6 +167,17 @@ def test_each_model_call_of_a_run_is_one_priced_cost_event(
     assert len({row.request_id for row in rows}) == 3
 
 
+def test_a_runs_cached_tokens_are_on_its_cost_events(
+    monkeypatch: pytest.MonkeyPatch, factory, seeded
+) -> None:
+    """#1076: with no cache price, a read costs $3 per 1k and a write $3.75."""
+    usage = TokenUsage(input_tokens=100, cache_read_tokens=60, cache_write_tokens=40)
+    _run(monkeypatch, seeded, build_usage_meter(factory), _turns(usage=usage))
+    for row in _rows(factory):
+        assert (row.prompt_tokens, row.cache_read_tokens, row.cache_write_tokens) == (100, 60, 40)
+        assert row.cost_usd == Decimal("0.33")
+
+
 def test_recording_the_same_call_again_adds_no_row(
     monkeypatch: pytest.MonkeyPatch, factory, seeded
 ) -> None:

@@ -113,6 +113,8 @@ def _cmd_price_set(args: argparse.Namespace) -> int:
             kind=CostEventKind(args.kind),
             prompt_usd_per_1k=Decimal(args.prompt_usd_per_1k),
             completion_usd_per_1k=Decimal(args.completion_usd_per_1k),
+            cache_read_usd_per_1k=args.cache_read_usd_per_1k,
+            cache_write_usd_per_1k=args.cache_write_usd_per_1k,
             effective_from=(
                 datetime.fromisoformat(args.effective_from)
                 if args.effective_from
@@ -178,6 +180,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     price.add_argument("--prompt-usd-per-1k", required=True)
     price.add_argument("--completion-usd-per-1k", required=True)
+    unknown = "omit: a cache read pays the prompt price, a write 1.25 times it"
+    price.add_argument("--cache-read-usd-per-1k", type=Decimal, default=None, help=unknown)
+    price.add_argument("--cache-write-usd-per-1k", type=Decimal, default=None, help=unknown)
     price.add_argument("--effective-from", default=None)
     price.set_defaults(func=_cmd_price_set)
 

@@ -75,14 +75,6 @@ class JiraClient:
     async def update_issue(self, issue_id_or_key: str, fields: dict[str, Any]) -> None:
         await self._request("PUT", f"{API}/issue/{issue_id_or_key}", json={"fields": fields})
 
-    async def search(self, jql: str, *, start_at: int = 0, max_results: int = 50) -> dict[str, Any]:
-        resp = await self._request(
-            "GET",
-            f"{API}/search",
-            params={"jql": jql, "startAt": start_at, "maxResults": max_results},
-        )
-        return dict(resp.json_body or {})
-
     async def search_page(
         self, jql: str, fields: str, page_token: str | None, *, max_results: int = 100
     ) -> tuple[list[dict[str, Any]], str | None]:

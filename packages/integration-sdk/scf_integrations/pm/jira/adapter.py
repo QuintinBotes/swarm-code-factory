@@ -31,6 +31,9 @@ from scf_integrations.pm.jira.webhooks import (
 
 WEBHOOK_SECRET_HEADER = PM_SECRET_HEADER
 
+#: What ``_issue_to_external`` reads: Jira's search returns only ids unless asked.
+_FIELDS = "summary,description,status,priority,assignee,labels,components,updated"
+
 
 def _parse_dt(value: Any) -> datetime:
     if isinstance(value, datetime):
@@ -182,7 +185,6 @@ class JiraAdapter(BaseAdapter):
         limit: int = 50,
         updated_since: datetime | None = None,
     ) -> tuple[list[ExternalTask], str | None]:
-        start_at = int(cursor) if cursor else 0
         jql = f"project = {self.ctx.external_project_key} ORDER BY created ASC"
         if updated_since is not None:
             # Relative JQL is measured on Jira's clock, so the user's profile
@@ -192,13 +194,16 @@ class JiraAdapter(BaseAdapter):
                 f"project = {self.ctx.external_project_key} "
                 f'AND updated >= "-{max(minutes, 1)}m" ORDER BY updated ASC'
             )
-        result = await self.client.search(jql, start_at=start_at, max_results=limit)
-        issues = result.get("issues") or []
-        tasks = [self._issue_to_external(i) for i in issues]
-        total = int(result.get("total") or 0)
-        next_start = start_at + len(issues)
-        next_cursor = str(next_start) if next_start < total else None
-        return tasks, next_cursor
+        page_token = None
+        if cursor:
+            # A page token goes with its own query, and the minutes above move on.
+            jql, page_token = cursor.split("\n", 1)
+        issues, following = await self.client.search_page(
+            jql, _FIELDS, page_token, max_results=limit
+        )
+        return [self._issue_to_external(i) for i in issues], (
+            f"{jql}\n{following}" if following else None
+        )
 
     # ------------------------------------------------------------------ #
     # webhook + health                                                   #

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -69,10 +69,28 @@ async def test_jira_update_uses_transition_for_status(jira_adapter, jira_transpo
     assert any("/issue/10001/transitions" in p for p in paths)
 
 
-async def test_jira_list_external_paginates(jira_adapter) -> None:
+async def test_jira_list_external_paginates(jira_adapter, jira_transport, monkeypatch) -> None:
     tasks, cursor = await jira_adapter.list_external(limit=50)
     assert len(tasks) == 2
-    assert cursor is None  # total == returned
+    assert cursor is None  # the last page has no token
+
+    pages = [([{"id": "1", "key": "ENG-1"}], "t2"), ([{"id": "2", "key": "ENG-2"}], None)]
+    asked: list[tuple[str, str, str | None]] = []
+
+    async def search_page(jql: str, fields: str, token: str | None, *, max_results: int):
+        asked.append((jql, fields, token))
+        return pages[len(asked) - 1]
+
+    monkeypatch.setattr(jira_adapter.client, "search_page", search_page)
+    since = datetime.now(UTC) - timedelta(minutes=30)
+    first, cursor = await jira_adapter.list_external(limit=1, updated_since=since)
+    # The clock moves between pages; the query a token belongs to must not.
+    later = since - timedelta(minutes=5)
+    second, end = await jira_adapter.list_external(cursor=cursor, limit=1, updated_since=later)
+    assert [t.external_key for t in first + second] == ["ENG-1", "ENG-2"] and end is None
+    assert asked[0][0] == asked[1][0] and [a[2] for a in asked] == [None, "t2"]
+    # Jira returns only ids unless the fields are named.
+    assert {"summary", "status", "updated"} <= set(asked[0][1].split(","))
 
 
 async def test_jira_health_myself(jira_adapter) -> None:

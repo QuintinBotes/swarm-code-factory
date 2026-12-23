@@ -39,6 +39,7 @@ from scf_api.schemas.pm import (
 )
 from scf_api.services.pm_service import (
     DEFAULT_WEBHOOK_WINDOW_MINUTES,
+    PMAddressRefused,
     PMConflictExists,
     PMConnectionNotFound,
     PMConnectionService,
@@ -133,6 +134,10 @@ def create_connection(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="project not found") from exc
+    except PMAddressRefused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"external_base_url: {exc}"
+        ) from exc
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

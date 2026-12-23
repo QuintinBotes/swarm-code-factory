@@ -25,7 +25,6 @@ from scf_contracts import (
 )
 
 __all__ = [
-    "anthropic_cache_read_tokens",
     "anthropic_stream_kwargs",
     "build_local_cli_prompt",
     "from_anthropic_message",
@@ -116,18 +115,15 @@ def _anthropic_usage(msg: Any) -> TokenUsage | None:
     usage = getattr(msg, "usage", None)
     if usage is None:
         return None
+    read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+    write = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
     return TokenUsage(
-        input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
+        # Anthropic's own count leaves out what it read from or wrote to the cache.
+        input_tokens=int(getattr(usage, "input_tokens", 0) or 0) + read + write,
         output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
+        cache_read_tokens=read,
+        cache_write_tokens=write,
     )
-
-
-def anthropic_cache_read_tokens(msg: Any) -> int:
-    """Prompt-cache read tokens (for cost only; not on the frozen DTO)."""
-    usage = getattr(msg, "usage", None)
-    if usage is None:
-        return 0
-    return int(getattr(usage, "cache_read_input_tokens", 0) or 0)
 
 
 def from_anthropic_message(msg: Any) -> ModelResponse:
@@ -237,9 +233,12 @@ def _openai_usage(completion: Any) -> TokenUsage | None:
     usage = getattr(completion, "usage", None)
     if usage is None:
         return None
+    details = getattr(usage, "prompt_tokens_details", None)
     return TokenUsage(
         input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
         output_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+        cache_read_tokens=int(getattr(details, "cached_tokens", 0) or 0),
+        cache_write_tokens=int(getattr(details, "cache_write_tokens", 0) or 0),
     )
 
 

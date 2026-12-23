@@ -13,9 +13,13 @@ production wiring; importing this module does not open any connection.
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from scf_contracts.pm import HttpResponse, PMTransport
 from scf_integrations.pm.errors import ProviderError, RateLimitError
+
+if TYPE_CHECKING:
+    import httpx
 
 __all__ = [
     "FixturePMTransport",
@@ -120,6 +124,9 @@ class FixturePMTransport:
 class _HttpxTransport:
     """Thin async httpx wrapper used by the real provider clients in production.
 
+    Requests go out through ``transport``, which the caller gives: it decides which
+    addresses may be reached.
+
     Constructed only in live wiring; the test-suite never instantiates it, so no
     sockets are opened during CI (AC23).
     """
@@ -127,6 +134,7 @@ class _HttpxTransport:
     def __init__(
         self,
         *,
+        transport: httpx.AsyncBaseTransport,
         base_url: str = "",
         default_headers: dict[str, str] | None = None,
         timeout: float = 30.0,
@@ -137,6 +145,8 @@ class _HttpxTransport:
             base_url=base_url,
             headers=default_headers or {},
             timeout=timeout,
+            transport=transport,
+            follow_redirects=False,  # request() reports one
         )
 
     async def request(
@@ -152,6 +162,12 @@ class _HttpxTransport:
         if resp.status_code == 429:
             retry = resp.headers.get("Retry-After")
             raise RateLimitError("rate limited", retry_after=float(retry) if retry else None)
+        if resp.has_redirect_location:  # not followed, and no answer to the request
+            raise ProviderError(
+                f"{resp.request.headers['host']} redirects to another address: "
+                "connect the board at that one",
+                status_code=resp.status_code,
+            )
         body: dict | list | None
         try:
             body = resp.json()

@@ -68,6 +68,8 @@ class MeteredModelClient:
                 model=response.model or request.model or self._model or "unknown",
                 prompt_tokens=usage.input_tokens if usage else 0,
                 completion_tokens=usage.output_tokens if usage else 0,
+                cache_read_tokens=usage.cache_read_tokens if usage else 0,
+                cache_write_tokens=usage.cache_write_tokens if usage else 0,
                 occurred_at=datetime.now(UTC),
                 agent_run_id=scope.agent_run_id,
                 workflow_run_id=scope.workflow_run_id,

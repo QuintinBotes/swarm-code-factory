@@ -521,6 +521,8 @@ class Chat:
                 model=response.model or self._model.model,
                 prompt_tokens=usage.input_tokens,
                 completion_tokens=usage.output_tokens,
+                cache_read_tokens=usage.cache_read_tokens,
+                cache_write_tokens=usage.cache_write_tokens,
                 occurred_at=datetime.now(UTC),
                 phase=PHASE,
             )
