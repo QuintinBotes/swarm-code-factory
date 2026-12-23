@@ -31,7 +31,7 @@ from scf_api.db import get_db
 from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers import knowledge as knowledge_router
-from scf_api.routers import world_work
+from scf_api.routers import world_vocabulary, world_work
 from scf_api.routers.knowledge import get_knowledge_service
 from scf_api.routers.world import get_export_session_factory
 from scf_api.services.world_service import (
@@ -2448,6 +2448,19 @@ def test_a_file_goes_to_the_file_reader_and_changes_only_what_is_chosen(
     assert "line" in refused.json()["detail"]
     reader.shutdown()
     reader.server_close()
+
+
+def test_a_file_reader_that_answers_something_else_is_not_available(
+    factory, clock, monkeypatch
+) -> None:
+    client = _client(factory, clock, _principal())
+    monkeypatch.setenv(READER_URL_ENV, "http://127.0.0.1:1")
+    body = {"file": {"name": "crew.ttl", "format": "turtle", "content": A_FILE}}
+    for answer in ({}, {"kinds": "the words of a file"}):
+        monkeypatch.setattr(world_vocabulary, "ask_reader", lambda *_, said=answer: said)
+        resp = client.post(f"{IMPORTS}/preview", json=body)
+        assert resp.status_code == 503, resp.text
+        assert "the words" not in resp.text
 
 
 def test_only_these_routes_take_a_body_larger_than_the_rest(factory, clock) -> None:

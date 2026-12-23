@@ -21,8 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from scf_reader.child import OUTPUT_BYTES
-from scf_reader.kinds import KINDS, Kind, Refused, kind_of
+from scf_reader.kinds import KINDS, OUTPUT_BYTES, Kind, Refused, kind_of
 
 __all__ = ["PORT", "read_apart", "serve"]
 
