@@ -42,7 +42,15 @@ from scf_db.models.world import (
     WorldRemoval,
     WorldRule,
 )
-from scf_knowledge.removed import Removals, mask_passages, strings, title_of, widened, words
+from scf_knowledge.removed import (
+    Removals,
+    least_words,
+    mask_passages,
+    strings,
+    title_of,
+    widened,
+    words,
+)
 from scf_knowledge.stores import Passage, PgVectorStore, in_document
 from scf_world.documents import content_hash, holds_any, needle
 from scf_world.extraction import table_row
@@ -721,10 +729,7 @@ def _masked_then(match: _Match, path: str | None, rows: Sequence[Passage]) -> di
             at += step
             row = then[at]
             if row.id not in sizes:
-                # Without the line each piece repeats, which is no part of a quote.
-                first, cut, rest = row.content.partition("\n")
-                body = rest if cut or first.startswith(path or "\n") else first
-                sizes[row.id] = len(words(body).split())
+                sizes[row.id] = least_words(path, row.content)
             room -= sizes[row.id]
         return at
 

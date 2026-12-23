@@ -58,7 +58,8 @@ def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any
             [sys.executable, "-I", "-m", "scf_reader.child", kind.handler, str(seconds), *more],
             stdin=given,
             stdout=answer,
-            stderr=subprocess.PIPE,
+            # What a parser prints can hold the file's text, without end.
+            stderr=subprocess.DEVNULL,
             cwd=room,
             # The reading may start no thread, and numpy's library ends the process when it can't.
             env={
@@ -73,20 +74,20 @@ def _run(kind: Kind, data: bytes, room: str, scans: int | None) -> dict[str, Any
             start_new_session=True,
         )
         try:
-            _, said = process.communicate(timeout=seconds)
+            process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+            process.wait()
             raise Refused(f"it took more than {seconds} seconds to read") from None
-        if said:
-            logger.warning("reading a file: %s", said[-500:].decode("utf-8", "replace").strip())
         answer.seek(0)
         try:
             found = json.loads(answer.read(OUTPUT_BYTES + 1))
         except ValueError:  # it was stopped, or stopped itself
             logger.warning("a reading ended with status %s", process.returncode)
             raise Refused("it could not be read: reading it needs too much") from None
+    if "error" in found:
+        logger.warning("a file could not be read: %r", str(found.pop("error"))[:100])
     if "reason" in found:
         raise Refused(found.pop("reason"), **found)
     return dict(found["result"])
@@ -132,6 +133,7 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             with _turn(self.scan_turn if scans else None) as mine, _turn(self.turns) as ours:
                 if not (mine and ours):  # before its body takes any memory
+                    self._pass_over(int(length))
                     self._answer(503, {"reason": "busy"})
                     return
                 try:
@@ -141,6 +143,11 @@ class _Handler(BaseHTTPRequestHandler):
                         self._answer(200, {"result": found})
                 except Refused as exc:
                     self._answer(422, {"reason": str(exc), **vars(exc)})
+
+    def _pass_over(self, length: int) -> None:
+        """Take in a body and drop it: closing on one ends the connection before the answer."""
+        while length > 0 and (part := self.rfile.read(min(length, 65_536))):
+            length -= len(part)
 
     def _answer(self, status: int, body: dict[str, Any]) -> None:
         sent = json.dumps(body).encode()

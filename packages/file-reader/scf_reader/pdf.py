@@ -90,8 +90,10 @@ def read(data: bytes, scans: int | None = None) -> dict[str, Any]:
         kept = [run for run in runs if _margin_key(run, height) not in repeated]
         text = drawn.get(number) or "\n\n".join(_blocks(kept, width))
         parts.append(f"{page_mark(number)}\n\n{text}".strip())  # an empty page shows as one
-    notes = [f"no text on page {', '.join(empty[:20])}"] if empty else []
-    return {"text": "\n\n".join(parts), "notes": notes, "scanned": len(drawn)}
+    if empty:
+        more = ", and more" if len(empty) > 20 else ""
+        parts.append(f"_No text on page {', '.join(empty[:20])}{more}._")
+    return {"text": "\n\n".join(parts), "scanned": len(drawn)}
 
 
 def _words_drawn(page: Any) -> str:

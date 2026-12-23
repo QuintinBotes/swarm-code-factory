@@ -57,6 +57,7 @@ from scf_knowledge.sync import (
     commit_limit,
     git_changed_files,
     is_tracker_source,
+    left_for_later,
     resolve_commit,
     resolve_sync_root,
     sync_tracker,
@@ -268,6 +269,12 @@ def knowledge_sync_root() -> str | None:
 def _load_source(store: KnowledgeService, source_id: str) -> KnowledgeSource | None:
     with store.session_factory() as session:
         return session.get(KnowledgeSource, uuid.UUID(source_id))
+
+
+def _commit_read(result: IndexResult, commit: str | None) -> str | None:
+    """``commit``, or none when files still wait to be read (#784): the next push has to look at
+    everything, for their changes are not in its own."""
+    return None if left_for_later(result) else commit
 
 
 def _record_sync(store: KnowledgeService, source_id: str, commit: str | None) -> None:
@@ -564,7 +571,7 @@ def _sync(
     else:
         raise ValueError("sync_source_task requires either 'files' or 'root'")
     if not result.errors:  # a sync that raised or reported errors is not fresh
-        _record_sync(service, source_id, commit)
+        _record_sync(service, source_id, _commit_read(result, commit))
     return result
 
 
@@ -620,7 +627,7 @@ def _sync_pushed(service: KnowledgeService, source_id: str, sync_run_id: str) ->
                 ),
             )
     if not result.errors:
-        _record_sync(service, source_id, commit)
+        _record_sync(service, source_id, _commit_read(result, commit))
     return result
 
 

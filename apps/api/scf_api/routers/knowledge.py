@@ -781,6 +781,10 @@ def set_source_reading(
             set_versions_kept(session, source, request.versions_kept)
         if request.read_scans is not None:
             set_read_scans(source, request.read_scans)
+        after = _reading_settings(source)
+        if after != before and (after["read_scans"] or before["read_scans"]):
+            # The next push looks at every scan again, not only at those it changed.
+            source.last_synced_commit = None
         SqlAuditWriter(session).emit(
             AuditEvent(
                 workspace_id=principal.workspace_id,
@@ -789,7 +793,7 @@ def set_source_reading(
                 target_type="knowledge_source",
                 target_id=source.id,
                 before=before,
-                after=_reading_settings(source),
+                after=after,
             )
         )
         session.commit()

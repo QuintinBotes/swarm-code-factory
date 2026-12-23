@@ -69,7 +69,7 @@ def read(data: bytes, left: int | None) -> dict[str, Any]:
         raise Refused("there is no text in it", scanned=count)
     if count > 1:
         pages = [f"{page_mark(number)}\n\n{text}".strip() for number, text in enumerate(pages, 1)]
-    return {"text": "\n\n".join(pages), "notes": [], "scanned": count}
+    return {"text": "\n\n".join(pages), "scanned": count}
 
 
 def words_in(picture: Image.Image) -> str:

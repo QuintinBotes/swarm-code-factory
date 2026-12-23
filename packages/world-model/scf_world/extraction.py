@@ -21,6 +21,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from scf_contracts import ModelMessage, ModelRequest
+from scf_knowledge.chunking import CELL_END_RE
 from scf_world.ledger import Mood
 from scf_world.time import (
     DocumentDate,
@@ -370,11 +371,21 @@ def _parse_stated_bound(
 _RULE = re.compile(r"(?=[^|]*\|)(?=[^-]*-)[|:-]+")
 
 
+def _same_heading(asked: str, above: str) -> bool:
+    if asked == above:
+        return True
+    names, whole = (CELL_END_RE.split(row.strip("|")) for row in (asked, above))
+    return len(names) == len(whole) and all(
+        name == full or (name[-1:] == "\u2026" and full.startswith(name[:-1]))
+        for name, full in zip(names, whole, strict=True)
+    )
+
+
 def table_row(quote: str, text: str) -> tuple[int, int] | None:
     """Where the row is that ``quote`` gives with its table's heading row above it (#784).
 
     Only this is a quote whose parts don't follow each other in the text. How the cells
-    are spaced doesn't count.
+    are spaced doesn't count, and a name in the heading row may be a shortened one.
     """
     asked = ["".join(line.split()) for line in quote.strip().splitlines()]
     if len(asked) == 3 and _RULE.fullmatch(asked[1]):  # with the row of dashes
@@ -386,7 +397,7 @@ def table_row(quote: str, text: str) -> tuple[int, int] | None:
     for line in text.splitlines(keepends=True):
         plain = "".join(line.split())
         if _RULE.fullmatch(plain) and "|" in above:
-            under_it = above == asked[0]
+            under_it = _same_heading(asked[0], above)
         elif "|" not in plain:
             under_it = False
         elif under_it and plain == asked[1]:

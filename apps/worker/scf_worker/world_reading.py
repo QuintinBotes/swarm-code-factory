@@ -43,7 +43,13 @@ from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
-from scf_reader.client import FileRefusedError, FileWaitsError, ReaderUnavailableError, ask_reader
+from scf_reader.client import (
+    FileRefusedError,
+    FileWaitsError,
+    ReaderLostError,
+    ReaderUnavailableError,
+    ask_reader,
+)
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
@@ -68,6 +74,7 @@ from scf_world.reading import find_document_date, given_document_date, read_page
 from scf_world.uploads import (
     forget_uploads,
     keep_text,
+    lost_with_upload,
     refuse_upload,
     take_upload,
     wait_with_upload,
@@ -439,7 +446,7 @@ def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
         session.commit()
     if taken is None:
         return True
-    there, scanned, again = True, 0, None
+    there, scanned, again, lost = True, 0, None, False
     try:
         found = ask_reader(*taken, scans=pages[0] if pages else None)
         text, refused, waits = str(found["text"]), None, None
@@ -453,12 +460,16 @@ def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
         text, refused, waits, scanned = "", str(exc), None, exc.scanned
     except ReaderUnavailableError as exc:
         text, refused, waits, there = "", None, str(exc), False
+        lost = isinstance(exc, ReaderLostError)
     with factory() as session:
         source = _source_of(session, document_id)
         if source is not None:
             scans_used(session, source, scanned, now=utc_now())
         if waits is not None:
-            wait_with_upload(session, document_id, waits, until=again)
+            if lost:
+                lost_with_upload(session, document_id, waits)
+            else:
+                wait_with_upload(session, document_id, waits, until=again)
         elif refused is not None:
             refuse_upload(session, document_id, refused)
         else:

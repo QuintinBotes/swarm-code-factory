@@ -323,6 +323,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 64
+    # Two files at once, a gigabyte each at most, and the service itself.
+    mem_limit: 2560m
     networks:
       - file_reader
     healthcheck:

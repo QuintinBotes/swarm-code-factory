@@ -34,7 +34,12 @@ from scf_db.models.cost import ModelPrice
 from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
 from scf_knowledge.allowance import used_today
-from scf_reader.client import FileRefusedError, FileWaitsError, ReaderUnavailableError
+from scf_reader.client import (
+    FileRefusedError,
+    FileWaitsError,
+    ReaderLostError,
+    ReaderUnavailableError,
+)
 from scf_worker import world_reading
 from scf_worker.syncer import sync_files
 from scf_worker.world_reading import MAX_READINGS, Reader, index_documents, read_document, sweep
@@ -48,7 +53,8 @@ from scf_world import (
 from scf_world.added import add_document
 from scf_world.documents import set_pages_per_day
 from scf_world.ledger import ConflictError
-from scf_world.uploads import KEPT_FOR, add_upload, retry_upload
+from scf_world.uploads import KEPT_FOR, add_upload, refuse_upload, retry_upload
+from scf_world.versions import UNDO_FOR, delete_document, forget_deleted, restore_document
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
 NOW = datetime(2026, 12, 10, 9, tzinfo=UTC)
@@ -909,6 +915,79 @@ def test_a_file_waits_for_the_reader_and_a_refused_one_can_be_tried_again(
         s.commit()
     assert index_documents(knowledge) == 1
     assert states()[document_id] == ("done", None)
+
+
+def test_a_file_that_stops_the_reader_waits_behind_the_others_and_then_fails(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad, _ = _uploaded(factory, b"%PDF-bad")
+    other, _ = _uploaded(factory, b"%PDF-other")
+    lost = ReaderLostError("it stopped")
+    away = ReaderUnavailableError("the file reader is busy")
+    asked = _reads(monkeypatch, lost, "Hello.", away, lost, lost, "Read after all.")
+    for _ in range(4):
+        index_documents(knowledge)
+    assert [data for _, data in asked] == [b"%PDF-bad", b"%PDF-other", *[b"%PDF-bad"] * 3]
+    states = {d.id: (d.index_state, d.index_error) for d in _documents(factory)}
+    assert states == {
+        bad: ("failed", "the file reader stopped each time it read this file"),
+        other: ("done", None),
+    }
+    with factory() as s:
+        retry_upload(WorldModelService(WorldRepository(s)), s.get_one(WorldDocument, bad))
+        s.commit()
+    assert index_documents(knowledge) == 1
+    assert {d.attempts for d in _documents(factory)} == {0}
+
+
+def test_a_file_that_waits_is_still_read_after_its_document_was_deleted_and_brought_back(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, "Acme sells bolts.", "Acme sells nuts.")
+    _uploaded(factory, b"%PDF-1", "price list")
+    index_documents(knowledge)
+    newest, _ = _uploaded(factory, b"%PDF-2", "price list")
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        row = s.get_one(WorldDocument, newest)
+        delete_document(world, row, actor="user:a")
+        restore_document(world, row)
+        s.commit()
+    assert index_documents(knowledge) == 1
+    with factory() as s:
+        [passage] = s.scalars(select(RetrievalChunk.content))
+    assert "nuts" in passage
+
+
+def test_the_name_of_a_deleted_file_that_was_never_read_is_forgotten(
+    factory: sessionmaker[Session],
+) -> None:
+    document_id, _ = _uploaded(factory, b"%PDF-1")
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        delete_document(world, s.get_one(WorldDocument, document_id), actor="user:a")
+        forget_deleted(s, now=datetime.now(UTC) + UNDO_FOR + timedelta(hours=1))
+        s.commit()
+    [document] = _documents(factory)
+    assert document.title is None
+
+
+def test_only_files_that_still_wait_count_as_waiting(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scf_world.uploads.MAX_WAITING", 1)
+    failed, _ = _uploaded(factory, b"%PDF-1")
+    with factory() as s:
+        refuse_upload(s, failed, "it is broken")
+        s.commit()
+    deleted, _ = _uploaded(factory, b"%PDF-2")
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        delete_document(world, s.get_one(WorldDocument, deleted), actor="user:a")
+        s.commit()
+    _uploaded(factory, b"%PDF-3")
+    with pytest.raises(ConflictError, match="are waiting"):
+        _uploaded(factory, b"%PDF-4")
 
 
 def test_a_new_version_of_a_file_replaces_the_text_once_it_is_read(

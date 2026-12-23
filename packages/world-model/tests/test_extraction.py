@@ -99,6 +99,8 @@ PRICES = """Prices.
     [
         ("| Plan | Price |\n| Large | 20 |", "| Large | 20 |"),
         ("| Plan | Price |\n| --- | --- |\n| Large | 20 |", "| Large | 20 |"),
+        ("| Pl\u2026 | Price |\n| Large | 20 |", "| Large | 20 |"),  # a name that was shortened
+        ("| Co\u2026 | Price |\n| Large | 20 |", None),
         ("|Plan|Price|\n|Tiny|5|", None),  # of another table
         ("| Small | 10 |\n| Tiny | 5 |", None),
         ("Prices.\n| Large | 20 |", None),
