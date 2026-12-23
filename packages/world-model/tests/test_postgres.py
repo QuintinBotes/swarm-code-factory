@@ -71,6 +71,7 @@ from scf_db.models import (
     WorldScenarioChange,
 )
 from scf_knowledge import KnowledgeService
+from scf_knowledge.chunking import chunk_markdown
 from scf_knowledge.removed import Removals
 from scf_knowledge.stores import PgVectorStore, in_document, rebuild_bm25_stats
 from scf_knowledge.sync import full_sync
@@ -1328,6 +1329,27 @@ def test_the_short_way_through_the_versions_finds_what_the_long_one_does() -> No
         assert set(_masked_then(match, "a.md", rows)) == everywhere & past, seed
         found += len(everywhere & past)
     assert found > 20
+
+
+def test_a_past_row_cut_in_many_pieces_repeats_no_cell_of_a_removed_quote() -> None:
+    said = " ".join(f"w{number:03}" for number in range(300))
+    table = f"| Name | Login | Notes |\n|---|---|---|\n| Jane Smith | jane.smith | {said} |"
+    rows = [
+        RetrievalChunkPast(
+            id=uuid.uuid4(),
+            content=chunk.content,
+            start_line=chunk.start_line,
+            end_line=chunk.end_line,
+            chunk_metadata={"chunk_index": number},
+            created_at=T0,
+            gone_at=T0 + timedelta(days=1),
+        )
+        for number, chunk in enumerate(chunk_markdown("a.md", table, max_chars=300))
+    ]
+    quote = "Smith | jane.smith | " + said[:300]
+    left = _masked_then(_match_of(quote), "a.md", rows)
+    assert len(left) == len(rows) > 5
+    assert not any("mith" in text for text in left.values())
 
 
 def test_thousands_of_versions_are_not_each_read_in_full(monkeypatch: pytest.MonkeyPatch) -> None:

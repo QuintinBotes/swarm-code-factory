@@ -52,6 +52,7 @@ from scf_knowledge.removed import (
     Removals,
     least_words,
     mask_passages,
+    one_row,
     strings,
     title_of,
     widened,
@@ -927,11 +928,14 @@ def _masked_then(match: _Match, path: str | None, rows: Sequence[Passage]) -> di
     sizes: dict[uuid.UUID, int] = {}
 
     def reach(at: int, step: int) -> int:
-        """The last of the neighbours on one side that can share a quote with a passage."""
+        """The last of the neighbours on one side that can share a quote with a passage, or
+        the cells of a row."""
         room = match.quotes.longest - 1
-        while room > 0 and 0 <= at + step < len(then):
+        while 0 <= at + step < len(then):
+            row = then[at + step]
+            if room <= 0 and not one_row(path, then[at], row):
+                break
             at += step
-            row = then[at]
             if row.id not in sizes:
                 sizes[row.id] = least_words(path, row.content)
             room -= sizes[row.id]

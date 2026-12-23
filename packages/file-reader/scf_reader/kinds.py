@@ -15,6 +15,7 @@ __all__ = [
     "MAX_FILE_BYTES",
     "MAX_TEXT_CHARS",
     "OFFICE_MACROS",
+    "OUTPUT_BYTES",
     "READER_VERSION",
     "Kind",
     "Refused",
@@ -26,6 +27,8 @@ MB = 1_000_000
 MAX_FILE_BYTES = 25 * MB
 #: The most text one file may hold. More is refused, not cut.
 MAX_TEXT_CHARS = 2_000_000
+#: The most that one answer may be. Text at its limit fits, also when it is all escaped.
+OUTPUT_BYTES = 32_000_000
 
 #: Goes up when a file would be read differently, so that syncs read theirs again.
 READER_VERSION = 1

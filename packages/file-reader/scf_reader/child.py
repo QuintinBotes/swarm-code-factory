@@ -14,11 +14,9 @@ import os
 import resource
 import sys
 
-from scf_reader.kinds import MAX_TEXT_CHARS, Refused
+from scf_reader.kinds import MAX_TEXT_CHARS, OUTPUT_BYTES, Refused
 
 MEMORY_BYTES = 1_000_000_000
-#: The most that one answer may be. Text at its limit fits, also when it is all escaped.
-OUTPUT_BYTES = 32_000_000
 
 
 def _limit(kind: int, value: int) -> None:

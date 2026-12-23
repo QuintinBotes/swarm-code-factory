@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import random
+import re
 import uuid
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from scf_contracts.dtos import KnowledgeScope
+from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace, WorldRemoval
 from scf_knowledge.chunking import chunk_markdown
 from scf_knowledge.removed import Removals, least_words, mask_passages, widened
@@ -44,9 +47,21 @@ def test_a_quote_that_runs_on_from_one_piece_to_the_next_is_masked_in_both() -> 
     ]
 
 
+def _passages(chunks: list[Chunk]) -> list[SimpleNamespace]:
+    return [
+        SimpleNamespace(
+            content=c.content,
+            chunk_metadata=c.metadata,
+            start_line=c.start_line,
+            end_line=c.end_line,
+        )
+        for c in chunks
+    ]
+
+
 def _masked(source: str, quote: str) -> list[str]:
     chunks = chunk_markdown("a.md", source, max_chars=300)
-    passages = [SimpleNamespace(content=c.content, chunk_metadata=c.metadata) for c in chunks]
+    passages = _passages(chunks)
     assert not any(" ".join(quote.split()) in " ".join(c.content.split()) for c in chunks)
     return mask_passages(_removals(quote), "a.md", passages)
 
@@ -81,6 +96,79 @@ def test_a_quote_inside_a_cell_that_was_cut_is_masked(space: str) -> None:
     assert not any(word in joined for word in said[40:120])
     assert ("w039" in joined, "w120" in joined) == (bool(space), bool(space))
     assert all(kept in joined for kept in ("Ann", "the end", "hello"))
+
+
+def test_a_cell_of_a_removed_row_is_masked_in_every_piece_of_the_row() -> None:
+    said = " ".join(f"w{n:03}" for n in range(300))
+    row = f"| Jane Smith | jane.smith | {said} | Elm street |"
+    source = f"| Name | Login | Notes | Address |\n|---|---|---|---|\n{row}\n| Bob | b | - | - |"
+    texts = _masked(source, row)
+    assert len(texts) > 4
+    joined = "\n".join(texts)
+    assert not any(word in joined for word in ("Jane", "smith", "w000", "w150", "w299", "Elm"))
+    assert "Bob" in joined and "Address" in joined
+
+    # Of a quote that begins in the middle of a cell, that part of it goes everywhere.
+    texts = _masked(source, "Smith | jane.smith | " + said[:600])
+    joined = "\n".join(texts)
+    assert "Smith" not in joined and "jane.smith" not in joined
+    assert joined.count("Jane") == len(texts) - 1 and "Elm street" in joined
+
+
+def test_two_rows_of_one_person_are_not_taken_for_one() -> None:
+    notes = [" ".join(f"{letter}{n:03}" for n in range(100)) for letter in "ab"]
+    rows = [f"| Jane Smith | {note} | Elm street |" for note in notes]
+    source = "\n".join(["| Name | Notes | Address |", "| --- | --- | --- |", *rows])
+    joined = "\n".join(_masked(source, "\n".join(rows)))
+    assert not any(word in joined for word in ("Jane", "a050", "b050", "Elm"))
+
+
+@pytest.mark.parametrize("lines_known", [True, False])
+def test_no_word_of_a_quote_is_left_wherever_a_table_is_cut(lines_known: bool) -> None:
+    chance = random.Random(784)
+    left: list[tuple[int, str]] = []
+    for table in range(1500):
+        count = chance.randint(2, 5)
+        unique = iter(range(1000, 10_000))
+
+        def cell(long: bool, unique: Iterator[int] = unique) -> str:
+            size = chance.randint(20, 70) if long else chance.randint(1, 3)
+            said = [f"q{next(unique)}" for _ in range(size)]
+            if long and chance.random() < 0.3:  # one word that is longer than a piece
+                said.insert(chance.randrange(size), "".join(f"q{next(unique)}" for _ in range(70)))
+            return " ".join(said)
+
+        rows = []
+        for _ in range(chance.randint(1, 4)):
+            long = chance.randrange(count) if chance.random() < 0.7 else None
+            rows.append(f"| {' | '.join(cell(n == long) for n in range(count))} |")
+        head = f"| {' | '.join(f'Column {n}' for n in range(count))} |\n|{'---|' * count}"
+        text = "\n".join(rows)
+        words = re.findall(r"\w+", text)
+        first = chance.randrange(len(words))
+        quote = words[first : first + chance.randint(1, len(words))]
+        if chance.random() < 0.3:  # whole rows
+            quote = re.findall(r"\w+", chance.choice(rows))
+        chunks = chunk_markdown("a.md", f"{head}\n{text}", max_chars=300)
+        passages = _passages(chunks)
+        if not lines_known:
+            passages = [
+                SimpleNamespace(content=p.content, chunk_metadata=p.chunk_metadata)
+                for p in passages
+            ]
+        joined = "\n".join(mask_passages(_removals(" ".join(quote)), "a.md", passages))
+        gone = {number for word in quote for number in re.findall(r"q\d{4}", word)}
+        kept = set(re.findall(r"q\d{4}", text)) - gone
+        if any(number in joined for number in gone):
+            left.append((table, "left"))
+        if not all(number in joined for number in kept - _cut_words(chunks, kept)):
+            left.append((table, "too much"))
+    assert left == []
+
+
+def _cut_words(chunks: list[Chunk], numbers: set[str]) -> set[str]:
+    """Those that no passage has whole, for they were cut there."""
+    return {number for number in numbers if not any(number in c.content for c in chunks)}
 
 
 def test_what_the_pieces_of_a_table_repeat_is_not_counted_as_theirs() -> None:
