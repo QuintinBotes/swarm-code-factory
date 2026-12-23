@@ -444,44 +444,63 @@ def test_compare_metadata_is_drift_sensitive(scratch_pg_config: Config) -> None:
     )
 
 
-#: Each check, unique index, trigger and trigger function of the world tables (#744).
-_WORLD_RULES = """
+#: Each constraint, index, trigger with its function, enum and column of a database (#744).
+_SCHEMA = """
     SELECT conrelid::regclass || ' ' || conname, pg_get_constraintdef(oid)
-      FROM pg_constraint WHERE contype IN ('c', 'u') AND conrelid::regclass::text LIKE 'world%'
+      FROM pg_constraint WHERE connamespace = 'public'::regnamespace
     UNION ALL
-    SELECT indexname, indexdef FROM pg_indexes
-      WHERE tablename LIKE 'world%' AND indexdef LIKE 'CREATE UNIQUE%'
+    SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public'
     UNION ALL
     SELECT tgrelid::regclass || ' ' || tgname, pg_get_triggerdef(t.oid) || prosrc
-      FROM pg_trigger t JOIN pg_proc p ON p.oid = tgfoid
-      WHERE NOT tgisinternal AND tgrelid::regclass::text LIKE 'world%'
+      FROM pg_trigger t JOIN pg_proc p ON p.oid = tgfoid WHERE NOT tgisinternal
+    UNION ALL
+    SELECT typname, string_agg(enumlabel, ',' ORDER BY enumsortorder)
+      FROM pg_enum JOIN pg_type t ON t.oid = enumtypid GROUP BY typname
+    UNION ALL
+    SELECT table_name || '.' || column_name, udt_name || ' null: ' || is_nullable
+      FROM information_schema.columns WHERE table_schema = 'public'
 """
 
 
 @pytest.mark.postgres
-def test_an_upgraded_database_guards_the_world_tables_as_the_models_do(
-    scratch_pg_config: Config,
+@pytest.mark.parametrize("start", ["0040_self_eval_baseline", "0041_world_model"])
+def test_an_upgraded_database_has_the_schema_of_a_new_one(
+    scratch_pg_config: Config, start: str
 ) -> None:
-    """``compare_metadata`` sees no check, trigger or function. The world model's tests run
-    on the models' tables, so an upgraded database must hold the same rules."""
+    """``compare_metadata`` sees no check, trigger or function, so an upgraded database is
+    compared with a new one, whose baseline is the models. Defaults are left out: some
+    migrations keep the one they filled old rows with."""
     url = scratch_pg_config.get_main_option("sqlalchemy.url")
     assert url is not None
-    command.upgrade(scratch_pg_config, "head")
-    # Down and up again: the baseline is the models, an older database is the migrations.
-    command.downgrade(scratch_pg_config, "0041_world_model")
-    command.upgrade(scratch_pg_config, "head")
     engine = create_engine(url)
-    try:
+    ids = {"w": uuid.uuid4(), "p": uuid.uuid4(), "t": uuid.uuid4()}
+
+    def schema() -> dict[str, str]:
         with engine.connect() as conn:
-            upgraded = {
-                name: " ".join(rule.split()) for name, rule in conn.execute(text(_WORLD_RULES))
-            }
+            return {name: " ".join(what.split()) for name, what in conn.execute(text(_SCHEMA))}
+
+    try:
+        command.upgrade(scratch_pg_config, "head")
+        new = schema()
+        assert "world_fact world_fact_tombstone" in new
+        command.downgrade(scratch_pg_config, start)
         with engine.begin() as conn:
-            conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public"))
-            conn.execute(text("CREATE EXTENSION vector"))
-            Base.metadata.create_all(conn)
-            made = {name: " ".join(rule.split()) for name, rule in conn.execute(text(_WORLD_RULES))}
+            for insert in (
+                "INSERT INTO workspace (id, name, slug, settings) VALUES (:w, 'W', 'w', '{}')",
+                "INSERT INTO project (id, workspace_id, name, key, status, settings) "
+                "VALUES (:p, :w, 'P', 'P', 'active', '{}')",
+                "INSERT INTO task (id, workspace_id, project_id, key, title, kind, status, "
+                "priority, execution_mode, labels, repo_targets, allowed_actions, "
+                "restricted_actions, requires_approval, knowledge_scope, subagent_policy, "
+                "handoff_rules, acceptance_criteria) VALUES (:t, :w, :p, 'P-1', 'Kept', "
+                "'feature', 'backlog', 'medium', 'single_agent', '[]', '[]', '[]', '[]', "
+                "'[]', '{}', '{}', '{}', '[]')",
+            ):
+                conn.execute(text(insert), ids)
+        command.upgrade(scratch_pg_config, "head")
+        assert schema() == new
+        with engine.connect() as conn:
+            kept = conn.execute(text("SELECT workspace_id, project_id, id, title FROM task")).one()
+        assert tuple(kept) == (ids["w"], ids["p"], ids["t"], "Kept")
     finally:
         engine.dispose()
-    assert upgraded == made
-    assert "world_fact world_fact_tombstone" in made

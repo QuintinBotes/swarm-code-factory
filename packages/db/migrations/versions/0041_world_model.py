@@ -38,6 +38,8 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 _TABLES: tuple[str, ...] = (
+    # Today's world_class refers to it, so it's made here; 0118 then finds it there.
+    "world_vocabulary_import",
     "world_class",
     "world_relation",
     "world_entity",
