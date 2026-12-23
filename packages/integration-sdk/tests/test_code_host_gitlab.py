@@ -191,16 +191,19 @@ def test_comment_close_and_delete_are_gitlabs_rest_calls() -> None:
     fake = FakeGitLab()
     host = _host(fake)
     host.comment_pr(REPO, 1, "addressed", token=TOKEN)
+    host.update_pr(REPO, 1, "linked", token=TOKEN)
     host.close_pr(REPO, 1, token=TOKEN)
     host.delete_branch(REPO, "scf/run-1", token=TOKEN)
     host.delete_branch(REPO, "gone", token=TOKEN)  # already deleted is done
     assert [(r.method, r.url.raw_path.decode()) for r in fake.seen] == [
         ("POST", f"{PROJECT}/merge_requests/1/notes"),
         ("PUT", f"{PROJECT}/merge_requests/1"),
+        ("PUT", f"{PROJECT}/merge_requests/1"),
         ("DELETE", f"{PROJECT}/repository/branches/scf%2Frun-1"),
         ("DELETE", f"{PROJECT}/repository/branches/gone"),
     ]
-    assert json.loads(fake.seen[1].content) == {"state_event": "close"}
+    assert json.loads(fake.seen[1].content) == {"description": "linked"}
+    assert json.loads(fake.seen[2].content) == {"state_event": "close"}
 
 
 @pytest.mark.parametrize("status", [401, 403, 404])

@@ -51,6 +51,7 @@ from scf_contracts import (
     CommandOutput,
     Policy,
     PolicySetup,
+    RepoTarget,
     SandboxKind,
     SandboxNetwork,
     SandboxProvider,
@@ -77,6 +78,8 @@ class RunWorkspace:
     git_dir: Path | None = None
     #: The policy's ``setup``, when it declares one (#693).
     setup: CheckRun | None = None
+    #: Each repository's own workspace, the primary's first, when the run has several (#381).
+    repositories: tuple[tuple[RepoTarget, RunWorkspace], ...] = ()
 
 
 #: Server-owned objective context: the pull request branch and pushed head a revision
@@ -340,10 +343,12 @@ def prepared_workspace(
     workspace_id: uuid.UUID,
     settings: SandboxSettings | None = None,
     model: str | None = None,
+    sandbox_id: uuid.UUID | None = None,
 ) -> Iterator[RunWorkspace | None]:
     """Yield a ready workspace, or ``None`` when the objective names no repository.
 
     ``model`` is the model the run uses, named in each commit's ``Assisted-by:`` (#214).
+    ``sandbox_id`` names the sandbox when it is not the run's only one (#381).
     """
     repo_path = objective.context.get("repo_path")
     if not repo_path:
@@ -387,7 +392,7 @@ def prepared_workspace(
         with _sandbox_commands(
             worktree,
             policy,
-            run_id=run_id,
+            run_id=sandbox_id or run_id,
             workspace_id=workspace_id,
             settings=settings,
             keep_deps=branch == fresh,  # no agent has changed this checkout yet

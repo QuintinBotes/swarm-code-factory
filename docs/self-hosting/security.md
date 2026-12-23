@@ -858,13 +858,14 @@ token, never an administrator's key. A person mints a token for themselves with
 `POST /auth/personal-tokens`, from a browser session or their own unscoped key; a
 token cannot mint a token. A token is bound to the person, names its surface
 (`tervin` or `cli`), expires (`expires_in_days`, default 90, at most 365) and
-carries one of three fixed scope sets:
+carries one of four fixed scope sets:
 
 | Scope set | Request body | What the token can do |
 |---|---|---|
 | `read` | `"decide": false` (the default) | Read what a workspace viewer reads. |
 | `read`, `approvals:decide` | `"decide": true` | Also decide approvals, as its owner with the owner's current role. |
 | `read`, `runs:execute` | `"start_runs": true` | Also what the agent-runner role may do, such as starting and forking agent runs (`POST /agent/runs`), simulating policy, calling the read tools of a connected MCP server, and proposing world-model facts (recorded as an agent's, which its owner may then accept or reject in the browser). It cannot record a world-model decision, which would be stored as the person's own. |
+| `read`, `runs:execute`, `runners:register` | `"start_runs": true, "register_runners": true` | Also register [external runners](#external-runners) of its owner. |
 
 ```bash
 curl -fsS -X POST https://<host>/api/auth/personal-tokens \
@@ -902,6 +903,29 @@ it reads the token from an environment variable whose name it is given, never
 from a command-line argument or a file it writes. `scf-cli board`, `specs`,
 `approvals` and `runs` read `SCF_TOKEN`, or the variable `--token-env <NAME>`
 names (for example `TERVIN_FORGE_TOKEN`), and never print it.
+
+### External runners
+
+An external runner executes an SCF run on a machine SCF does not control, such as a developer's own
+([the protocol](../architecture/runner-protocol.md)). It is off by default. Outside development it takes
+two decisions: the operator sets `SCF_RUNNER_PROTOCOL_ENABLED=true`, and an administrator opts the
+workspace in with `PUT /runner/opt-in`.
+
+What SCF then holds to:
+
+- Only a personal token with `runners:register` registers a runner. A runner leases only the runs its
+  owner started, unless the opt-in sets `any_runner`.
+- A runner never gets a source-control credential. SCF checks its commits and opens the pull request.
+- Its change always opens a `pr` gate for a person, and is never integrated automatically.
+- A run governed by a workflow keeps every check, the independent reviewer and the adversary. That the
+  reviewer is of another model family rests on the model the runner reports; without one, a person decides.
+- Registrations, leases, refused leases and changes of the opt-in are in the audit chain.
+- Turning the opt-in off ends every parked and leased run of the workspace.
+
+What SCF does not control is everything on the runner's machine: its sandbox, network, tools, model,
+other files and credentials, and whether a person is present. Unattended execution on a desktop is the
+runner's concern, not SCF's. SCF records what the runner reports as its report, never as verified, and
+the run's text leaves SCF for that machine. Opt in only where that is acceptable for the code involved.
 
 ### Device sign-in: a token for the CLI without pasting a key
 

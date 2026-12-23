@@ -17,34 +17,51 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, select, update
+from sqlalchemy import CursorResult, Select, false, select, update
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, permissions_for
 from scf_api.observability.redaction import redact_text
 from scf_api.services.run_record import RunEventSink
 from scf_contracts import AgentRunResult, RunEventDraft, RunEventType, RunStatus
+from scf_contracts.audit import AuditEvent
 from scf_contracts.enums import RunStopReason, UserRole
 from scf_contracts.run_events import OBSERVED_BY_SCF
+from scf_db.audit.writer import SqlAuditWriter
 from scf_db.factory_pause import pauses_in_force
-from scf_db.models import AgentRun, ExternalRun, ExternalRunner, User
+from scf_db.models import (
+    AgentRun,
+    ExternalRun,
+    ExternalRunner,
+    ExternalRunnerOptIn,
+    User,
+    WorkflowRun,
+)
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.task_board import agent_run_ended, agent_run_started
 
 __all__ = [
+    "GOVERNED_WAIT",
     "LEASE_EXPIRED",
+    "OPT_IN_REVOKED",
+    "RUNNER_REPORT_KEY",
     "RUNNER_RESULT_PATH",
     "RUNNER_TOKEN_PREFIX",
+    "WAITED_TOO_LONG",
+    "WORKFLOW_LEFT",
     "Lease",
     "RunnerCaller",
     "claim_end",
     "end_external_run",
+    "end_revoked_runs",
+    "end_unawaited_runs",
     "expire_leases",
     "lease_run",
     "may_run",
     "observer_of",
     "renew_lease",
     "runner_sink",
+    "runners_allowed",
     "verify_runner_token",
 ]
 
@@ -53,6 +70,14 @@ RUNNER_TOKEN_PREFIX = "scf_runner_"
 #: The result route's path, for its own body bound: the bundle comes with the result.
 RUNNER_RESULT_PATH = r"/runner/runs/[^/]+/result"
 LEASE_EXPIRED = "runner lease expired"
+OPT_IN_REVOKED = "runner opt-in revoked"
+WORKFLOW_LEFT = "the workflow no longer waits for this run"
+WAITED_TOO_LONG = "no external runner finished the run in time"
+#: How long a workflow's agent step waits for a runner: under the two hours the workflow
+#: allows the step, so the step ends with a reason and not with a timeout (#264).
+GOVERNED_WAIT = timedelta(minutes=110)
+#: The artifact that holds what the runner said about its own run (#262).
+RUNNER_REPORT_KEY = "runner_reported"
 
 SessionFactory = Callable[[], Session]
 
@@ -103,6 +128,21 @@ def may_run(user: User | None, workspace_id: uuid.UUID) -> bool:
     )
 
 
+def _opt_in(session: Session, workspace_id: uuid.UUID) -> ExternalRunnerOptIn | None:
+    return session.scalar(
+        select(ExternalRunnerOptIn).where(ExternalRunnerOptIn.workspace_id == workspace_id)
+    )
+
+
+def runners_allowed(session: Session, workspace_id: uuid.UUID, environment: str) -> bool:
+    """Whether the workspace allows external runners (#263): what its administrator set.
+
+    Where nobody set anything only development allows them, whose switch is enough (#208).
+    """
+    row = _opt_in(session, workspace_id)
+    return row.enabled if row is not None else environment == "development"
+
+
 def _factory(session: Session) -> SessionFactory:
     bind = session.get_bind()
     return lambda: Session(bind)
@@ -124,8 +164,10 @@ def lease_run(
 ) -> Lease | None:
     """Lease the parked run ``run_id``, or the longest parked one; ``None`` if there is none.
 
-    A run the factory is paused for stays parked (#610).
+    Only the runs the runner's owner started, unless the workspace's opt-in lets any runner
+    take them (#263). A run the factory is paused for stays parked (#610).
     """
+    opt_in = _opt_in(session, runner.workspace_id)
     parked = (
         select(ExternalRun.id, ExternalRun.agent_run_id)
         .where(
@@ -138,6 +180,8 @@ def lease_run(
         .order_by(ExternalRun.created_at, ExternalRun.id)
         .limit(10)
     )
+    if opt_in is None or not opt_in.any_runner:
+        parked = parked.where(ExternalRun.started_by == runner.owner_user_id)
     if run_id is not None:
         parked = parked.where(ExternalRun.agent_run_id == run_id)
     for lease_id, agent_run_id in session.execute(parked).all():
@@ -166,6 +210,16 @@ def lease_run(
         run.status = DbRunStatus.RUNNING
         run.started_at = now
         agent_run_started(session, run)
+        SqlAuditWriter(session).emit(
+            AuditEvent(
+                workspace_id=run.workspace_id,
+                action="external_runner.leased",
+                actor_id=runner.owner_user_id,
+                target_type="agent_run",
+                target_id=run.id,
+                details={"runner_id": str(runner.id)},
+            )
+        )
         session.commit()
         observer = observer_of(runner.id)
         RunEventSink(
@@ -274,8 +328,8 @@ def end_external_run(
     run = session.get(AgentRun, run_id)
     if run is None or run.completed_at is not None:
         return False
-    # A run with no workflow run passed no gate, and its record says so (#277).
-    result.artifacts |= {"governance": "none"}
+    if run.workflow_run_id is None:  # it passed no gate, and its record says so (#277)
+        result.artifacts |= {"governance": "none"}
     done = result.status is RunStatus.SUCCEEDED
     draft = RunEventDraft(
         type=RunEventType.THREAD_COMPLETED if done else RunEventType.THREAD_FAILED,
@@ -301,6 +355,72 @@ def end_external_run(
     run.completed_at = datetime.now(UTC)
     session.commit()
     return True
+
+
+def end_revoked_runs(session: Session, workspace_id: uuid.UUID | None = None) -> int:
+    """End each parked or leased run of a workspace that turned runners off; how many (#263).
+
+    A run whose bundle was already accepted is closed out. The sweep repeats this for all
+    workspaces, for a lease or a run that came in as the opt-in was turned off.
+    """
+    revoked = (
+        select(ExternalRun.agent_run_id, ExternalRun.runner_id)
+        .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
+        .join(ExternalRunnerOptIn, ExternalRunnerOptIn.workspace_id == ExternalRun.workspace_id)
+        .where(
+            ExternalRunnerOptIn.enabled == false(),
+            ExternalRun.bundle.is_(None),
+            AgentRun.completed_at.is_(None),
+        )
+    )
+    if workspace_id is not None:
+        revoked = revoked.where(ExternalRun.workspace_id == workspace_id)
+    return _end_unbundled(session, revoked, OPT_IN_REVOKED)
+
+
+def end_unawaited_runs(session: Session, *, now: datetime | None = None) -> int:
+    """End each run whose workflow no longer waits for it, or has waited long enough; how many.
+
+    The workflow left its agent step (a person cancelled it, or its worker died), or no
+    runner finished the run in :data:`GOVERNED_WAIT` (#264).
+    """
+    governed = (
+        select(ExternalRun.agent_run_id, ExternalRun.runner_id)
+        .join(AgentRun, AgentRun.id == ExternalRun.agent_run_id)
+        .join(WorkflowRun, WorkflowRun.id == AgentRun.workflow_run_id)
+        .where(ExternalRun.bundle.is_(None), AgentRun.completed_at.is_(None))
+    )
+    left = governed.where(WorkflowRun.current_state != "executing")
+    late = governed.where(ExternalRun.created_at < (now or datetime.now(UTC)) - GOVERNED_WAIT)
+    return _end_unbundled(session, left, WORKFLOW_LEFT) + _end_unbundled(
+        session, late, WAITED_TOO_LONG
+    )
+
+
+def _end_unbundled(session: Session, runs: Select[uuid.UUID, uuid.UUID | None], reason: str) -> int:
+    """End each of ``runs`` (its id and its runner's) as failed, unless a bundle came in."""
+    ended = 0
+    for run_id, runner_id in session.execute(runs).all():
+        still = _changed(
+            session,
+            update(ExternalRun)
+            .where(ExternalRun.agent_run_id == run_id, ExternalRun.bundle.is_(None))
+            .values(ended_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False),
+        )
+        session.commit()
+        if not still:  # its bundle came in meanwhile
+            continue
+        failed = AgentRunResult(
+            run_id=run_id,
+            status=RunStatus.FAILED,
+            error=reason,
+            stop_reason=RunStopReason.ERROR,
+            stop_detail=reason,
+            artifacts={"executed_by": observer_of(runner_id)} if runner_id else {},
+        )
+        ended += end_external_run(session, run_id, failed, observed_by=OBSERVED_BY_SCF)
+    return ended
 
 
 def expire_leases(session: Session, *, now: datetime | None = None) -> int:

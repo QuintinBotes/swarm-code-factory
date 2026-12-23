@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import tracemalloc
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,6 +31,7 @@ from scf_world import (
 )
 from scf_world.export import Counts, ExportFormat, export_facts, export_vocabulary
 from scf_world.ledger import ALSO_ENTERED
+from scf_world.linking import refresh_links
 from scf_world.removal import plan_removal, remove_fact
 
 BASE = f"urn:scf:{WS}:"
@@ -247,6 +249,33 @@ def test_a_dispute_that_follows_from_another_relation(world) -> None:
     assert set(graph.subjects(scf("disputed"), Literal(True))) == {node(i) for i in disputed}
 
 
+def test_what_the_vocabulary_rules_out_is_disputed_too(world) -> None:
+    """Both ways at once, the wrong kind of thing, and two kinds that exclude each other."""
+    world.create_class(WS, key="place", label="Place")
+    world.create_class(WS, key="person", label="Person", disjoint_with=["place"])
+    for key, more in (("under", {"asymmetric": True}), ("hosts", {})):
+        world.create_relation(WS, key=key, label=key, kind=RelationKind.STATE, **more)
+    say(world, "under", "Bo", key="under", subject="Ana", thing=True)
+    say(world, "under", "Ana", key="under", subject="Bo", thing=True)
+    say(world, "hosts", "a party", key="hosts", subject="Cy", subject_type="person")
+    hosts = world.get_relation(WS, "hosts")
+    world.update_relation(WS, replace(hosts, domain_class="place"))
+    for kind in ("person", "place"):
+        say(world, "is a", kind, subject="Di")
+    refresh_links(world, WS)
+    say(world, "is hosted in", "Berlin")
+
+    conflicts = world.conflicts(WS)
+    assert {c.kind for c in conflicts} == {"both_ways", "wrong_kind", "exclusive_kinds"}
+    disputed = {node(fact_id) for c in conflicts for fact_id in c.fact_ids}
+    assert set(exported(world)[0].subjects(scf("disputed"), Literal(True))) == disputed
+
+    [apart] = [c for c in conflicts if c.kind == "exclusive_kinds"]
+    world.dismiss_conflict(WS, apart.key, actor="user:a")
+    left = disputed - {node(fact_id) for fact_id in apart.fact_ids}
+    assert set(exported(world)[0].subjects(scf("disputed"), Literal(True))) == left
+
+
 def test_merged_things_are_one_and_a_marker_is_no_quote(world, clock) -> None:
     say(world, "is hosted in", "Berlin")
     noted = say(world, "is owned by", "Ana", subject="Apollo Project")
@@ -357,7 +386,10 @@ def test_the_vocabulary_is_owl(service, format) -> None:
     )
     assert set(graph.objects(relation("known_as"), RDF.type)) == {OWL.DatatypeProperty}
     relations = set(graph.subjects(scf("relationKind")))
-    assert counts.things == 3 + len(relations) == 3 + 5
+    # The two built-in relations come with them.
+    own = {"leads", "led_by", "near", "heads"}
+    assert relations == {relation(key) for key in own | {"known_as", "label"}}
+    assert counts.things == 3 + len(relations)
 
 
 def test_an_address_of_a_standard_vocabulary_is_used_when_it_is_one(service) -> None:
