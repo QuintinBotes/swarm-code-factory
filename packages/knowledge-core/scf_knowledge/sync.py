@@ -345,14 +345,14 @@ class FileReading:
                 raise ReaderUnavailableError
             text = str(self._ask(path.rsplit("/", 1)[-1], data)["text"])
         except FileRefusedError as exc:
-            self.refused[path] = (mark, str(exc), 0)
+            self._refuse(path, (mark, str(exc), 0))
             return None, str(exc)
         except ReaderUnavailableError as exc:
             self._gone = True
             if isinstance(exc, ReaderLostError):
                 lost = (before[2] if before else 0) + 1
                 reason = READER_STOPPED if lost >= MAX_LOST else None
-                self.refused[path] = (mark, reason, lost)
+                self._refuse(path, (mark, reason, lost))
                 if reason is not None:
                     return None, reason
             self.kept.add(path)
@@ -361,9 +361,16 @@ class FileReading:
         self.marks[path] = mark
         return text, None
 
+    def _refuse(self, path: str, refusal: Refusal) -> None:
+        """Stored at once: a sync that is stopped, such as by its time limit, never gets to
+        :meth:`done`, and would ask for the same files each time."""
+        self.refused[path] = refusal
+        if self._store:
+            self._store.keep_refused(self._source, self._refused | self.refused)
+
     def done(self, looked_at: Collection[str] | None = None) -> None:
-        """Have the store know what was refused: of the whole source, or of the files at
-        ``looked_at``, which may be gone."""
+        """Have the store forget the refusals that no longer hold: of the whole source, or of
+        the files at ``looked_at``, which may be gone."""
         rest = {
             path: refusal
             for path, refusal in self._refused.items()

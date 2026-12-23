@@ -20,7 +20,7 @@ from scf_knowledge.service import KnowledgeService
 from scf_knowledge.stores import PgVectorStore
 from scf_knowledge.sync import NO_FILE_READER, READER_STOPPED, FileReading, sync_source
 from scf_reader import server
-from scf_reader.client import READER_URL_ENV, ReaderLostError
+from scf_reader.client import READER_URL_ENV, FileRefusedError, ReaderLostError
 
 SOURCE = uuid.UUID(int=2)
 
@@ -132,6 +132,35 @@ def test_a_refused_file_is_asked_for_again_only_when_it_changes(
     broken.unlink()
     sync_source(store, str(SOURCE), tmp_path)
     assert store.files_refused(str(SOURCE)) == {}
+
+
+def test_a_sync_that_is_stopped_remembers_what_was_refused(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = []
+
+    class Stopped(Exception):
+        """As the worker's time limit."""
+
+    def ask(name: str, data: bytes) -> dict[str, str]:
+        asked.append(name)
+        if name == "c.pdf" and stops:
+            raise Stopped
+        raise FileRefusedError("it is broken")
+
+    monkeypatch.setattr(FileReading.__init__, "__kwdefaults__", {"ask": ask})
+    store = PgVectorStore(factory, None)
+    stops = False
+    (tmp_path / "z.pdf").write_bytes(b"%PDF-z")
+    sync_source(store, str(SOURCE), tmp_path)
+    stops = True
+    for name in ("a.pdf", "b.pdf", "c.pdf"):
+        (tmp_path / name).write_bytes(name.encode())
+    for _ in range(2):
+        with pytest.raises(Stopped):
+            sync_source(store, str(SOURCE), tmp_path)
+    assert asked == ["z.pdf", "a.pdf", "b.pdf", "c.pdf", "c.pdf"]
+    assert set(store.files_refused(str(SOURCE))) == {"a.pdf", "b.pdf", "z.pdf"}
 
 
 def test_a_file_that_stops_the_reader_is_left_out_after_three_times(
