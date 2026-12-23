@@ -729,6 +729,20 @@ def test_the_specifications_statement_is_listed_but_never_stands_in_for_scfs_own
     assert client.get(f"/approvals/{approval_id}/attestation").json()["id"] == str(own_id)
 
 
+def test_scfs_statement_names_the_policy_file_the_run_read(factory, signer) -> None:
+    run_id = _seed_run(factory)
+    _record_change(factory, run_id, head=HEAD)
+    with factory() as s:
+        agent = s.query(AgentRun).filter(AgentRun.workflow_run_id == run_id).one()
+        artifacts = {**agent.output["artifacts"], "policy_sha256": "e" * 64}
+        agent.output = {**agent.output, "artifacts": artifacts}
+        s.commit()
+
+    statement = _statement_of(factory, _mint(factory, signer, run_id))
+
+    assert statement.predicate["policy_version_hash"] == "e" * 64
+
+
 def test_the_pull_request_statement_names_the_ref_too(factory, signer) -> None:
     run_id = _seed_run(factory)
     _record_change(factory, run_id, head=HEAD)

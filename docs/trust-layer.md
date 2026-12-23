@@ -964,7 +964,8 @@ Envelope) wrapping an [in-toto v1 Statement](https://github.com/in-toto/attestat
 whose predicate (`ChangesetProvenance`) records the agent role and model, the
 model version the provider reported, the spec revision the prompt was built
 against, the sandbox isolation tier the commands executed under, a content hash
-of the policy in effect, the ordered tool names invoked (names only — no
+of the policy file (of an empty policy in statements signed before #1068, or when
+the repository has none), the ordered tool names invoked (names only — no
 arguments, since an attestation may be exported outside the trust boundary the
 raw step log lives in), the human approver, the linked workflow/agent run, the
 PR numbers, and the spec key/version.

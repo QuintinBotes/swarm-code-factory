@@ -393,6 +393,8 @@ class AttestationService:
         spec_key, spec_version, link_prs = spec_and_prs(self._session, workspace_id, run.task_id)
         resolved_prs = pr_numbers if pr_numbers is not None else link_prs
         prompt_spec_revision = self._prompt_spec_revision(workspace_id, spec_key, spec_version)
+        # The digest of the policy file, when the run recorded one with this commit (#1068).
+        policy_digest = artifacts.get(POLICY_SHA256_KEY) if recorded and policy is None else None
         policy_source = policy if policy is not None else _run_policy(run)
 
         external = self._external_execution(agent)
@@ -403,7 +405,7 @@ class AttestationService:
             model_version=None if external else _model_version(agent.output),
             prompt_spec_revision=prompt_spec_revision,
             sandbox_tier=None if external else SandboxKind(agent.sandbox_kind.value),
-            policy_version_hash=compute_policy_version_hash(policy_source),
+            policy_version_hash=policy_digest or compute_policy_version_hash(policy_source),
             tool_calls=[] if external else _tool_calls(agent.steps),
             human_approver=human_approver,
             policy_approver=policy_approver,
