@@ -18,7 +18,7 @@ Unlike a GitHub App token, a GitLab token cannot be narrowed per step: every ste
 
 ## Connecting a project
 
-Connecting (`connect_gitlab` in `scf_api.services.gitlab_repositories`, which `POST /integration/repositories` calls for `gitlab` once #372 lands) checks the token first: SCF reads `GET /api/v4/projects/<group>%2F<project>` with it and stores the project's numeric id. A token that cannot read the project (401, 403 or 404) is refused with 422 and nothing is stored.
+No route or screen connects a GitLab project yet: `POST /integration/repositories` refuses `gitlab`. The code for it is `connect_gitlab` in `scf_api.services.gitlab_repositories`. It checks the token first: SCF reads `GET /api/v4/projects/<group>%2F<project>` with it and stores the project's numeric id. A token that cannot read the project (401, 403 or 404) is refused with 422 and nothing is stored.
 
 - **gitlab.com**: the default base URL, `https://gitlab.com`.
 - **Self-managed**: give the instance's base URL, for example `https://gitlab.example.com` (SCF adds `/api/v4`). It must be `https` and resolve to a public address.

@@ -59,28 +59,73 @@ RRF-only ordering).
 ## Bring your own board
 
 SCF ships a native board, but if your team lives in Jira, Linear, or another
-tool, SCF can **sync work to it** through a pluggable **project-management
-adapter** seam (`scf_integrations.pm`). Every adapter implements the same
-`PMAdapter` contract, so the sync engine, change-hashing, and conflict handling
-are identical across providers.
+tool, SCF can **take work from it** through a pluggable **project-management
+adapter** seam (`scf_integrations.pm`), and four of them can start runs and hear back
+about them. Every adapter implements the same `PMAdapter` contract, so the sync engine,
+change-hashing, and conflict handling are identical across providers.
 
-### Supported providers
+### What each tracker supports
 
-| Provider | Identifier |
-|----------|-----------|
-| Jira | `jira` |
-| Linear | `linear` |
-| Asana | `asana` |
-| Monday.com | `monday` |
-| GitHub Issues | `github_issues` |
-| GitHub Projects | `github_projects` |
-| ClickUp | `clickup` |
-| Trello | `trello` |
-| GitLab | `gitlab` |
-| **Generic** (config-driven, for any other board) | `generic` |
+| Tracker | Identifier | Connect | Webhook events | Label starts a run | Run write-back | Polling |
+| --- | --- | --- | --- | --- | --- | --- |
+| GitHub Issues | `github_issues` | yes | yes | yes | comment, status | yes |
+| GitLab | `gitlab` | yes | yes | yes | comment, status, link | yes |
+| Jira | `jira` | yes | custom header | yes | comment, status, link | yes |
+| Linear | `linear` | yes | SCF's secret | yes | comment, status, link | yes |
+| GitHub Projects | `github_projects` | yes | yes | no | no | no |
+| Asana | `asana` | yes | not yet | no | no | no |
+| Monday.com | `monday` | yes | not yet | no | no | no |
+| ClickUp | `clickup` | yes | not yet | no | no | no |
+| Trello | `trello` | yes | not yet | no | no | no |
+| Generic (any other board) | `generic` | not yet | no | no | no | no |
 
-The **generic** connector maps a board's fields declaratively, so you can wire
-up a tool that doesn't have a dedicated adapter without writing code.
+- **Connect**: SCF stores the connection and its credentials. For `generic` the connection is
+  stored too, but the API has no field for the mapping the connector needs, so nothing works
+  after that. For Asana and GitHub Projects, create the connection through the API with
+  `auth_type` `oauth`: a token entered as `api_token`, which is what the screen sends, goes out
+  without the `Bearer` prefix.
+- **Webhook events**: an issue changed in the tracker reaches SCF at once. SCF makes the secret
+  and you enter it at the tracker.
+  - *Custom header*: the sender must put the secret in the header `X-SCF-PM-Secret`.
+  - *SCF's secret*: the webhook must be created with the secret SCF shows, because SCF checks
+    `Linear-Signature` with it and can't store a secret Linear made.
+  - *Not yet*: SCF has a signature check, but the tracker's webhook can't be set up. SCF doesn't
+    answer the handshake of Asana and Monday.com, can't store the secret ClickUp makes, and
+    doesn't keep the callback address that Trello signs.
+- **Label starts a run**: see
+  [who may start a run with a label](#who-may-start-a-run-with-a-label).
+- **Run write-back**: SCF comments on the issue when a run it started opens a pull request or
+  stops. *Status* also moves the issue, only if `dispatch.status_on_pr_opened` is set. *Link*
+  also attaches the pull request to the issue; on GitHub Issues the comment has the address. An
+  inbound-only or disabled connection gets no write-back.
+- **Polling**: every 15 minutes (`SCF_PM_POLL_INTERVAL_SECONDS`) SCF asks the tracker what
+  changed, to find events that never arrived. Polling never starts a run: it lists the missed
+  label so a person can start it.
+
+Editing a task on SCF's board does **not** change the issue in the tracker. An automation can
+create a tracker issue; apart from the write-back above, nothing else goes out.
+
+**Tested only against stand-ins.** The tests of every tracker in this table replay recorded or
+hand-written answers. No test talks to a real tracker.
+
+### What each code host supports
+
+| Code host | Identifier | Connect | Clone, push, pull request | CI verdict | Incoming events | Integration queue |
+| --- | --- | --- | --- | --- | --- | --- |
+| GitHub | `github` | yes | yes | yes | push, pull request, review, CI | yes |
+| GitLab | `gitlab` | not yet | yes | yes | push | no |
+| Bitbucket | `bitbucket` | no | no | no | no | no |
+
+- **Connect**: GitHub repositories are connected through a GitHub App
+  (`POST /integration/repositories`). For GitLab the code that checks and stores a project
+  exists, but no route or screen calls it yet; see [GitLab as a code host](./gitlab.md).
+- **CI verdict**: read from the code host when the `pr` approval is applied, not by polling.
+- **Incoming events**: a GitLab push event arrives through a GitLab *tracker* connection and only
+  refreshes the knowledge index. Merge request and pipeline events are ignored.
+
+GitHub has a live test lane, which is skipped without credentials
+([`RELEASE_READINESS.md`](../../RELEASE_READINESS.md)). GitLab was tested only against a
+stand-in.
 
 ### Connecting a board
 
@@ -90,9 +135,26 @@ up a tool that doesn't have a dedicated adapter without writing code.
    private network, the operator first adds its host to `SCF_OUTBOUND_ALLOWLIST`
    ([security.md](../self-hosting/security.md)).
 3. Map your workspace/project and status columns to SCF's states.
-4. The **sync engine** reconciles work items in both directions, using content
+4. The **sync engine** brings the tracker's issues onto SCF's board, using content
    hashing to detect changes and a deterministic conflict policy so a two-sided
    edit never silently clobbers one side.
+
+### How routes map boards to repositories
+
+A route says which repository a board's work goes to. A board is a tracker connection or one of
+SCF's own projects. Administrators manage routes with `/integration/routes` (`POST`, `PATCH`,
+`DELETE`); `GET /integration/routes/map` shows them all, and
+`POST /integration/routes/resolve` shows where an issue would go without starting anything.
+
+- **Match.** A route can test `labels` (any one of them), `jira_component`, `linear_team`,
+  `linear_project`, `project_field` (a GitHub Projects field and value) and `repository` (GitHub
+  Issues). Every key that is set must hold; upper and lower case are the same. A route with no keys
+  matches everything. SCF never reads the title or description to choose a repository.
+- **Order.** The lowest `priority` number is tried first. If two routes match at the same
+  priority, the issue is `ambiguous`; if none matches, it is `unroutable`. Neither starts a run.
+- **Targets.** A route names one or more connected repositories of the workspace, exactly one of
+  them `primary`, each with an optional base branch. Several targets need the durable engine and
+  an issue labelled to start a run, and all must be on one code host.
 
 ### Receiving events: the webhook secret
 

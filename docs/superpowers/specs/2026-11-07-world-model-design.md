@@ -1,7 +1,10 @@
 # H — World model (utopia++)
 
 **Date:** 2026-11-07
-**Status:** H1 approved. H2 approved (§11, 2026-12-10). H3 and H4 Approved (§12, 2026-12-22).
+**Status:** Built: H1, H2 (§11, approved 2026-12-10), and H3 and H4 as far as §12 designs them
+(approved 2026-12-22). Two parts are built but not in use: #767 is off until the owner approves it,
+and #788 waits for a Chinese reader. Not built: actions, incremental reasoning and the other parts
+§12.18 leaves out.
 **Depends on:** nothing (uses `forge_contracts.ModelClient`, `forge_db`, existing RBAC and audit)
 **Blocks:** I (MCP server), J (context and memory)
 **Decisions:** ADR-0003 (rebuild, not embed), ADR-0004 (bitemporal ledger on Postgres), ADR-0005
@@ -233,10 +236,10 @@ Utopia lists decision replay as "in development" and has no code for it. Forge s
 
 | Phase | Scope | Status |
 |---|---|---|
-| **H1** | Everything in §3 and §5–§10 | Implementation-ready |
-| **H2** | Reading in the background, linking to the vocabulary, dates, duplicates, typed values, business rules, removal and measured opinions: **§11 is the design** (#759–#771). Importing standard vocabularies moved to #787 | Approved |
-| **H3** | Actions with typed params, grants, preview and an execution gate wired to forge policy + approvals (utopia ADR 0034 proposed, unbuilt); scenarios (what-if on a forked `as_of`); chat with `[n]` citations and the two-axis system prompt; RDF + PROV-O export; ask-the-data (one SELECT, read-only session, 10 s timeout). **§12 is the design**, without the actions (§12.18) | Approved 2026-12-22 |
-| **H4** | Incremental reasoning and versioned proofs; parallel extraction with per-task model routing through forge's cost router; bitemporal full text and `at`-aware retrieval; connectors via existing PM adapters. **§12 is the design**, for past search and connectors (§12.18) | Approved 2026-12-22 |
+| **H1** | Everything in §3 and §5–§10 | Built |
+| **H2** | Reading in the background, linking to the vocabulary, dates, duplicates, typed values, business rules, removal and measured opinions: **§11 is the design** (#759–#771). Importing standard vocabularies moved to #787 | Built; #767 is off until the owner approves it |
+| **H3** | Actions with typed params, grants, preview and an execution gate wired to forge policy + approvals (utopia ADR 0034 proposed, unbuilt); scenarios (what-if on a forked `as_of`); chat with `[n]` citations and the two-axis system prompt; RDF + PROV-O export; ask-the-data (one SELECT, read-only session, 10 s timeout). **§12 is the design**, without the actions (§12.18) | Built, without the actions |
+| **H4** | Incremental reasoning and versioned proofs; parallel extraction with per-task model routing through forge's cost router; bitemporal full text and `at`-aware retrieval; connectors via existing PM adapters. **§12 is the design**, for past search and connectors (§12.18) | Past search and connectors built |
 
 ## 5. Components (H1)
 
