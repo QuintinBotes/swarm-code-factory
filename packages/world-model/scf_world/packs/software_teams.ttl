@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+# Written for SCF from general knowledge of the field, not from a published vocabulary (ADR-0010).
+@prefix dct: <http://purl.org/dc/terms/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix scf: <urn:scf:vocab:> .
+@prefix : <urn:scf:pack:software-teams:> .
+
+<urn:scf:pack:software-teams> a owl:Ontology ;
+    dct:title "Software teams" ;
+    dct:source "Written for SCF" ;
+    dct:license "Apache-2.0" .
+
+:person a owl:Class ; rdfs:label "Person" ; owl:disjointWith :team , :service , :repository .
+:team a owl:Class ; rdfs:label "Team" ; owl:disjointWith :service , :repository .
+:service a owl:Class ; rdfs:label "Service" ; owl:disjointWith :repository .
+:repository a owl:Class ; rdfs:label "Repository" .
+:release a owl:Class ; rdfs:label "Release" .
+:incident a owl:Class ; rdfs:label "Incident" .
+:environment a owl:Class ; rdfs:label "Environment" .
+:requirement a owl:Class ; rdfs:label "Requirement" .
+:decision a owl:Class ; rdfs:label "Decision" .
+
+:member_of a owl:ObjectProperty ; rdfs:label "member of" ;
+    rdfs:domain :person ; rdfs:range :team ; owl:inverseOf :has_member .
+:has_member a owl:ObjectProperty ; rdfs:label "has member" ;
+    rdfs:domain :team ; rdfs:range :person ; owl:inverseOf :member_of .
+:leads a owl:ObjectProperty ; rdfs:label "leads" ;
+    rdfs:domain :person ; rdfs:range :team ; rdfs:subPropertyOf :member_of .
+:reports_to a owl:ObjectProperty ; rdfs:label "reports to" ;
+    rdfs:domain :person ; rdfs:range :person ; scf:oneValueAtATime true .
+
+:owned_by a owl:ObjectProperty ; rdfs:label "owned by" ;
+    rdfs:domain :service ; rdfs:range :team ; scf:oneValueAtATime true .
+:on_call_for a owl:ObjectProperty ; rdfs:label "on call for" ;
+    rdfs:domain :person ; rdfs:range :service .
+:depends_on a owl:ObjectProperty ; rdfs:label "depends on" ;
+    rdfs:domain :service ; rdfs:range :service .
+:built_from a owl:ObjectProperty ; rdfs:label "built from" ;
+    rdfs:domain :service ; rdfs:range :repository .
+:written_in a owl:DatatypeProperty ; rdfs:label "written in" ; rdfs:domain :repository .
+:runs_in a owl:ObjectProperty ; rdfs:label "runs in" ;
+    rdfs:domain :service ; rdfs:range :environment .
+
+:release_of a owl:ObjectProperty ; rdfs:label "release of" ;
+    rdfs:domain :release ; rdfs:range :service ; scf:relationKind "eternal" .
+:released_on a owl:DatatypeProperty ; rdfs:label "released on" ;
+    rdfs:domain :release ; scf:relationKind "eternal" .
+:deployed_to a owl:ObjectProperty ; rdfs:label "deployed to" ;
+    rdfs:domain :release ; rdfs:range :environment ; scf:relationKind "event" .
+
+:affected a owl:ObjectProperty ; rdfs:label "affected" ;
+    rdfs:domain :incident ; rdfs:range :service ; scf:relationKind "event" .
+:caused_by a owl:ObjectProperty ; rdfs:label "caused by" ;
+    rdfs:domain :incident ; rdfs:range :release ; scf:relationKind "eternal" .
+
+:requirement_for a owl:ObjectProperty ; rdfs:label "requirement for" ;
+    rdfs:domain :requirement ; rdfs:range :service .
+:implemented_in a owl:ObjectProperty ; rdfs:label "implemented in" ;
+    rdfs:domain :requirement ; rdfs:range :release .
+:decided_by a owl:ObjectProperty ; rdfs:label "decided by" ;
+    rdfs:domain :decision ; rdfs:range :person ; scf:relationKind "event" .
+:decision_about a owl:ObjectProperty ; rdfs:label "decision about" ;
+    rdfs:domain :decision ; rdfs:range :service ; scf:relationKind "eternal" .

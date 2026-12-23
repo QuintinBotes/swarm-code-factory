@@ -80,6 +80,8 @@ ADDED_SINCE_THE_RENAME = frozenset(
         "scf_dependency_up",
         "scf_database_connections_ratio",
         "scf_health_sampled_at_seconds",
+        "scf_backup_ok",
+        "scf_backup_due_timestamp_seconds",
     }
 )
 

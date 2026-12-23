@@ -33,6 +33,7 @@ from scf_world.ledger import (
     normalise_phrase,
 )
 from scf_world.repository import _proposal_data
+from scf_world.table_links import TABLE_KINDS
 
 if TYPE_CHECKING:
     from scf_world.service import WorldModelService
@@ -182,6 +183,8 @@ def _question(
         use = linking.uses_of(world, workspace_id, [proposal])[proposal.id]
         quotes = list(use.quotes)
         change = f"Facts that use these words are read this way: {use.uses} now."
+        if proposal.payload.get("kind") in TABLE_KINDS:
+            change = "Questions about the database read it this way. No fact changes."
     elif proposal.kind == "merge":
         ends = [uuid.UUID(proposal.payload[end]) for end in ("survivor_id", "merged_id")]
         change = "The two become one thing, with the facts of both."
@@ -291,6 +294,8 @@ def _in_words(
         elif proposal.kind == "link":
             way = ", the other way round" if said.get("inverse") else ""
             words = f"“{said.get('phrase')}” means {said.get('target_key')}{way}"
+            if said.get("kind") in TABLE_KINDS:
+                words = f"In a database, the {said['kind']} {words}"
         elif proposal.kind == "vocabulary":
             what = "kind of thing" if said.get("kind") == "class" else "relation"
             words = f"“{said.get('phrase')}” is a {what} to add to the vocabulary"

@@ -10,7 +10,7 @@ immediately before** and a **pinned version you can roll back to**.
 2. Take a full backup and confirm it completed — see [backup.md](backup.md):
 
    ```bash
-   deploy/scripts/backup.sh ./backups
+   deploy/scripts/backup.sh ./backups      # must end with OK, and exit 0
    ```
 
 3. Record the version you are on so you can roll back to it:
@@ -99,6 +99,16 @@ It never writes to the base branch. Claims end when the run finishes or is cance
 5 hours after its last station. `GET /workflow/claims?repo=owner/name` lists them. Runs
 already in flight keep the version they started with. A worker from before #183 ends a
 version 2 run at `claim` (`not_configured`), so upgrade the workers first.
+
+Migration `0115_workspace_deletion` (#949) builds fourteen indexes. While it runs, it
+**blocks writes to `workflow_run`, `agent_run`, `cost_event`, `approval_request`,
+`pm_task_link`, `world_fact`, `world_fact_link`, `world_derivation`, `world_proposal` and
+`world_check`**, so runs, board syncs and reading into the world model wait for it. That
+takes seconds on most installations. With millions of cost events or facts,
+[pause the factory](factory-pause.md) first and upgrade at a quiet time.
+
+Since the same release, a request to the API that waits more than 3 seconds for a locked
+row is answered `503` with a `Retry-After` header instead of waiting on.
 
 ## Upgrading Temporal from `auto-setup` 1.25.2 (#377)
 
@@ -252,6 +262,13 @@ a server on a private address is refused until you allow it. Follow
 store each server's token in its workspace's vault and add private host names to
 `SCF_OUTBOUND_ALLOWLIST` before you upgrade; after it, register each connection with its
 `auth.token_ref` through the API. Registering one that authenticates needs the admin role.
+
+## Sandbox pods wait for their network policy
+
+With `SCF_SANDBOX_BACKEND=kubernetes`, a run now fails when its sandbox pod can still reach
+the network 30 seconds after it starts. Before you upgrade, check that the sandbox namespace
+has a NetworkPolicy that denies egress and that your network plugin applies it
+([security.md](security.md#kubernetes-pod-backend-233)).
 
 ## Logger names
 

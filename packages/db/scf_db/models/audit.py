@@ -28,7 +28,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from sqlalchemy import BigInteger, ForeignKey, Index, String, Text, Uuid, event
+from sqlalchemy import BigInteger, Index, String, Text, Uuid, event
 from sqlalchemy.orm import Mapped, mapped_column
 
 from scf_db.base import WorkspaceScopedModel, attach_immutability_trigger, json_type
@@ -56,9 +56,10 @@ class AuditLog(WorkspaceScopedModel):
     )
 
     action: Mapped[str] = mapped_column(String(64), nullable=False)
-    actor_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
-    )
+    # No foreign key here or on the actor: a record outlives its workspace and its actor
+    # (#949), and both are in its hash, so neither may be cleared.
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    actor_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     actor_type: Mapped[str] = mapped_column(String(32), default="user", nullable=False)
     target_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     target_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
@@ -103,6 +104,7 @@ class AuditChainHead(WorkspaceScopedModel):
     __tablename__ = "audit_chain_head"
     __table_args__ = (Index("uq_audit_chain_head_workspace", "workspace_id", unique=True),)
 
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
     last_seq: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     last_hash: Mapped[str] = mapped_column(String(64), default=GENESIS_HASH, nullable=False)
 

@@ -212,6 +212,7 @@ def _claim_handed(session: Session, document_id: uuid.UUID, *, now: datetime) ->
         row.text,
         pages,
         row.attempts,
+        row.lease_until,
         row.handed,
     )
 
@@ -524,11 +525,14 @@ def _source_of(session: Session, document_id: uuid.UUID) -> KnowledgeSource | No
 
 
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
+    from scf_api.settings import get_settings
+    from scf_worker.spec_approvals import follow_spec_approvals
     from scf_worker.tasks.pm_dispatch import _session_factory
     from scf_worker.world_upkeep import RUN_JOB_TASK, sweep_jobs
 
     factory, now = _session_factory(), utc_now()
     configured = ModelClientConfig.from_env() is not None
+    follow_spec_approvals(factory, get_settings().spec_root, now=now)
     with factory() as session:
         if pending_added(session):
             celery_app.send_task(INDEX_DOCUMENTS_TASK, expires=600)

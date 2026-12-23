@@ -44,6 +44,13 @@ from scf_api.services import spec_version_service
 from scf_api.services.agent_dispatch import repo_connected
 from scf_api.services.approval_service import approval_settings
 from scf_api.services.spec_draft_service import SpecDraft, draft_spec
+from scf_api.services.spec_facts import (
+    MAX_FACTS,
+    SpecApproval,
+    SpecFacts,
+    UnknownFactsError,
+    facts_behind,
+)
 from scf_api.services.spec_import_service import SpecImport, SpecImportRequest, import_spec
 from scf_api.settings import get_settings
 from scf_board.exceptions import EntityNotFoundError, NoProjectError
@@ -62,6 +69,7 @@ from scf_db.base import in_workspace
 from scf_db.models import Project, SpecVersion
 from scf_orchestration_policy import Tier
 from scf_spec import (
+    REVIEWABLE_STATUSES,
     FileSpecEngine,
     ManifestDiff,
     SpecIdMismatchError,
@@ -328,6 +336,14 @@ class SpecReviewRequest(BaseModel):
     note: str = ""
 
 
+class SpecApproveRequest(BaseModel):
+    """Optional body for ``POST /spec/specs/{id}/approve``."""
+
+    #: The facts the person had on the screen (#775). Left out, SCF records those it would
+    #: have shown.
+    fact_ids: list[uuid.UUID] | None = Field(default=None, max_length=MAX_FACTS)
+
+
 async def read_document_body(request: Request) -> str:
     """The document to write, from either a raw body or the JSON wrapper.
 
@@ -581,8 +597,12 @@ def approve_spec(
     spec_id: SpecRef,
     db: DbSession,
     principal: Annotated[Principal, Depends(get_current_principal)],
+    body: SpecApproveRequest | None = None,
 ) -> SpecManifest:
     """Approve a spec (the human gate); moves it to ``approved``.
+
+    The world-model facts it rests on are recorded with the approval, which stands also when
+    that fails (#775). 422 for a ``fact_ids`` entry that is no fact of this workspace.
 
     403 if the caller saved the latest version and requesters cannot decide
     their own requests in this workspace.
@@ -594,7 +614,7 @@ def approve_spec(
     active in the workspace (#682): no run could resolve it.
     """
     with _spec_errors():
-        repos = engine.read_manifest(spec_id).repos
+        manifest = engine.read_manifest(spec_id)
         if (
             principal.user_id is not None
             and spec_version_service.latest_author(
@@ -611,7 +631,9 @@ def approve_spec(
                     "approval settings)"
                 ),
             )
-        unregistered = [r for r in repos if not repo_connected(db, principal.workspace_id, r)]
+        unregistered = [
+            r for r in manifest.repos if not repo_connected(db, principal.workspace_id, r)
+        ]
         if unregistered:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -621,7 +643,42 @@ def approve_spec(
                     "in this workspace; register it with POST /integration/repositories"
                 ),
             )
-        return engine.approve_spec(spec_id)
+        with SpecApproval(db, principal.workspace_id) as approval:
+            try:
+                approval.begin(
+                    spec_id,
+                    actor=str(principal.user_id),
+                    fact_ids=body.fact_ids if body is not None else None,
+                    approved_before=manifest.status not in REVIEWABLE_STATUSES,
+                )
+            except UnknownFactsError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+                ) from exc
+            approved = engine.approve_spec(spec_id)
+            approval.approved = True
+        return approved
+
+
+@router.get("/specs/{spec_id}/facts", response_model=SpecFacts, dependencies=[ReadGate])
+def read_spec_facts(
+    engine: EngineDep,
+    spec_id: SpecRef,
+    db: DbSession,
+    principal: Annotated[Principal, Depends(get_current_principal)],
+) -> SpecFacts:
+    """The world-model facts behind this spec's approval, with what each was and is (#775).
+
+    Before it is approved: those an approval would rest on now.
+    """
+    with _spec_errors():
+        manifest = engine.read_manifest(spec_id)
+    return facts_behind(
+        db,
+        workspace_id=principal.workspace_id,
+        spec_id=spec_id,
+        approved=manifest.status not in REVIEWABLE_STATUSES,
+    )
 
 
 @router.post("/specs/{spec_id}/reject", response_model=SpecManifest, dependencies=[DecideGate])

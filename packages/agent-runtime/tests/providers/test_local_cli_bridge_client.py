@@ -145,8 +145,7 @@ def test_stream_yields_one_text_event_from_complete():
         )
 
     events = list(_client(handler).stream(_request()))
-    assert len(events) == 1
-    assert events[0].type == "text"
+    assert [event.type for event in events] == ["text", "end"]
     assert events[0].text == "streamed"
     assert events[0].delta == "streamed"
 

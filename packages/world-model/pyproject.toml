@@ -13,6 +13,8 @@ dependencies = [
     "scf-reader",
     "sqlalchemy>=2.0",
     "pydantic>=2.7",
+    # Reads vocabulary files (#787).
+    "rdflib>=7.6.0",
 ]
 
 [tool.uv.sources]

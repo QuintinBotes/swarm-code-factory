@@ -17,6 +17,9 @@ spec:
         - podSelector:
             matchLabels:
               {{- include "swarm-code-factory.componentSelectorLabels" (dict "ctx" . "component" "worker") | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              {{- include "swarm-code-factory.componentSelectorLabels" (dict "ctx" . "component" "api") | nindent 14 }}
       ports:
         - protocol: TCP
           port: 8090

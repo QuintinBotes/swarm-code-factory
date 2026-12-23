@@ -11,7 +11,7 @@ from __future__ import annotations
 import builtins
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -372,7 +372,7 @@ class ApprovalService:
         *,
         workspace_id: uuid.UUID,
         session: Any = None,
-        before_decision: Callable[[ApprovalRequest], None] | None = None,
+        before_decision: Callable[[ApprovalRequest], Awaitable[None] | None] | None = None,
     ) -> ApprovalResolution:
         """Record one reviewer's decision and run the gate's resolution hook.
 
@@ -395,7 +395,9 @@ class ApprovalService:
 
         self._authorizer.check(actor, request, decision)
         if before_decision is not None:
-            before_decision(request)
+            waiting = before_decision(request)
+            if waiting is not None:
+                await waiting
 
         assert actor.id is not None  # guaranteed: authorizer requires kind == "user"
         await self._repo.add_decision(

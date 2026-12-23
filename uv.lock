@@ -4077,6 +4077,7 @@ dependencies = [
     { name = "pdfplumber" },
     { name = "python-docx" },
     { name = "python-pptx" },
+    { name = "scf-world" },
 ]
 
 [package.metadata]
@@ -4088,6 +4089,7 @@ requires-dist = [
     { name = "pdfplumber", specifier = ">=0.11.11" },
     { name = "python-docx", specifier = ">=1.2.0" },
     { name = "python-pptx", specifier = ">=1.0.2" },
+    { name = "scf-world", editable = "packages/world-model" },
 ]
 
 [[package]]
@@ -4145,7 +4147,7 @@ dependencies = [
     { name = "celery" },
     { name = "packaging" },
     { name = "redis" },
-    { name = "scf-agent" },
+    { name = "scf-agent", extra = ["kubernetes"] },
     { name = "scf-api" },
     { name = "scf-approval" },
     { name = "scf-board" },
@@ -4169,7 +4171,7 @@ requires-dist = [
     { name = "celery", specifier = ">=5.3" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "redis", specifier = ">=5.0" },
-    { name = "scf-agent", editable = "packages/agent-runtime" },
+    { name = "scf-agent", extras = ["kubernetes"], editable = "packages/agent-runtime" },
     { name = "scf-api", editable = "apps/api" },
     { name = "scf-approval", editable = "packages/approval-sdk" },
     { name = "scf-board", editable = "packages/board-core" },
@@ -4217,6 +4219,7 @@ version = "0.1.0"
 source = { editable = "packages/world-model" }
 dependencies = [
     { name = "pydantic" },
+    { name = "rdflib" },
     { name = "scf-contracts" },
     { name = "scf-db" },
     { name = "scf-knowledge" },
@@ -4227,6 +4230,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "pydantic", specifier = ">=2.7" },
+    { name = "rdflib", specifier = ">=7.6.0" },
     { name = "scf-contracts", editable = "packages/contracts" },
     { name = "scf-db", editable = "packages/db" },
     { name = "scf-knowledge", editable = "packages/knowledge-core" },

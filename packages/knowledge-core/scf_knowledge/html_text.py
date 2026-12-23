@@ -101,8 +101,9 @@ _MAX_NESTED = 8
 #: More attributes in one tag than any page has; the parser's time grows with their square.
 _MAX_ATTRIBUTES = 3_000
 _MAX_ALL_ATTRIBUTES = 1_000_000
-_ATTRIBUTE = re.compile(r"""[\s/]*[^\s/>][^\s/>=]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?""")
-_TAG = re.compile(r"<[a-zA-Z][^\s/>]*")
+#: Both read a page whose white space is one blank at a time.
+_ATTRIBUTE = re.compile(r"""[ /]*[^ />][^ />=]*(?: ?= ?(?:"[^"]*"|'[^']*'|[^ >]*))?""")
+_TAG = re.compile(r"<[a-zA-Z][^ />]*")
 _SCRIPT = re.compile(r"(?i)<script(?=[\s/>])[^<>]*>")
 _SCRIPT_END = re.compile(r"(?i)</script")
 _CHARSET = re.compile(rb"""(?i)charset\s*=\s*["']?([\w.:-]+)""")
@@ -157,14 +158,24 @@ def _without_scripts(source: str) -> str:
 
 def _check_attributes(source: str) -> None:
     """Refuse what the parser would take minutes for."""
+    source = " ".join(source.split())
     total = 0
+    # How many attributes follow a place, so that a page of tags inside tags is read once.
+    known: dict[int, int] = {}
     # Each start of a tag, also one inside another's quotes: the parser may see that otherwise.
     for tag in _TAG.finditer(source):
-        at, count = tag.end(), 0
-        while found := _ATTRIBUTE.match(source, at):
-            at, count = found.end(), count + 1
-            if count > _MAX_ATTRIBUTES:
-                raise HtmlRefused(f"a tag has more than {_MAX_ATTRIBUTES:,} attributes")
+        at, places = tag.end(), []
+        while at not in known and (found := _ATTRIBUTE.match(source, at)):
+            places.append(at)
+            at = found.end()
+            if len(places) > _MAX_ATTRIBUTES:
+                break
+        count = known.setdefault(at, 0)
+        for place in reversed(places):
+            count += 1
+            known[place] = count
+        if count > _MAX_ATTRIBUTES:
+            raise HtmlRefused(f"a tag has more than {_MAX_ATTRIBUTES:,} attributes")
         total += count
         if total > _MAX_ALL_ATTRIBUTES:
             raise HtmlRefused("its tags have too many attributes")

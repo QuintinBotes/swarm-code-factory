@@ -29,7 +29,7 @@ from alembic.operations import Operations
 from conftest import T0, FakeClock, FakeModelClient
 from sqlalchemy import JSON, Engine, String, Text, cast, event, func, inspect, select, text, update
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_db.models  # noqa: F401
@@ -43,12 +43,16 @@ from scf_db.models import (
     RetrievalChunk,
     RetrievalChunkPast,
     RetrievalTermStat,
+    User,
     Workspace,
     WorldAllowance,
+    WorldConversation,
+    WorldDatabaseQuestion,
     WorldDocument,
     WorldEntity,
     WorldEntityVector,
     WorldFact,
+    WorldMessage,
     WorldRemoval,
     WorldSpeaker,
 )
@@ -78,7 +82,7 @@ from scf_world import (
     rules,
 )
 from scf_world import removal as removal_module
-from scf_world.added import add_document
+from scf_world.added import add_document, index_added
 from scf_world.documents import claim_document, document_ref, needle, prune_versions, reserve
 from scf_world.duplicates import (
     Answer,
@@ -652,6 +656,7 @@ def test_migration_upgrades_and_downgrades_cleanly(pg_engine: Engine) -> None:
         "world_fact_link",
         "world_phrase_link",
         "world_check",
+        "world_table_link",
         "world_entity_vector",
         "world_opinion",
     ]
@@ -882,7 +887,102 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             )
         )
     session.commit()
+    # An answer that says it in its own words, in a chat that says it too (#774).
+    user = User(workspace_id=WS, email="a@test.local")
+    session.add(user)
+    session.flush()
+    chat = WorldConversation(
+        workspace_id=WS, user_id=user.id, title="Acme and Zanzibarite Ltd?", last_asked_at=clock.now
+    )
+    session.add(chat)
+    session.flush()
+    said: list[tuple[str, str, list[dict[str, str]]]] = [
+        ("user", "Who is Zanzibarite Ltd to Acme?", []),
+        ("assistant", "A Zanzibarite partnership [1].", [{"id": str(newest.id)}]),
+        ("assistant", "It sells nails [1].", [{"id": "another"}]),
+    ]
+    for role, words_, sources in said:
+        session.add(
+            WorldMessage(
+                workspace_id=WS, conversation_id=chat.id, role=role, text=words_, sources=sources
+            )
+        )
+    # Another chat, that says it of Acme and rests on no fact: in its title, its text or a source.
+    other_chat = WorldConversation(
+        workspace_id=WS,
+        user_id=user.id,
+        title="Call Zanzibarite Ltd for Acme",
+        last_asked_at=clock.now,
+    )
+    session.add(other_chat)
+    session.flush()
+    passage = {"id": "a passage", "text": "Seen at Zanzibarite Ltd with Acme"}
+    for text_, sources in (
+        ("I met zanzibarite ltd. at ACME.", []),
+        ("Someone did [1].", [passage]),
+    ):
+        session.add(
+            WorldMessage(
+                workspace_id=WS,
+                conversation_id=other_chat.id,
+                role="assistant",
+                text=text_,
+                sources=sources,
+            )
+        )
+    session.add(
+        WorldDatabaseQuestion(
+            workspace_id=WS,
+            database_id=uuid.uuid4(),
+            question="When did Zanzibarite Ltd order?",
+            parameters=["Zanzibarite Ltd"],
+            error="'zanzibarite ltd' is not a table",
+        )
+    )
+    session.commit()
     return newest.id
+
+
+@pytest.mark.parametrize("thing", [False, True])
+def test_a_persons_notes_that_only_share_a_word_with_a_fact_stay(
+    removal: tuple[Session, WorldModelService, FakeClock], thing: bool
+) -> None:
+    session, world, clock = removal
+    target = {"object_name": "Germany"} if thing else {"value": "Germany"}
+    said = StatementInput(phrase="has office in", subject_name="Acme", **target)
+    fact = world.assert_input(WS, said, source_kind=SourceKind.PERSON, actor="user:a").fact
+    user = User(workspace_id=WS, email="b@test.local")
+    session.add(user)
+    session.flush()
+    goes = ["Does Acme have an office in Germany?", "It does [1]."]
+    stays = ["My own notes: I visit Germany in May", "Acme pays well"]
+    titles = ["Trip to Germany", "Acme, Germany"]
+    chats = [
+        WorldConversation(workspace_id=WS, user_id=user.id, title=title, last_asked_at=clock.now)
+        for title in titles
+    ]
+    session.add_all(chats)
+    session.flush()
+    for text_ in (*goes, *stays):
+        cited = [{"id": str(fact.id)}] if "[1]" in text_ else []
+        session.add(
+            WorldMessage(
+                workspace_id=WS,
+                conversation_id=chats[0].id,
+                role="user",
+                text=text_,
+                sources=cited,
+            )
+        )
+    session.commit()
+
+    plan = plan_removal(world, WS, fact.id)
+    remove_fact(world, WS, fact.id, digest=plan.digest, reason_kind="other", actor="user:admin")
+    session.commit()
+
+    kept = session.scalars(select(WorldMessage.text)).all()
+    assert sorted(kept) == sorted([*stays, "[removed]", "[removed]"])
+    assert set(session.scalars(select(WorldConversation.title))) == {titles[0], "[removed]"}
 
 
 def test_removing_a_fact_leaves_its_words_nowhere(
@@ -911,6 +1011,12 @@ def test_removing_a_fact_leaves_its_words_nowhere(
         "world_decision.title",
         "world_decision.outcome",
         "world_decision.links",
+        "world_message.text",
+        "world_message.sources",
+        "world_conversation.title",
+        "world_database_question.question",
+        "world_database_question.parameters",
+        "world_database_question.error",
         "retrieval_chunk.content",
         "retrieval_chunk.tsv",
         "retrieval_chunk_past.content",
@@ -930,6 +1036,8 @@ def test_removing_a_fact_leaves_its_words_nowhere(
 
     assert _marked(session) == []
     assert session.scalars(select(WorldSpeaker.name)).all() == ["Bo"]
+    chat = session.scalars(select(WorldMessage.text)).all()
+    assert sorted(chat) == ["It sells nails [1].", *["[removed]"] * 4]
     assert session.scalars(select(WorldEntityVector.id)).all() == [], "made from its words"
     # Nothing else was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
@@ -1661,6 +1769,23 @@ def test_what_was_removed_for_good_stays_away_when_a_document_comes_back(
     assert [(f.phrase, f.value) for f in live] == [("costs", "40")]
 
 
+def test_a_document_goes_into_search_after_a_removal_that_is_under_way(
+    pg_factory: sessionmaker[Session],
+) -> None:
+    """Or the removal would look before the passages are there, and leave its words in them."""
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        world = WorldModelService(WorldRepository(session))
+        row, _ = add_document(world, workspace_id, text="Acme runs billing.", added_by="someone")
+        document_id = row.id
+        session.commit()
+    with pg_factory() as removing, pg_factory() as sweep:
+        WorldRepository(removing).lock_names(workspace_id)
+        sweep.execute(text("SET LOCAL lock_timeout = '300ms'"))
+        with pytest.raises(OperationalError, match="lock timeout"):
+            index_added(WorldModelService(WorldRepository(sweep)), document_id)
+
+
 def test_two_who_add_the_same_document_at_once_get_one(pg_factory: sessionmaker[Session]) -> None:
     workspace_id = _workspace(pg_factory)
 
@@ -1780,12 +1905,15 @@ def test_facts_from_before_values_had_types_read_the_same(
     assert again.value_norm == {"type": "amount", "n": "5000", "unit": "g"}
     assert weigh("5000 g").id == again.id  # the index holds what it means, not its words
     assert not world.decision_drift(WS, decided.id).drifted, "it says what it said"
+    assert world.changes_behind(WS, [decided]) == {}
     # One that says something else has changed.
     six = StatementInput(phrase="weighs", predicate_key="weighs", subject_name="Orion", value="6 t")
     last = world.supersede(WS, again.id, six, source_kind=SourceKind.PERSON, actor="user:a").fact
     session.commit()
     [item] = world.decision_drift(WS, decided.id).items
     assert (item.status, item.superseded_by) == ("superseded", last.id)
+    [change] = world.changes_behind(WS, [decided])[decided.id]
+    assert change.now is not None and change.now.value == "6 t"
 
     # A removal blanks what it meant too.
     plan = plan_removal(world, WS, again.id)
@@ -2157,6 +2285,29 @@ def test_what_a_blanked_rule_gave_loses_the_words_too(
     assert _labels(firms) == []
 
 
+def test_a_removed_fact_leaves_no_dates_in_what_it_ended_or_held_off(firms: Library) -> None:
+    """Without a permit before and after it: both labels held one of its dates."""
+    world = firms.world
+    world.create_relation(WS, key="permit", label="permit", kind=RelationKind.STATE)
+    free = _reads("permit", "is_null", "", "free")
+    rules.create_rule(world, WS, key="free", name="Free", definition=free, enabled=True)
+    permit = _say(
+        firms, "permit", "yearly", valid_from_text="2025-02-03", valid_to_text="2025-03-04"
+    )
+    world.derive(WS, actor="rules")
+    ends = select(WorldFact.valid_from, WorldFact.valid_to).where(WorldFact.value == "free")
+
+    def dates() -> set[datetime]:
+        return {day for row in firms.session.execute(ends) for day in row if day is not None}
+
+    assert dates() == {permit.valid_from, permit.valid_to}
+    _remove(firms, permit.id)
+    assert dates() == set()
+    world.derive(WS, actor="rules")
+    assert dates() == set()
+    assert len(_labels(firms)) == 2, "both firms are free, whenever one asks"
+
+
 def test_a_rule_follows_a_merge(firms: Library) -> None:
     world = firms.world
     rules.create_rule(world, WS, key="risk", name="Risk", definition=RISK, enabled=True)
@@ -2239,6 +2390,40 @@ def test_an_older_document_moves_the_day_a_fact_was_known_back(library: Library)
     assert day == datetime(2026, 4, 1, tzinfo=UTC)
     quotes = library.world.evidence_for(WS, [fact_id])[fact_id]
     assert {quote.source_ref for quote in quotes} == {"may", "june", "april"}
+
+
+def test_a_persons_word_on_a_fact_goes_to_its_copy(
+    library: Library, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older document, or a rule that ends the fact, gives the same statement a new id."""
+    monkeypatch.setattr("scf_world.repository.DOUBTFUL", 1.1)  # so every stated fact is
+    world, session = library.world, library.session
+    world.create_relation(
+        WS, key="based_in", label="is based in", kind=RelationKind.STATE, functional=True
+    )
+    library.read("may", "# May, 3 May 2026", "Orion uses Postgres.")
+    _say(library, "based_in", "Berlin", "Orion", valid_from_text="2026-01-01")
+
+    def held() -> dict[str | None, uuid.UUID]:
+        rows = select(WorldFact.value, WorldFact.id).where(WorldFact.invalidated_at.is_(None))
+        return dict(session.execute(rows).tuples().all())
+
+    def doubtful() -> set[str | None]:
+        at, now = datetime(2026, 5, 15, tzinfo=UTC), library.clock.now
+        return {f.value for f in world.repository.query_facts(WS, at=at, as_of=now, doubtful=True)}
+
+    before = held()
+    assert {"Postgres", "Berlin"} <= doubtful()
+    for fact_id in before.values():
+        world.confirm(WS, fact_id, actor="user:a")
+    assert doubtful() == set()
+
+    library.read("april", "# April, 1 April 2026", "Orion uses Postgres.")
+    _say(library, "based_in", "Oslo", "Orion", valid_from_text="2026-06-01")
+    after = held()
+    for value in ("Postgres", "Berlin"):
+        assert before[value] != after[value]
+    assert doubtful() == set()
 
 
 def test_what_follows_moves_back_with_the_day_its_premise_was_known(library: Library) -> None:
@@ -2393,3 +2578,27 @@ def test_an_opinion_that_comes_while_a_person_decides_is_none(
     assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
     [decided] = library.world.list_proposals(WS)
     assert (decided.status, decided.gate) == (ProposalStatus.ACCEPTED, {})
+
+
+def test_two_approvals_at_once_record_one_decision(pg_factory: sessionmaker[Session]) -> None:
+    """#775: the unique key decides, not a look before the write."""
+    workspace = _workspace(pg_factory)
+    ready = threading.Barrier(2)
+
+    def approve(actor: str) -> uuid.UUID:
+        with pg_factory() as session:
+            world = WorldModelService(WorldRepository(session))
+            assert world.repository.decisions_about(workspace, "spec:") == []
+            ready.wait(timeout=30)
+            decision = world.record_decision(
+                workspace, title="approved", actor=actor, fact_ids=[], key="spec:1:v1"
+            )
+            session.commit()
+            return decision.id
+
+    with ThreadPoolExecutor(2) as pool:
+        ids = set(pool.map(approve, ("ana", "ben")))
+    assert len(ids) == 1
+    with pg_factory() as session:
+        [kept] = WorldRepository(session).decisions_about(workspace, "spec:")
+        assert kept.id in ids

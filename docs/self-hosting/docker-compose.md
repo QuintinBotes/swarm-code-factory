@@ -47,8 +47,8 @@ The production file follows the spec's "Production Docker Compose Requirements":
   `sandbox_ctl`, `file_reader`, `sandbox_egress`, and `observability`. `data`,
   `sandbox_ctl`, `file_reader`, `sandbox_egress`, and `observability` are marked `internal` (no route to the
   public internet): `data` isolates the database from the edge; `sandbox_ctl`
-  is `worker`'s private route to `docker-proxy`, and `file_reader` its route to the
-  service of that name; `sandbox_egress` is the only
+  is `worker`'s private route to `docker-proxy`, and `file_reader` is how
+  `api` and `worker` reach the service of that name; `sandbox_egress` is the only
   route out for sandboxed agent containers, bridged by `sandbox-proxy`.
   `observability` is only populated when the `observability` Compose profile
   is enabled (`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo`,

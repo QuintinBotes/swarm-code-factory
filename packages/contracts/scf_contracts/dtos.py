@@ -1543,6 +1543,8 @@ class ModelStreamEvent(_Model):
     type: str
     text: str | None = None
     delta: str | None = None
+    #: On the closing ``end`` event only: the whole reply, with its usage and stop reason.
+    response: ModelResponse | None = None
 
 
 __all__ = [

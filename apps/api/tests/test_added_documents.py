@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import pytest
 from fastapi import FastAPI
@@ -19,6 +20,7 @@ from scf_api.observability.audit import AuditLog as McpAuditLog
 from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers.mcp_server import get_mcp_server_audit_log
 from scf_api.services.remember_service import resolve_upkeep_reader
+from scf_api.services.world_service import make_world_service
 from scf_contracts import ModelRequest, ModelResponse, TokenUsage, UserRole
 from scf_db.models import (
     AuditLog,
@@ -32,6 +34,8 @@ from scf_db.models import (
     WorldFact,
     WorldProposal,
 )
+from scf_world import SourceKind, StatementInput
+from scf_world.removal import plan_removal, remove_fact
 from scf_world.uploads import refuse_upload
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000dd01")
@@ -466,3 +470,41 @@ def test_a_sentence_makes_suggestions_that_quote_it_and_no_fact(factory) -> None
     with factory() as session:
         [evidence] = session.scalars(select(WorldEvidence))
     assert (evidence.quote, evidence.document_id) == ("Acme runs the billing service", document.id)
+
+
+def test_what_is_removed_while_the_model_reads_is_not_kept(factory) -> None:
+    _client(factory, UserRole.ADMIN).put("/world/settings/upkeep", json={"calls_per_day": 9})
+    with factory() as session:
+        world = make_world_service(session)
+        said_before = StatementInput(phrase="runs", subject_name="Acme", value="billing")
+        fact_id = world.assert_input(
+            WS, said_before, source_kind=SourceKind.PERSON, actor="u1"
+        ).fact.id
+        world.repository.insert_evidence(
+            WS,
+            fact_id=fact_id,
+            source_ref="notes/acme.md",
+            chunk_index=0,
+            quote="Acme runs the billing service",
+            start_offset=0,
+            end_offset=29,
+            doc_time=None,
+            now=datetime.now(UTC),
+        )
+        session.commit()
+
+    class Removing(Reader):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as session:
+                world = make_world_service(session)
+                digest = plan_removal(world, WS, fact_id).digest
+                remove_fact(world, WS, fact_id, digest=digest, reason_kind="other", actor="user:a")
+                session.commit()
+            return super().complete(request)
+
+    said = _remember(_with_reader(factory, Removing(_statement()), agent=True))["structuredContent"]
+
+    assert said["proposals"] == []
+    with factory() as session:
+        [document] = session.scalars(select(WorldDocument))
+        assert "Acme runs the billing service" not in document.text

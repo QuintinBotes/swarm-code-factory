@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * The Proposals tab: the pending queue, newest first. Machines propose —
+ * A page of the queue of suggestions. Machines propose —
  * ingest, agents and the `world_propose` MCP tool — and people decide
  * here. Each card shows the proposed statement (payload keys rendered
  * defensively), who proposed it and why. Accepting writes the fact; a refusal from the API (a
@@ -9,15 +9,12 @@
  * with the API's own `detail`.
  */
 
-import { Inbox } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
-import { ErrorState } from "@/components/ui/error-state";
-import { Loading, Skeleton } from "@/components/ui/skeleton";
 import type { ProposalOut } from "@/lib/api/types";
 
+import { SelectOne, type Selection } from "./decide-many";
 import {
   errorDetail,
   formatTimestamp,
@@ -26,16 +23,15 @@ import {
 } from "./world-format";
 
 export interface ProposalsPanelProps {
-  proposals?: ProposalOut[];
-  isLoading?: boolean;
-  error?: unknown;
-  onRetry?: () => void;
+  proposals: ProposalOut[];
   /** Id of the proposal whose decision is in flight, if any. */
   decidingId?: string | null;
   /** The decision failure to show on its card (the API's `detail`). */
   decisionError?: { proposalId: string; error: unknown } | null;
   /** Absent for someone who may not decide. */
   onDecide?: (proposalId: string, accept: boolean, reason?: string) => void;
+  /** Absent for someone who may not decide. */
+  selection?: Selection;
 }
 
 /** Two things that may be one, side by side; the first is the one that stays. */
@@ -109,45 +105,14 @@ function Quote({ children }: { children: string }) {
 
 export function ProposalsPanel({
   proposals,
-  isLoading = false,
-  error,
-  onRetry,
   decidingId = null,
   decisionError = null,
   onDecide,
+  selection,
 }: ProposalsPanelProps) {
   const [reasons, setReasons] = useState<Record<string, string>>({});
   // The proposal that was to be rejected without saying why.
   const [unexplainedId, setUnexplainedId] = useState<string | null>(null);
-
-  if (isLoading) {
-    return (
-      <Loading label="Loading proposals…">
-        <div className="flex flex-col gap-2">
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
-        </div>
-      </Loading>
-    );
-  }
-  if (error) {
-    return (
-      <ErrorState
-        title="Proposals didn't load"
-        description={errorDetail(error)}
-        onRetry={onRetry}
-      />
-    );
-  }
-  if (!proposals || proposals.length === 0) {
-    return (
-      <EmptyState
-        icon={<Inbox aria-hidden />}
-        title="No pending proposals"
-        description="Proposed facts from ingest, agents and the world_propose MCP tool land here for a person to decide."
-      />
-    );
-  }
 
   const reasonFor = (proposalId: string) => {
     const reason = (reasons[proposalId] ?? "").trim();
@@ -171,6 +136,9 @@ export function ProposalsPanel({
             key={proposal.id}
             className="flex flex-col gap-3 rounded-lg border border-border bg-card px-4 py-3"
           >
+            {selection ? (
+              <SelectOne proposal={proposal} selection={selection} />
+            ) : null}
             {proposal.kind === "withdraw" ? (
               <div className="flex flex-col gap-2 text-sm text-foreground">
                 <p>

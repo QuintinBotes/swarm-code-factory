@@ -53,8 +53,9 @@ class FileWaitsError(FileRefusedError):
 
 
 def readable(name: str) -> bool:
-    """Whether a file of this name is one for the reader."""
-    return os.path.splitext(name)[1].lower() in KINDS
+    """Whether a file of this name is a document for the reader."""
+    kind = KINDS.get(os.path.splitext(name)[1].lower())
+    return kind is not None and kind.document
 
 
 def ask_reader(

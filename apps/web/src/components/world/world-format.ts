@@ -174,6 +174,15 @@ export function formatValidRange(fact: FactOut): string {
   return `${from} – ${to}`;
 }
 
+/** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
+export function toIso(value: string): string | undefined {
+  if (value === "") {
+    return undefined;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
 /** A recorded-at / created-at instant, in the viewer's locale. */
 export function formatTimestamp(iso: string): string {
   const date = new Date(iso);
@@ -253,6 +262,22 @@ export function proposalPayloadEntries(
     push(key);
   }
   return entries;
+}
+
+/** A suggestion in one line, to tell it from the others. */
+export function proposalName(proposal: ProposalOut): string {
+  const { payload, things } = proposal;
+  if (proposal.about) {
+    return proposal.about.text;
+  }
+  if (things && things.length > 0) {
+    return things.map((thing) => thing.label).join(" and ");
+  }
+  const said = [payload.subject, payload.phrase, payload.object ?? payload.value]
+    .map(formatUnknown)
+    .filter(Boolean)
+    .join(" ");
+  return said || proposal.kind;
 }
 
 /** Who proposed this: a person, or an agent and the person it worked for. */

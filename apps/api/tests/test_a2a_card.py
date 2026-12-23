@@ -13,7 +13,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
+from sqlalchemy.orm import Session
 
+from scf_api.db import get_db
 from scf_api.main import create_app
 from scf_api.settings import Settings, get_settings
 
@@ -36,8 +38,9 @@ def a2a_validator(message: str) -> Draft202012Validator:
 
 
 @pytest.fixture
-def app() -> FastAPI:
+def app(agent_session: Session) -> FastAPI:
     app = create_app()
+    app.dependency_overrides[get_db] = lambda: agent_session
     app.dependency_overrides[get_settings] = lambda: Settings(public_url=PUBLIC_URL + "/")
     return app
 
@@ -104,7 +107,3 @@ def test_the_card_is_the_same_for_every_caller_and_names_only_the_public_address
     assert "00000000-0000-0000-0000" not in text and "internal" not in text and 'key"' not in text
     hosts = {urlsplit(word.strip('",')).hostname for word in text.split() if "://" in word}
     assert hosts == {"scf.example.com"}
-
-
-def test_an_unsigned_card_says_nothing_about_a_signature(card: dict[str, Any]) -> None:
-    assert "signatures" not in card

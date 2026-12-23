@@ -352,6 +352,13 @@ def _fact_candidates(
     return fact_items, [candidate for _, candidate in memory_items]
 
 
+def facts_about(world: WorldModelService, workspace_id: uuid.UUID, text: str) -> list[uuid.UUID]:
+    """The facts a brief for ``text`` would hold, in its order: what ``text`` names decides."""
+    entities, labels = _resolve_entities(world, workspace_id, task=text, entities=None, at=None)
+    facts, _ = _fact_candidates(world, workspace_id, entities, labels, None)
+    return [uuid.UUID(fact.id) for fact in facts]
+
+
 def source_label(kind: str | None, uri: str | None, path: str | None) -> str:
     """A knowledge passage's label (ADR-0014): ``"{source kind}:{source uri}:{path}"``.
 

@@ -89,6 +89,20 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
     ("PMConnection", "POST /integrations/pm/connections", {"project_id": "{Project}"}),
     ("MCPConnection", "POST /mcp/connections", {"id": "a-conn", "name": "a-conn"}),
     ("MarketplaceRegistry", "POST /marketplace/registries", {"name": "a-reg", "url": "x"}),
+    ("WorldConversation", "POST /world/conversations", {"title": "a-conversation"}),
+    (
+        "WorldDatabase",
+        "WorldDatabase",
+        {
+            "name": "a-database",
+            "host": "db.example.test",
+            "port": 5432,
+            "database": "x",
+            "username": "x",
+            "secret_ref": str(uuid.UUID(int=0)),
+            "tls": "verify-full",
+        },
+    ),
     ("WorldClass", "POST /world/ontology/classes", {"key": "a_class", "label": "A"}),
     ("ClassKey", "=a_class", {}),
     ("WorldProposal", "POST /world/proposals", {"phrase": "a proposal"}),
@@ -224,7 +238,23 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
             "decided_by": "scf:link",
         },
     ),
+    (
+        "WorldTableLink",
+        "WorldTableLink",
+        {
+            "database_id": "{WorldDatabase}",
+            "table_name": "public.a",
+            "type_key": "a_kind",
+            "key_column": "name",
+            "decided_by": "user:a",
+        },
+    ),
     ("RelationKey", "=a_rel", {}),
+    (
+        "WorldVocabularyImport",
+        "WorldVocabularyImport",
+        {"name": "a-vocabulary", "content_hash": "0" * 64},
+    ),
     (
         "WorldRule",
         "POST /world/rules",
@@ -290,6 +320,19 @@ SEEDS: list[tuple[str, str, dict[str, Any]]] = [
             "suite_content_hash": "sha256:0",
             "submitter_name": "a",
             "model_label": "a",
+        },
+    ),
+    (
+        "FailedTask",
+        "FailedTask",
+        {
+            "task_name": "scf.pm.resume_dispatch",
+            "task_id": "a-task-id",
+            "fingerprint": "a",
+            "arguments": {"args": ["a"], "kwargs": {}},
+            "error": "a",
+            "first_failed_at": NOW,
+            "last_failed_at": NOW,
         },
     ),
     ("RepositoryConnection", "RepositoryConnection", {"repo_id": "a/repo", "name": "a-repo"}),
@@ -490,6 +533,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
             "POST /spec/specs/{spec_id}/request-changes",
             "POST /spec/specs/{spec_id}/tasks",
             "GET /spec/specs/{spec_id}/versions",
+            "GET /spec/specs/{spec_id}/facts",
         ],
         ("Spec",),
     ),
@@ -509,8 +553,20 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/facts/{fact_id}/why": ("WorldFact",),
     "POST /world/facts/{fact_id}/supersede": ("WorldFact",),
     "POST /world/facts/{fact_id}/retract": ("WorldFact",),
+    "POST /world/facts/{fact_id}/confirm": ("WorldFact",),
     "GET /world/facts/{fact_id}/removal": ("WorldFact",),
     "POST /world/facts/{fact_id}/removal": ("WorldFact",),
+    "GET /world/conversations/{conversation_id}": ("WorldConversation",),
+    "PATCH /world/conversations/{conversation_id}": ("WorldConversation",),
+    "DELETE /world/conversations/{conversation_id}": ("WorldConversation",),
+    "GET /world/databases/{database_id}": ("WorldDatabase",),
+    "PATCH /world/databases/{database_id}": ("WorldDatabase",),
+    "DELETE /world/databases/{database_id}": ("WorldDatabase",),
+    "GET /world/databases/{database_id}/catalogue": ("WorldDatabase",),
+    "GET /world/databases/{database_id}/links": ("WorldDatabase",),
+    "PUT /world/databases/{database_id}/links": ("WorldDatabase",),
+    "DELETE /world/databases/{database_id}/links/{link_id}": ("WorldDatabase", "WorldTableLink"),
+    "POST /world/databases/{database_id}/ask": ("WorldDatabase",),
     "GET /world/documents/{document_id}": ("WorldDocument",),
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
@@ -520,6 +576,9 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "POST /knowledge/documents/{document_id}/retry": ("WorldDocument",),
     "POST /world/proposals/{proposal_id}/decision": ("WorldProposal",),
     "DELETE /world/links/{link_id}": ("WorldPhraseLink",),
+    # The other kinds of jobs: test_world_router.py.
+    "POST /world/jobs/{kind}/{job_id}/retry": ("=document", "WorldDocument"),
+    "POST /world/jobs/{kind}/{job_id}/cancel": ("=document", "WorldDocument"),
     "POST /world/merges/{merge_id}/revert": ("WorldEntityMerge",),
     "PUT /world/ontology/classes/{key}": ("ClassKey",),
     "DELETE /world/ontology/classes/{key}": ("ClassKey",),
@@ -528,6 +587,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "PUT /world/rules/{key}": ("RuleKey",),
     "DELETE /world/rules/{key}": ("RuleKey",),
     "GET /world/rules/{key}/matches": ("RuleKey",),
+    "DELETE /world/ontology/imports/{import_id}": ("WorldVocabularyImport",),
     "GET /world/decisions/{decision_id}": ("WorldDecision",),
     "GET /world/decisions/{decision_id}/drift": ("WorldDecision",),
     **dict.fromkeys(
@@ -689,6 +749,8 @@ ROUTES: dict[str, tuple[str, ...]] = {
     ),
     "GET /observability/analytics/budgets/{budget_id}/status": ("Budget",),
     "PUT /observability/analytics/budgets/{budget_id}": ("Budget",),
+    "POST /failed-tasks/{failed_task_id}/retry": ("FailedTask",),
+    "POST /failed-tasks/{failed_task_id}/discard": ("FailedTask",),
     "DELETE /observability/analytics/budgets/{budget_id}": ("Budget",),
     **dict.fromkeys(
         [
@@ -842,9 +904,11 @@ NAMED: dict[str, str] = {
     "POST /world/facts subject_id": "WorldEntity",
     "POST /world/facts object_id": "WorldEntity",
     "POST /world/proposals subject_id": "WorldEntity",
+    "POST /world/proposals/decisions decisions[].proposal_id": "WorldProposal",
     "POST /world/merges survivor_id": "WorldEntity",
     "POST /world/merges merged_id": "WorldEntity2",
     "POST /world/decisions fact_ids": "WorldFact",
+    "POST /spec/specs/{spec_id}/approve fact_ids": "WorldFact",
     "GET /world/documents source": "KnowledgeSource",
     "GET /world/facts subject": "WorldEntity",
     "GET /world/facts object": "WorldEntity",
@@ -960,8 +1024,12 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /knowledge/sources": ("KnowledgeSource",),
     "GET /spec/specs": ("SpecKey",),
     "GET /world/entities": ("WorldEntity",),
+    "GET /world/conversations": ("WorldConversation",),
+    "GET /world/databases": ("WorldDatabase",),
     "GET /world/documents": ("WorldDocument",),
     "GET /world/drops": ("WorldExtractionDrop",),
+    "GET /world/jobs": ("WorldDocument",),
+    "GET /world/activity": ("WorldEntity",),
     "GET /world/merges": ("WorldEntityMerge",),
     "GET /world/facts": ("WorldFact",),
     "GET /world/links": ("WorldPhraseLink",),
@@ -969,12 +1037,14 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /world/proposals": ("WorldProposal",),
     "GET /world/ontology/classes": ("WorldClass",),
     "GET /world/ontology/relations": ("WorldRelation",),
+    "GET /world/ontology/imports": ("WorldVocabularyImport",),
     "GET /workflow/editor/definitions": ("WorkflowDefinition",),
     "GET /workflow/claims": ("LinePathClaim",),
     "GET /workflow/runs": ("WorkflowRun",),
     "GET /policy/rule-evaluations": ("PolicyRuleEvaluation",),
     "GET /mcp/connections": ("MCPConnection",),
     "GET /marketplace/registries": ("MarketplaceRegistry",),
+    "GET /failed-tasks": ("FailedTask",),
     "GET /marketplace/listings": ("MarketplaceListing",),
     "GET /marketplace/installations": ("MarketplaceInstallation",),
     "GET /marketplace/audit": ("MarketplaceAuditLog",),
@@ -1001,6 +1071,7 @@ LISTS: dict[str, tuple[str, ...]] = {
     "GET /autonomy/agreement": ("JudgedRepository",),
     "GET /scim/v2/Users": ("Users",),
     "GET /scim/v2/Groups": ("Groups",),
+    "GET /workspace/export": ("Task", "AgentRun", "KnowledgeSource", "AuditLog", "BoardRoute"),
 }
 
 #: Bodies for writes, so a call reaches its handler (others are built from the schema).
@@ -1034,6 +1105,12 @@ BODIES: dict[str, Any] = {
     "POST /world/facts subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /world/facts/{fact_id}/retract": {"reason": "other"},
+    "PUT /world/databases/{database_id}/links": {
+        "table": "public.a",
+        "type_key": "a_kind",
+        "key_column": "name",
+    },
+    "POST /world/databases/{database_id}/ask": {"question": "x", "query": {"table": "x"}},
     "POST /world/facts/{fact_id}/supersede subject_id": {"phrase": "x", "value": "x"},
     "POST /world/facts/{fact_id}/supersede object_id": {
         "phrase": "x",
@@ -1042,6 +1119,7 @@ BODIES: dict[str, Any] = {
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
+    "POST /world/proposals/decisions decisions[].proposal_id": {"decisions": [{"accept": True}]},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
     "POST /agent/runs": {"objective": "x"},
     "POST /runner/leases run_id": {"runner_id": "{ExternalRunner}"},
@@ -1094,6 +1172,12 @@ UPSERTS: dict[str, str] = {
 #: nothing cannot be the one for A's; that A's resource is left alone is still checked.
 KEYED_UPSERTS = frozenset({"PUT /spec/specs/{spec_id}", "PUT /spec/specs/{spec_id}/manifest"})
 
+#: Writes that answer 200 with a result for each item, and what a refused item says there:
+#: B naming A's must get exactly that, as naming nothing does.
+REFUSED_PER_ITEM: dict[str, str] = {
+    "POST /world/proposals/decisions decisions[].proposal_id": '"decided":false',
+}
+
 #: OPEN DEFECTS the matrix found and this change did not fix (PT-13, #189), each with the
 #: behaviour required. Every entry must still fail: once fixed, it must be removed here.
 OPEN_DEFECTS: dict[str, str] = {}
@@ -1101,6 +1185,8 @@ OPEN_DEFECTS: dict[str, str] = {}
 #: Reads whose answer for A's own resource the matrix cannot make differ from one for
 #: nothing, each with why. B's answer must still match the one for nothing.
 NOT_SEEDED: dict[str, str] = {
+    "GET /world/databases/{database_id}/catalogue": "The seeded database has no server to "
+    "answer; test_database_questions.py asks one of another workspace",
     "GET /incidents/{incident_id}/postmortem": "A postmortem exists only once an incident "
     "is resolved through its lifecycle; the read answers 'no postmortem' otherwise",
     "GET /tasks/{task_id}/held-out-scenarios/results workflow_run_id": "Results exist only "
@@ -1149,6 +1235,7 @@ B_SEEDS = {
     "Team",
     "EstimationScale",
     "AutomationRule",
+    "WorldDatabase",
     "WorldEntity",
     "WorldEntity2",
     "WorldFact",
@@ -1169,6 +1256,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "AoWorkspaceSettings": ("GET /ao/settings", "PUT /ao/settings"),
     "SlackDigestSetting": ("GET /integration/slack/digest", "PUT /integration/slack/digest"),
     "PagingSetting": ("GET /integration/slack/paging", "PUT /integration/slack/paging"),
+    "WorkspaceRetention": ("GET /workspace/retention", "PUT /workspace/retention"),
     "AgentRoleConfig": ("PUT /ao/role-config/{role}", "DELETE /ao/role-config/{role}"),
     "AgentRunEvent": ("GET /agent/runs/{run_id}/events",),
     "ApprovalDecision": ("GET /approvals/{approval_id}/decisions",),
@@ -1228,8 +1316,10 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     "WorkflowDefinitionRevision": ("GET /workflow/editor/definitions/{name}/revisions",),
     "WorkflowStationVisit": ("GET /workflow/runs/{run_id}/stations",),
     "WorldDerivation": ("POST /world/derive",),
+    "WorldDecisionDue": ("GET /spec/specs/{spec_id}/facts",),
     "WorldAllowance": ("GET /knowledge/sources/{source_id}/reading",),
     "WorldDocument": ("POST /world/ingest",),
+    "WorldMessage": ("GET /world/conversations/{conversation_id}",),
     "WorldEntityPast": ("PATCH /world/entities/{entity_id}", "GET /world/entities"),
     "WorldEvidence": ("GET /world/entities/{entity_id}",),
     "WorldExtractionDrop": ("POST /world/ingest",),
@@ -1262,6 +1352,8 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
 NO_API_SURFACE: dict[str, str] = {
     "WorldSpeaker": "Read and written only through the recording it belongs to, whose routes are "
     "swept as WorldDocument",
+    "WorldDatabaseQuestion": "Written when a database is asked and blanked by a removal, both in "
+    "the caller's own workspace; no route serves it",
     "KnowledgeUpload": "The bytes of an added file until the worker has read them; written with "
     "the caller's own document, and no route serves them",
     "LineIntegrationSlot": "Taken and given up only by a line run's update_branch service "
@@ -1373,6 +1465,9 @@ NOT_AN_IDENTIFIER: dict[str, str] = {
 #: Query or body parameters named like an identifier that name no workspace resource of
 #: another workspace, each with why (every other one is in :data:`NAMED`).
 NOT_NAMED: dict[str, str] = {
+    "POST /approvals/{approval_id}/decision fact_ids": "Read only for the spec gate of a run "
+    "whose task has a spec, which no run here has; test_spec_facts.py names another "
+    "workspace's fact at one and is refused",
     **dict.fromkeys(
         [
             "POST /board/tasks id",
@@ -1404,6 +1499,11 @@ NOT_NAMED: dict[str, str] = {
         ],
         "A spec's id derives from its key, which each workspace numbers from SPEC-1: it "
         "names the caller's own spec",
+    ),
+    **dict.fromkeys(
+        ["POST /world/chat conversation_id", "POST /world/chat retry_of"],
+        "Refused before any lookup in the matrix: chat needs a model provider. "
+        "apps/api/tests/test_world_chat.py asks in someone else's conversation",
     ),
     **dict.fromkeys(
         ["POST /spec/draft epic_id", "POST /spec/draft project_id"],
@@ -2139,7 +2239,9 @@ def _expect_named_hidden(
     answer = _send(world, key, own, (param, value))
     none = _send(world, key, own, (param, _missing(value)))
     write = not _reads(key) and f"{key} {param}" not in UPSERTS
-    if answer != none or (write and answer[0] < 400):
+    said = REFUSED_PER_ITEM.get(f"{key} {param}")
+    refused = answer[0] >= 400 or (said is not None and said in answer[1])
+    if answer != none or (write and not refused):
         wrong.append(f"{key} {param}: A's -> {answer[0]} {answer[1][:200]}; none -> {none[0]}")
 
 

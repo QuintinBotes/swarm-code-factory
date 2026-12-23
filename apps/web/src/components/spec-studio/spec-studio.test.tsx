@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { ScfApiClient } from "@/lib/api/client";
-import type { SpecManifest } from "@/lib/api/types";
+import type { SpecFacts, SpecManifest } from "@/lib/api/types";
+import { seriousAxeViolations } from "@/lib/test-axe";
 
 import { SpecStudio } from "./spec-studio";
 
@@ -291,5 +292,74 @@ describe("SpecStudio", () => {
 
     expect(screen.getByTestId("yaml-status-invalid")).toBeInTheDocument();
     expect(screen.getByTestId("yaml-save")).toBeDisabled();
+  });
+
+  const fact = {
+    id: "f1",
+    text: "Atlas runs on Postgres 16",
+    source: "docs/atlas.md",
+    changed: false,
+    now: null,
+    since: null,
+  };
+  const facts: SpecFacts = {
+    version: 1,
+    recorded: false,
+    waiting: false,
+    shown: null,
+    approved_at: null,
+    unavailable: false,
+    facts: [fact],
+  };
+
+  it("shows the facts a spec rests on beside Approve, and sends the ones shown (#775)", async () => {
+    const approveSpec = vi.fn(() => Promise.resolve({ ...manifest, status: "approved" as const }));
+    const client = makeClient({ getSpecFacts: vi.fn(() => Promise.resolve(facts)), approveSpec });
+    renderStudio(client);
+    fireEvent.click(await screen.findByTestId("studio-mode-read"));
+    expect(await screen.findByText("Atlas runs on Postgres 16")).toBeInTheDocument();
+    expect(await seriousAxeViolations()).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: /^approve/i }));
+
+    await waitFor(() => expect(approveSpec).toHaveBeenCalledWith("SPEC-1", ["f1"]));
+  });
+
+  it("approves without facts when they can't be looked up, and says so", async () => {
+    const approveSpec = vi.fn(() => Promise.resolve(manifest));
+    const getSpecFacts = vi.fn(() => Promise.resolve({ ...facts, unavailable: true, facts: [] }));
+    renderStudio(makeClient({ getSpecFacts, approveSpec }));
+    fireEvent.click(await screen.findByTestId("studio-mode-read"));
+    expect(await screen.findByText(/could not be looked up/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^approve/i }));
+
+    await waitFor(() => expect(approveSpec).toHaveBeenCalledWith("SPEC-1"));
+  });
+
+  it("says what a fact was and is as soon as the page opens", async () => {
+    const changed = {
+      ...facts,
+      recorded: true,
+      shown: true,
+      approved_at: "2026-12-01T10:00:00Z",
+      facts: [
+        { ...fact, changed: true, now: "Atlas runs on Postgres 17", since: "2026-12-20T10:00:00Z" },
+        { ...fact, id: "f2", text: "Atlas is owned by Ann", changed: true },
+      ],
+    };
+    renderStudio(
+      makeClient({
+        getSpecManifest: vi.fn(() => Promise.resolve({ ...manifest, status: "approved" as const })),
+        getSpecFacts: vi.fn(() => Promise.resolve(changed)),
+      }),
+    );
+
+    const section = await screen.findByTestId("spec-facts");
+    expect(section).toHaveTextContent(/It was\s*Atlas runs on Postgres 16/);
+    expect(section).toHaveTextContent(/It is\s*Atlas runs on Postgres 17/);
+    expect(section).toHaveTextContent("Nothing: it no longer stands.");
+    expect(section).toHaveTextContent("Shown to the person who approved this spec");
+    expect(await seriousAxeViolations()).toEqual([]);
   });
 });

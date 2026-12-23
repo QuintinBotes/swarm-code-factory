@@ -56,6 +56,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.expression import FromClause
 
 from scf_db.base import (
+    ERASING_SQL,
     WorkspaceScopedModel,
     attach_immutability_trigger,
     attach_truncate_trigger,
@@ -100,13 +101,14 @@ REMOVAL_BLANKS: dict[str, dict[str, Any]] = {
     "world_opinion": {"reason": REMOVED_TEXT},
 }
 
-#: ``world_fact``: DELETE raises. An UPDATE may invalidate a live fact, once, or blank a fact
-#: that a ``world_removal`` row names, once. Every other change raises.
+#: ``world_fact``: DELETE raises, unless its workspace is being deleted. An UPDATE may
+#: invalidate a live fact, once, or blank a fact that a ``world_removal`` row names, once.
+#: Every other change raises.
 FACT_GUARD_SQL = f"""
     CREATE OR REPLACE FUNCTION {_FACT_GUARD_FN}() RETURNS trigger AS $$
     DECLARE
         expected jsonb;
-    BEGIN
+    BEGIN{ERASING_SQL}
         IF TG_OP = 'DELETE' THEN
             RAISE EXCEPTION 'world_fact is append-only';
         END IF;
@@ -148,10 +150,10 @@ FACT_GUARD_SQL = f"""
     $$ LANGUAGE plpgsql;
 """
 
-#: The others: DELETE raises, and an UPDATE may only blank a row that is on record, once.
+#: The others: DELETE raises likewise, and an UPDATE may only blank a row that is on record, once.
 WORLD_GUARD_SQL = f"""
     CREATE OR REPLACE FUNCTION {_WORLD_GUARD_FN}() RETURNS trigger AS $$
-    BEGIN
+    BEGIN{ERASING_SQL}
         IF TG_OP = 'DELETE' THEN
             RAISE EXCEPTION 'table %% is append-only and cannot be modified', TG_TABLE_NAME;
         END IF;
@@ -210,6 +212,24 @@ def _attach_world_guard(table: FromClause) -> None:
         )
 
 
+class WorldVocabularyImport(WorkspaceScopedModel):
+    """A vocabulary someone imported, from a file or a pack (#787). The file isn't kept."""
+
+    __tablename__ = "world_vocabulary_import"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "content_hash", name="uq_world_vocabulary_import_hash"),
+    )
+
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The SHA-256 of the file.
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    licence: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+
+
 class WorldClass(WorkspaceScopedModel):
     """One declared class in the workspace's minimal ontology (editable)."""
 
@@ -224,6 +244,10 @@ class WorldClass(WorkspaceScopedModel):
     )
     disjoint_with: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    #: The import that added it, if one did.
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("world_vocabulary_import.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class WorldRelation(WorkspaceScopedModel):
@@ -264,6 +288,10 @@ class WorldRelation(WorkspaceScopedModel):
     inverse_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     sub_property_of: Mapped[str | None] = mapped_column(String(40), nullable=True)
     iri: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    #: The import that added it, if one did.
+    import_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("world_vocabulary_import.id", ondelete="SET NULL"), nullable=True
+    )
 
 
 class WorldEntity(WorkspaceScopedModel):
@@ -331,6 +359,7 @@ class WorldFact(WorkspaceScopedModel):
         Index("ix_world_fact_object", "workspace_id", "object_id"),
         Index("ix_world_fact_predicate", "workspace_id", "predicate_key"),
         Index("ix_world_fact_supersedes", "workspace_id", "supersedes_id"),
+        Index("ix_world_fact_proposal_id", "proposal_id"),
     )
 
     subject_id: Mapped[uuid.UUID] = mapped_column(
@@ -535,6 +564,125 @@ class WorldAllowance(WorkspaceScopedModel):
     used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
 
+class WorldConversation(WorkspaceScopedModel):
+    """One person's chat with the world model (#774); nobody else reads it, an admin neither."""
+
+    __tablename__ = "world_conversation"
+    __table_args__ = (
+        Index("ix_world_conversation_owner", "workspace_id", "user_id", "last_asked_at"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("app_user.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Empty until the first question gives it one.
+    title: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    last_asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class WorldDatabase(WorkspaceScopedModel):
+    """A person's own Postgres that may be asked about (#786). Its rows are never kept here."""
+
+    __tablename__ = "world_database"
+    __table_args__ = (UniqueConstraint("workspace_id", "name", name="uq_world_database_name"),)
+
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    host: Mapped[str] = mapped_column(String(255), nullable=False)
+    port: Mapped[int] = mapped_column(Integer, nullable=False)
+    database: Mapped[str] = mapped_column(String(255), nullable=False)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The password's id in the vault.
+    secret_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    #: ``verify-full`` | ``disable``.
+    tls: Mapped[str] = mapped_column(String(16), nullable=False)
+    #: The tables and columns an admin ticked, with their types and foreign keys.
+    tables: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
+    row_limit: Mapped[int] = mapped_column(Integer, default=200, nullable=False)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True
+    )
+    #: A question is being asked until then: one at a time, without a lock on this row.
+    asking_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class WorldDatabaseQuestion(WorkspaceScopedModel):
+    """The words of one question to a database (#786).
+
+    They are here and not in the audit entry, which names this row: a removal for good
+    blanks them, and nothing can change an audit entry.
+    """
+
+    __tablename__ = "world_database_question"
+
+    #: No foreign key: a question outlives its database, as its audit entry does.
+    database_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    #: What stood for ``$1``, ``$2`` and so on in the query.
+    parameters: Mapped[list[str]] = mapped_column(json_type(), default=list, nullable=False)
+    #: Why it was refused, which can repeat a word of the question.
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class WorldTableLink(WorkspaceScopedModel):
+    """What a table of a connected database means in the vocabulary (#786)."""
+
+    __tablename__ = "world_table_link"
+    __table_args__ = (
+        UniqueConstraint("database_id", "table_name", name="uq_world_table_link_table"),
+    )
+
+    database_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_database.id", ondelete="CASCADE"), nullable=False
+    )
+    #: ``schema.name``, as a question names it.
+    table_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The kind that each row is one of.
+    type_key: Mapped[str] = mapped_column(String(40), nullable=False)
+    #: The column with the thing's name.
+    key_column: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: The relation that each of the other linked columns gives, by the column's name.
+    columns: Mapped[dict[str, str]] = mapped_column(json_type(), default=dict, nullable=False)
+    decided_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    proposal_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("world_proposal.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class WorldMessage(WorkspaceScopedModel):
+    """A question, or an answer with the sources it was shown with (#774)."""
+
+    __tablename__ = "world_message"
+    __table_args__ = (Index("ix_world_message_conversation", "conversation_id", "created_at"),)
+
+    conversation_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_conversation.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    #: ``user`` | ``assistant``.
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    #: What each number stood for when it was shown, so that an old answer still opens.
+    sources: Mapped[list[dict[str, Any]]] = mapped_column(json_type(), default=list, nullable=False)
+    #: The moment it is about: world time, and what was known by when. Null is now.
+    at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The part of it that the person set; for the rest, the model chose. Asked again with.
+    set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    set_as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: ``running`` | ``done`` | ``stopped`` | ``failed``.
+    status: Mapped[str] = mapped_column(String(16), default="done", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: The first answer to the same question.
+    retry_of: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("world_message.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 8), default=Decimal(0), nullable=False)
+
+
 class WorldJob(WorkspaceScopedModel):
     """One kind of upkeep of a workspace's world model, run in the background (#762)."""
 
@@ -591,6 +739,7 @@ class WorldFactLink(WorkspaceScopedModel):
     __table_args__ = (
         UniqueConstraint("open_fact_id", "typed_fact_id", name="uq_world_fact_link_pair"),
         Index("ix_world_fact_link_typed", "workspace_id", "typed_fact_id"),
+        Index("ix_world_fact_link_typed_fact_id", "typed_fact_id"),
     )
 
     open_fact_id: Mapped[uuid.UUID] = mapped_column(
@@ -612,6 +761,7 @@ class WorldCheck(WorkspaceScopedModel):
             "kind IN ('phrase','vocabulary','pair','fact','conflict')", name="world_check_kind"
         ),
         UniqueConstraint("workspace_id", "kind", "key", name="uq_world_check_key"),
+        Index("ix_world_check_proposal_id", "proposal_id"),
     )
 
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -680,6 +830,7 @@ class WorldProposal(WorkspaceScopedModel):
             "kind IN ('fact','link','merge','vocabulary','withdraw')", name="world_proposal_kind"
         ),
         Index("ix_world_proposal_status", "workspace_id", "status"),
+        Index("ix_world_proposal_fact_id", "fact_id"),
     )
 
     #: ``fact`` | ``link`` | ``merge`` | ``vocabulary`` | ``withdraw``.
@@ -764,7 +915,10 @@ class WorldDerivation(WorkspaceScopedModel):
     """The proof of a derived fact: the rule and its premises (append-only)."""
 
     __tablename__ = "world_derivation"
-    __table_args__ = (Index("ix_world_derivation_fact", "workspace_id", "fact_id"),)
+    __table_args__ = (
+        Index("ix_world_derivation_fact", "workspace_id", "fact_id"),
+        Index("ix_world_derivation_fact_id", "fact_id"),
+    )
 
     fact_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("world_fact.id", ondelete="CASCADE"), nullable=False
@@ -779,7 +933,10 @@ class WorldDecision(WorkspaceScopedModel):
     """A recorded decision and the facts it rested on (append-only)."""
 
     __tablename__ = "world_decision"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", name="uq_world_decision_key"),)
 
+    #: What the decision is about, such as ``spec:<id>:v<version>``: recorded once (#775).
+    key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     title: Mapped[str] = mapped_column(String(512), nullable=False)
     outcome: Mapped[str] = mapped_column(Text, default="", nullable=False)
     actor: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -787,6 +944,22 @@ class WorldDecision(WorkspaceScopedModel):
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     fact_ids: Mapped[list[Any]] = mapped_column(json_type(), default=list, nullable=False)
     links: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+
+
+class WorldDecisionDue(WorkspaceScopedModel):
+    """A decision that was made and still has to be recorded; gone once it is (#775)."""
+
+    __tablename__ = "world_decision_due"
+    __table_args__ = (UniqueConstraint("workspace_id", "key", name="uq_world_decision_due_key"),)
+
+    #: The :attr:`WorldDecision.key` it will have.
+    key: Mapped[str] = mapped_column(String(128), nullable=False)
+    spec_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    #: Ids, moments and who decided; never what a fact says.
+    payload: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WorldFactFeedback(WorkspaceScopedModel):
@@ -878,6 +1051,7 @@ __all__ = [
     "WorldAllowance",
     "WorldCheck",
     "WorldClass",
+    "WorldConversation",
     "WorldDecision",
     "WorldDerivation",
     "WorldDocument",
@@ -890,10 +1064,12 @@ __all__ = [
     "WorldFactFeedback",
     "WorldFactLink",
     "WorldJob",
+    "WorldMessage",
     "WorldOpinion",
     "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
     "WorldSpeaker",
+    "WorldTableLink",
 ]

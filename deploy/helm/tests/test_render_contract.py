@@ -105,8 +105,10 @@ def test_the_file_reader_is_given_nothing_and_reaches_nothing() -> None:
     assert policy["policyTypes"] == ["Ingress", "Egress"]
     assert policy["egress"] == []
     [entry] = policy["ingress"]
-    [peer] = entry["from"]
-    assert peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "worker"
+    asks = {
+        peer["podSelector"]["matchLabels"]["app.kubernetes.io/component"] for peer in entry["from"]
+    }
+    assert asks == {"api", "worker"}
     config = _named(docs, "ConfigMap", "scf-env")["data"]
     assert config["SCF_FILE_READER_URL"] == "http://scf-file-reader:8090"
 

@@ -43,4 +43,3 @@ tags = {
 # server_count         = 2
 # server_type          = "cpx51"
 # postgres_volume_size = 100
-# minio_volume_size    = 200

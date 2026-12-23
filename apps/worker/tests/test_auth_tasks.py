@@ -18,9 +18,17 @@ from sqlalchemy import StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_db.base import Base
-from scf_db.models import AuditLog, PlatformAPIKey, PlatformKeyKind, UserRole, Workspace
-from scf_worker.beat import AUTH_PURGE_KEYS_TASK, BEAT_SCHEDULE
+from scf_db.models import (
+    AuditLog,
+    IdempotencyKey,
+    PlatformAPIKey,
+    PlatformKeyKind,
+    UserRole,
+    Workspace,
+)
+from scf_worker.beat import AUTH_PURGE_KEYS_TASK, BEAT_SCHEDULE, IDEMPOTENCY_PURGE_TASK
 from scf_worker.celery_app import celery_app
+from scf_worker.tasks import auth
 from scf_worker.tasks.auth import PURGE_EXPIRED_KEYS_TASK, run_purge_expired_keys
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000c3")
@@ -105,3 +113,21 @@ def test_task_and_beat_registered() -> None:
     assert PURGE_EXPIRED_KEYS_TASK == AUTH_PURGE_KEYS_TASK
     assert PURGE_EXPIRED_KEYS_TASK in celery_app.tasks
     assert BEAT_SCHEDULE["auth-purge-expired-keys"]["task"] == AUTH_PURGE_KEYS_TASK
+
+
+def test_expired_cached_responses_are_deleted_daily(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In every deployment: it asks for no workspace's retention setting."""
+    now = datetime.now(UTC)
+    for key, expires_at in (("old", now - timedelta(hours=1)), ("live", now + timedelta(hours=1))):
+        session.add(IdempotencyKey(key=key, response={}, expires_at=expires_at))
+    session.commit()
+    monkeypatch.setattr(
+        auth, "create_session_factory", lambda: sessionmaker(bind=session.get_bind())
+    )
+
+    entry = BEAT_SCHEDULE["auth-purge-idempotency-keys"]
+    assert entry["task"] == IDEMPOTENCY_PURGE_TASK
+    assert celery_app.tasks[entry["task"]].apply().get() == 1
+    assert session.scalars(select(IdempotencyKey.key)).all() == ["live"]
