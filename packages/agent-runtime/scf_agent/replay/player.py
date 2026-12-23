@@ -106,6 +106,7 @@ class ReplayModelClient:
         # drives the loop via ``complete``; reconstruct a single text event.
         response = self.complete(request)
         yield ModelStreamEvent(type="text", text=response.content, delta=response.content)
+        yield ModelStreamEvent(type="end", response=response)
 
 
 class ReplayToolRegistry:

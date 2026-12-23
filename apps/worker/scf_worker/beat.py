@@ -30,6 +30,8 @@ AUTHZ_PURGE_TASK = "authz.purge_expired_grants"
 # F37: revoke expired platform API keys every 15m (hygiene + audit; expiry is
 # authoritative at verify time — Security "automatic expiry for agent tokens").
 AUTH_PURGE_KEYS_TASK = "auth.purge_expired_keys"
+# Delete cached responses to repeated requests past their expiry (daily).
+IDEMPOTENCY_PURGE_TASK = "auth.purge_idempotency_keys"
 # F32: hourly marketplace catalog sync + update-flag refresh across all workspaces.
 MARKETPLACE_SYNC_TASK = "marketplace.sync_all_registries"
 MARKETPLACE_REFRESH_TASK = "marketplace.refresh_update_flags"
@@ -78,6 +80,8 @@ AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
 AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
 # #627: queue the benchmark checks now due in workspaces that have them on (hourly).
 BENCHMARK_CHECK_TASK = "scf.benchmark.check"
+# #949: delete what workspaces with a retention setting keep no longer (daily).
+RETENTION_TASK = "scf.retention.sweep"
 
 
 def reap_interval_seconds() -> float:
@@ -282,6 +286,15 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": BENCHMARK_CHECK_TASK,
             "schedule": 3600.0,
         },
+        # At a fixed hour: an interval would start over each time the beat restarts.
+        "retention-sweep": {
+            "task": RETENTION_TASK,
+            "schedule": crontab(hour=3, minute=30),
+        },
+        "auth-purge-idempotency-keys": {
+            "task": IDEMPOTENCY_PURGE_TASK,
+            "schedule": crontab(hour=3, minute=15),
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
@@ -318,6 +331,7 @@ __all__ = [
     "DEPLOYMENT_RESUME_TASK",
     "EXTERNAL_RUN_SWEEP_TASK",
     "FORGET_PAST_TASK",
+    "IDEMPOTENCY_PURGE_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
@@ -326,6 +340,7 @@ __all__ = [
     "PAGING_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
+    "RETENTION_TASK",
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
     "SLACK_DIGEST_TASK",

@@ -136,7 +136,7 @@ variable "ssh_public_keys" {
 }
 
 variable "enable_delete_protection" {
-  description = "Enable Hetzner delete protection on servers and data volumes. Recommended true for prod so a stray destroy cannot wipe Postgres/MinIO data."
+  description = "Enable Hetzner delete protection on servers and data volumes. Recommended true for prod so a stray destroy cannot wipe Postgres data."
   type        = bool
   default     = true
 }
@@ -185,17 +185,6 @@ variable "postgres_volume_size" {
   validation {
     condition     = var.postgres_volume_size >= 10 && var.postgres_volume_size <= 10240
     error_message = "postgres_volume_size must be between 10 and 10240 GB."
-  }
-}
-
-variable "minio_volume_size" {
-  description = "Size in GB of the persistent volume for MinIO object data."
-  type        = number
-  default     = 100
-
-  validation {
-    condition     = var.minio_volume_size >= 10 && var.minio_volume_size <= 10240
-    error_message = "minio_volume_size must be between 10 and 10240 GB."
   }
 }
 

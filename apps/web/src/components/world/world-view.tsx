@@ -4,8 +4,9 @@
  * The Knowledge graph view (`/world`): search the bitemporal world model,
  * travel on both of its clocks, explore an entity's neighbourhood as a
  * graph, read its facts with their evidence, and — in the other tabs —
- * inspect conflicts, decide proposed facts, undo merges, edit the vocabulary
- * and see what was read and thrown out. Machines propose; people decide.
+ * work through what waits for a person (each queue with its count), undo merges,
+ * edit the vocabulary and see what changed lately and what was thrown out.
+ * Machines propose; people decide.
  */
 
 import { Network } from "lucide-react";
@@ -24,28 +25,31 @@ import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
-import type { FactOut, WorldTimeQuery } from "@/lib/api/types";
+import type { FactOut, WorldQueueOut, WorldTimeQuery } from "@/lib/api/types";
 import {
   useCanEditWorld,
-  useDecideWorldProposal,
+  useWorldConflictPages,
   useWorldConflicts,
   useWorldEntities,
   useWorldEntityChanges,
   useWorldEntityProfile,
   useWorldProfiles,
-  useWorldProposals,
+  useWorldQueue,
 } from "@/lib/api/world";
 import { cn } from "@/lib/utils";
 
+import { ActivityPanel } from "./activity-panel";
 import { ConflictsPanel } from "./conflicts-panel";
+import { DoubtfulPanel } from "./doubtful-panel";
 import { DropsPanel } from "./drops-panel";
 import { EntityProfile } from "./entity-profile";
 import { ExportMenu } from "./export-menu";
 import { LinksPanel } from "./links-panel";
 import { MergesPanel } from "./merges-panel";
 import { countMore, neighbourhood } from "./neighbourhood";
-import { OpinionOnDecided } from "./opinion";
-import { ProposalsPanel } from "./proposals-panel";
+import { LoadMore } from "./paged";
+import { ProposalQueue } from "./proposal-queue";
+import { ReadingsPanel } from "./readings-panel";
 import { RulesPanel } from "./rules-panel";
 import { RemoveFactDialog } from "./remove-fact-dialog";
 import { VocabularyPanel } from "./vocabulary-panel";
@@ -55,37 +59,37 @@ import {
   errorDetail,
   factPhrase,
   shortId,
+  toIso,
 } from "./world-format";
 
 type WorldTab =
   | "explore"
-  | "conflicts"
   | "proposals"
+  | "duplicates"
   | "links"
+  | "conflicts"
+  | "doubtful"
+  | "readings"
   | "merges"
   | "vocabulary"
   | "rules"
-  | "drops";
+  | "drops"
+  | "activity";
 
-const TABS: { id: WorldTab; label: string }[] = [
+const TABS: { id: WorldTab; label: string; queue?: keyof WorldQueueOut }[] = [
   { id: "explore", label: "Explore" },
-  { id: "conflicts", label: "Conflicts" },
-  { id: "proposals", label: "Proposals" },
-  { id: "links", label: "Links" },
+  { id: "proposals", label: "Proposals", queue: "suggestions" },
+  { id: "duplicates", label: "Duplicates", queue: "duplicates" },
+  { id: "links", label: "Links", queue: "links" },
+  { id: "conflicts", label: "Conflicts", queue: "contradictions" },
+  { id: "doubtful", label: "Low confidence", queue: "doubtful" },
+  { id: "readings", label: "Failed readings", queue: "failed_readings" },
   { id: "merges", label: "Merges" },
   { id: "vocabulary", label: "Vocabulary" },
   { id: "rules", label: "Rules" },
   { id: "drops", label: "Thrown out" },
+  { id: "activity", label: "Recent changes" },
 ];
-
-/** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
-function toIso(value: string): string | undefined {
-  if (value === "") {
-    return undefined;
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-}
 
 export interface WorldViewProps {
   client?: ScfApiClient;
@@ -96,7 +100,10 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const searchParams = useSearchParams();
   const entityParam = searchParams?.get("entity") ?? null;
 
-  const [tab, setTab] = useState<WorldTab>("explore");
+  const tabParam = searchParams?.get("tab");
+  const [tab, setTab] = useState<WorldTab>(
+    () => TABS.find((item) => item.id === tabParam)?.id ?? "explore",
+  );
   const [searchText, setSearchText] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [atInput, setAtInput] = useState("");
@@ -107,10 +114,6 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const focusedId = selectedId ?? entityParam;
   // The things in the graph that were stepped out from, in that order.
   const [steppedOut, setSteppedOut] = useState<string[]>([]);
-  const [decisionError, setDecisionError] = useState<{
-    proposalId: string;
-    error: unknown;
-  } | null>(null);
 
   const isAdmin = useCurrentUser(client).data?.role === "admin";
   const [removing, setRemoving] = useState<FactOut | null>(null);
@@ -149,11 +152,12 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   const profileQuery = useWorldEntityProfile(focusedId, time, client);
   const changesQuery = useWorldEntityChanges(focusedId, undefined, client);
   const conflictsQuery = useWorldConflicts(at, client);
-  const proposalsQuery = useWorldProposals(
-    { status: "proposed", kind: ["fact", "withdraw", "merge"] },
+  const conflictPages = useWorldConflictPages(
+    at,
     client,
+    tab === "conflicts",
   );
-  const decideProposal = useDecideWorldProposal(client);
+  const queue = useWorldQueue(client).data;
   const canEdit = useCanEditWorld(client);
 
   const profile = profileQuery.data;
@@ -187,19 +191,6 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
       return searched?.label ?? shortId(entityId);
     },
     [profile, entitiesQuery.data],
-  );
-
-  const onDecide = useCallback(
-    (proposalId: string, accept: boolean, reason?: string) => {
-      setDecisionError(null);
-      decideProposal.mutate(
-        { proposalId, accept, reason },
-        {
-          onError: (error) => setDecisionError({ proposalId, error }),
-        },
-      );
-    },
-    [decideProposal],
   );
 
   const clearTime = useCallback(() => {
@@ -357,7 +348,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
       <div
         role="tablist"
         aria-label="Knowledge graph views"
-        className="flex gap-1 border-b border-border"
+        className="flex flex-wrap gap-1 border-b border-border"
       >
         {TABS.map((item) => (
           <button
@@ -376,7 +367,10 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
                 : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            {item.label}
+            {item.label}{" "}
+            {item.queue && queue?.[item.queue] ? (
+              <span className="text-muted-foreground">{queue[item.queue]}</span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -462,15 +456,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           aria-labelledby="world-tab-conflicts"
         >
           <ConflictsPanel
-            conflicts={conflictsQuery.data?.items}
-            isLoading={conflictsQuery.isLoading}
-            error={conflictsQuery.isError ? conflictsQuery.error : undefined}
-            onRetry={() => void conflictsQuery.refetch()}
+            conflicts={conflictPages.data?.pages.flatMap((page) => page.items)}
+            isLoading={conflictPages.isLoading}
+            error={conflictPages.isError ? conflictPages.error : undefined}
+            onRetry={() => void conflictPages.refetch()}
             resolveLabel={resolveLabel}
             onFocusEntity={focusEntity}
             editor={canEdit ? client : undefined}
             at={at}
           />
+          <LoadMore query={conflictPages} />
         </div>
       ) : null}
 
@@ -480,20 +475,51 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           id="world-panel-proposals"
           aria-labelledby="world-tab-proposals"
         >
-          <OpinionOnDecided decided={decideProposal.data?.proposal} />
-          <ProposalsPanel
-            proposals={proposalsQuery.data?.items}
-            isLoading={proposalsQuery.isLoading}
-            error={proposalsQuery.isError ? proposalsQuery.error : undefined}
-            onRetry={() => void proposalsQuery.refetch()}
-            decidingId={
-              decideProposal.isPending
-                ? (decideProposal.variables?.proposalId ?? null)
-                : null
-            }
-            decisionError={decisionError}
-            onDecide={canEdit ? onDecide : undefined}
+          <ProposalQueue
+            name="Proposals"
+            kinds={["fact", "withdraw"]}
+            client={client}
           />
+        </div>
+      ) : null}
+
+      {tab === "duplicates" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-duplicates"
+          aria-labelledby="world-tab-duplicates"
+        >
+          <ProposalQueue name="Duplicates" kinds={["merge"]} client={client} />
+        </div>
+      ) : null}
+
+      {tab === "doubtful" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-doubtful"
+          aria-labelledby="world-tab-doubtful"
+        >
+          <DoubtfulPanel client={client} onFocusEntity={focusEntity} />
+        </div>
+      ) : null}
+
+      {tab === "readings" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-readings"
+          aria-labelledby="world-tab-readings"
+        >
+          <ReadingsPanel client={client} />
+        </div>
+      ) : null}
+
+      {tab === "activity" ? (
+        <div
+          role="tabpanel"
+          id="world-panel-activity"
+          aria-labelledby="world-tab-activity"
+        >
+          <ActivityPanel client={client} onFocusEntity={focusEntity} />
         </div>
       ) : null}
 

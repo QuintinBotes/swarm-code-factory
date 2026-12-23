@@ -12,7 +12,7 @@ import scf_db.models  # noqa: F401  (registers all models on Base.metadata)
 from scf_db.base import Base, json_type
 
 revision = "0121_knowledge_upload"
-down_revision = "0113_past_passages"
+down_revision = "0123_workspace_retention"
 branch_labels = None
 depends_on = None
 

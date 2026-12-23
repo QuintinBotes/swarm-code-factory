@@ -12,6 +12,9 @@ from scf_contracts.legacy_names import CELERY_QUEUE
 #: Workers also drain the pre-rename ``forge`` queue until 0.2.0.
 WORKER_QUEUE = CELERY_QUEUE
 
+#: Message header of a failed task an admin sent again (#950); its value is this retry's id.
+RETRY_HEADER = "scf_retry"
+
 
 @lru_cache(maxsize=1)
 def celery_app() -> Any:

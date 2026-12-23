@@ -619,7 +619,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq shellcheck
-          shellcheck deploy/scripts/*.sh
+          shellcheck deploy/scripts/*.sh deploy/backup/*.sh
 
       - name: Build images (docker compose build)
         env:

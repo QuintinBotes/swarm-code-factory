@@ -6,7 +6,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "0111_added_documents"
-down_revision = "0110_world_opinion"
+down_revision = "0118_world_vocabulary_import"
 branch_labels = None
 depends_on = None
 

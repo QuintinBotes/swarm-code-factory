@@ -10,6 +10,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Library, RefreshCw } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { formatTimestamp, errorDetail } from "@/components/world/world-format";
@@ -53,6 +54,9 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           What SCF has indexed for retrieval, how fresh it is, and a search
           that says which retrieval legs ran.
         </p>
+        <Link href="/knowledge/jobs" className="self-start text-sm underline">
+          Background jobs
+        </Link>
       </div>
 
       <section aria-labelledby="knowledge-sources" className="flex flex-col gap-2">

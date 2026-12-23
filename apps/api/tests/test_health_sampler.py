@@ -6,8 +6,10 @@ import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+import sqlalchemy.event
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, StaticPool, create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -308,3 +310,22 @@ def test_the_sampler_runs_only_where_metrics_are_scraped(
 
     reset_metrics()
     assert shutdown.start_health_sampler("sqlite://") is None
+
+
+def test_the_last_backup_is_read_from_the_settings_of_the_database(
+    engine: Engine, metrics: RecordingMetrics, sampler: HealthSampler
+) -> None:
+    left = {"scf.backup_ok": None, "scf.backup_due": None}
+
+    @sqlalchemy.event.listens_for(engine, "connect")
+    def _connect(connection: Any, _record: object) -> None:
+        connection.create_function("current_setting", 2, lambda name, _missing_ok: left[name])
+
+    engine.dispose()
+    with Session(engine) as session:
+        sampler._backups(session)
+        assert "\nscf_backup" not in render_prometheus(metrics)
+        left.update({"scf.backup_ok": "0", "scf.backup_due": "1800000000"})
+        sampler._backups(session)
+    page = render_prometheus(metrics).splitlines()
+    assert {"scf_backup_ok 0.0", "scf_backup_due_timestamp_seconds 1800000000.0"} <= set(page)

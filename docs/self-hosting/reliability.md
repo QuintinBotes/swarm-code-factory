@@ -101,6 +101,27 @@ A retry after a transient error runs.
 | `SCF_AGENT_RUN_SOFT_TIME_LIMIT` / `SCF_AGENT_RUN_TIME_LIMIT` | the task limits, or `3000` with the local-CLI provider / soft + `60` | an inline agent run's own limits (s), see below |
 | `SCF_TASK_MAX_RETRIES` | `3` | transient-error retry budget (exp. backoff + jitter) |
 
+### Failed tasks
+
+A task that fails with no retry left is kept, whatever kind of task it is, and a
+workspace admin finds it under **Settings, Failed tasks** (`GET /failed-tasks`)
+with its arguments and error. Secrets are removed from both before they are
+stored. The same task failing again with the same arguments counts on the same
+entry, and each kind of task pages a person once a day
+([`task_failed`](../integrations/slack-digest.md#pages)). If the database cannot
+be reached, the entry waits in the queue for up to a day.
+
+An admin retries or discards an entry, once, and both are in the audit log. A task
+may have done part of its work before it failed, and a retry does that part again,
+so the admin must confirm it (`{"acknowledge_repeat": true}`). Not every task can
+be retried: an agent run (start a new run), a knowledge sync or deletion (start
+it again), and a task whose arguments held a secret or were larger than 64 KiB.
+
+A task that belongs to no workspace, such as a periodic sweep, is shown only when
+the deployment has a single workspace; otherwise it is in the worker's log and in
+the `failed_task` table. Tasks a request waits for are not kept: the caller gets
+the error.
+
 ### Agent run time limit
 
 An inline agent run (`forge.agent.run`) makes many model calls, so it has its own

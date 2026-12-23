@@ -11,13 +11,14 @@ import base64
 import bisect
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Text, cast, delete, func, or_, select, update
 from sqlalchemy.orm import Session, defer
 
 from scf_contracts.dtos import Chunk
@@ -26,6 +27,8 @@ from scf_db.models import IdempotencyKey, RetrievalChunk, RetrievalChunkPast
 from scf_db.models.world import (
     REMOVAL_BLANKS,
     REMOVED_TEXT,
+    WorldConversation,
+    WorldDatabaseQuestion,
     WorldDecision,
     WorldDerivation,
     WorldDocument,
@@ -37,6 +40,7 @@ from scf_db.models.world import (
     WorldExtractionDrop,
     WorldFact,
     WorldFactLink,
+    WorldMessage,
     WorldOpinion,
     WorldProposal,
     WorldRemoval,
@@ -185,7 +189,11 @@ class _Planner:
         )
         repeated = self._repeated(stated, names, match)
         rules = self._rules(repeated)
-        covered |= self._given_with(repeated)
+        given = self._given_with(repeated)
+        names |= self._names(
+            {e for f in given.values() for e in (f.subject_id, f.object_id) if e is not None}
+        )
+        covered |= given
         proposals = self._proposals(covered, match)
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
@@ -202,6 +210,14 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
+        # A thing that nothing else is said of loses its names too.
+        lost = {words(name) for thing in things for name in names[thing]}
+        read = self._read_in_database(covered, names, lost, match)
+        asked = self._asked(read)
+        edits["world_message"], edits["world_conversation"] = self._chats(
+            covered, names, match, read, set(asked.values())
+        )
+        edits["world_database_question"] = dict.fromkeys(asked, REMOVED_TEXT)
         documents = list(edits["world_document"])
         edits["retrieval_chunk"] = self._passages(match, documents)
         edits["retrieval_chunk_past"] = self._past_passages(match, documents)
@@ -511,8 +527,12 @@ class _Planner:
         return [
             row.id
             for row in rows
-            if match.holds(free := (row.title, row.outcome, row.links))
-            or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            # An approval of a spec holds ids and moments, and nothing that a fact says (#775).
+            if not (row.key or "").startswith("spec:")
+            and (
+                match.holds(free := (row.title, row.outcome, row.links))
+                or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            )
         ]
 
     def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
@@ -664,6 +684,130 @@ class _Planner:
             for source_id, path in self.session.execute(query)
         }
 
+    def _chats(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        match: _Match,
+        read: _Read,
+        asked: set[str],
+    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
+        """The chat messages and titles that go (#774), in every conversation of the workspace.
+
+        Those that rest on such a fact, for they say it in their own words, and those that
+        repeat a quote, or a fact's value beside a name of what it is about, in their sources
+        too. A value alone says nothing of that fact: the words can be a person's own notes.
+        Only a chat that read a database is held to more, as the question itself is: its rows
+        name no fact.
+        """
+        pairs = []
+        for fact in covered.values():
+            values = {words(text) for text in self._targets(fact, names)} - {""}
+            # That a thing has a name takes another of its names to say.
+            about = {words(name) for name in names[fact.subject_id]} - {""}
+            if fact.predicate_key == KNOWN_AS_KEY:
+                about -= values
+            pairs.append((about, values))
+        of = WorldMessage
+        cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
+        ids = {str(fact_id) for fact_id in covered}
+
+        def goes(item: object) -> bool:
+            texts = [f" {words(text)} " for text in strings(item)]
+            return match.holds(item) or any(
+                any(f" {name} " in text for name in about)
+                and any(f" {value} " in text for value in values)
+                for text in texts
+                for about, values in pairs
+            )
+
+        # An answer need not cite the rows, and an earlier removal took the sources of what it
+        # blanked: a chat with one of the questions that go, or a blank message, counts too.
+        in_database = set(
+            self.session.scalars(
+                select(of.conversation_id).where(
+                    of.workspace_id == self.workspace_id,
+                    or_(
+                        cast(of.sources, Text).contains('"kind": "rows"'),
+                        of.text.in_({REMOVED_TEXT, *asked}),
+                    ),
+                )
+            )
+        )
+        messages = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                or_(holds_any(read.needles, of.text, of.sources), *cites),
+            )
+        )
+        titles = self.session.execute(
+            select(WorldConversation.id, WorldConversation.title).where(
+                WorldConversation.workspace_id == self.workspace_id,
+                holds_any(read.needles, WorldConversation.title),
+            )
+        )
+        return (
+            {
+                row.id: REMOVED_TEXT
+                for row in messages
+                if goes((row.text, row.sources))
+                or any(s["id"] in ids for s in row.sources)
+                or (row.conversation_id in in_database and read.goes((row.text, row.sources)))
+            },
+            {
+                row_id: REMOVED_TEXT
+                for row_id, title in titles
+                if goes(title) or (row_id in in_database and read.goes(title))
+            },
+        )
+
+    def _read_in_database(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        lost: set[str],
+        match: _Match,
+    ) -> _Read:
+        """What goes of a question to a connected database and of its answer (#786).
+
+        That is a quote, a name or a value that goes. A short number, such as 40, can be about
+        anything: it counts only beside its subject.
+        """
+        gone = lost | {
+            words(fact.value or "")
+            for fact in covered.values()
+            if fact.predicate_key == KNOWN_AS_KEY
+        }
+        long = {value for value in match.values if not re.fullmatch(r"\d{1,4}", value)}
+        alone = match._replace(values=frozenset(gone | long))
+        facts = [
+            (
+                match._replace(values=frozenset(map(words, names[fact.subject_id]))),
+                match._replace(values=frozenset(map(words, self._targets(fact, names)))),
+            )
+            for fact in covered.values()
+        ]
+        return _Read(
+            needles=[*match.all_needles, *map(needle, gone)],
+            goes=lambda said: (
+                match.holds(said)
+                or alone.says_any(said)
+                or any(subject.says_any(said) and value.says_any(said) for subject, value in facts)
+            ),
+        )
+
+    def _asked(self, read: _Read) -> dict[uuid.UUID, str]:
+        """The questions to a connected database that repeat what goes (#786), as asked."""
+        of = WorldDatabaseQuestion
+        rows = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                holds_any(read.needles, of.question, of.parameters, of.error),
+            )
+        )
+        texts = {row.id: (row.question, row.parameters, row.error or "") for row in rows}
+        return {row_id: said[0] for row_id, said in texts.items() if read.goes(said)}
+
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""
         if not match.needles:
@@ -786,6 +930,13 @@ class _Match(NamedTuple):
         )
 
 
+class _Read(NamedTuple):
+    """What goes of what was read in a database: words to look for first, and the rule."""
+
+    needles: list[str | None]
+    goes: Callable[[object], bool]
+
+
 def _mapped(item: Any, change: Callable[[str], str]) -> Any:
     """``item`` with ``change`` made to every text in it."""
     if isinstance(item, str):
@@ -878,6 +1029,23 @@ def remove_fact(
             document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    session.execute(
+        update(WorldMessage)
+        .where(WorldMessage.id.in_(plan.rows["world_message"]))
+        .values(text=REMOVED_TEXT, sources=[], updated_at=now)
+    )
+    session.execute(
+        update(WorldConversation)
+        .where(WorldConversation.id.in_(plan.rows["world_conversation"]))
+        .values(title=REMOVED_TEXT, updated_at=now)
+    )
+    for asked in session.scalars(
+        select(WorldDatabaseQuestion).where(
+            WorldDatabaseQuestion.id.in_(plan.rows["world_database_question"])
+        )
+    ):
+        asked.question, asked.parameters = REMOVED_TEXT, []
+        asked.error = asked.error and REMOVED_TEXT
     # Its words are in the numbers of the things it names, and of those near them. The next
     # comparison makes them again; what was judged stays judged.
     session.execute(delete(WorldEntityVector).where(WorldEntityVector.workspace_id == workspace_id))

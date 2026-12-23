@@ -71,6 +71,7 @@ from scf_world.opinions import (
     record_opinion,
 )
 from scf_world.service import REFRESH_ACTOR
+from scf_world.table_links import suggest_table_links
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session, sessionmaker
@@ -169,6 +170,7 @@ def _refresh(
         world = make_world_service(session, clock=clock)
         world.derive(claim.workspace_id, actor=REFRESH_ACTOR)
         suggest_vocabulary(world, claim.workspace_id)
+        suggest_table_links(world, claim.workspace_id)
         session.commit()
 
 

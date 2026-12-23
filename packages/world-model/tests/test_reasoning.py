@@ -427,7 +427,7 @@ def test_what_a_rule_gives_holds_exactly_while_its_facts_do() -> None:
         (day(3), day(5)),
         (day(6), day(8)),
     ]
-    assert all(set(item.premise_ids) == {facts[0].id, facts[1].id} for item in given)
+    assert all(set(item.premise_ids) == {fact.id for fact in facts} for item in given)
 
     # Before the day a fact was first known true nobody knows, so nothing is said of it.
     known = replace(_fact("contract", GLOBEX, valid_to=day(6)), known_on=day(5))
@@ -514,6 +514,21 @@ def test_the_fact_that_starts_a_span_is_always_a_reason() -> None:
     assert given.valid_from.instant == orders[129].valid_from
     assert orders[129].id in given.premise_ids
     assert len(given.premise_ids) == 100
+
+
+def test_the_facts_that_end_a_span_are_reasons_too() -> None:
+    first = datetime(2024, 1, 1, tzinfo=UTC)
+    days = [first + timedelta(days=n) for n in range(200)]
+    orders = [_fact("ordered", "10", valid_from=day) for day in days[:150]]
+    contract = _fact("contract", GLOBEX, valid_from=days[160], valid_to=days[170])
+    rule = _rule("r", ("ordered.count", "gte", 130), ("contract", "is_null"))
+    before, after = sorted(
+        _run([rule], *orders, contract).derived, key=lambda item: item.valid_from.instant or first
+    )
+    assert (before.valid_to.instant, after.valid_from.instant) == (days[160], days[170])
+    assert {orders[129].id, contract.id} <= set(before.premise_ids)
+    assert contract.id in after.premise_ids
+    assert len(before.premise_ids) == len(after.premise_ids) == 100
 
 
 def test_a_rule_gives_only_so_many_facts(monkeypatch: pytest.MonkeyPatch) -> None:

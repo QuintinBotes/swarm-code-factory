@@ -154,6 +154,8 @@ export function useCreateSpec(
 
 export interface ApproveSpecVariables {
   specId: string;
+  /** The facts that were on the screen; left out when none were shown (#775). */
+  factIds?: string[];
 }
 
 interface ApproveSpecContext {
@@ -182,7 +184,8 @@ export function useApproveSpec(
     ApproveSpecVariables,
     ApproveSpecContext
   >({
-    mutationFn: ({ specId }) => client.approveSpec(specId),
+    mutationFn: ({ specId, factIds }) =>
+      factIds ? client.approveSpec(specId, factIds) : client.approveSpec(specId),
     onMutate: async ({ specId }) => {
       await queryClient.cancelQueries({ queryKey: specKeys.overviews() });
       const previous = queryClient.getQueriesData<SpecDashboard>({
@@ -210,9 +213,7 @@ export function useApproveSpec(
         queryClient.setQueryData(key, data);
       }
     },
-    onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: specKeys.all() });
-    },
+    onSettled: (_data, _error, { specId }) => invalidateSpecCaches(queryClient, specId),
   });
 }
 
@@ -344,6 +345,7 @@ function invalidateSpecCaches(queryClient: ReturnType<typeof useQueryClient>, sp
   void queryClient.invalidateQueries({ queryKey: specStudioKeys.manifest(specId) });
   void queryClient.invalidateQueries({ queryKey: specStudioKeys.markdown(specId) });
   void queryClient.invalidateQueries({ queryKey: specStudioKeys.yaml(specId) });
+  void queryClient.invalidateQueries({ queryKey: specStudioKeys.facts(specId) });
 }
 
 /**

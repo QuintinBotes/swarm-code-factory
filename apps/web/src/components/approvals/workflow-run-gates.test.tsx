@@ -51,7 +51,7 @@ function json(data: unknown, status = 200): Response {
 }
 
 /** The real client over a recorded fetch: every request the inbox makes. */
-function recordingClient(calls: Call[]): ScfApiClient {
+function recordingClient(calls: Call[], facts?: Record<string, unknown>[]): ScfApiClient {
   const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     const path = new URL(String(input)).pathname;
@@ -69,6 +69,7 @@ function recordingClient(calls: Call[]): ScfApiClient {
           approval_id: id,
           gate_type: runGates.find((g) => g.id === id)?.gate_type,
           goal: "gated feature",
+          ...(id === "g-spec" && facts ? { knowledge_refs: facts } : {}),
           risk_flags: [],
           run_trace_ref: { workflow_run_id: RUN },
           available_actions: ["approve", "reject", "request_changes", "escalate"],
@@ -138,6 +139,26 @@ describe("feature-run gates in the approvals inbox", () => {
       ]),
     );
     expect(calls.some((c) => c.path.includes("/transition"))).toBe(false);
+  });
+
+  it.each([
+    [[{ fact_id: "f1", title: "Atlas runs on Postgres 16", path: null }], ["f1"]],
+    [[], []],
+  ])("approves a spec with the facts that were on the screen (#775)", async (facts, ids) => {
+    const calls: Call[] = [];
+    renderInbox(recordingClient(calls, facts));
+    expect(await screen.findByText("Facts this rests on")).toBeInTheDocument();
+    expect(
+      screen.getByText(facts[0]?.title ?? /has no facts about what this spec names/),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+
+    await waitFor(() =>
+      expect(calls.filter((c) => c.method !== "GET").map((c) => c.body)).toEqual([
+        { decision: "approve", note: null, fact_ids: ids },
+      ]),
+    );
   });
 
   it("no web surface calls the workflow transition route", () => {

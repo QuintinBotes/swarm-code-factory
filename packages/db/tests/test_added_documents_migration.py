@@ -22,7 +22,7 @@ def test_added_document_columns_upgrade_and_downgrade(tmp_path: Path) -> None:
     try:
         command.upgrade(cfg, "0111_added_documents")
         assert names <= columns()
-        command.downgrade(cfg, "0110_world_opinion")
+        command.downgrade(cfg, "0118_world_vocabulary_import")
         assert not names & columns()
         command.upgrade(cfg, "0111_added_documents")
         assert names <= columns()

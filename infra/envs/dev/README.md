@@ -12,7 +12,6 @@ only covers what's specific to `dev`.
 | `server_count`               | `1`                  | Single node — no HA in dev              |
 | `server_type`                | `cpx21` (3 vCPU/4GB) | Smallest box that runs the full compose stack |
 | `postgres_volume_size`       | `20` GB              | Disposable dev data                    |
-| `minio_volume_size`          | `20` GB              | Disposable dev data                    |
 | `enable_delete_protection`   | `false`              | Lets `tofu destroy` clean up freely    |
 | `enable_floating_ip`         | `false`              | Not needed for a single disposable box |
 | `enable_tunnel` (Cloudflare) | `true`               | No public 80/443 listener even in dev  |

@@ -202,7 +202,7 @@ describe("useDecideWorldProposal", () => {
 
     const { result } = renderHook(
       () => ({
-        proposals: useWorldProposals({ status: "proposed" }, client),
+        proposals: useWorldProposals(["fact"], "oldest", client),
         entities: useWorldEntities({}, client),
         profile: useWorldEntityProfile("e1", undefined, client),
         decide: useDecideWorldProposal(client),

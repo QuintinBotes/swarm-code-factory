@@ -169,6 +169,7 @@ class HealthSampler:
         with Session(self._engine) as session:
             if session.get_bind().dialect.name == "postgresql":
                 session.execute(text("SET LOCAL statement_timeout = '5s'"))
+                self._backups(session)
                 used = session.execute(
                     text(
                         "SELECT sum(numbackends)::float / current_setting('max_connections')::int"
@@ -272,6 +273,16 @@ class HealthSampler:
             (now - _utc(idle)).total_seconds() if idle else 0.0,
             state="workflow",
         )
+
+    def _backups(self, session: Session) -> None:
+        """What deploy/backup/scf-backup.sh left as settings of the database, if it ran."""
+        for setting, gauge in (
+            ("scf.backup_ok", "scf_backup_ok"),
+            ("scf.backup_due", "scf_backup_due_timestamp_seconds"),
+        ):
+            value = session.scalar(select(func.current_setting(setting, True)))
+            if value:
+                self._set(gauge, float(value))
 
     # ---- Redis, workers and Temporal ---------------------------------------- #
 

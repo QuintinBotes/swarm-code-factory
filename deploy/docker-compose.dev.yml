@@ -247,6 +247,9 @@ services:
       # - /srv/scf/knowledge:/srv/scf/knowledge:ro
     ports:
       - "${API_PORT:-8000}:8000"
+    networks:
+      - default
+      - file_reader
     depends_on:
       db:
         condition: service_healthy
@@ -312,7 +315,7 @@ services:
       start_period: 30s
 
   # Opens PDF and Office files, which come from anyone (#784). It is given no secret, no
-  # volume and no way out: one internal network, which only the worker joins too.
+  # volume: one internal network, which only the API and the worker join too.
   file-reader:
     image: swarm-code-factory/worker:dev
     user: "1000:1000"
@@ -520,7 +523,7 @@ networks:
   # Workers <-> docker-proxy only.
   sandbox_ctl:
     internal: true
-  # Worker <-> file-reader only.
+  # API and worker <-> file-reader only.
   file_reader:
     internal: true
   # Sandbox containers <-> sandbox-proxy only; the proxy bridges out.

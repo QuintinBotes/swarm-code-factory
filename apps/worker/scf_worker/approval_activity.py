@@ -15,7 +15,8 @@ A ``pr`` gate carries the repository's review rules from the task's base branch
 (:mod:`scf_worker.review_rules`, spec K §4.11), so repo policy can raise its
 quorum. A ``spec`` gate names the held-out scenarios the verifier drafted for
 the run's spec, by id and title only (#288). A ``plan`` gate writes the run's plan
-and names it by hash (#727). The opened gate is announced on
+and names it by hash (#727). A ``spec`` gate that a policy answers records the facts the
+spec rests on, as a person's approval does (#775). The opened gate is announced on
 ``/ws`` through the Redis channel the API relays (spec L §6a), when the Redis
 realtime backend is selected.
 """
@@ -37,6 +38,7 @@ from scf_api.realtime.approval_events import create_published, relay_url
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
 from scf_api.services.held_out import drafted_for_run
 from scf_api.services.run_plan import record_plan
+from scf_api.services.spec_facts import SpecApproval
 from scf_api.services.workflow_gate_hook import WORKFLOW_RUN_SUBJECT, agent_actor_for_run
 from scf_approval import ApprovalAuthorizer, ApprovalService, GateRegistry
 from scf_approval.models import GateStatus, GateType
@@ -208,20 +210,33 @@ def make_create_approval_fn(
             payload |= review_rules_stamp(
                 factory, workspace_id=inp.workspace_id, task_id=inp.task_id
             )
-        request = await create_published(
-            build_approval_service(factory, on_create=await prepare_gate(factory, inp)),
-            redis_url=redis_url,
-            workspace_id=inp.workspace_id,
-            gate_type=GateType(inp.gate),
-            subject_type=WORKFLOW_RUN_SUBJECT,
-            subject_id=inp.workflow_run_id,
-            workflow_run_id=inp.workflow_run_id,
-            task_id=inp.task_id,
-            project_id=task.project_id if task is not None else None,
-            title=title,
-            requested_actor=agent_actor_for_run(inp.workflow_run_id),
-            gate_payload=payload,
-        )
+        decide = await prepare_gate(factory, inp)
+        with factory() as session, SpecApproval(session, inp.workspace_id) as approval:
+            if (
+                decide is not None
+                and inp.gate == GateType.SPEC.value
+                and task is not None
+                and task.spec_id is not None
+            ):
+                await asyncio.to_thread(
+                    approval.begin, task.spec_id, workflow_run_id=inp.workflow_run_id
+                )
+            request = await create_published(
+                build_approval_service(factory, on_create=decide),
+                redis_url=redis_url,
+                workspace_id=inp.workspace_id,
+                gate_type=GateType(inp.gate),
+                subject_type=WORKFLOW_RUN_SUBJECT,
+                subject_id=inp.workflow_run_id,
+                workflow_run_id=inp.workflow_run_id,
+                task_id=inp.task_id,
+                project_id=task.project_id if task is not None else None,
+                title=title,
+                requested_actor=agent_actor_for_run(inp.workflow_run_id),
+                gate_payload=payload,
+            )
+            approval.actor = str(request.gate_payload.get("policy_decider", ""))
+            approval.approved = bool(approval.actor) and request.status is GateStatus.APPROVED
         if request.status is GateStatus.APPROVED and request.resolver_user_id is None:
             return _result(request.id, request.gate_payload)
         return request.id

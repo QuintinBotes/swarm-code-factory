@@ -21,14 +21,15 @@ from datetime import UTC, datetime
 from itertools import batched, pairwise, product
 from typing import Any, Literal
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
-from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink
-from scf_world import duplicates, linking, rules
+from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink, WorldTableLink
+from scf_world import duplicates, linking, rules, table_links
 from scf_world.conflicts import Conflict, functional_conflicts, structural_conflicts
-from scf_world.decisions import DriftReport, drift
+from scf_world.decisions import DriftReport, FactChange, drift, says_otherwise
 from scf_world.documents import (
     VERSIONS_KEPT,
     content_hash,
@@ -341,7 +342,7 @@ class ProposalDecisionOutcome:
     fact: FactData | None
     result: AssertResult | None = None
     #: What accepting a ``link`` gave.
-    link: WorldPhraseLink | None = None
+    link: WorldPhraseLink | WorldTableLink | None = None
 
 
 @dataclass(frozen=True)
@@ -511,14 +512,22 @@ class WorldModelService:
         return self._repo.insert_class(workspace_id, definition, now=self._now())
 
     def update_class(
-        self, workspace_id: uuid.UUID, definition: ClassDef
+        self,
+        workspace_id: uuid.UUID,
+        definition: ClassDef,
+        *,
+        among: Mapping[str, ClassDef] | None = None,
     ) -> VocabularyChange[ClassDef]:
-        """Replace the class with ``definition``'s key; the key itself never changes."""
+        """Replace the class with ``definition``'s key; the key itself never changes.
+
+        ``among`` is how the classes will be, when this is one of several changes.
+        """
+        self._repo.lock_names(workspace_id)
         classes = self._classes_map(workspace_id)
         old = classes.get(definition.key)
         if old is None:
             raise NotFoundError(f"no class {definition.key!r}")
-        _check_class(definition, classes)
+        _check_class(definition, classes if among is None else among)
         new = self._repo.update_class(workspace_id, definition, now=self._now())
         linking.look_again(self, workspace_id, "class", new)
         return VocabularyChange(old, new)
@@ -527,6 +536,7 @@ class WorldModelService:
         self, workspace_id: uuid.UUID, key: str, *, replace_with: str | None = None
     ) -> VocabularyRemoval:
         """Remove a class. One in use goes only when another takes its place everywhere."""
+        self._repo.lock_names(workspace_id)  # or a thing could get the class meanwhile
         now = self._now()
         classes = self._classes_map(workspace_id)
         if key not in classes:
@@ -649,17 +659,26 @@ class WorldModelService:
         return self._repo.insert_relation(workspace_id, definition, now=self._now())
 
     def update_relation(
-        self, workspace_id: uuid.UUID, definition: RelationDef
+        self,
+        workspace_id: uuid.UUID,
+        definition: RelationDef,
+        *,
+        among: tuple[Mapping[str, RelationDef], Mapping[str, ClassDef]] | None = None,
     ) -> VocabularyChange[RelationDef]:
         """Replace the relation with ``definition``'s key, and end its facts by its new rules.
 
         The key itself never changes. What the rules worked out follows at the next derive.
+        ``among`` is how the relations and classes will be, when this is one of several changes.
         """
+        self._repo.lock_names(workspace_id)
         now = self._now()
-        relations = self._relations_map(workspace_id)
         old = self._declared_relation(workspace_id, definition.key)
+        relations, classes = among or (
+            self._relations_map(workspace_id),
+            self._classes_map(workspace_id),
+        )
         definition = _with_values(definition)
-        _check_relation(definition, relations, self._classes_map(workspace_id))
+        _check_relation(definition, relations, classes)
         new = self._repo.update_relation(workspace_id, definition, now=now)
         if new.kind is RelationKind.STATE and (new.functional or new.inverse_functional):
             self._close_after(workspace_id, new, now=now)
@@ -677,6 +696,7 @@ class WorldModelService:
 
         Its live facts are then corrected to the other relation, quotes included.
         """
+        self._repo.lock_names(workspace_id)  # or a fact could get the relation meanwhile
         now = self._now()
         old = self._declared_relation(workspace_id, key)
         relations = self._repo.list_relations(workspace_id)
@@ -1081,10 +1101,6 @@ class WorldModelService:
         if self._repo.get_class(workspace_id, type_key) is None:
             raise WorldValidationError(f"unknown entity type {type_key!r}")
 
-    def _lock_names_of(self, workspace_id: uuid.UUID, inp: StatementInput) -> None:
-        if inp.subject_name is not None or inp.object_name is not None:
-            self._repo.lock_names(workspace_id)
-
     def _resolve_input(
         self,
         workspace_id: uuid.UUID,
@@ -1260,6 +1276,7 @@ class WorldModelService:
         proposal_id: uuid.UUID | None = None,
     ) -> AssertResult:
         """Assert one resolved statement (dedup returns the live fact)."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         adjusted, relation = self._validate_statement(workspace_id, statement)
         self._read_again(workspace_id, adjusted, now=now)
@@ -1287,7 +1304,7 @@ class WorldModelService:
         proposal_id: uuid.UUID | None = None,
     ) -> AssertResult:
         """Resolve a caller-stated claim (names allowed) and assert it."""
-        self._lock_names_of(workspace_id, inp)
+        self._repo.lock_names(workspace_id)
         now = self._now()
         statement, created_ids, typed_ids = self._resolve_input(
             workspace_id,
@@ -1350,7 +1367,7 @@ class WorldModelService:
         actor: str,
     ) -> AssertResult:
         """Correct a fact: invalidate the old row, then insert its successor."""
-        self._lock_names_of(workspace_id, inp)
+        self._repo.lock_names(workspace_id)
         now = self._now()
         old = self._repo.get_fact(workspace_id, fact_id)
         if old is None:
@@ -1406,6 +1423,7 @@ class WorldModelService:
 
     def retract(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, actor: str) -> FactData:
         """Invalidate a fact as retracted; derived ends recompute after it."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         old = self._repo.get_fact(workspace_id, fact_id)
         if old is None:
@@ -1423,6 +1441,14 @@ class WorldModelService:
         )
         self._close_after(workspace_id, relation, now=now)
         return result
+
+    def confirm(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, actor: str) -> FactData:
+        """A person says a fact is right: it is no longer one to look at, nor checked again."""
+        fact = self.get_fact(workspace_id, fact_id)
+        if not fact.is_live:
+            raise ConflictError("the fact is no longer held")
+        self._repo.confirm_fact(workspace_id, fact_id, decided_by=actor)
+        return fact
 
     # --- temporal closing application ----------------------------------- #
 
@@ -1569,6 +1595,7 @@ class WorldModelService:
         actor: str,
         reason: str = "",
     ) -> MergeData:
+        self._repo.lock_names(workspace_id)
         now = self._now()
         if survivor_id == merged_id:
             raise ConflictError("an entity cannot be merged into itself")
@@ -1607,6 +1634,7 @@ class WorldModelService:
         reason: str | None = None,
     ) -> MergeData:
         """Undo a merge, the ends it gave facts, and what the rules worked out from it."""
+        self._repo.lock_names(workspace_id)
         now = self._now()
         merge = self._repo.revert_merge(
             workspace_id, merge_id, reverted_by=actor, reason=reason, now=now
@@ -1649,12 +1677,13 @@ class WorldModelService:
         predicate: str | None = None,
         object_id: uuid.UUID | None = None,
         layer: Layer | None = None,
+        doubtful: bool = False,
         at: datetime | None = None,
         as_of: datetime | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> list[FactData]:
-        """Facts holding at ``at`` as known at ``as_of`` (merge-aware)."""
+        """Facts holding at ``at`` as known at ``as_of`` (merge-aware), oldest first."""
         at_moment = ensure_utc(at) if at is not None else self._now()
         as_of_moment = ensure_utc(as_of) if as_of is not None else self._now()
         merge_map = self._merge_map(workspace_id, as_of=as_of_moment)
@@ -1676,6 +1705,7 @@ class WorldModelService:
             object_ids=object_ids,
             predicate_key=predicate,
             layer=layer,
+            doubtful=doubtful,
             limit=limit,
             offset=offset,
         )
@@ -2220,11 +2250,17 @@ class WorldModelService:
         *,
         status: ProposalStatus | None = None,
         kinds: Sequence[str] = (),
+        oldest_first: bool = False,
         limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         return self._repo.list_proposals(
-            workspace_id, status=status, kinds=kinds, limit=limit, offset=offset
+            workspace_id,
+            status=status,
+            kinds=kinds,
+            oldest_first=oldest_first,
+            limit=limit,
+            offset=offset,
         )
 
     def get_proposal(self, workspace_id: uuid.UUID, proposal_id: uuid.UUID) -> ProposalData:
@@ -2258,6 +2294,7 @@ class WorldModelService:
         their agent proposed; rejection needs a reason.
         Nothing here ever auto-applies the shadow gate's verdict.
         """
+        self._repo.lock_names(workspace_id)
         proposal = self.get_proposal(workspace_id, proposal_id)
         if proposal.status is not ProposalStatus.PROPOSED:
             raise ConflictError(f"proposal {proposal_id} was already decided")
@@ -2266,13 +2303,24 @@ class WorldModelService:
         now = self._now()
         fact: FactData | None = None
         assert_result: AssertResult | None = None
-        link: WorldPhraseLink | None = None
+        link: WorldPhraseLink | WorldTableLink | None = None
         accepted_as: dict[str, Any] | None = None
         if proposal.kind != "link" and (target_key is not None or inverse is not None):
             raise WorldValidationError("only a link can be accepted as something else")
         if not accept and not reason:
             raise WorldValidationError("rejecting a proposal needs a reason")
-        if proposal.kind == "link":
+        if proposal.kind == "link" and proposal.payload.get("kind") in table_links.TABLE_KINDS:
+            link = table_links.decide_table(
+                self,
+                workspace_id,
+                proposal,
+                decider=decider,
+                accept=accept,
+                target_key=target_key,
+            )
+            if link is not None and target_key not in (None, proposal.payload["target_key"]):
+                accepted_as = {"target_key": target_key}
+        elif proposal.kind == "link":
             link = linking.decide(
                 self,
                 workspace_id,
@@ -3156,23 +3204,34 @@ class WorldModelService:
         links: Mapping[str, Any] | None = None,
         as_of: datetime | None = None,
         at: datetime | None = None,
+        key: str | None = None,
     ) -> DecisionData:
+        """Record a decision. One with a ``key`` that is recorded already is left as it is."""
         now = self._now()
         found = self._repo.facts_by_ids(workspace_id, list(fact_ids))
         missing = [str(fact_id) for fact_id in fact_ids if fact_id not in found]
         if missing:
             raise NotFoundError(f"no fact(s) {', '.join(missing)}")
-        return self._repo.insert_decision(
-            workspace_id,
-            title=title,
-            outcome=outcome,
-            actor=actor,
-            as_of=ensure_utc(as_of) if as_of is not None else now,
-            at=ensure_utc(at) if at is not None else now,
-            fact_ids=list(fact_ids),
-            links=dict(links or {}),
-            now=now,
-        )
+        try:
+            with self.session.begin_nested():
+                return self._repo.insert_decision(
+                    workspace_id,
+                    title=title,
+                    outcome=outcome,
+                    actor=actor,
+                    as_of=ensure_utc(as_of) if as_of is not None else now,
+                    at=ensure_utc(at) if at is not None else now,
+                    fact_ids=list(fact_ids),
+                    links=dict(links or {}),
+                    now=now,
+                    key=key,
+                )
+        except IntegrityError:
+            earlier = self._repo.decisions_about(workspace_id, key) if key is not None else []
+            for decision in earlier:
+                if decision.key == key:
+                    return decision
+            raise
 
     def get_decision(self, workspace_id: uuid.UUID, decision_id: uuid.UUID) -> DecisionData:
         decision = self._repo.get_decision(workspace_id, decision_id)
@@ -3199,6 +3258,66 @@ class WorldModelService:
                 if live.is_live and said == rows[old_id].to_statement():
                     same.add(old_id)
         return drift(ordered, live_successors, same=same)
+
+    def changes_behind(
+        self, workspace_id: uuid.UUID, decisions: Sequence[DecisionData]
+    ) -> dict[uuid.UUID, list[FactChange]]:
+        """Per decision, the facts it rested on that no longer say what they said (#775)."""
+        now = self._now()
+        rows = self._repo.facts_by_ids(
+            workspace_id, list({fact_id for d in decisions for fact_id in d.fact_ids})
+        )
+        standing: dict[uuid.UUID, FactData | None] = {
+            fact_id: self._standing(workspace_id, fact, now=now)
+            for fact_id, fact in rows.items()
+            if fact.invalidated_at is not None or fact.valid_to is not None
+        }
+        merge_map = self._merge_map(workspace_id, as_of=now) if standing else {}
+
+        def merged(fact: FactData) -> FactData:
+            end = fact.object_id
+            return replace(
+                fact,
+                subject_id=self._resolve_id(fact.subject_id, merge_map),
+                object_id=self._resolve_id(end, merge_map) if end is not None else None,
+            )
+
+        out: dict[uuid.UUID, list[FactChange]] = {}
+        for decision in decisions:
+            for fact_id in decision.fact_ids:
+                if fact_id not in standing:
+                    continue
+                was, stands = rows[fact_id], standing[fact_id]
+                if stands is None:
+                    since = was.invalidated_at or now
+                elif says_otherwise(merged(was), merged(stands)):
+                    since = stands.recorded_at
+                elif holds_at(was, decision.at) and not holds_at(stands, now):
+                    since = stands.valid_to or now
+                else:
+                    continue
+                out.setdefault(decision.id, []).append(
+                    FactChange(was=was, now=stands, since=ensure_utc(since))
+                )
+        return out
+
+    def _standing(
+        self, workspace_id: uuid.UUID, fact: FactData, *, now: datetime
+    ) -> FactData | None:
+        """What stands where ``fact`` stood: a new version of it, or its one-value successor."""
+        live: FactData | None = self._live_version(workspace_id, fact)
+        if live is not None and live.invalidated_at is not None:
+            # Withdrawn, and perhaps stated again since: that is a row of its own.
+            live = None if live.removed_at else self._repo.live_twin(workspace_id, live)
+        if live is None or holds_at(live, now) or live.predicate_key is None:
+            return live
+        relation = self.get_relation(workspace_id, live.predicate_key)
+        if relation is None or not relation.functional or live.mood is not None:
+            return live
+        holding = self.query_facts(
+            workspace_id, subject=live.subject_id, predicate=live.predicate_key, at=now
+        )
+        return next((other for other in holding if other.mood is None), live)
 
 
 __all__ = [

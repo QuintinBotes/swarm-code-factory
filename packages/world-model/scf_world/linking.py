@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from scf_db.models.world import WorldCheck, WorldPhraseLink
+from scf_db.models.world import WorldCheck, WorldPhraseLink, WorldTableLink
 from scf_world.identity import ancestors
 from scf_world.ledger import (
     ClassDef,
@@ -269,9 +269,20 @@ def retarget(
             world.session.delete(link)
         else:
             link.target_key, link.target_fingerprint = to.key, target_fingerprint(to)
+    for table in world.session.scalars(
+        select(WorldTableLink).where(WorldTableLink.workspace_id == workspace_id)
+    ):
+        if kind == "relation":
+            meant = {c: to.key if to and r == key else r for c, r in table.columns.items()}
+            table.columns = {c: r for c, r in meant.items() if to or r != key}
+        elif table.type_key == key and to is None:
+            world.session.delete(table)
+        elif table.type_key == key and to is not None:
+            table.type_key = to.key
     linked = {row.phrase_norm for row in world.repository.phrase_links(workspace_id)}
+    checks = _checks(world, workspace_id)
     for proposal in _pending(world, workspace_id):
-        if (proposal.payload["kind"], proposal.payload["target_key"]) != (kind, key):
+        if _aim(proposal) != (kind, key):
             continue
         world.repository.decide_proposal(
             workspace_id,
@@ -282,14 +293,40 @@ def retarget(
             fact_id=None,
             now=world._now(),
         )
-        if proposal.payload["phrase"] not in linked:
+        if proposal.payload["kind"] != kind:  # of a database's table or column
+            for judged in checks.values():
+                if judged.proposal_id == proposal.id:
+                    world.session.delete(judged)
+        elif proposal.payload["phrase"] not in linked:
             again.append(proposal.payload["phrase"])
-    checks = _checks(world, workspace_id)
     for phrase in set(again):
         check = checks.get(_check_key(kind, phrase))
         if check is not None:
             world.session.delete(check)
     world.session.flush()
+
+
+def _aim(proposal: ProposalData) -> tuple[str, str]:
+    """Whether a suggested link is to a kind or a relation, and which."""
+    kind = str(proposal.payload["kind"])
+    means = {"table": "class", "column": "relation"}
+    return means.get(kind, kind), str(proposal.payload["target_key"])
+
+
+def drop_targets(
+    world: WorldModelService, workspace_id: uuid.UUID, gone: Iterable[RelationDef | ClassDef]
+) -> None:
+    """The links to several relations and kinds that were removed go with them."""
+    named = {(link.kind, link.target_key) for link in world.repository.phrase_links(workspace_id)}
+    named |= {_aim(proposal) for proposal in _pending(world, workspace_id)}
+    for table in world.session.scalars(
+        select(WorldTableLink).where(WorldTableLink.workspace_id == workspace_id)
+    ):
+        named |= {("class", table.type_key), *(("relation", key) for key in table.columns.values())}
+    for entry in gone:
+        kind: LinkKind = "class" if isinstance(entry, ClassDef) else "relation"
+        if (kind, entry.key) in named:
+            retarget(world, workspace_id, kind, entry.key, None)
 
 
 def _pending(world: WorldModelService, workspace_id: uuid.UUID) -> list[ProposalData]:

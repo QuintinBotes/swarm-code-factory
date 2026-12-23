@@ -43,6 +43,6 @@ spec:
                 values: [{{ .Release.Name }}]
               - key: app.kubernetes.io/component
                 operator: In
-                values: [api, worker, beat, db-migrate, create-admin{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
+                values: [api, worker, beat, db-migrate, create-admin{{ if .Values.backup.enabled }}, backup{{ end }}{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
 {{- end }}
 {{- end }}

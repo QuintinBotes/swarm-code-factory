@@ -100,6 +100,8 @@ export function ReviewPanel({
   const verification = asRecord(context.verification);
   const traceability = context.traceability ?? [];
   const knowledge = context.knowledge_refs ?? [];
+  // Approving a spec records the facts shown here; a list that is missing was not looked up.
+  const factsOfSpec = context.gate_type === "spec" && context.knowledge_refs != null;
   const confidence = asRecord(context.confidence);
   const risks = context.risk_flags ?? [];
   const runTrace = asRecord(context.run_trace_ref);
@@ -173,13 +175,23 @@ export function ReviewPanel({
       ) : null}
 
       {/* 5 — Knowledge provenance */}
-      {knowledge.length > 0 ? (
-        <Section n={5} title="Knowledge provenance" icon={BookOpen}>
-          <ul className="flex flex-col gap-2">
-            {knowledge.map((row, i) => (
-              <KnowledgeRow key={i} value={row} />
-            ))}
-          </ul>
+      {knowledge.length > 0 || factsOfSpec ? (
+        <Section
+          n={5}
+          title={factsOfSpec ? "Facts this rests on" : "Knowledge provenance"}
+          icon={BookOpen}
+        >
+          {knowledge.length > 0 ? (
+            <ul className="flex flex-col gap-2">
+              {knowledge.map((row, i) => (
+                <KnowledgeRow key={i} value={row} />
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-foreground">
+              The world model has no facts about what this spec names.
+            </p>
+          )}
         </Section>
       ) : null}
 
@@ -513,7 +525,12 @@ function KnowledgeRow({ value }: { value: unknown }) {
   return (
     <li className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
       <span className="flex min-w-0 flex-col">
-        <span className="truncate text-sm text-foreground">{title}</span>
+        {/* A fact is what the approval rests on: all of it shows. */}
+        <span
+          className={cn("text-sm text-foreground", rec.fact_id ? "break-words" : "truncate")}
+        >
+          {title}
+        </span>
         {path && path !== title ? (
           <span className="truncate font-mono text-xs text-muted-foreground">
             {path}

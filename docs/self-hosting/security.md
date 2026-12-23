@@ -20,8 +20,8 @@ the encrypted BYOK vault in Postgres.
 
 - **`SECRET_KEY` is the master key.** The BYOK vault is encrypted at rest with
   it. If it leaks, rotate it and re-encrypt the vault. If it is lost, the vault
-  is unrecoverable — keep an off-host copy with your backups' twin (never in the
-  same archive; see [backup.md](backup.md)).
+  is unrecoverable. Scheduled backups hold it encrypted to a key only you have
+  ([backup.md](backup.md#encryption-keys)); it must never lie next to one in plain text.
 - **Never commit `.env`.** It is git-ignored by default. Restrict it on disk:
   `chmod 600 .env`.
 - **Secrets are redacted everywhere.** SCF redacts secret values from logs,
@@ -722,11 +722,27 @@ backend.
 | `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `scf-gvisor` | the `runtimeClassName` of the `gvisor` tier |
 | `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `scf-kata-fc` | the `runtimeClassName` of the `microvm` tier |
 | `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
+| `SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS` | the API server's address | a `host:port` that any pod without a network policy can reach, used to see that a sandbox's policy is in effect |
 | `SCF_SANDBOX_WORKTREE_VOLUME` | `scf_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
 
 The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
 reads in-cluster credentials, or a kubeconfig outside a cluster.
 
+- **The network policy comes first.** A network plugin can apply a pod's policy some time
+  after its containers start. Before a sandbox gets its first command, setup commands
+  included, SCF waits until the sandbox's network policy is in effect: the pod tries the
+  check address until three connections in a row fail, and the worker confirms that it
+  still reaches that address itself. After 30 seconds without that, the pod is deleted and
+  the run fails with the reason. So the sandbox namespace needs a policy that denies
+  egress and a network plugin that applies it, for `none` and `egress` alike; no policy may
+  allow the check address. The default address is the API server's. A few plugins apply no
+  policy to addresses on the pod's own node (kind's does not), so a one-node cluster with
+  such a plugin needs another address. Choose one that any pod without a policy can reach:
+  a service whose own policy admits the worker alone would look blocked from every sandbox,
+  policy or not. The
+  check adds about three seconds where the plugin drops packets, and a sandbox image needs
+  `bash` and `timeout`, which SCF's images have. It tries one address, so it does not show
+  that a second IP family is blocked.
 - **Pod hardening.** No service account token (`automountServiceAccountToken:
   false`), no service links, a non-root uid/gid (10001) with `runAsNonRoot`, a
   read-only root filesystem with in-memory scratch at `/tmp` and `/home/scf`
@@ -765,11 +781,11 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   `forge.*` key, so a policy written against `forge.sandbox_network` keeps
   applying; move policies to the `scf.*` keys before then.
 - **What the worker may do.** In the sandbox namespace: create, get, list and
-  delete pods, create `pods/exec`, and get its own namespace object. Cluster-wide:
-  get RuntimeClasses, when a kernel tier is used. The Helm chart's role, network
-  policy and a live kind test are tracked in #234; the escape suite on pods in
-  #243. Until #243 runs, the pod backend's isolation levels are not tested
-  against a real cluster.
+  delete pods, exec into them, and get its own namespace object. A right to get
+  RuntimeClasses is optional: without it a missing class is reported when the API server
+  refuses the pod. The Helm chart renders the role and the network policies
+  ([sandbox pods](kubernetes.md#sandbox-pods)). Until the escape suite covers pods
+  (#243), the pod backend's isolation levels are not tested against a real cluster.
 
 ## First administrator: a sign-in link from the CLI
 
@@ -1099,7 +1115,7 @@ accidentally publishes internal benchmark scores. Before opting in:
 
 - [ ] All four core secrets are unique 32-byte random values.
 - [ ] `.env` is `chmod 600` and excluded from version control and backups.
-- [ ] An off-host copy of `SECRET_KEY` exists, stored apart from data backups.
+- [ ] Backups hold `SCF_SECRET_KEY` encrypted, and the private key that opens it is off the host and tried out.
 - [ ] Only `caddy` publishes host ports; `data` network is `internal`.
 - [ ] `DOMAIN` is set and Caddy has issued a valid certificate.
 - [ ] A credential rotation schedule is documented and owned.

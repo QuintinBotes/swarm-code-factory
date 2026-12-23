@@ -177,6 +177,8 @@ class MarketplaceAuditLog(WorkspaceScopedModel):
         ),
     )
 
+    # No foreign key: the record outlives its workspace (#949).
+    workspace_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False, index=True)
     actor: Mapped[str] = mapped_column(String(128), nullable=False)
     operation: Mapped[str] = mapped_column(String(32), nullable=False)
     registry_slug: Mapped[str | None] = mapped_column(String(64), nullable=True)

@@ -45,6 +45,7 @@ class RecordingModelClient:
         # (a single text event reconstructed from the completed response).
         response = self.complete(request)
         yield ModelStreamEvent(type="text", text=response.content, delta=response.content)
+        yield ModelStreamEvent(type="end", response=response)
 
 
 class RecordingToolRegistry:

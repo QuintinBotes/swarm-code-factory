@@ -641,14 +641,18 @@ Not read either: files locked with a password, files with macros, `.doc`, `.ppt`
 These files can come from anyone, so they are opened only in the `file-reader`
 service. Every Compose file and the Helm chart start it. It runs from the worker's
 image, as a user without rights, on a read-only disk. It is given no secret, no
-settings and no volume, and only the worker can reach it: it has no route to the
-internet, the database or the API. Each file is read in a process of its own that
-ends with it.
+settings and no volume. Its network has only the API and the worker on it, and no
+route to the internet; ports that your host publishes may still be reachable from
+there. From it, the API answers on port 8000, where it asks for a key as it does
+anywhere, and with Compose on port 9100, which gives its
+[metrics](observability.md) without one. Each file is read in a process of its own
+that ends with it.
 
 On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin that
 enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
-value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Office file
-then answers `503`, and a sync counts them as `no_file_reader`.
+value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Office file,
+or importing a vocabulary from a file of your own, then answers `503`, and a sync
+counts such files as `no_file_reader`.
 
 ## Scans and pictures
 
