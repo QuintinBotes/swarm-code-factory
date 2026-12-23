@@ -784,8 +784,8 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   delete pods, exec into them, and get its own namespace object. A right to get
   RuntimeClasses is optional: without it a missing class is reported when the API server
   refuses the pod. The Helm chart renders the role and the network policies
-  ([sandbox pods](kubernetes.md#sandbox-pods)). Until the escape suite covers pods
-  (#243), the pod backend's isolation levels are not tested against a real cluster.
+  ([sandbox pods](kubernetes.md#sandbox-pods)). What a sandbox pod contains is in
+  [Sandbox isolation levels](../security/isolation-levels.md).
 
 ## First administrator: a sign-in link from the CLI
 
@@ -799,6 +799,12 @@ scf-cli admin sign-in-link --workspace <slug> --email <address>
 The command prints one link and the time it expires. Open the link in a browser:
 it sets the same session cookie an SSO sign-in sets (12 hours) and redirects to
 the app.
+
+`--workspace` may be left out when the installation has exactly one workspace.
+With several, the command refuses and names some of them. The sign-in page shows
+this command, without `--workspace`, for an address that no identity provider
+owns: it fills in only the address the visitor typed, and says nothing about
+which workspaces or accounts exist.
 
 The link is built from `SCF_PUBLIC_URL`: the address at which the browser
 reaches the API. The Docker Compose stacks set it for the API. The full stack

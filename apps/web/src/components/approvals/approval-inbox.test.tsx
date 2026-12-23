@@ -4,9 +4,10 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { act, type ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CommandPaletteProvider } from "@/components/command-palette";
 import { ApiError, type ScfApiClient } from "@/lib/api/client";
@@ -70,7 +71,7 @@ function makeClient(overrides: Partial<ScfApiClient> = {}): ScfApiClient {
   } as unknown as ScfApiClient;
 }
 
-function renderInbox(client: ScfApiClient, linkedId?: string) {
+function renderInbox(client: ScfApiClient, linkedId?: string, enableRealtime = false) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
@@ -81,7 +82,10 @@ function renderInbox(client: ScfApiClient, linkedId?: string) {
       </QueryClientProvider>
     );
   }
-  return render(<ApprovalInbox client={client} linkedId={linkedId} />, { wrapper: Wrapper });
+  return render(
+    <ApprovalInbox client={client} linkedId={linkedId} enableRealtime={enableRealtime} />,
+    { wrapper: Wrapper },
+  );
 }
 
 describe("ApprovalInbox", () => {
@@ -128,6 +132,105 @@ describe("ApprovalInbox", () => {
       await screen.findByRole("heading", { level: 2, name: /merge auth refactor/i }),
     ).toBeInTheDocument();
     expect(client.decideApproval).toHaveBeenCalledWith("a2", expect.anything());
+  });
+
+  describe("live", () => {
+    const specGate: ApprovalSummary = {
+      ...gates[0],
+      id: "s1",
+      gate_type: "spec",
+      title: "Build login",
+      workflow_run_id: "w1",
+    };
+    const planGate: ApprovalSummary = { ...specGate, id: "p1", gate_type: "plan" };
+    let listeners: ((event: unknown) => void)[] = [];
+
+    function gateOpens(client: ScfApiClient, queue: ApprovalSummary[]) {
+      vi.mocked(client.listApprovals).mockResolvedValue(queue);
+      act(() => {
+        for (const listener of listeners) {
+          listener({ data: JSON.stringify({ type: "approval.requested" }) });
+        }
+      });
+    }
+
+    beforeEach(() => {
+      listeners = [];
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          addEventListener(type: string, listener: (event: unknown) => void) {
+            if (type === "message") listeners.push(listener);
+          }
+          removeEventListener() {}
+          close() {}
+        },
+      );
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("says the run goes on and offers its next approval when it opens", async () => {
+      const client = makeClient({ listApprovals: vi.fn(() => Promise.resolve([specGate, gates[1]])) });
+      renderInbox(client, "s1", true);
+      await screen.findByTestId("review-panel");
+
+      vi.mocked(client.listApprovals).mockResolvedValue([gates[1]]);
+      fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+      const status = screen.getByTestId("run-goes-on");
+      await waitFor(() => expect(status).toHaveTextContent(/approved: the run goes on/i));
+      expect(status).toHaveAttribute("role", "status");
+      expect(within(status).queryByRole("button")).toBeNull();
+
+      gateOpens(client, [gates[1], planGate]);
+      fireEvent.click(await within(status).findByRole("button", { name: /next approval: plan/i }));
+      expect(
+        await screen.findByRole("heading", { level: 2, name: /build login/i }),
+      ).toBeInTheDocument();
+      expect(status).toHaveTextContent("Its next approval is open: Plan.");
+    });
+
+    it("does not say the run goes on when the approval did not move it", async () => {
+      const client = makeClient({
+        listApprovals: vi.fn(() => Promise.resolve([specGate])),
+        decideApproval: vi.fn((id: string) =>
+          Promise.resolve({
+            approval_id: id,
+            status: "approved" as const,
+            outcome: { completed: false },
+          }),
+        ),
+      });
+      renderInbox(client);
+      await screen.findByTestId("review-panel");
+      fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+      await waitFor(() =>
+        expect(screen.getByTestId("run-goes-on")).toHaveTextContent(/^Decision recorded\./),
+      );
+    });
+
+    it("keeps the gate under review when a riskier one arrives", async () => {
+      const client = makeClient({ listApprovals: vi.fn(() => Promise.resolve([specGate])) });
+      renderInbox(client, undefined, true);
+      await screen.findByTestId("review-panel");
+
+      gateOpens(client, [gates[1], specGate]);
+      await screen.findByTestId("approval-row-a2");
+      fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+      await waitFor(() =>
+        expect(client.decideApproval).toHaveBeenCalledWith("s1", expect.anything()),
+      );
+    });
+
+    it("never swaps a gate decided elsewhere for another one", async () => {
+      const client = makeClient({ listApprovals: vi.fn(() => Promise.resolve([specGate])) });
+      renderInbox(client, undefined, true);
+      await screen.findByTestId("review-panel");
+
+      gateOpens(client, [gates[1]]);
+      expect(await screen.findByTestId("link-gone")).toBeInTheDocument();
+      fireEvent.keyDown(screen.getByTestId("approval-inbox"), { key: "a" });
+      expect(client.decideApproval).not.toHaveBeenCalled();
+    });
   });
 
   it("moves the selection with the j key (keyboard-first)", async () => {

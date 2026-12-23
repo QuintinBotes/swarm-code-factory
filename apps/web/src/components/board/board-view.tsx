@@ -7,6 +7,7 @@ import { buildBoardCommands, useRegisterCommands } from "@/components/command-pa
 import { Button } from "@/components/ui/button";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
+import { useApprovals } from "@/lib/api/approvals";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import {
   useCreateTask,
@@ -45,6 +46,7 @@ export function BoardView({
   const [createOpen, setCreateOpen] = useState(false);
 
   const tasksQuery = useTasks(filters, client);
+  const approvals = useApprovals({ status: "pending" }, client).data;
   const setStatus = useSetTaskStatus(client);
   const createTask = useCreateTask(client);
 
@@ -113,9 +115,13 @@ export function BoardView({
             className="h-full"
           />
         ) : view === "list" ? (
-          <TaskList tasks={tasks} />
+          <TaskList tasks={tasks} approvals={approvals} />
         ) : (
-          <KanbanBoard tasks={tasks} onStatusChange={handleStatusChange} />
+          <KanbanBoard
+            tasks={tasks}
+            approvals={approvals}
+            onStatusChange={handleStatusChange}
+          />
         )}
       </div>
 
