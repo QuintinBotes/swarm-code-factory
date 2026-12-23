@@ -81,6 +81,7 @@ from scf_api.schemas.knowledge import (
     StatementsIn,
     StatementsOut,
 )
+from scf_api.schemas.world import DocumentOut
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url, is_public_host
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.context_service import chunk_label, count_tokens, source_label
@@ -116,6 +117,7 @@ from scf_db.models import (
 )
 from scf_db.models.enums import KnowledgeSourceKind, PMConnectionStatus, RepoProvider
 from scf_db.models.pm import PMConnection
+from scf_db.models.world import WorldDocument
 from scf_knowledge import (
     KnowledgeService,
     SearchTimeoutError,
@@ -124,6 +126,7 @@ from scf_knowledge import (
     build_reranker_from_settings,
     full_sync,
 )
+from scf_knowledge.chunking import csv_to_markdown
 from scf_knowledge.history import HISTORY_SETTING, HistorySettings, history_starts
 from scf_knowledge.html_text import HtmlPage, HtmlRefused, read_html
 from scf_knowledge.schedule import OpenRunError, refuse_open_run, schedule
@@ -144,6 +147,9 @@ from scf_knowledge.sync import (
 )
 from scf_knowledge.text import strip_uri_credentials
 from scf_knowledge.web_sources import BOARD_TRACKERS, read_by_fetcher, web_format
+from scf_reader.client import READER_URL_ENV, readable
+from scf_reader.kinds import KINDS, MAX_FILE_BYTES, MAX_TEXT_CHARS, Refused, kind_of
+from scf_world import WorldModelService
 from scf_world.added import add_document, add_statements
 from scf_world.documents import (
     document_counts,
@@ -153,6 +159,7 @@ from scf_world.documents import (
     used_today,
     versions_kept,
 )
+from scf_world.uploads import add_upload, retry_upload
 
 router = APIRouter(
     prefix="/knowledge",
@@ -185,10 +192,12 @@ INDEX_DOCUMENTS_TASK = "scf.knowledge.index_documents"
 
 #: The routes whose bodies are documents, and the most such a body may hold: JSON can take
 #: several times the bytes of the text in it.
-DOCUMENTS_PATH = r"/knowledge/documents(/file|/[^/]+/statements)?"
+DOCUMENTS_PATH = r"/knowledge/documents(/[^/]+/statements)?"
 MAX_DOCUMENT_BODY_BYTES = 8 * 1024 * 1024
+#: The route that takes files, which may be ones for the file reader (#784).
+FILES_PATH = r"/knowledge/documents/file"
 #: The files that can be added, by the end of their names.
-TEXT_FILES = (".md", ".markdown", ".txt", ".html", ".htm")
+TEXT_FILES = (".md", ".markdown", ".txt", ".html", ".htm", ".csv")
 
 logger = logging.getLogger(__name__)
 
@@ -849,17 +858,21 @@ def add_file(
     body: Annotated[bytes, Depends(_file_body)],
     client_ref: Annotated[str | None, Query(max_length=512)] = None,
 ) -> DocumentAdded:
-    """Add a text, Markdown or HTML file, sent as the request's body (WRITE).
+    """Add a text, Markdown, HTML, CSV, PDF or Office file, sent as the request's body (WRITE).
 
     As ``POST /knowledge/documents``. 413 when it is too large, 415 when it is of another
-    kind, or its content is not what its name says.
+    kind, or its content is not what its name says. A PDF or Office file is kept until the
+    file reader has read it; 503 when there is none.
     """
     suffix = os.path.splitext(name)[1].lower()
+    if readable(name):
+        return _add_upload(principal, session, name, body, client_ref)
     if suffix not in TEXT_FILES:
+        files = [*TEXT_FILES, *(end for end in KINDS if readable(f"a{end}"))]
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=f"{suffix or 'a file without an ending'} can't be added; "
-            f"these can: {', '.join(TEXT_FILES)}",
+            f"these can: {', '.join(files)}",
         )
     if len(body) > DEFAULT_MAX_FILE_BYTES:
         raise _too_large()
@@ -872,7 +885,9 @@ def add_file(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                 detail="this is not a text file in UTF-8 or UTF-16",
             )
-        text, title = decoded, None
+        text, title = csv_to_markdown(decoded) if suffix == ".csv" else decoded, None
+        if len(text) > MAX_TEXT_CHARS:  # a table is larger than its rows
+            raise _too_large()
     return _add_document(principal, session, text, title or name, client_ref)
 
 
@@ -888,11 +903,40 @@ def _read_html(source: str | bytes) -> HtmlPage:
     return page
 
 
-def _too_large() -> HTTPException:
+def _too_large(limit: int = DEFAULT_MAX_FILE_BYTES) -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-        detail=f"it is larger than {DEFAULT_MAX_FILE_BYTES:,} bytes",
+        detail=f"it is larger than {limit:,} bytes",
     )
+
+
+def _add_upload(
+    principal: Principal, session: Session, name: str, body: bytes, client_ref: str | None
+) -> DocumentAdded:
+    if not os.environ.get(READER_URL_ENV):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="the file reader is not set up, so only text files can be added",
+        )
+    if len(body) > MAX_FILE_BYTES:
+        raise _too_large(MAX_FILE_BYTES)
+    try:
+        kind_of(name, body)
+    except Refused as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
+        ) from None
+    world = make_world_service(session)
+    with world_router._world_errors():
+        document, created = add_upload(
+            world,
+            principal.workspace_id,
+            name=name,
+            data=body,
+            client_ref=client_ref,
+            added_by=str(principal.user_id),
+        )
+    return _added(principal, world, document, created)
 
 
 def _add_document(
@@ -912,6 +956,13 @@ def _add_document(
             client_ref=client_ref,
             added_by=str(principal.user_id),
         )
+    return _added(principal, world, document, created)
+
+
+def _added(
+    principal: Principal, world: WorldModelService, document: WorldDocument, created: bool
+) -> DocumentAdded:
+    """Audit and commit a document that was added, and have the worker look at it."""
     if created:
         world_router._audit(
             world,
@@ -921,13 +972,31 @@ def _add_document(
             target_id=document.id,
             details={"version": document.version},
         )
-    session.commit()
-    if created:
-        try:
-            enqueue_document_index()
-        except Exception:  # the worker's sweep finds it within a minute
-            logger.warning("could not enqueue indexing an added document", exc_info=True)
+    world.session.commit()
+    if created or document.text is None:
+        _index_soon()
     return DocumentAdded(created=created, document=world_router._document_out(document))
+
+
+def _index_soon() -> None:
+    try:
+        enqueue_document_index()
+    except Exception:  # the worker's sweep finds it within a minute
+        logger.warning("could not enqueue indexing an added document", exc_info=True)
+
+
+@router.post("/documents/{document_id}/retry", response_model=DocumentOut)
+def retry_document(
+    principal: DocumentWriterDep, session: DbSession, document_id: uuid.UUID
+) -> DocumentOut:
+    """Read an uploaded file that could not be read again (WRITE); 409 when it isn't kept."""
+    world = make_world_service(session)
+    document = world_router._document(world, principal, document_id)
+    with world_router._world_errors():
+        retry_upload(world, document)
+    session.commit()
+    _index_soon()
+    return world_router._document_out(document)
 
 
 @router.post("/documents/{document_id}/statements", response_model=StatementsOut)

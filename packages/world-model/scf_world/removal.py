@@ -46,9 +46,18 @@ from scf_db.models.world import (
     WorldRemoval,
     WorldRule,
 )
-from scf_knowledge.removed import Removals, mask_passages, strings, title_of, widened, words
+from scf_knowledge.removed import (
+    Removals,
+    least_words,
+    mask_passages,
+    strings,
+    title_of,
+    widened,
+    words,
+)
 from scf_knowledge.stores import Passage, PgVectorStore, in_document
 from scf_world.documents import content_hash, holds_any, needle
+from scf_world.extraction import table_row
 from scf_world.jobs import note_change
 from scf_world.ledger import (
     ALSO_ENTERED,
@@ -127,6 +136,12 @@ def plan_removal(
 ) -> RemovalPlan:
     """What removing ``fact_id``, and the optional facts ``also``, takes with it."""
     return _Planner(world, workspace_id).plan([fact_id, *also])
+
+
+def _parts(quote: str, text: str) -> list[str]:
+    """``quote``, or the row alone when it is a table's heading row and one row of it."""
+    row = table_row(quote, text)
+    return [quote, text[slice(*row)]] if row is not None else [quote]
 
 
 class _Planner:
@@ -425,7 +440,12 @@ class _Planner:
             texts.setdefault(ref, []).append(text or "")
         out: dict[uuid.UUID, dict[str, Any]] = {}
         for row in rows:
-            found = {q for text in texts.get(row.source_ref, ()) for q in widened(row.quote, text)}
+            found = {
+                quote
+                for text in texts.get(row.source_ref, ())
+                for part in _parts(row.quote, text)
+                for quote in widened(part, text)
+            }
             if len(words(row.quote).split()) >= 5:
                 found.add(row.quote)
             hashes = [digest for quote in found for digest in Removals(self.key).quote(quote)]
@@ -853,10 +873,7 @@ def _masked_then(match: _Match, path: str | None, rows: Sequence[Passage]) -> di
             at += step
             row = then[at]
             if row.id not in sizes:
-                # Without the line each piece repeats, which is no part of a quote.
-                first, cut, rest = row.content.partition("\n")
-                body = rest if cut or first.startswith(path or "\n") else first
-                sizes[row.id] = len(words(body).split())
+                sizes[row.id] = least_words(path, row.content)
             room -= sizes[row.id]
         return at
 

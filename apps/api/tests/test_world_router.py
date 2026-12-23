@@ -11,6 +11,7 @@ resolver with no provider configured.
 from __future__ import annotations
 
 import json
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -32,7 +33,6 @@ from scf_api.main import create_app
 from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers import world_work
 from scf_api.routers.world import get_export_session_factory
-from scf_api.routers.world_vocabulary import get_vocabulary_reader
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -55,6 +55,8 @@ from scf_db.models import (
 from scf_db.models.enums import RunStatus
 from scf_db.models.world import WorldCheck, WorldDocument, WorldJob, WorldProposal
 from scf_knowledge.stores import PgVectorStore
+from scf_reader.client import READER_URL_ENV
+from scf_reader.server import serve
 from scf_world import SourceKind, StatementInput, WorldModelService, WorldRepository
 from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
@@ -62,7 +64,6 @@ from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_an
 from scf_world.linking import suggest_links, words_to_ask
 from scf_world.links import LinkAnswer
 from scf_world.opinions import Opinion, Question, record_opinion
-from scf_world.vocabulary_file import read_vocabulary
 
 WS = uuid.UUID("00000000-0000-0000-0000-00000000bb01")
 WS2 = uuid.UUID("00000000-0000-0000-0000-00000000bb02")
@@ -2402,7 +2403,7 @@ def test_taking_an_unused_import_out_leaves_the_vocabulary_as_it_was(factory, cl
     assert {"key", "label"} <= details["entries"][0].keys()
 
 
-def test_an_import_is_refused_when_the_vocabulary_changed_since_the_look(factory, clock) -> None:
+def test_an_import_is_refused_when_the_vocabulary_changed_since_the_preview(factory, clock) -> None:
     client = _client(factory, clock, _principal())
     version = _look(client, PACK)["version"]
     client.post("/world/ontology/classes", json={"key": "guild", "label": "Guild"})
@@ -2411,14 +2412,20 @@ def test_an_import_is_refused_when_the_vocabulary_changed_since_the_look(factory
     assert _vocabulary(client) == before
 
 
-def test_a_file_goes_to_the_file_reader_and_changes_only_what_is_chosen(factory, clock) -> None:
+def test_a_file_goes_to_the_file_reader_and_changes_only_what_is_chosen(
+    factory, clock, monkeypatch
+) -> None:
     client = _client(factory, clock, _principal())
     client.post("/world/ontology/classes", json={"key": "team", "label": "Team"})
     body = {"file": {"name": "crew.ttl", "format": "turtle", "content": A_FILE}}
     assert client.get(IMPORTS).json()["files"] is False
     assert client.post(f"{IMPORTS}/preview", json=body).status_code == 503
 
-    client.app.dependency_overrides[get_vocabulary_reader] = lambda: read_vocabulary
+    monkeypatch.setenv(READER_URL_ENV, "http://127.0.0.1:1")
+    assert client.post(f"{IMPORTS}/preview", json=body).status_code == 503  # It is down.
+    reader = serve("127.0.0.1", 0)
+    threading.Thread(target=reader.serve_forever, daemon=True).start()
+    monkeypatch.setenv(READER_URL_ENV, f"http://127.0.0.1:{reader.server_address[1]}")
     assert client.get(IMPORTS).json()["files"] is True
     preview = _look(client, body)
     assert [item["theirs"]["label"] for item in preview["new"]] == ["Guild"]
@@ -2436,6 +2443,8 @@ def test_a_file_goes_to_the_file_reader_and_changes_only_what_is_chosen(factory,
     refused = client.post(f"{IMPORTS}/preview", json=broken)
     assert refused.status_code == 422
     assert "line" in refused.json()["detail"]
+    reader.shutdown()
+    reader.server_close()
 
 
 def test_only_these_routes_take_a_body_larger_than_the_rest(factory, clock) -> None:

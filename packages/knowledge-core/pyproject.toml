@@ -13,6 +13,8 @@ dependencies = [
     "scf-obs",
     # A source's knowledge_rules come from its repository policy file.
     "scf-policy",
+    # Asks the file-reader service what is in a PDF or an Office file (#784).
+    "scf-reader",
     "numpy>=2.5.1",
     "httpx>=0.27",
     # Reads HTML pages (#777); scf-api already parses SAML with it.

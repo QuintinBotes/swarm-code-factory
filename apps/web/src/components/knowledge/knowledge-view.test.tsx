@@ -1085,6 +1085,23 @@ describe("KnowledgeView", () => {
   });
 });
 
+describe("where in a file a result is from", () => {
+  it("names the page, or the sheet and its cells, and the title of an added file", async () => {
+    const results = [
+      passage({ id: "p", path: "added/ab.md", metadata: { title: "Plan.pdf", page: 12 } }),
+      passage({ id: "s", metadata: { sheet: "Budget", cells: "B4:F19" } }),
+    ];
+    renderView(
+      makeClient({ searchKnowledge: vi.fn(() => Promise.resolve({ ...searchResponse, results })) }),
+    );
+    await searchFor("rotation");
+    const list = screen.getByRole("list", { name: "Search results" });
+    expect(within(list).getByRole("button", { name: "Plan.pdf" })).toBeInTheDocument();
+    expect(within(list).getByText("page 12")).toBeInTheDocument();
+    expect(within(list).getByText("Budget, B4:F19")).toBeInTheDocument();
+  });
+});
+
 describe("the library", () => {
   const note = {
     id: "d1",
@@ -1155,6 +1172,18 @@ describe("the library", () => {
         offset: 0,
       }),
     );
+  });
+
+  it("says why a file could not be read", async () => {
+    const unread = { ...note, index_state: "failed", index_error: "it is locked with a password" };
+    renderView(
+      makeClient({
+        listWorldDocuments: vi.fn(() => Promise.resolve({ items: [unread], next_cursor: null })),
+      }),
+    );
+    expect(
+      await screen.findByText(/Could not be read: it is locked with a password/),
+    ).toBeInTheDocument();
   });
 
   it("offers a viewer no form", async () => {

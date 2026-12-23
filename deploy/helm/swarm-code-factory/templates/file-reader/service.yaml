@@ -1,0 +1,17 @@
+{{- if .Values.fileReader.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-file-reader
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "file-reader") | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8090
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "swarm-code-factory.componentSelectorLabels" (dict "ctx" . "component" "file-reader") | nindent 4 }}
+{{- end }}

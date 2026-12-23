@@ -44,6 +44,7 @@ known-first-party = [
     "scf_spec",
     "scf_orchestration_policy",
     "scf_risk",
+    "scf_reader",
     "scf_board",
     "scf_knowledge",
     "scf_integrations",

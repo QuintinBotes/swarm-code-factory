@@ -38,6 +38,7 @@ from scf_db.models import KnowledgeSource, RetrievalChunk
 from scf_db.models.enums import ChunkType, KnowledgeSourceKind
 from scf_db.models.world import WorldAllowance, WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge.removed import RemovalKey, Removals
+from scf_world.extraction import table_row
 from scf_world.reading import split_pages
 from scf_world.time import DocumentDate
 
@@ -56,7 +57,19 @@ CANCELLED = "an admin cancelled it"
 VERSIONS_KEPT = 5
 
 #: Read of what a source syncs; code and commits never are.
-_TEXT_SUFFIXES = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc")
+_TEXT_SUFFIXES = (
+    ".md",
+    ".mdx",
+    ".markdown",
+    ".txt",
+    ".rst",
+    ".adoc",
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".csv",
+)
 _MCP_TEXT = (None, "text/markdown", "text/x-markdown", "text/plain", "text/html")
 
 
@@ -133,16 +146,28 @@ def _source_documents(session: Session, source_id: uuid.UUID) -> list[tuple[str,
         )
         bodies: list[str] = []
         header = None
+        at = ""
         for piece in of_path:
             first, _, body = piece.content.partition("\n")
             repeated = first == header or first.startswith(path)
             bodies.append(body if repeated else piece.content)
             header = first
+            if (mark := _mark(piece.chunk_metadata or {})) != at:
+                at = mark
+                bodies.insert(-1, mark)
         text = "\n\n".join(body.strip("\n") for body in bodies)
         if text.strip():
             documents.append((max(piece.updated_at for piece in of_path), path, text))
     documents.sort(key=lambda doc: doc[0], reverse=True)
     return [(path, text) for _, path, text in documents]
+
+
+def _mark(place: Mapping[str, Any]) -> str:
+    """The line that says where in its file a piece is from (``scf_reader.marks``)."""
+    if "sheet" in place:
+        return f"<!-- sheet {place['sheet']} {place['cells']} -->"
+    kind = next((kind for kind in ("page", "slide") if kind in place), None)
+    return f"<!-- {kind} {place[kind]} -->" if kind else ""
 
 
 def content_hash(text: str) -> str:
@@ -657,7 +682,11 @@ def is_stated(session: Session, workspace_id: uuid.UUID, quotes: Iterable[str]) 
     found: set[str] = set()
     for text in texts:
         page = "".join((text or "").split())
-        found |= {quote for quote, plain in looked_for.items() if plain in page}
+        found |= {
+            quote
+            for quote, plain in looked_for.items()
+            if plain in page or table_row(quote, text or "") is not None
+        }
     return found
 
 

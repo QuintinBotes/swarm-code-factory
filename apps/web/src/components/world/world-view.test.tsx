@@ -2425,7 +2425,10 @@ const memoir = {
   doc_date_precision: null,
 };
 
-function renderDocument(over: Record<string, unknown> = {}) {
+function renderDocument(
+  over: Record<string, unknown> = {},
+  calls: Parameters<typeof makeClient>[0] = {},
+) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const client = makeClient({
     me: vi.fn(() => Promise.resolve({ role: "member" })),
@@ -2444,6 +2447,7 @@ function renderDocument(over: Record<string, unknown> = {}) {
         items: [{ ...memoir, id: "d2", version: 2 }, memoir],
       }),
     ),
+    ...calls,
   });
   return render(
     <QueryClientProvider client={queryClient}>
@@ -2515,6 +2519,41 @@ describe("Versions of a document", () => {
     renderDocument({ text: null });
     expect(await screen.findByText("The text of this version is not kept.")).toBeInTheDocument();
     expect(screen.getByText("“Nobody said this”")).toBeInTheDocument();
+  });
+
+  it.each(["Plan.docx", "Talk.pptx", "Prices.XLSX"])(
+    "says that the file %s itself is not kept",
+    async (title) => {
+      renderDocument({ title, text: "Hello." });
+      expect(await screen.findByText(/SCF doesn't keep the file itself/)).toBeInTheDocument();
+    },
+  );
+
+  it("shows the pages of a file, and finds a table's row by its quote", async () => {
+    window.location.hash = `#${new URLSearchParams({ quote: "| Plan | Price |\n| Large | 20 |" })}`;
+    const { container } = renderDocument({
+      title: "Prices.pdf",
+      text: "<!-- page 1 -->\n\n| Plan | Price |\n| --- | --- |\n| Small | 10 |\n| Large | 20 |\n\n<!-- page 2 -->",
+    });
+    expect(await screen.findByText(/SCF doesn't keep the file itself/)).toBeInTheDocument();
+    expect(container.querySelector("mark")?.textContent).toBe("| Large | 20 |");
+    const text = container.querySelector("pre")?.textContent;
+    expect(text).toContain("— page 1 —");
+    expect(text).toContain("— page 2 —");
+    expect(text).not.toContain("<!--");
+  });
+
+  it("says why a file could not be read, and reads it again", async () => {
+    const retryDocumentFile = vi.fn(() => Promise.resolve(memoir));
+    renderDocument(
+      { text: null, index_state: "failed", index_error: "it is locked with a password" },
+      { retryDocumentFile },
+    );
+    expect(
+      await screen.findByText("This file could not be read: it is locked with a password."),
+    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: "Read it again" }));
+    await waitFor(() => expect(retryDocumentFile).toHaveBeenCalledWith("d1"));
   });
 });
 

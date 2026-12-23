@@ -12,7 +12,7 @@ import { useInfiniteQuery, type UseInfiniteQueryResult } from "@tanstack/react-q
 import { SearchX } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 
-import { errorDetail } from "@/components/world/world-format";
+import { errorDetail, passagePlace } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -185,6 +185,18 @@ export interface KnowledgeSearchProps {
   sources?: KnowledgeSourceSummary[];
 }
 
+/** What a document that was added by hand is called, else where it is. */
+function nameOf(passage: KnowledgePassage): string {
+  const title = passage.metadata?.title;
+  return typeof title === "string" ? title : (passage.path ?? "");
+}
+
+/** "page 12", for a passage of a file that isn't text itself. */
+function Place({ passage }: { passage: KnowledgePassage }) {
+  const place = passagePlace(passage.metadata);
+  return place === null ? null : <span className="text-muted-foreground">{place}</span>;
+}
+
 /** Where a page, a feed entry or an MCP resource opens. Its address is untrusted: only http(s). */
 function OriginalLink({ passage }: { passage: KnowledgePassage }) {
   const url = passage.metadata?.url;
@@ -311,13 +323,14 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                       }}
                       className="break-all text-left text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      {passage.path}
+                      {nameOf(passage)}
                     </button>
                   ) : (
                     <span className="break-all text-sm font-medium text-foreground">
                       {passage.path ?? "(no path)"}
                     </span>
                   )}
+                  <Place passage={passage} />
                   <OriginalLink passage={passage} />
                   <span>{sourceName(passage)}</span>
                   <span>{passage.chunk_type ?? "chunk"}</span>
@@ -461,7 +474,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
           }}
         >
           <DialogHeader>
-            <DialogTitle className="break-all pr-6">{open?.path}</DialogTitle>
+            <DialogTitle className="break-all pr-6">{open ? nameOf(open) : null}</DialogTitle>
             <DialogDescription className="break-all">
               {open ? `${sourceName(open)} · ${open.source}` : null}
               {submitted?.at ? ` · as it was at the end of ${formatDay(submitted.at)}` : null}
@@ -486,7 +499,10 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                 </p>
               ) : null}
               {read.map((passage, index) => (
-                <PlainText key={passage.id ?? index} text={passage.content} />
+                <div key={passage.id ?? index} className="flex flex-col gap-1 text-xs">
+                  <Place passage={passage} />
+                  <PlainText text={passage.content} />
+                </div>
               ))}
               <NextPage query={doc} label="Read on" />
             </div>

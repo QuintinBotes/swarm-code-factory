@@ -19,6 +19,8 @@ dependencies = [
     "scf-approval",
     # H1 — world model (bitemporal fact ledger: domain, repository, extraction).
     "scf-world",
+    # Asks the file reader what is in a file (#787).
+    "scf-reader",
     # F38 — observability & cost metrics SDK (metrics facade, cost ledger seams,
     # usage meter, structured logging).
     "scf-obs",
@@ -31,6 +33,7 @@ dependencies = [
     # F31 — deployment gates: engine, gate evaluator, providers, health, rollback.
     "scf-deploy",
     "scf-policy",
+    "scf-reader",
     # F35 — benchmark suite & public leaderboard (frozen suites, deterministic
     # scoring, replay verification, ranking — the pure core the service wires).
     "scf-eval",
@@ -87,3 +90,4 @@ packages = ["scf_api"]
 [tool.uv.sources]
 scf-integrations = { workspace = true }
 scf-world = { workspace = true }
+scf-reader = { workspace = true }

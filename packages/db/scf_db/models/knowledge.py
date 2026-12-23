@@ -103,6 +103,11 @@ class KnowledgeSource(WorkspaceScopedModel):
     failures: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False
     )
+    #: Its files that the file reader did not read, by path (#784), so that a sync doesn't ask
+    #: for the same bytes again. Not loaded with the rest: only a sync needs it.
+    refused_files: Mapped[dict[str, Any] | None] = mapped_column(
+        json_type(), nullable=True, deferred=True
+    )
     #: The first moment its documents can be searched at (#781): when it was added, or
     #: when keeping passages began, or the oldest one still kept.
     history_from: Mapped[datetime | None] = mapped_column(

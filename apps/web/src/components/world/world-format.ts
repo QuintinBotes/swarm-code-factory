@@ -306,8 +306,36 @@ export function sourceName(sourceRef: string): string {
   return sourceRef.replace(/^knowledge:[^/]*\//, "");
 }
 
-/** The start and end of `quote` in `text`, however either is spaced. */
+/** Where in a file that isn't text itself a passage is from: "page 12". */
+export function passagePlace(metadata: Record<string, unknown> | undefined): string | null {
+  const { page, slide, sheet, cells } = metadata ?? {};
+  if (typeof page === "number") return `page ${page}`;
+  if (typeof slide === "number") return `slide ${slide}`;
+  return typeof sheet === "string" ? `${sheet}, ${String(cells)}` : null;
+}
+
+/** A document's text with its marks of a place, `<!-- page 12 -->`, made readable. */
+export function readableMarks(text: string): string {
+  return text
+    .replace(/^<!-- (page|slide) (\d+) -->$/gm, "— $1 $2 —")
+    .replace(/^<!-- sheet (.+) ([A-Z]+\d+:[A-Z]+\d+) -->$/gm, "— $1, $2 —");
+}
+
+/** Whether a document came from a file that SCF took the text of, and didn't keep. */
+export function isReadFile(document: { title?: string | null; path: string | null }): boolean {
+  return /\.(pdf|docx|pptx|xlsx)$/i.test(document.title ?? document.path ?? "");
+}
+
+/**
+ * The start and end of `quote` in `text`, however either is spaced. A quote from a table
+ * may have the table's heading row above its own; then it is the row that is found.
+ */
 export function findQuote(text: string, quote: string): [number, number] | null {
+  const row = quote.trim().split("\n").at(-1) ?? "";
+  return findWords(text, quote) ?? (row.includes("|") ? findWords(text, row) : null);
+}
+
+function findWords(text: string, quote: string): [number, number] | null {
   const letters = [...quote.replace(/\s+/g, "")];
   if (letters.length === 0) return null;
   const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")).join("\\s*");

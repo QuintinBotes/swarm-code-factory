@@ -24,6 +24,7 @@ first, see [quickstart.md](quickstart.md).
 | `redis` | `redis:7.4-alpine` | Queue, cache, and session store |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
 | `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
+| `file-reader` | the `worker` image | Opens PDF and Office files, apart from everything else ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)) |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
 | `web` | built from `deploy/docker/web.Dockerfile` | Next.js frontend |
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |
@@ -42,11 +43,12 @@ The production file follows the spec's "Production Docker Compose Requirements":
 - **Resource limits** — CPU and memory limits on every container.
 - **Named volumes** for all stateful data (`db-data`, `redis-data`,
   `caddy-data`, `caddy-config`) — never bind mounts.
-- **Segmented networks** — seven networks: `edge`, `backend`, `data`, `mcp`,
-  `sandbox_ctl`, `sandbox_egress`, and `observability`. `data`, `sandbox_ctl`,
-  `sandbox_egress`, and `observability` are marked `internal` (no route to the
+- **Segmented networks** — eight networks: `edge`, `backend`, `data`, `mcp`,
+  `sandbox_ctl`, `file_reader`, `sandbox_egress`, and `observability`. `data`,
+  `sandbox_ctl`, `file_reader`, `sandbox_egress`, and `observability` are marked `internal` (no route to the
   public internet): `data` isolates the database from the edge; `sandbox_ctl`
-  is `worker`'s private route to `docker-proxy`; `sandbox_egress` is the only
+  is `worker`'s private route to `docker-proxy`, and `file_reader` is how
+  `api` and `worker` reach the service of that name; `sandbox_egress` is the only
   route out for sandboxed agent containers, bridged by `sandbox-proxy`.
   `observability` is only populated when the `observability` Compose profile
   is enabled (`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo`,

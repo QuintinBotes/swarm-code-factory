@@ -932,6 +932,39 @@ class PgVectorStore:
             )
             return {path for path in rows if path is not None}
 
+    def files_read(self, source_id: str) -> dict[str, str]:
+        """For each file the file reader read, what its bytes were known by (#784)."""
+        mark = RetrievalChunk.chunk_metadata["file"].as_string()
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(RetrievalChunk.path, mark)
+                .where(RetrievalChunk.knowledge_source_id == uuid.UUID(str(source_id)))
+                .where(RetrievalChunk.path.isnot(None), mark.isnot(None))
+            )
+            return {path or "": found for path, found in rows}
+
+    def files_refused(self, source_id: str) -> dict[str, tuple[str, str | None, int]]:
+        """The files the file reader did not read (``scf_knowledge.sync.Refusal``)."""
+        with self._session_factory() as session:
+            refused = session.scalar(
+                select(KnowledgeSource.refused_files).where(
+                    KnowledgeSource.id == uuid.UUID(str(source_id))
+                )
+            )
+            return {path: (mark, why, lost) for path, (mark, why, lost) in (refused or {}).items()}
+
+    def keep_refused(
+        self, source_id: str, refused: Mapping[str, tuple[str, str | None, int]]
+    ) -> None:
+        """Store what :meth:`files_refused` gives at the next sync."""
+        with self._session_factory() as session:
+            session.execute(
+                update(KnowledgeSource)
+                .where(KnowledgeSource.id == uuid.UUID(str(source_id)))
+                .values(refused_files={path: list(known) for path, known in refused.items()})
+            )
+            session.commit()
+
     def delete_source_paths(self, source_id: str, paths: Iterable[str]) -> int:
         """Delete every chunk of ``source_id`` whose ``path`` is in ``paths``.
 

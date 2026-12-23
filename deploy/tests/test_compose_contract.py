@@ -66,6 +66,27 @@ def test_workers_default_to_the_container_tier() -> None:
         assert env["SCF_SANDBOX_KIND"] == "${SCF_SANDBOX_KIND:-container}", name
 
 
+@pytest.mark.parametrize(
+    "name", ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.single-user.yml"]
+)
+def test_the_file_reader_is_given_nothing_and_reaches_nothing(name: str) -> None:
+    """#784: it opens files from anyone, so it has no secret, database or way out."""
+    compose = yaml.safe_load(without_fallbacks((DEPLOY / name).read_text(encoding="utf-8")))
+    services = compose["services"]
+    reader = services["file-reader"]
+    assert not {"environment", "env_file", "volumes", "secrets", "configs", "ports"} & set(reader)
+    assert (reader["user"], reader["read_only"]) == ("1000:1000", True)
+    assert reader["cap_drop"] == ["ALL"]
+    assert reader["security_opt"] == ["no-new-privileges:true"]
+    assert reader["networks"] == ["file_reader"]
+    assert compose["networks"]["file_reader"]["internal"] is True
+    joined = {n for n, svc in services.items() if "file_reader" in (svc.get("networks") or [])}
+    assert joined == {"api", "file-reader", "worker"}
+    for service in ("api", "worker"):
+        url = services[service]["environment"]["SCF_FILE_READER_URL"]
+        assert url == "${SCF_FILE_READER_URL-http://file-reader:8090}", service
+
+
 @pytest.mark.parametrize("file", sorted(DEPLOY.glob("docker-compose*.yml")), ids=lambda f: f.name)
 def test_every_setting_a_service_gets_is_one_the_code_reads(file: Path) -> None:
     """#867 — a name nothing reads is a switch that does nothing."""

@@ -22,14 +22,20 @@ export function DocumentActions({
   const role = useCurrentUser(client).data?.role;
   const queryClient = useQueryClient();
   const deleted = document.deleted_at !== null;
+  const unread = !deleted && document.index_state === "failed";
+  const refresh = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["world"] }),
+      queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
+    ]);
+  const retry = useMutation({
+    mutationFn: () => client.retryDocumentFile(document.id),
+    onSuccess: refresh,
+  });
   const change = useMutation({
     mutationFn: () =>
       deleted ? client.restoreWorldDocument(document.id) : client.deleteWorldDocument(document.id),
-    onSuccess: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["world"] }),
-        queryClient.invalidateQueries({ queryKey: ["knowledge"] }),
-      ]),
+    onSuccess: refresh,
   });
   const name = documentName(document);
   const mayChange = role === "admin" || role === "member";
@@ -41,6 +47,17 @@ export function DocumentActions({
           {document.can_restore ? "Deleted" : "Deleted or gone from its source"} on{" "}
           {formatTimestamp(document.deleted_at)}
         </span>
+      ) : null}
+      {mayChange && unread ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={retry.isPending}
+          onClick={() => retry.mutate()}
+        >
+          Read it again
+        </Button>
       ) : null}
       {!mayChange ? null : !deleted ? (
         <ConfirmButton
@@ -61,9 +78,9 @@ export function DocumentActions({
         </Button>
       ) : null}
       <div aria-live="polite">
-        {change.isError ? (
+        {change.isError || retry.isError ? (
           <span role="alert" className="text-danger">
-            {errorDetail(change.error)}
+            {errorDetail(change.error ?? retry.error)}
           </span>
         ) : null}
       </div>

@@ -54,13 +54,21 @@ from scf_contracts.conditions import matches_glob
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeRules
 from scf_contracts.enums import KnowledgeSourceKind, SyncMode
 from scf_db.models import KnowledgeSource
-from scf_knowledge.chunking import DEFAULT_MAX_CHARS, chunk_file
+from scf_knowledge.chunking import CHUNKER_VERSION, DEFAULT_MAX_CHARS, chunk_file
 from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
 from scf_knowledge.removed import redacted_chunks
 from scf_knowledge.symbols import symbol_chunks
 from scf_knowledge.tracker import CommitRecord, commit_chunks, issue_chunks, pull_chunks
 from scf_policy.loader import PolicyFileRefused, load_policy_mapping
+from scf_reader.client import (
+    FileRefusedError,
+    ReaderLostError,
+    ReaderUnavailableError,
+    ask_reader,
+    readable,
+)
+from scf_reader.kinds import MAX_FILE_BYTES, READER_VERSION
 
 __all__ = [
     "DEFAULT_EXCLUDE_DIRS",
@@ -70,6 +78,9 @@ __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
     "DEFAULT_MCP_FRESHNESS_SLA_MINUTES",
     "MAX_COMMITS",
+    "MAX_LOST",
+    "NO_FILE_READER",
+    "READER_STOPPED",
     "SKIPPED_SAMPLE",
     "SYNC_BATCH_CHARS",
     "SYNC_BATCH_FILES",
@@ -147,7 +158,6 @@ DEFAULT_EXCLUDE_SUFFIXES: frozenset[str] = frozenset(
         ".ico",
         ".svg",
         ".webp",
-        ".pdf",
         ".zip",
         ".gz",
         ".tar",
@@ -265,6 +275,113 @@ class RedactingStore(Protocol):
 def redactor(store: object, source_id: str) -> Redact:
     """What masks text before it is stored for ``source_id``."""
     return store.redactor(source_id) if isinstance(store, RedactingStore) else redact_secrets
+
+
+#: How often the reader may be lost on one file before that file counts as the cause (#784).
+MAX_LOST = 3
+READER_STOPPED = "the file reader stopped each time it read this file"
+#: Why a file was left for a later sync, which has to look at it again.
+NO_FILE_READER = "no_file_reader"
+
+#: A file that was not read: what its bytes are known by, why it is refused (``None`` when it is
+#: to be tried again), and how often the reader was lost on it.
+Refusal = tuple[str, str | None, int]
+
+
+@runtime_checkable
+class ReadFilesStore(Protocol):
+    """A store that knows what the file reader has read, so that it need not again (#784)."""
+
+    def files_read(self, source_id: str) -> dict[str, str]: ...
+
+    def files_refused(self, source_id: str) -> dict[str, Refusal]: ...
+
+    def keep_refused(self, source_id: str, refused: Mapping[str, Refusal]) -> None: ...
+
+
+class FileReading:
+    """The files of one sync that only the file reader can read, such as a PDF (#784).
+
+    A file whose bytes are those of the last sync isn't read again, nor asked for again when
+    it was refused. While there is no reader,
+    what is in search of such a file stays, and the next sync tries again.
+    """
+
+    def __init__(
+        self,
+        store: object = None,
+        source_id: str = "",
+        *,
+        ask: Callable[[str, bytes], Mapping[str, Any]] = ask_reader,
+    ) -> None:
+        self._store = store if isinstance(store, ReadFilesStore) else None
+        self._source = source_id
+        self._known = self._store.files_read(source_id) if self._store else {}
+        self._refused = self._store.files_refused(source_id) if self._store else {}
+        self._ask = ask
+        self._gone = False  # nobody waits for a missing reader once for each file
+        #: Files whose passages stay as they are.
+        self.kept: set[str] = set()
+        #: What each file that was read is known by.
+        self.marks: dict[str, str] = {}
+        #: The files of this sync that were not read.
+        self.refused: dict[str, Refusal] = {}
+
+    def read(self, path: str, data: bytes) -> tuple[str | None, str | None]:
+        """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``."""
+        mark = f"{READER_VERSION}.{CHUNKER_VERSION}:{hashlib.sha256(data).hexdigest()}"
+        if self._known.get(path) == mark:
+            self.kept.add(path)
+            return None, None
+        before = self._refused.get(path)
+        if before is not None and before[0] != mark:
+            before = None
+        if before is not None:
+            self.refused[path] = before
+            if before[1] is not None:
+                return None, before[1]
+        try:
+            if self._gone:
+                raise ReaderUnavailableError
+            text = str(self._ask(path.rsplit("/", 1)[-1], data)["text"])
+        except FileRefusedError as exc:
+            self.refused[path] = (mark, str(exc), 0)
+            return None, str(exc)
+        except ReaderUnavailableError as exc:
+            self._gone = True
+            if isinstance(exc, ReaderLostError):
+                lost = (before[2] if before else 0) + 1
+                reason = READER_STOPPED if lost >= MAX_LOST else None
+                self.refused[path] = (mark, reason, lost)
+                if reason is not None:
+                    return None, reason
+            self.kept.add(path)
+            return None, NO_FILE_READER
+        self.refused.pop(path, None)
+        self.marks[path] = mark
+        return text, None
+
+    def done(self, looked_at: Collection[str] | None = None) -> None:
+        """Have the store know what was refused: of the whole source, or of the files at
+        ``looked_at``, which may be gone."""
+        rest = {
+            path: refusal
+            for path, refusal in self._refused.items()
+            if looked_at is not None and path not in looked_at
+        }
+        if self._store and rest | self.refused != self._refused:
+            self._store.keep_refused(self._source, rest | self.refused)
+
+    def marked(self, path: str, chunks: list[Chunk]) -> list[Chunk]:
+        """``chunks`` of the file at ``path``, the first one saying which bytes they are from."""
+        mark = self.marks.get(path)
+        if mark is None or not chunks:
+            return chunks
+        first = chunks[0]
+        # Part of its hash too: a store keeps a passage whose hash it has as it is.
+        known_by = hashlib.sha256(f"{mark}\0{first.content_hash}".encode()).hexdigest()
+        update = {"metadata": {**first.metadata, "file": mark}, "content_hash": known_by}
+        return [first.model_copy(update=update), *chunks[1:]]
 
 
 @runtime_checkable
@@ -388,23 +505,23 @@ def _not_regular(mode: int) -> str:
     return "link" if stat.S_ISLNK(mode) else "special"
 
 
-def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[str | None, str | None]:
-    """``_decode`` of the regular file ``name`` in ``dir_fd``, else ``(None, skip reason)``.
+def _read_at(dir_fd: int, name: str, max_bytes: int) -> tuple[bytes, str | None]:
+    """The bytes of the regular file ``name`` in ``dir_fd``, or a skip reason.
 
     Opened relative to the directory handle and never through a link, so a
     directory swapped for a link elsewhere in the path cannot redirect the read.
     """
     mode = os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode
     if not stat.S_ISREG(mode):
-        return None, _not_regular(mode)  # never opened (a FIFO would block)
+        return b"", _not_regular(mode)  # never opened (a FIFO would block)
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as fh:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
-            return None, "special"
+            return b"", "special"
         if info.st_size > max_bytes:
-            return None, "too_large"
-        return decode_text(fh.read())
+            return b"", "too_large"
+        return fh.read(), None
 
 
 def iter_source_files(
@@ -416,8 +533,11 @@ def iter_source_files(
     skipped: dict[str, list[str]] | None = None,
     rules: KnowledgeRules | None = None,
     paths: Collection[str] | None = None,
+    reading: FileReading | None = None,
 ) -> Iterator[tuple[str, str]]:
     """Yield ``(relative_posix_path, text)`` for each indexable file.
+
+    A PDF or Office file is read by the file reader (``reading``); its text is Markdown.
 
     With ``paths``, only those files are read: the walk enters only the directories
     that lead to them.
@@ -448,7 +568,15 @@ def iter_source_files(
         raise ValueError("the sync root is missing or not a directory") from None
     try:
         yield from _walk(
-            root_path, root_fd, exclude_dirs, exclude_suffixes, max_bytes, skipped, rules, paths
+            root_path,
+            root_fd,
+            exclude_dirs,
+            exclude_suffixes,
+            max_bytes,
+            skipped,
+            rules,
+            paths,
+            reading or FileReading(),
         )
         # The handle kept the walk inside the tree it opened; a root replaced since fails the
         # run (git and the policy read ``root`` by path, so they may have read the new one).
@@ -471,6 +599,7 @@ def _walk(
     skipped: dict[str, list[str]] | None,
     rules: KnowledgeRules | None,
     paths: Collection[str] | None,
+    reading: FileReading,
 ) -> Iterator[tuple[str, str]]:
     """:func:`iter_source_files`' walk of the directory ``root_fd`` (``root_path``)."""
     exclude_dir_set = frozenset(exclude_dirs)
@@ -538,10 +667,15 @@ def _walk(
             ):
                 continue
             try:
-                text, reason = _read_at(dir_fd, filename, max_bytes)
+                by_reader = readable(filename)
+                limit = MAX_FILE_BYTES if by_reader else max_bytes
+                data, reason = _read_at(dir_fd, filename, limit)
             except OSError as exc:
                 unreadable(exc, rel_path)
                 continue
+            text = None
+            if reason is None:
+                text, reason = reading.read(rel_path, data) if by_reader else decode_text(data)
             if text is not None:
                 yield rel_path, text
             elif skipped is not None and reason is not None:
@@ -866,7 +1000,11 @@ _Batch = tuple[Collection[str], Sequence[Chunk]]
 
 
 def _chunk_files(
-    files: Mapping[str, str], paths: Iterable[str], max_chars: int, redact: Redact
+    files: Mapping[str, str],
+    paths: Iterable[str],
+    max_chars: int,
+    redact: Redact,
+    reading: FileReading | None = None,
 ) -> list[Chunk]:
     chunks: list[Chunk] = []
     for path in sorted(paths):
@@ -875,13 +1013,16 @@ def _chunk_files(
             continue
         # Masked whole, before any cut, so no secret is split across chunks unmasked.
         file_chunks = chunk_file(path, redact(src), max_chars=max_chars)
-        chunks.extend(file_chunks)
+        chunks.extend(reading.marked(path, file_chunks) if reading else file_chunks)
         chunks.extend(symbol_chunks(file_chunks))
     return chunks
 
 
 def _file_batches(
-    files: Iterable[tuple[str, str]], max_chars: int, redact: Redact
+    files: Iterable[tuple[str, str]],
+    max_chars: int,
+    redact: Redact,
+    reading: FileReading | None = None,
 ) -> Iterator[_Batch]:
     """Chunk ``files`` a batch at a time, so only one batch's text is held at once."""
     batch: dict[str, str] = {}
@@ -890,10 +1031,10 @@ def _file_batches(
         batch[path] = text
         size += len(text)
         if len(batch) >= SYNC_BATCH_FILES or size >= SYNC_BATCH_CHARS:
-            yield list(batch), _chunk_files(batch, batch, max_chars, redact)
+            yield list(batch), _chunk_files(batch, batch, max_chars, redact, reading)
             batch, size = {}, 0
     if batch:
-        yield list(batch), _chunk_files(batch, batch, max_chars, redact)
+        yield list(batch), _chunk_files(batch, batch, max_chars, redact, reading)
 
 
 def full_sync(
@@ -950,6 +1091,7 @@ def _reconcile(
     replaced_as_updated: bool = False,
     progress: SyncProgress | None = None,
     skipped_files: Mapping[str, Collection[str]] | None = None,
+    kept: Collection[str] = (),
 ) -> IndexResult:
     """Write each batch's chunks, then drop the stale chunks at its paths; at the end
     drop the chunks of ``expected`` paths no batch held, of ``removed`` paths and,
@@ -963,6 +1105,7 @@ def _reconcile(
 
     A document whose path is dropped at the end is gone from the source, unless it is one
     of ``skipped_files`` (filled while the batches are read): those are still there.
+    So are those of ``kept`` (filled then too), and their chunks stay as they are.
     """
     indexed = updated = skipped = replaced = deleted = files = 0
     seen: set[str] = set()
@@ -1012,6 +1155,7 @@ def _reconcile(
         if errors:
             return totals(errors)  # nothing else is deleted after a write failed
 
+        seen.update(kept)
         # Changed paths no batch held (no longer readable) keep no chunks.
         missing = set(expected) - seen
         if missing:
@@ -1066,17 +1210,19 @@ def _incremental(
     progress: SyncProgress | None,
     redact: Redact,
     skipped: Mapping[str, Collection[str]] | None = None,
+    reading: FileReading | None = None,
 ) -> IndexResult:
     return _reconcile(
         store,
         source_id,
-        _then(_file_batches(files, max_chars, redact), extra, redact),
+        _then(_file_batches(files, max_chars, redact, reading), extra, redact),
         prune=False,
         expected=changes.changed_paths,
         removed=changes.removed_paths,
         replaced_as_updated=True,
         progress=progress,
         skipped_files=skipped,
+        kept=reading.kept if reading else (),
     )
 
 
@@ -1113,13 +1259,21 @@ def sync_source(
     skipped: dict[str, list[str]] = {}
     rules = knowledge_rules(root)
     redact = redactor(store, source_id)
+    reading = FileReading(store, source_id)
     if mode in (SyncMode.FULL, SyncMode.SYNC_AND_INDEX):
         history = _history(root, "HEAD", max_commits, redact)
-        files = iter_source_files(root, skipped=skipped, rules=rules)
-        batches = _then(_file_batches(files, DEFAULT_MAX_CHARS, redact), history, redact)
+        files = iter_source_files(root, skipped=skipped, rules=rules, reading=reading)
+        batches = _file_batches(files, DEFAULT_MAX_CHARS, redact, reading)
         result = _reconcile(
-            store, source_id, batches, prune=prune, progress=progress, skipped_files=skipped
+            store,
+            source_id,
+            _then(batches, history, redact),
+            prune=prune,
+            progress=progress,
+            skipped_files=skipped,
+            kept=reading.kept,
         )
+        reading.done()
         _forget_ruled_out(store, source_id, rules, result)
         return _with_skipped(result, skipped)
 
@@ -1129,10 +1283,22 @@ def sync_source(
         changes = git_changed_files(root, base_ref, head_ref)
         history = _history(root, f"{base_ref}..{head_ref or 'HEAD'}", max_commits, redact)
         changed = changes.changed_paths
-        files = iter_source_files(root, skipped=skipped, rules=rules, paths=changed)
-        result = _incremental(
-            store, source_id, files, changes, DEFAULT_MAX_CHARS, history, progress, redact, skipped
+        files = iter_source_files(
+            root, skipped=skipped, rules=rules, paths=changed, reading=reading
         )
+        result = _incremental(
+            store,
+            source_id,
+            files,
+            changes,
+            DEFAULT_MAX_CHARS,
+            history,
+            progress,
+            redact,
+            skipped,
+            reading,
+        )
+        reading.done(changed | changes.removed_paths)
         _forget_ruled_out(store, source_id, rules, result)
         return _with_skipped(result, skipped, changed)
 

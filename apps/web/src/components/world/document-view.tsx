@@ -13,7 +13,7 @@ import { useSyncExternalStore } from "react";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
-import type { WorldDocumentOut } from "@/lib/api/types";
+import type { WorldDocumentOut, WorldDocumentPageOut } from "@/lib/api/types";
 
 import { DocumentActions } from "./document-actions";
 import {
@@ -22,6 +22,8 @@ import {
   findQuote,
   formatTimestamp,
   formatValidBound,
+  isReadFile,
+  readableMarks,
 } from "./world-format";
 
 const onHashChange = (changed: () => void) => {
@@ -88,7 +90,7 @@ export function DocumentView({
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <section aria-label="Text" className="flex min-w-0 flex-col gap-2">
-          <Text text={document.text} quote={quote} />
+          <Text document={document} quote={quote} />
         </section>
         <div className="flex flex-col gap-6">
           <section className="flex flex-col gap-2">
@@ -150,13 +152,18 @@ function describe(document: WorldDocumentOut): string {
   return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}${dated ? `, dated ${dated}` : ""}`;
 }
 
-function Text({ text, quote }: { text: string | null; quote: string }) {
+function Text({ document, quote }: { document: WorldDocumentPageOut; quote: string }) {
+  const { text } = document;
   if (text === null) {
     return (
       <>
         {quote ? <blockquote className="text-sm">“{quote}”</blockquote> : null}
         <p className="text-sm text-muted-foreground">
-          The text of this version is not kept.
+          {document.index_state === "failed"
+            ? `This file could not be read: ${document.index_error}.`
+            : document.index_state === "pending"
+              ? "This file is still to be read."
+              : "The text of this version is not kept."}
         </p>
       </>
     );
@@ -170,8 +177,13 @@ function Text({ text, quote }: { text: string | null; quote: string }) {
           The quote is not in this text any more.
         </p>
       ) : null}
+      {isReadFile(document) ? (
+        <p className="text-xs text-muted-foreground">
+          This is the text of the file. SCF doesn&apos;t keep the file itself.
+        </p>
+      ) : null}
       <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-card p-4 font-sans text-sm text-foreground">
-        {text.slice(0, start)}
+        {readableMarks(text.slice(0, start))}
         {found ? (
           <mark
             ref={(mark) => {
@@ -181,7 +193,7 @@ function Text({ text, quote }: { text: string | null; quote: string }) {
             {text.slice(start, end)}
           </mark>
         ) : null}
-        {text.slice(end)}
+        {readableMarks(text.slice(end))}
       </pre>
     </>
   );

@@ -106,7 +106,8 @@ def restore_document(world: WorldModelService, document: WorldDocument) -> list[
     if text is not None:
         index_document(world, document, text)
         for row in rows:
-            row.index_state = row.index_state and "done"
+            if row.text is not None:  # a file may still wait to be read
+                row.index_state = row.index_state and "done"
     return world.assert_again(document.workspace_id, document.source_ref, since=since)
 
 

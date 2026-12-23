@@ -249,6 +249,7 @@ EXPECTED_MODELS = [
     # #760: the documents read for facts, and what a daily limit has used.
     "WorldDocument",
     "WorldAllowance",
+    "KnowledgeUpload",
     # #762: upkeep in the background, and what documents' words mean in the vocabulary.
     "WorldJob",
     "WorldPhraseLink",
