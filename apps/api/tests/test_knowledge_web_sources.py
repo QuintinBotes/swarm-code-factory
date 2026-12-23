@@ -60,7 +60,9 @@ def jobs(monkeypatch: pytest.MonkeyPatch) -> Jobs:
         knowledge_router, "enqueue_source_sync", lambda sid, **kw: made.append((sid, kw))
     )
     monkeypatch.setattr(
-        knowledge_router, "is_public_host", lambda host: host.endswith("example.com")
+        knowledge_router,
+        "is_public_host",
+        lambda host: host == "example.com" or host.endswith(".example.com"),
     )
     return made
 
