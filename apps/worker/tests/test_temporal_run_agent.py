@@ -1337,6 +1337,52 @@ async def test_a_run_over_several_repositories_continues_in_each_it_changed(
     assert [c["repo"] for c in second["sets"]] == [REPO, web, docs]
 
 
+async def test_git_in_the_sandbox_of_a_retry_shows_both_attempts_commits(
+    factory: sessionmaker[Session], mirror: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1069 with #1071: its own repository has the run's commits on the base they started
+    from, also once the base moved on; so has the one its checks run in."""
+    seen = "git log --format=%s main..HEAD; git diff --name-only main...HEAD; git status --short"
+    work = tmp_path / "work"
+    (work / ".scf").mkdir()
+    (work / ".scf" / "policy.yaml").write_text(f"repo_id: app\ntests_command: {seen}\n")
+    _git(work, "add", "-A")
+    _git(work, "commit", "-q", "-m", "policy")
+    _git(work, "push", "-q", str(mirror), "main")
+    builders = _attempts(monkeypatch, {"health.py": "OK = 1\n"}, {"ready.py": "OK = 1\n"})
+    run_id, task_id = _seed(factory)
+    await _attempt(factory, run_id, task_id, 0)
+    _checked(factory, run_id, 0)
+    policy = f"repo_id: app\ntests_command: {seen}\ncommands:\n  seen: {seen}\n"
+    (work / ".scf" / "policy.yaml").write_text(policy)
+    _git(work, "commit", "-qam", "the base moves on")
+    _git(work, "push", "-q", str(mirror), "main")
+    scripted = agent_runner_module._scripted_client
+
+    def looks_first() -> ScriptedModelClient:
+        client = scripted()
+        client._responses.insert(0, tool_response("run_tests"))
+        return client
+
+    monkeypatch.setattr(agent_runner_module, "_scripted_client", looks_first)
+    second = await _attempt(factory, run_id, task_id, 1)
+
+    looked = next(s for s in second["row"].steps if "exit 0" in (s.get("observation") or ""))
+    assert looked["observation"].split() == ["exit", "0", "Change", "health.py", "health.py"]
+    assert len(builders) == 2
+    await asyncio.to_thread(
+        temporal_services_module.run_checks_service(factory),
+        RunChecksInput(
+            workflow_run_id=run_id, workspace_id=WS, attempt=1, idempotency_key="checks-1"
+        ),
+    )
+    with factory() as s:
+        record = s.get_one(WorkflowRun, run_id).context["checks"][-1]
+    [check] = [c for c in record["checks"] if c["id"] == "seen"]
+    shown = ["Change ready.py", "Change health.py", "health.py", "ready.py"]
+    assert check["output_tail"].splitlines() == shown
+
+
 async def test_the_checks_judge_both_attempts_commits(
     factory: sessionmaker[Session], mirror: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

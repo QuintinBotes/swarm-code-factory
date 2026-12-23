@@ -339,7 +339,7 @@ def _imported(row: ExternalRun, objective: AgentObjective, result: AgentRunResul
         "head_commit": head,
         POLICY_COMMIT_KEY: policy_commit,
     }
-    if head == base:
+    if head == start:
         return
     governed = objective.context.get("workflow_run_id") is not None  # its own checks judge it
     if (

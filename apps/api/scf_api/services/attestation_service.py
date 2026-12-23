@@ -147,7 +147,7 @@ def _artifacts(run: AgentRun, head_commit: str | None = None) -> Mapping[str, An
 
 
 def _made_commits(run: AgentRun) -> bool:
-    """Whether ``run`` recorded a head commit other than the commit it started from (#214)."""
+    """Whether ``run`` left a change: a head other than the commit it starts from (#214)."""
     artifacts = _artifacts(run)
     head, base = artifacts.get("head_commit"), artifacts.get("base_commit")
     return bool(head and base and head != base)
@@ -617,6 +617,10 @@ class AttestationService:
             if head_commit is not None
             else [run for run in builders if _made_commits(run)]
         )
+        if built and head_commit is None:
+            # A revision or a retry that committed nothing kept an earlier run's head.
+            head = _artifacts(built[-1])["head_commit"]
+            return next(run for run in built if _artifacts(run)["head_commit"] == head)
         if built:
             return built[-1]
         for run in builders:
