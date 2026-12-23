@@ -1051,6 +1051,7 @@ def test_sources_never_return_config_or_uri_credentials(
         "sync_mode",
         "sync_status",
         "web_format",
+        "drive",
         "refresh_minutes",
         "next_refresh_at",
         "failures",

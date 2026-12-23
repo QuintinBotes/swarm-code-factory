@@ -425,7 +425,7 @@ def test_a_pdf_goes_to_the_file_reader_and_a_refused_one_is_fetched_once(
             raise FileRefusedError("it is locked with a password")
         return {"text": "<!-- page 3 -->\n\nThe zeppelin leaves at noon."}
 
-    monkeypatch.setattr(sync_module.FileReading.__init__, "__kwdefaults__", {"ask": ask})
+    monkeypatch.setitem(sync_module.FileReading.__init__.__kwdefaults__, "ask", ask)
     drive = connect(kind)
     drive.server.put("good.pdf", b"%PDF-good")
     drive.server.put("locked.pdf", b"%PDF-locked")
