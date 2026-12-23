@@ -306,7 +306,33 @@
         "serviceMonitor": {
           "type": "object",
           "properties": {"enabled": {"type": "boolean"}, "namespace": {"type": "string"}}
+        },
+        "prometheusRule": {
+          "type": "object",
+          "properties": {"enabled": {"type": "boolean"}, "labels": {"type": "object"}}
+        },
+        "dashboards": {
+          "type": "object",
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "labels": {"type": "object"},
+            "datasources": {
+              "type": "object",
+              "properties": {
+                "prometheus": {"type": "string", "minLength": 1},
+                "loki": {"type": "string", "minLength": 1}
+              }
+            }
+          }
         }
+      }
+    },
+    "otelCollector": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "existingSecret": {"type": "string"},
+        "config": {"type": "object"}
       }
     },
     "temporal": {
@@ -389,6 +415,7 @@
             "namespace": {"type": "string", "minLength": 1},
             "createNamespace": {"type": "boolean"},
             "worktreeClaim": {"type": "string"},
+            "policyCheckAddress": {"type": "string", "pattern": "^(.+:[0-9]+)?$"},
             "egressTo": {
               "type": "array",
               "description": "Pod and namespace selectors only: an ipBlock could open the API server or the metadata address.",

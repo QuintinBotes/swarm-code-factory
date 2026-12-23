@@ -95,6 +95,7 @@ def _message(row: AgentRunEvent) -> str | None:
             summary=row.summary,
             enforcement=row.enforcement,  # type: ignore[arg-type]
             payload=row.payload,
+            observed_by=row.observed_by,
             recorded_at=row.created_at,
             enforceable=row.enforcement == "gated",
         )

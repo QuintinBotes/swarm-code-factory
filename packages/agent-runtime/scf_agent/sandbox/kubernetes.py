@@ -14,7 +14,9 @@ shared worktree volume (``SCF_SANDBOX_WORKTREE_VOLUME`` names the claim), as the
 Docker backend mounts a volume subpath: no clone in the pod, so no credential in it.
 
 Commands run through the pod exec API with the same wrapper, output capping and
-timeout semantics as :class:`ContainerSandboxSession`. The ``kubernetes`` client is
+timeout semantics as :class:`ContainerSandboxSession`. A network plugin may apply a
+pod's network policy some time after its containers start, so ``create`` returns a
+session only once the policy is in effect (:data:`_POLICY_CHECK`). The ``kubernetes`` client is
 an optional extra (``scf-agent[kubernetes]``), imported lazily; tests inject fakes.
 """
 
@@ -23,7 +25,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import shlex
+import socket
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
@@ -31,6 +35,7 @@ from typing import Any
 
 from scf_agent.sandbox.base import (
     ArtifactStore,
+    SandboxExecError,
     SandboxRuntimeUnavailable,
     SandboxStartupError,
     known_status,
@@ -42,6 +47,7 @@ from scf_agent.sandbox.container import (
     ContainerSandboxSession,
     _container_name,
     _validate_subpath,
+    outlived_run,
     sandbox_run_id,
 )
 from scf_contracts import SandboxKind, SandboxSpec
@@ -62,6 +68,33 @@ _FATAL_WAIT_REASONS = frozenset(
     }
 )
 _CONTAINER = "sandbox"
+#: How often a running command checks that its pod still exists.
+_ENDED_POLL_SECONDS = 5
+#: How long a failed exec waits for the pod to report its end, which can come after it.
+_ENDED_REPORT_SECONDS = 5.0
+#: The exit status of a command that was killed (128 + SIGKILL).
+_KILLED = 137
+
+#: Seconds a pod's network policy may take to come into effect.
+_POLICY_TIMEOUT_SECONDS = 30
+#: Run in the pod with an address, its port and a time limit. Prints ``blocked`` after three
+#: failed connections in a row, else what the last try found. The refused loopback
+#: connection shows each time that a connection can be tried at all, so a missing tool
+#: or a starved pod never counts as blocked.
+_POLICY_CHECK = """
+connect() { LC_ALL=C timeout 1 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>&1; }
+blocked=0 last=unknown
+while [ "$SECONDS" -lt "$3" ]; do
+  case "$(connect 127.0.0.1 1)" in
+    *refused*)
+      if connect "$1" "$2" >/dev/null; then blocked=0 last=open; sleep 0.1
+      else blocked=$((blocked + 1)); fi ;;
+    *) blocked=0 last=unknown; sleep 0.1 ;;
+  esac
+  if [ "$blocked" -ge 3 ]; then echo blocked; exit; fi
+done
+echo "$last"
+"""
 
 
 def _load_kubernetes() -> tuple[Any, Any, Callable[..., Any]]:
@@ -206,6 +239,48 @@ class KubernetesSandboxSession(ContainerSandboxSession):
     def _exec_sync(
         self, exec_cmd: list[str], cwd: str, env: Mapping[str, str] | None
     ) -> dict[str, Any]:
+        try:
+            result = self._pod_exec_sync(exec_cmd, cwd, env)
+        except Exception as exc:
+            if (ended := self._await_end()) is None:
+                raise
+            raise SandboxExecError(ended) from exc
+        if result["exit_code"] == _KILLED and (ended := self._await_end()):
+            result["stderr"] += f"\n{ended}".encode()  # the command ended with its pod
+        return result
+
+    def _await_end(self) -> str | None:
+        """That the pod has ended, and why; ``None`` when it does not report an end in time."""
+        deadline = time.monotonic() + _ENDED_REPORT_SECONDS
+        while (reason := self._end_reason()) is None:
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.5)
+        return f"the sandbox pod {self.sandbox_id} has ended: {reason}"
+
+    def _end_reason(self) -> str | None:
+        """Why the pod can run nothing more; ``None`` while it can, or when unknown."""
+        try:
+            pod = self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
+        except Exception as exc:
+            return "it was deleted" if _status(exc) == 404 else None
+        limit = f"its memory limit of {self._spec.limits.memory_mb} MiB"
+        if self._oom_killed(pod):
+            return f"it passed {limit} (OOMKilled)"
+        if pod.metadata.deletion_timestamp is not None:
+            return "it was deleted"
+        if pod.status.reason:  # the kubelet's own, such as Evicted
+            return f"{pod.status.reason}: {pod.status.message or ''}".rstrip(": ")
+        for status in pod.status.container_statuses or []:
+            if (terminated := status.state.terminated) is not None:
+                if terminated.exit_code == _KILLED:  # a runtime can miss that memory was why
+                    return f"it was killed (exit code {_KILLED}), most likely at {limit}"
+                return f"{terminated.reason} (exit code {terminated.exit_code})"
+        return f"phase {pod.status.phase}" if pod.status.phase in _ENDED_PHASES else None
+
+    def _pod_exec_sync(
+        self, exec_cmd: list[str], cwd: str, env: Mapping[str, str] | None
+    ) -> dict[str, Any]:
         # Pod exec has no working directory or environment: set both in the shell.
         prefix = (
             "env " + " ".join(shlex.quote(f"{k}={v}") for k, v in env.items()) + " " if env else ""
@@ -226,9 +301,15 @@ class KubernetesSandboxSession(ContainerSandboxSession):
         # Keep only what can be returned or offloaded, as the container session does.
         keep = _MAX_ARTIFACT_BYTES if self._artifact_store else self._output_cap_bytes + 1
         stdout_b, stderr_b = bytearray(), bytearray()
+        next_check = time.monotonic() + _ENDED_POLL_SECONDS
         try:
             while ws.is_open():
                 ws.update(timeout=1)
+                if time.monotonic() >= next_check:
+                    # A pod that ends can leave the stream open with nothing more on it.
+                    if self._end_reason() is not None:
+                        raise SandboxExecError("the sandbox pod has ended")
+                    next_check = time.monotonic() + _ENDED_POLL_SECONDS
                 if ws.peek_stdout():
                     stdout_b += ws.read_stdout()[: max(0, keep - len(stdout_b))]
                 if ws.peek_stderr():
@@ -245,14 +326,19 @@ class KubernetesSandboxSession(ContainerSandboxSession):
 
     def _read_oom(self) -> bool:
         try:
-            pod = self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
-            for status in pod.status.container_statuses or []:
-                for state in (status.state, status.last_state):
-                    terminated = getattr(state, "terminated", None)
-                    if terminated is not None and terminated.reason == "OOMKilled":
-                        return True
+            return self._oom_killed(
+                self._client.read_namespaced_pod(self.sandbox_id, self._namespace)
+            )
         except Exception:
             return False
+
+    @staticmethod
+    def _oom_killed(pod: Any) -> bool:
+        for status in pod.status.container_statuses or []:
+            for state in (status.state, status.last_state):
+                terminated = getattr(state, "terminated", None)
+                if terminated is not None and terminated.reason == "OOMKilled":
+                    return True
         return False
 
     def _kill(self) -> None:
@@ -282,6 +368,8 @@ class KubernetesSandboxProvider:
         max_ttl_seconds: int = 21600,
         pod_start_timeout_seconds: int = 120,
         poll_seconds: float = 1.0,
+        policy_check_address: str = "",
+        connect: Callable[..., Any] = socket.create_connection,
     ) -> None:
         if kind is SandboxKind.WORKTREE:
             raise ValueError("the worktree tier runs no pod")
@@ -300,6 +388,8 @@ class KubernetesSandboxProvider:
         self._max_ttl_seconds = max_ttl_seconds
         self._pod_start_timeout_seconds = pod_start_timeout_seconds
         self._poll_seconds = poll_seconds
+        self._policy_check_address = policy_check_address
+        self._connect = connect
 
     def _apis(self) -> tuple[Any, Any, Callable[..., Any]]:
         if self._core_api is None or self._node_api is None or self._pod_exec is None:
@@ -389,6 +479,7 @@ class KubernetesSandboxProvider:
         if runtime_class is not None or (self._legacy_namespace and not self._namespace_found):
             await asyncio.to_thread(self.preflight_check, spec.kind)
             runtime_class = self._runtime_class(spec.kind)
+        check_at = await asyncio.to_thread(self._policy_check_target)
         body = build_pod_body(spec, namespace=self._namespace, runtime_class=runtime_class)
         name = body["metadata"]["name"]
 
@@ -418,8 +509,77 @@ class KubernetesSandboxProvider:
             artifact_store=self._artifact_store,
             output_cap_bytes=self._output_cap_bytes,
         )
+        try:
+            await self._policy_in_effect(session, check_at)
+        except BaseException:
+            await session.teardown(reason="failed")
+            raise
         await session.setup()
         return session
+
+    def _policy_check_target(self) -> tuple[str, int]:
+        """The address no sandbox may reach, as the worker reaches it now.
+
+        By default the API server's, which every pod can reach without a network policy.
+        """
+        address = self._policy_check_address
+        if not address and (host := os.environ.get("KUBERNETES_SERVICE_HOST")):
+            address = f"{host}:{os.environ.get('KUBERNETES_SERVICE_PORT', '443')}"
+        host, _, port = address.rpartition(":")
+        if not host or not port.isdigit():
+            raise SandboxStartupError(
+                "cannot check that the sandbox's network policy is in effect: set "
+                "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS to a host:port that any pod without a "
+                "network policy can reach"
+            )
+        return self._reach(host.strip("[]"), int(port))
+
+    def _reach(self, host: str, port: int) -> tuple[str, int]:
+        """``host`` as an IP address, once this worker has connected to it."""
+        try:
+            with self._connect((host, port), timeout=5) as connection:
+                return connection.getpeername()[0], port
+        except OSError as exc:
+            raise SandboxStartupError(
+                "cannot check that the sandbox's network policy is in effect: this worker "
+                f"cannot reach {host} port {port} either ({exc}). "
+                "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS names another address"
+            ) from exc
+
+    async def _policy_in_effect(
+        self, session: KubernetesSandboxSession, check_at: tuple[str, int]
+    ) -> None:
+        """Wait until the sandbox's network policy is in effect; refuse the pod when it is not.
+
+        The worker reaches the same address before and after, so an address that is down
+        does not pass for a blocked one.
+        """
+        # shortcut: one address of one IP family; check a second one if a plugin turns
+        # out to apply a pod's rules per family or per address.
+        host, port = check_at
+        args = shlex.join(["_", host, str(port), str(_POLICY_TIMEOUT_SECONDS)])
+        try:
+            out = await session.run(
+                f"bash -c {shlex.quote(_POLICY_CHECK)} {args}",
+                cwd=session.workspace_dir,
+                timeout_s=_POLICY_TIMEOUT_SECONDS + 10,
+            )
+        except SandboxExecError as exc:
+            raise SandboxStartupError(f"cannot check the sandbox's network policy: {exc}") from exc
+        found = out.stdout.strip()
+        if out.exit_code != 0 or found not in ("blocked", "open"):
+            raise SandboxStartupError(
+                "cannot check that the sandbox's network policy is in effect: the image "
+                "needs bash and timeout "
+                f"(exit {out.exit_code}: {(out.stderr or found).strip()[:200]})"
+            )
+        if found == "open":
+            raise SandboxStartupError(
+                f"the sandbox's network policy is not in effect after {_POLICY_TIMEOUT_SECONDS} "
+                f"seconds: the pod still reaches {host} port {port}. The sandbox namespace needs "
+                "a policy that denies egress and a network plugin that applies it"
+            )
+        await asyncio.to_thread(self._reach, host, port)
 
     def _wait_running(self, core: Any, name: str) -> None:
         """Wait for the pod to run; fail with the scheduler's or kubelet's reason."""
@@ -436,7 +596,7 @@ class KubernetesSandboxProvider:
                 )
             time.sleep(self._poll_seconds)
 
-    async def reap_orphans(self, *, terminal_run_ids: set[str] | None = None) -> int:
+    async def reap_orphans(self, *, ended_runs: Mapping[str, datetime] | None = None) -> int:
         core, _, _ = self._apis()
 
         def _reap() -> int:
@@ -466,7 +626,7 @@ class KubernetesSandboxProvider:
                 pods,
                 now=datetime.now(UTC),
                 max_ttl_seconds=self._max_ttl_seconds,
-                terminal_run_ids=terminal_run_ids or set(),
+                ended_runs=ended_runs or {},
             ):
                 try:
                     core.delete_namespaced_pod(
@@ -518,13 +678,13 @@ def select_orphan_pods(
     *,
     now: datetime,
     max_ttl_seconds: int,
-    terminal_run_ids: set[str],
+    ended_runs: Mapping[str, datetime],
 ) -> list[Any]:
     """Pure selection: which labelled sandbox pods to delete.
 
     Only pods labelled ``scf.sandbox=true`` (or, from before the rename,
     ``forge.sandbox=true``) are candidates. One is an orphan when it
-    has ended, its run is terminal, it names no run (its run is unknown), or it is
+    has ended, its run ended after it was started, it names no run (its run is unknown), or it is
     older than the TTL. A pod of a live run inside the TTL is left alone.
     """
     orphans: list[Any] = []
@@ -532,10 +692,11 @@ def select_orphan_pods(
         labels = pod.metadata.labels or {}
         if "true" not in (labels.get(SANDBOX_LABEL), labels.get(LEGACY_SANDBOX_LABEL)):
             continue
-        run_id = sandbox_run_id(labels)
         created = pod.metadata.creation_timestamp
         expired = created is not None and (now - created).total_seconds() > max_ttl_seconds
-        if pod.status.phase in _ENDED_PHASES or not run_id or run_id in terminal_run_ids or expired:
+        leftover = created is not None and outlived_run(labels, created, ended_runs)
+        ended = pod.status.phase in _ENDED_PHASES
+        if ended or not sandbox_run_id(labels) or leftover or expired:
             orphans.append(pod)
     return orphans
 

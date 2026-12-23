@@ -525,8 +525,8 @@ services:
     networks:
       # `edge` is load-bearing: the Caddy edge proxy (and the drop-in nginx
       # alternative, deploy/nginx/swarm-code-factory.conf) sits ONLY on `edge` and routes
-      # /mcp/* -> mcp-gateway:8001. Without membership here the proxy and the
-      # gateway share no network, so /mcp/* resolves nowhere and 502s. `mcp`
+      # /mcp/health -> mcp-gateway:8001. Without membership here the proxy and the
+      # gateway share no network, so /mcp/health resolves nowhere and 502s. `mcp`
       # keeps the api/worker <-> gateway path; `backend` its other peers.
       - edge
       - backend
@@ -957,6 +957,8 @@ services:
       TEMPORAL_LEGACY_TASK_QUEUE: ${TEMPORAL_LEGACY_TASK_QUEUE-forge-feature}
       TEMPORAL_CODEC_KEY: ${TEMPORAL_CODEC_KEY:-}
       AGENT_ACTIVITY_TIMEOUT: ${AGENT_ACTIVITY_TIMEOUT:-7200}
+      # It clones, pushes and opens pull requests on the same GitHub server as the API.
+      SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
       SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}

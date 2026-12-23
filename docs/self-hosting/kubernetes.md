@@ -378,6 +378,7 @@ Key blocks:
 | `migrations` / `createAdmin` | Migration hook + opt-in first-admin hook. |
 | `metrics.serviceMonitor.enabled` | Prometheus Operator scraping of the api and the MCP gateway, on port 9100. |
 | `metrics.serviceMonitor.namespace` | The namespace Prometheus runs in, `monitoring` by default: the network policies let only it reach port 9100. |
+| `metrics.prometheusRule`, `metrics.dashboards`, `otelCollector` | Alert rules, dashboards and a trace collector (see [Monitoring](#monitoring)). |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
 | `runs` | Where agent runs execute: [one Job per run](#one-job-per-agent-run) or `inline`; limits and network destinations. |
 | `sandbox` | Agent sandboxes: workspace minimum `kind`, [sandbox pods](#sandbox-pods) (`kubernetes`), runtime names, `RuntimeClass` renderings (below). |
@@ -477,7 +478,7 @@ What the chart adds when it is enabled:
 - The sandbox namespace, labelled for the `restricted` Pod Security Standard, which the
   sandbox pods meet. An uninstall leaves it: deleting it would delete your claim.
 - A service account that only the Celery and Temporal workers use, and a Role in the
-  sandbox namespace: create, get, list, watch and delete pods, exec into them, and read
+  sandbox namespace: create, get, list and delete pods, exec into them, and read
   that one namespace object. Nothing cluster-wide, and nothing on secrets. With
   `serviceAccount.create: false` your own account is bound, which the other workloads
   use too, but only the workers mount its token.
@@ -486,10 +487,13 @@ What the chart adds when it is enabled:
   `sandbox.kubernetes.egressTo` selects, for example a forward proxy. It takes pod and
   namespace selectors only, never an address range, so it cannot open the API server or
   the cloud metadata address. Your cluster's network plugin has to enforce
-  NetworkPolicy; without one, a sandbox pod has the network of any other pod. Some plugins,
-  kind's own among them, do not filter traffic from a pod to its own node. There a sandbox
-  can connect to what listens on that node, the API server included on a single-node
-  cluster, though it holds no credential for it. Calico filters it.
+  NetworkPolicy: a sandbox gets its first command only once its policy is in effect, and
+  a run fails when that takes over 30 seconds. SCF checks it against the API server's
+  address; `sandbox.kubernetes.policyCheckAddress` names another one
+  ([details](security.md#kubernetes-pod-backend-233)). Some plugins, kind's own among
+  them, do not filter traffic from a pod to its own node. There a sandbox can connect to
+  what listens on that node, the API server included on a single-node cluster, though it
+  holds no credential for it. Calico filters it.
 
 What it isolates, and what it does not:
 
@@ -542,6 +546,18 @@ sandbox:
   [security.md](security.md#kernel-boundary-sandboxing-f34).
 - These classes are used by [sandbox pods](#sandbox-pods). With
   `sandbox.kubernetes.enabled: false` the workers look for a Docker daemon instead.
+
+### A policy's `setup` does not run in a pod
+
+With `SCF_SANDBOX_BACKEND=kubernetes`, a run on a repository whose policy declares a
+[`setup`](security.md#dependencies) is refused before anything runs. A setup may reach
+only the registries it names, and only the Docker backend's proxy can hold it to that.
+Instead, do one of these:
+
+- Build a sandbox image that already holds the dependencies, add it to
+  `SCF_SANDBOX_ALLOWED_IMAGES`, name it under `sandbox: {image: ...}` in the policy and
+  remove `setup`.
+- Run the repository on a worker that uses the Docker backend.
 
 ## Secrets and the BYOK vault
 
@@ -647,6 +663,47 @@ and AKS are not yet tested in CI.**
   chart does not set yet.
 - Datastores: Azure Database for PostgreSQL flexible server with `vector`
   allow-listed, Azure Cache for Redis.
+
+## Monitoring
+
+The chart does not run Prometheus, Grafana, Tempo or Loki. It connects SCF to the ones in
+your cluster, with the rules, dashboards and collector configuration that
+[Compose runs](observability.md). Each part is off by default:
+
+```yaml
+metrics:
+  serviceMonitor:
+    enabled: true
+    namespace: monitoring        # where Prometheus runs
+    labels: {release: prometheus}
+  prometheusRule:
+    enabled: true
+    labels: {release: prometheus}
+  dashboards:
+    enabled: true
+    datasources: {prometheus: prometheus, loki: loki}
+otelCollector:
+  enabled: true
+  config:
+    exporters:
+      otlp/tempo: {endpoint: "tempo.monitoring:4317"}
+      otlphttp/loki: {endpoint: "http://loki.monitoring:3100/otlp"}
+```
+
+- `serviceMonitor` and `prometheusRule` need the Prometheus Operator. Give them the
+  `labels` your Prometheus selects by; `release: <its Helm release>` is what
+  kube-prometheus-stack selects by unless you change it. The rules read what the
+  ServiceMonitor scrapes, so without it no alert can fire. Your Alertmanager decides where
+  alerts go. The [runbooks](observability.md#alert-runbooks) are the same as for Compose.
+- `dashboards` is a ConfigMap labelled `grafana_dashboard: "1"`, which Grafana's
+  dashboard sidecar loads. For the sidecar to find it, let it search the release's
+  namespace. `datasources` are the uids of the data sources in your Grafana.
+- `otelCollector.config` is merged over
+  [Compose's configuration](../../deploy/observability/otel-collector/config.yaml). A list
+  replaces the one it has. Without Loki, for example, drop the logs with
+  `exporters: {nop: {}}` and `service: {pipelines: {logs: {exporters: [nop]}}}`. Put a
+  back end's token in a Secret, name it in `otelCollector.existingSecret` and write
+  `${env:ITS_KEY}` in `config`. A tenth of the traces are kept.
 
 ## Scaling and high availability
 

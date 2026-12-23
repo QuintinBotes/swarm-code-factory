@@ -26,6 +26,8 @@ dependencies = [
     "scf-deploy",
     "celery>=5.3",
     "redis>=5.0",
+    # #945 — orders PyPI versions against OSV ranges.
+    "packaging>=24.0",
     "scf-approval",
     # F41 — Self-Eval Gate: mint hidden regression cases into private suites and
     # re-freeze their manifests (scf_eval.mint + benchmark.manifest.freeze);

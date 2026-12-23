@@ -90,6 +90,9 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `sandbox.kubernetes.worktreeClaim` | `""` | The shared ReadWriteMany claim. **Required** unless runs are `inline` without sandbox pods. |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator `ServiceMonitor`. |
 | `metrics.serviceMonitor.namespace` | `monitoring` | The namespace Prometheus scrapes from. |
+| `metrics.prometheusRule.enabled` | `false` | Compose's alert rules, as `PrometheusRule`s. |
+| `metrics.dashboards.enabled` | `false` | Compose's Grafana dashboards, in a `ConfigMap`. |
+| `otelCollector.enabled` | `false` | An OpenTelemetry collector the services send traces to. |
 
 `values.schema.json` validates this surface at `helm install` time. Profiles:
 `values.yaml` (defaults, bundled), `values.example.yaml` (minimal eval),

@@ -196,6 +196,19 @@ its `message` names which one it checked. With no App it answers
 `not_configured`, and says so when `SCF_GITHUB_APP_ID` is set outside
 development, where runs do not use it.
 
+**One GitHub server per deployment.** `SCF_GITHUB_API_URL` on the API and every
+worker names it: `https://api.github.com` (the default) or, for a GitHub Enterprise
+Server, `https://<host>/api/v3`. Runs mint tokens and open pull requests there, and
+clone and push at `https://<host>`, with a workspace's own App too. Only the operator
+sets it; nothing a workspace stores changes it. The outbound guard checks the address,
+so a server on a private network also needs `SCF_OUTBOUND_ALLOWLIST` (below) on the
+API and the workers.
+
+A repository on another GitHub server can still be registered, and its files indexed
+from a checkout. A run on it is refused at its start, with both servers and this
+setting named; so is a run on a repository registered on both servers. Issues of a
+github.com repository are always read from github.com.
+
 **Upgrade in this order**, so delivery never fails in between:
 
 1. Upgrade the API, which adds the route.
@@ -509,8 +522,7 @@ ran in as `agent_run.sandbox_kind`.
   arbitrary image.
 - **Toolchain images.** See [toolchain images](#toolchain-images) below.
 - **Secrets never enter a container sandbox.** The BYOK model key and GitHub App
-  credentials are never placed in a container sandbox's environment or any
-  persisted `sandbox_instance` row. The `worktree` tier is no sandbox: its
+  credentials are never placed in a container sandbox's environment. The `worktree` tier is no sandbox: its
   commands inherit the worker's environment and can reach the worker's secrets.
   It drops only the `SCF_GITHUB_*` variables, as defence in depth.
 - **No silent downgrade.** If `container` is requested but the daemon/proxy is
@@ -518,8 +530,10 @@ ran in as `agent_run.sandbox_kind`.
   on the host when the operator asked for containment.
 - **Orphan reaping.** A `sandbox.reap_orphans` beat task and a worker-boot pass
   remove any `scf.sandbox=true` container (or `forge.sandbox=true`, its label
-  before the rename, until 0.2.0) whose run is terminal or older than
-  `SCF_SANDBOX_MAX_TTL_SECONDS`.
+  before the rename, until 0.2.0) that has exited, whose run ended at least a
+  minute after it was started, or that is older than
+  `SCF_SANDBOX_MAX_TTL_SECONDS`. A sandbox started after its run ended is that
+  run's checks, and stays.
 
 > Future hardening (V3): Sysbox/gVisor runtimes and Firecracker microVMs plug in
 > behind the same `SandboxProvider` seam — shipped as F34, below.
@@ -567,7 +581,8 @@ tests_command: pnpm exec vitest run
 proof_timeout_seconds: 3600    # the criterion proof, setups included; default 900
 ```
 
-- **Where it runs.** In a sandbox of its own, over the same checkout, before the
+- **Where it runs.** On the Docker backend only
+  ([on Kubernetes](kubernetes.md#a-policys-setup-does-not-run-in-a-pod)). In a sandbox of its own, over the same checkout, before the
   sandbox the agent, the checks or the criterion tests get. That sandbox is
   removed before the next one starts. What the setup leaves is the checkout itself
   (`node_modules`, for example) and `/deps`, where the toolchains keep their package
@@ -681,10 +696,8 @@ escape suite, is published in [Sandbox isolation levels](../security/isolation-l
   replacement. Runtime selection is part of `POST /containers/create`, so the
   socket-proxy verb set is **unchanged** and the worker still never touches the
   raw socket.
-- **Auditable trust tier.** Every run's `sandbox_instance` row records the
-  `runtime`, `isolation_class`, and (for microVM) the `guest_kernel_version`,
-  vCPU/RAM sizing and boot latency — auditors can query exactly which boundary
-  contained each piece of untrusted execution.
+- **Auditable trust tier.** Every agent run records the tier its commands ran in
+  (`agent_run.sandbox_kind`). The `sandbox_instance` table is not written.
 - **Residual trust.** `microvm` shifts trust to KVM + the Firecracker VMM; on
   cloud VMs nested virtualization must be enabled. Prefer dedicated bare-metal
   sandbox nodes for the highest-untrust tenants, and gVisor as the no-KVM tier.
@@ -709,11 +722,27 @@ backend.
 | `SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS` | `scf-gvisor` | the `runtimeClassName` of the `gvisor` tier |
 | `SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS` | `scf-kata-fc` | the `runtimeClassName` of the `microvm` tier |
 | `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS` | `120` | how long a sandbox pod may take to start |
+| `SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS` | the API server's address | a `host:port` that any pod without a network policy can reach, used to see that a sandbox's policy is in effect |
 | `SCF_SANDBOX_WORKTREE_VOLUME` | `scf_repos` | on Kubernetes, the PersistentVolumeClaim that holds run checkouts |
 
 The worker needs the `kubernetes` Python client (`scf-agent[kubernetes]`). It
 reads in-cluster credentials, or a kubeconfig outside a cluster.
 
+- **The network policy comes first.** A network plugin can apply a pod's policy some time
+  after its containers start. Before a sandbox gets its first command, setup commands
+  included, SCF waits until the sandbox's network policy is in effect: the pod tries the
+  check address until three connections in a row fail, and the worker confirms that it
+  still reaches that address itself. After 30 seconds without that, the pod is deleted and
+  the run fails with the reason. So the sandbox namespace needs a policy that denies
+  egress and a network plugin that applies it, for `none` and `egress` alike; no policy may
+  allow the check address. The default address is the API server's. A few plugins apply no
+  policy to addresses on the pod's own node (kind's does not), so a one-node cluster with
+  such a plugin needs another address. Choose one that any pod without a policy can reach:
+  a service whose own policy admits the worker alone would look blocked from every sandbox,
+  policy or not. The
+  check adds about three seconds where the plugin drops packets, and a sandbox image needs
+  `bash` and `timeout`, which SCF's images have. It tries one address, so it does not show
+  that a second IP family is blocked.
 - **Pod hardening.** No service account token (`automountServiceAccountToken:
   false`), no service links, a non-root uid/gid (10001) with `runAsNonRoot`, a
   read-only root filesystem with in-memory scratch at `/tmp` and `/home/scf`
@@ -737,10 +766,14 @@ reads in-cluster credentials, or a kubeconfig outside a cluster.
   RuntimeClass does not exist. A pod that cannot start (an image pull error,
   or still unscheduled at the deadline) fails the run with the reason and is
   deleted. A run never falls back to a weaker tier or to host processes.
+- **A pod that ends during a run.** When a command passes the memory limit, the
+  whole pod ends, not only the command. The run's command fails within seconds with
+  the reason: the memory limit, an eviction, or that the pod was deleted.
+- **A policy's `setup` is refused.** See [the limit](kubernetes.md#a-policys-setup-does-not-run-in-a-pod).
 - **Removal and reaping.** Closing a session deletes its pod. The reaper lists
   only pods labelled `scf.sandbox=true` (or `forge.sandbox=true`) in the sandbox
   namespace and deletes
-  those that have ended, whose run is terminal, that name no run, or that are
+  those that have ended, whose run ended after they were started, that name no run, or that are
   older than `SCF_SANDBOX_MAX_TTL_SECONDS`. It deletes nothing else.
 - **Labels.** Each pod carries `scf.agent_run_id`, `scf.workspace_id` and
   `scf.sandbox_network` (`none` or `egress`), so a network policy can select

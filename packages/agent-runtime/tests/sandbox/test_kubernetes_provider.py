@@ -8,7 +8,12 @@ backends. A live kind test belongs to #234 and the pod escape suite to #243.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import shlex
+import shutil
+import socket
+import subprocess
 import sys
 import uuid
 from dataclasses import dataclass, field
@@ -33,7 +38,9 @@ from scf_agent.sandbox import (
     reap_orphans,
     resolve_sandbox_settings,
 )
+from scf_agent.sandbox import kubernetes as kubernetes_module
 from scf_agent.sandbox import microvm as microvm_module
+from scf_agent.sandbox.kubernetes import _POLICY_CHECK
 from scf_contracts import (
     SANDBOX_KIND_RANK,
     PolicySandboxBlock,
@@ -109,17 +116,27 @@ def _pod(
     age_s: float = 0,
     terminated_reason: str | None = None,
     waiting_reason: str | None = None,
+    reason: str | None = None,
+    exit_code: int = 137,
+    deleting: bool = False,
 ) -> SimpleNamespace:
-    terminated = SimpleNamespace(reason=terminated_reason) if terminated_reason else None
+    terminated = (
+        SimpleNamespace(reason=terminated_reason, exit_code=exit_code)
+        if terminated_reason
+        else None
+    )
     waiting = SimpleNamespace(reason=waiting_reason, message="back-off") if waiting_reason else None
     return SimpleNamespace(
         metadata=SimpleNamespace(
             name=name,
             labels=labels,
+            deletion_timestamp=datetime.now(UTC) if deleting else None,
             creation_timestamp=datetime.now(UTC) - timedelta(seconds=age_s),
         ),
         status=SimpleNamespace(
             phase=phase,
+            reason=reason,
+            message="low on memory" if reason else None,
             container_statuses=[
                 SimpleNamespace(
                     state=SimpleNamespace(terminated=terminated, waiting=waiting),
@@ -150,6 +167,12 @@ class FakeKubernetes:
     created: list[dict[str, Any]] = field(default_factory=list)
     deleted: list[str] = field(default_factory=list)
     exec_calls: list[dict[str, Any]] = field(default_factory=list)
+    #: What the check for the pod's network policy finds, and each command that ran it.
+    policy_check: FakeExec = field(default_factory=lambda: FakeExec(stdout=b"blocked\n"))
+    policy_checks: list[str] = field(default_factory=list)
+    #: Whether the worker reaches the checked address, per connection (then: yes).
+    worker_reaches: list[bool] = field(default_factory=list)
+    connected: list[tuple[str, int]] = field(default_factory=list)
 
     def _api(self) -> None:
         if not self.reachable:
@@ -206,11 +229,33 @@ class FakeKubernetes:
         )
 
     def pod_exec(self, name: str, namespace: str, **kwargs: Any) -> FakeWS:
+        if "/dev/tcp/" in kwargs["command"][-1]:
+            assert self.exec_calls == []  # nothing runs before the policy is in effect
+            self.policy_checks.append(kwargs["command"][-1])
+            return FakeWS(self.policy_check)
         self.exec_calls.append({"name": name, "namespace": namespace, **kwargs})
         return FakeWS(self.exec_results.pop(0) if self.exec_results else FakeExec())
 
+    def connect(self, address: tuple[str, int], timeout: float) -> Any:
+        self.connected.append(address)
+        if self.worker_reaches and not self.worker_reaches.pop(0):
+            raise ConnectionRefusedError("connection refused")
+        peer = SimpleNamespace(getpeername=lambda: ("10.96.0.1", address[1]))
+        return contextlib.nullcontext(peer)
+
     def clients(self) -> dict[str, Any]:
-        return {"core_api": self, "node_api": self, "pod_exec": self.pod_exec}
+        return {
+            "core_api": self,
+            "node_api": self,
+            "pod_exec": self.pod_exec,
+            "connect": self.connect,
+        }
+
+
+@pytest.fixture(autouse=True)
+def _in_a_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+    monkeypatch.setenv("KUBERNETES_SERVICE_PORT", "443")
 
 
 def _provider(
@@ -253,6 +298,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
             "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS": "gv",
             "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS": "kata",
             "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS": "30",
+            "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS": "probe.example:80",
         }
     )
     assert settings.backend == "kubernetes"
@@ -260,6 +306,7 @@ def test_the_backend_defaults_to_docker_and_reads_kubernetes() -> None:
     assert settings.k8s_gvisor_runtime_class == "gv"
     assert settings.k8s_microvm_runtime_class == "kata"
     assert settings.k8s_pod_start_timeout_seconds == 30
+    assert settings.k8s_policy_check_address == "probe.example:80"
 
 
 def test_an_unknown_backend_is_refused() -> None:
@@ -429,11 +476,56 @@ async def test_run_command_shape_and_timeout() -> None:
     assert out.container_id == session.sandbox_id
 
 
-async def test_a_command_with_no_exit_status_is_an_error() -> None:
+async def test_a_command_with_no_exit_status_is_an_error(monkeypatch) -> None:
+    monkeypatch.setattr(kubernetes_module, "_ENDED_REPORT_SECONDS", 0)
     kube = FakeKubernetes(exec_results=[FakeExec(exit_code=None)])
     session = await _provider(kube).create(_spec())
     with pytest.raises(SandboxExecError, match="exit status is unknown"):
         await session.run("make test", cwd="/workspace", timeout_s=30)
+
+
+@pytest.mark.parametrize("hangs", [False, True], ids=["no-status", "stream-stays-open"])
+@pytest.mark.parametrize(
+    ("ended", "why"),
+    [
+        ({"terminated_reason": "OOMKilled"}, r"memory limit of 2048 MiB \(OOMKilled\)"),
+        ({"terminated_reason": "Error"}, r"exit code 137\), most likely at its memory limit"),
+        ({"terminated_reason": "Error", "exit_code": 1}, r"Error \(exit code 1\)"),
+        ({"terminated_reason": "Error", "deleting": True}, "it was deleted"),
+        ({"phase": "Failed", "reason": "Evicted"}, "Evicted: low on memory"),
+        (None, "it was deleted"),
+    ],
+    ids=["memory", "killed", "exit", "being-deleted", "evicted", "deleted"],
+)
+async def test_a_command_says_why_its_sandbox_ended(
+    monkeypatch, ended: dict[str, Any] | None, why: str, hangs: bool
+) -> None:
+    monkeypatch.setattr(kubernetes_module, "_ENDED_POLL_SECONDS", 0)
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=None)])
+    session = await _provider(kube).create(_spec())
+    if hangs:  # the pod ended and nothing more comes, not even a close
+        monkeypatch.setattr(FakeWS, "update", lambda self, timeout=0: None)
+    if ended is None:
+        kube.pods.clear()
+    else:
+        kube.pods[session.sandbox_id] = _pod(session.sandbox_id, labels={}, **ended)
+
+    with pytest.raises(SandboxExecError, match=rf"{session.sandbox_id} has ended: .*{why}"):
+        await asyncio.wait_for(session.run("make", cwd="/workspace", timeout_s=600), 5)
+
+
+async def test_the_command_that_passes_the_memory_limit_says_so_and_keeps_its_output() -> None:
+    kube = FakeKubernetes(exec_results=[FakeExec(exit_code=137, stdout=b"half", stderr=b"x")])
+    session = await _provider(kube).create(_spec())
+    running = kube.pods[session.sandbox_id]
+    ended = _pod(session.sandbox_id, labels={}, terminated_reason="OOMKilled")
+    reads = iter([running])  # the pod reports its end only after the command's
+    kube.read_namespaced_pod = lambda name, namespace: next(reads, ended)  # type: ignore[method-assign]
+
+    out = await session.run("make", cwd="/workspace", timeout_s=600)
+
+    assert (out.exit_code, out.stdout, out.oom_killed) == (137, "half", True)
+    assert "has ended: it passed its memory limit of 2048 MiB (OOMKilled)" in out.stderr
 
 
 async def test_run_demux_stdout_stderr_and_exit_code() -> None:
@@ -506,7 +598,9 @@ async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None
         for p in [
             _pod("live", labels={**label, "scf.agent_run_id": "run-live"}),
             _pod("old-live", labels={**old, "forge.agent_run_id": "run-live"}),
-            _pod("terminal", labels={**old, "forge.agent_run_id": "run-done"}),
+            _pod("terminal", labels={**old, "forge.agent_run_id": "run-done"}, age_s=600),
+            # A finished run's checks open a sandbox under the same run id, after its end.
+            _pod("its-checks", labels={**label, "scf.agent_run_id": "run-done"}, age_s=100),
             _pod("ended", labels={**old, "forge.agent_run_id": "run-x"}, phase="Failed"),
             _pod("no-run", labels=label),
             _pod("expired", labels={**label, "scf.agent_run_id": "run-old"}, age_s=10_000),
@@ -516,11 +610,12 @@ async def test_reap_deletes_finished_and_unknown_runs_and_nothing_else() -> None
     }
     provider = _provider(kube, max_ttl_seconds=3600)
 
-    removed = await reap_orphans(provider, terminal_run_ids=["run-done"])
+    ended = datetime.now(UTC) - timedelta(seconds=120)
+    removed = await reap_orphans(provider, ended_runs={"run-done": ended})
 
     assert removed == 4
     assert sorted(kube.deleted) == ["ended", "expired", "no-run", "terminal"]
-    assert sorted(kube.pods) == ["live", "old-live", "someone-else", "unlabelled"]
+    assert sorted(kube.pods) == ["its-checks", "live", "old-live", "someone-else", "unlabelled"]
 
 
 # -- 5. preflight fails closed --------------------------------------------------- #
@@ -574,6 +669,79 @@ async def test_a_pod_still_pending_at_the_deadline_fails_and_is_deleted() -> Non
     with pytest.raises(SandboxStartupError, match="did not start"):
         await _provider(kube, pod_start_timeout_seconds=0).create(_spec())
     assert kube.pods == {}
+
+
+# -- 5b. no session before the pod's network policy is in effect ------------------- #
+
+
+@pytest.mark.parametrize("network", list(SandboxNetwork))
+async def test_a_session_waits_until_the_network_policy_is_in_effect(
+    network: SandboxNetwork,
+) -> None:
+    kube = FakeKubernetes()
+    session = await _provider(kube).create(_spec(network=network, setup_commands=["make setup"]))
+    [check] = kube.policy_checks
+    assert "10.96.0.1 443" in check
+    assert kube.connected == [("10.96.0.1", 443)] * 2  # the worker reaches it before and after
+    assert len(kube.exec_calls) == 1  # the setup command, after the check
+    assert list(kube.pods) == [session.sandbox_id]
+
+
+@pytest.mark.parametrize(
+    ("check", "reason"),
+    [
+        (FakeExec(stdout=b"open\n"), "still reaches 10.96.0.1 port 443"),
+        (FakeExec(stdout=b"unknown\n"), "needs bash and timeout"),
+        (FakeExec(exit_code=127, stderr=b"bash: not found"), "bash: not found"),
+        (FakeExec(exit_code=None), "exit status is unknown"),
+    ],
+    ids=["no-policy-in-time", "no-connection-tried", "no-bash", "exec-failed"],
+)
+async def test_a_pod_without_its_network_policy_is_refused_and_deleted(
+    check: FakeExec, reason: str
+) -> None:
+    kube = FakeKubernetes(policy_check=check)
+    with pytest.raises(SandboxStartupError, match=reason):
+        await _provider(kube).create(_spec(setup_commands=["make setup"]))
+    assert kube.exec_calls == []
+    assert len(kube.deleted) == 1 and kube.pods == {}
+
+
+async def test_an_address_that_stops_answering_does_not_pass_for_a_blocked_one() -> None:
+    kube = FakeKubernetes(worker_reaches=[True, False])
+    with pytest.raises(SandboxStartupError, match=r"cannot reach 10\.96\.0\.1 port 443 either"):
+        await _provider(kube).create(_spec())
+    assert len(kube.deleted) == 1 and kube.pods == {}
+
+
+async def test_no_pod_starts_when_the_policy_could_not_be_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kube = FakeKubernetes(worker_reaches=[False])
+    with pytest.raises(SandboxStartupError, match="cannot reach"):
+        await _provider(kube).create(_spec())
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST")
+    with pytest.raises(SandboxStartupError, match="SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS"):
+        await _provider(kube).create(_spec())
+    assert kube.created == []
+    await _provider(kube, policy_check_address="scf-api.scf:8000").create(_spec())
+    assert kube.connected[-2:] == [("scf-api.scf", 8000), ("10.96.0.1", 8000)]
+
+
+def test_the_policy_check_tells_an_open_address_from_a_closed_one() -> None:
+    bash = shutil.which("bash")
+    assert bash is not None
+
+    def check(port: int, *, path: str | None = None) -> str:
+        command = [bash, "-c", _POLICY_CHECK, "_", "127.0.0.1", str(port), "2"]
+        env = {"PATH": path} if path else None
+        return subprocess.run(command, capture_output=True, text=True, env=env).stdout.strip()
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+        assert check(port) == "open"
+    assert check(port) == "blocked"
+    assert check(port, path="/nowhere") == "unknown"  # no timeout: nothing was tried
 
 
 async def test_a_missing_client_library_fails_closed(monkeypatch) -> None:
@@ -679,14 +847,14 @@ async def test_the_reaper_also_sweeps_the_namespace_from_before_the_rename() -> 
     kube = FakeKubernetes(namespaces={NAMESPACE, "forge-sandbox"})
     old = {"forge.sandbox": "true", "forge.agent_run_id": "run-done"}
     kube.pods = {
-        "old-ns": _pod("old-ns", labels=old),
+        "old-ns": _pod("old-ns", labels=old, age_s=600),
         "new-ns": _pod("new-ns", labels={"scf.sandbox": "true"}),
     }
     kube.pod_namespaces = {"old-ns": "forge-sandbox"}
     settings = SandboxSettings(kind=SandboxKind.CONTAINER, backend="kubernetes")
     provider = build_sandbox_provider(settings, kubernetes_clients=kube.clients())
 
-    removed = await reap_orphans(provider, terminal_run_ids=["run-done"])
+    removed = await reap_orphans(provider, ended_runs={"run-done": datetime.now(UTC)})
 
     assert removed == 2
     assert sorted(kube.deleted) == ["new-ns", "old-ns"]

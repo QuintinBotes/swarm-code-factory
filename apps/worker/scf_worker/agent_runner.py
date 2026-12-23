@@ -131,7 +131,7 @@ __all__ = [
     "with_tests_command",
 ]
 
-logger = logging.getLogger("forge.agent_runner")
+logger = logging.getLogger("scf.agent_runner")
 
 #: Tries at the outcome write, with a linear backoff between them (#514).
 OUTCOME_WRITE_ATTEMPTS = 3
