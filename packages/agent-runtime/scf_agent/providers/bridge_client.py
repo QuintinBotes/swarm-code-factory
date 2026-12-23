@@ -158,6 +158,7 @@ class LocalCliBridgeClient:
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
         response = self.complete(request)
         yield ModelStreamEvent(type="text", text=response.content, delta=response.content)
+        yield ModelStreamEvent(type="end", response=response)
 
     # -- internals ---------------------------------------------------------
 

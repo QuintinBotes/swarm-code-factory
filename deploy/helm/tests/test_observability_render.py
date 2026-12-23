@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
-from helm_chart_lib import CHART_DIR, require_helm
+from helm_chart_lib import CHART_DIR, RUN_STORAGE, require_helm
 
 DEPLOY = CHART_DIR.parents[1]
 OBSERVABILITY = DEPLOY / "observability"
@@ -17,7 +17,8 @@ COMPONENT = "app.kubernetes.io/component"
 
 
 def _render(*settings: str, chart: Path = CHART_DIR) -> dict[tuple[str, str], dict[str, Any]]:
-    command = [require_helm(), "template", "scf", str(chart), "--set", "networkPolicy.enabled=true"]
+    command = [require_helm(), "template", "scf", str(chart), *RUN_STORAGE]
+    command += ["--set", "networkPolicy.enabled=true"]
     for setting in settings:
         command += ["--set", setting]
     result = subprocess.run(command, capture_output=True, text=True, check=True)

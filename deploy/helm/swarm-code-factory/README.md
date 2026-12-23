@@ -4,6 +4,10 @@ A Helm chart that installs a horizontally-scalable, highly-available Swarm Code 
 (api / worker / web / mcp-gateway) onto Kubernetes >= 1.28, with optional bundled
 evaluation datastores (pgvector / redis) or external/managed Postgres and Redis.
 
+Each agent run is its own Job by default, which needs a ReadWriteMany claim that you create
+first ([storage for runs](../../../docs/self-hosting/kubernetes.md#before-you-install-storage-for-runs)).
+`runs.executor=inline` does without it.
+
 See the full operator guide: [`docs/self-hosting/kubernetes.md`](../../../docs/self-hosting/kubernetes.md).
 
 ## TL;DR
@@ -11,6 +15,7 @@ See the full operator guide: [`docs/self-hosting/kubernetes.md`](../../../docs/s
 ```bash
 helm install scf deploy/helm/swarm-code-factory -n scf --create-namespace \
   --set scf.domain=scf.example.com \
+  --set sandbox.kubernetes.worktreeClaim=scf-worktrees \
   --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
   --set-string secrets.data.API_KEY_PEPPER="$(openssl rand -hex 32)" \
@@ -68,6 +73,7 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `postgresql.enabled` / `externalDatabase.host` | bundled on | Bundled (one pod, evaluation only) XOR external Postgres. |
 | `redis.enabled` / `externalRedis.host` | bundled on | Bundled (one pod, evaluation only) XOR external Redis. |
 | `reranker.enabled` / `reranker.external.url` | disabled | Self-hosted or external Jina reranker (F05). |
+| `fileReader.enabled` | `true` | The service that opens PDF and Office files (#784); it runs from the worker's image. |
 | `temporal.enabled` / `temporal.host` | disabled | Durable engine on an external Temporal frontend, plus a Temporal worker; needs `TEMPORAL_CODEC_KEY` in the Secret. Off, production refuses repository-changing runs (#277). No bundled Temporal server. |
 | `ingress.enabled` | `true` | Render the edge. |
 | `ingress.api` | `ingress` | `ingress` (classic `Ingress`) or `gateway` (Gateway API `HTTPRoute`). |
@@ -80,6 +86,9 @@ BM25-only, or NULLed by migration 0042) get real vectors.
 | `networkPolicy.enabled` | `true` | Default-deny + data-tier allowlist. |
 | `migrations.enabled` | `true` | Pre-install/pre-upgrade `alembic upgrade head` hook (post-install with the bundled Postgres) (override via `migrations.command`). |
 | `createAdmin.enabled` | `false` | Opt-in post-install first-admin hook. |
+| `runs.executor` | `kubernetes` | One Job per agent run, or `inline` in the worker pods. |
+| `runs.egress.model` / `runs.egress.clusterApi` | public HTTPS / read from the cluster | What run pods may reach besides SCF's API and DNS. |
+| `sandbox.kubernetes.worktreeClaim` | `""` | The shared ReadWriteMany claim. **Required** unless runs are `inline` without sandbox pods. |
 | `backup.enabled` | `false` | Scheduled backups of the database, the specs and the keys. |
 | `metrics.serviceMonitor.enabled` | `false` | Prometheus Operator `ServiceMonitor`. |
 | `metrics.serviceMonitor.namespace` | `monitoring` | The namespace Prometheus scrapes from. |
@@ -98,6 +107,7 @@ to scf: it keeps that release's `forge` names
 
 ```bash
 helm lint deploy/helm/swarm-code-factory
-helm template scf deploy/helm/swarm-code-factory | kubeconform -strict -ignore-missing-schemas
+helm template scf deploy/helm/swarm-code-factory \
+  -f deploy/helm/swarm-code-factory/tests/run-storage.yaml | kubeconform -strict -ignore-missing-schemas
 helm unittest deploy/helm/swarm-code-factory
 ```

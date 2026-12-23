@@ -90,6 +90,9 @@ export function ApprovalList({ items, selectedId, onSelect }: ApprovalListProps)
                     {relativeTime(item.requested_at)}
                   </span>
                 </span>
+                {item.cannot_decide ? (
+                  <span className="text-xs text-muted-foreground">You can&apos;t decide this</span>
+                ) : null}
               </span>
             </button>
           </li>

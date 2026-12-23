@@ -38,6 +38,7 @@ from dataclasses import dataclass
 
 from scf_contracts.dtos import Chunk, IndexResult, KnowledgeScope, Ranked, RetrievedChunk
 from scf_contracts.protocols import EmbeddingClient, RerankerClient
+from scf_knowledge.history import HistoryStart, history_starts
 from scf_knowledge.removed import RemovalKey
 from scf_knowledge.retriever import HybridRetriever
 from scf_knowledge.stores import Bm25Store, PgVectorStore, SessionFactory
@@ -248,9 +249,27 @@ class KnowledgeService:
         """Distinct file paths currently indexed for ``source_id``."""
         return self._require_store().source_paths(source_id)
 
+    def files_read(self, source_id: str) -> dict[str, str]:
+        """What the file reader has read, and from which bytes (see the store)."""
+        return self._require_store().files_read(source_id)
+
+    def files_refused(self, source_id: str) -> dict[str, tuple[str, str | None, int]]:
+        """What the file reader did not read, and why (see the store)."""
+        return self._require_store().files_refused(source_id)
+
+    def keep_refused(
+        self, source_id: str, refused: Mapping[str, tuple[str, str | None, int]]
+    ) -> None:
+        """Store what :meth:`files_refused` gives (see the store)."""
+        self._require_store().keep_refused(source_id, refused)
+
     def delete_source_paths(self, source_id: str, paths: Iterable[str]) -> int:
         """Delete every indexed chunk of ``source_id`` whose path is in ``paths``."""
         return self._require_store().delete_source_paths(source_id, paths)
+
+    def forget_past(self, source_id: str, gone: Callable[[str], bool]) -> None:
+        """Delete the past passages at the paths that ``gone`` names (see the store)."""
+        self._require_store().forget_past(source_id, gone)
 
     def documents_gone(self, source_id: str, paths: Iterable[str]) -> None:
         """Note that a source no longer has the documents at ``paths`` (see the store)."""
@@ -279,11 +298,17 @@ class KnowledgeService:
             )
         return self._vector_store
 
+    def history_starts(self, scope: KnowledgeScope) -> list[HistoryStart]:
+        """The sources that say nothing about ``scope.at``: their history begins later (#781)."""
+        with self.session_factory() as session:
+            return history_starts(session, scope)
+
     def search(self, query: str, scope: KnowledgeScope, k: int = 10) -> list[RetrievedChunk]:
         """Hybrid search: semantic + keyword -> RRF -> rerank -> attributed top-k.
 
         In BM25-only mode (no embedder) only the keyword leg runs; callers
-        surface that via :attr:`legs` / :attr:`vector_leg` (ADR-0018).
+        surface that via :attr:`legs` / :attr:`vector_leg` (ADR-0018). With ``scope.at``
+        it searches what the documents said at that moment (#781).
         """
         return self.search_page(query, scope, k).results
 

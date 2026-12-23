@@ -8,23 +8,27 @@ edited instead, for the rest of them stays.
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import ColumnElement, delete, func, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, Text, cast, delete, func, or_, select, update
+from sqlalchemy.orm import Session, defer
 
 from scf_contracts.dtos import Chunk
 from scf_contracts.enums import ChunkType
-from scf_db.models import IdempotencyKey, RetrievalChunk
+from scf_db.models import IdempotencyKey, RetrievalChunk, RetrievalChunkPast
 from scf_db.models.world import (
     REMOVAL_BLANKS,
     REMOVED_TEXT,
+    WorldConversation,
+    WorldDatabaseQuestion,
     WorldDecision,
     WorldDerivation,
     WorldDocument,
@@ -36,14 +40,27 @@ from scf_db.models.world import (
     WorldExtractionDrop,
     WorldFact,
     WorldFactLink,
+    WorldMessage,
     WorldOpinion,
     WorldProposal,
     WorldRemoval,
     WorldRule,
+    WorldScenario,
+    WorldScenarioChange,
 )
-from scf_knowledge.removed import Removals, strings, widened, words
-from scf_knowledge.stores import PgVectorStore
+from scf_knowledge.removed import (
+    Removals,
+    least_words,
+    mask_passages,
+    one_row,
+    strings,
+    title_of,
+    widened,
+    words,
+)
+from scf_knowledge.stores import Passage, PgVectorStore, in_document
 from scf_world.documents import content_hash, holds_any, needle
+from scf_world.extraction import table_row
 from scf_world.jobs import note_change
 from scf_world.ledger import (
     ALSO_ENTERED,
@@ -124,6 +141,12 @@ def plan_removal(
     return _Planner(world, workspace_id).plan([fact_id, *also])
 
 
+def _parts(quote: str, text: str) -> list[str]:
+    """``quote``, or the row alone when it is a table's heading row and one row of it."""
+    row = table_row(quote, text)
+    return [quote, text[slice(*row)]] if row is not None else [quote]
+
+
 class _Planner:
     def __init__(self, world: WorldModelService, workspace_id: uuid.UUID) -> None:
         self.world = world
@@ -169,7 +192,11 @@ class _Planner:
         )
         repeated = self._repeated(stated, names, match)
         rules = self._rules(repeated)
-        covered |= self._given_with(repeated)
+        given = self._given_with(repeated)
+        names |= self._names(
+            {e for f in given.values() for e in (f.subject_id, f.object_id) if e is not None}
+        )
+        covered |= given
         proposals = self._proposals(covered, match)
         rows: dict[str, Iterable[uuid.UUID]] = {
             "world_fact": covered,
@@ -186,7 +213,21 @@ class _Planner:
             "world_entity": self._labels(covered, things),
             "world_document": self._documents(match),
         }
-        edits["retrieval_chunk"] = self._passages(match, list(edits["world_document"]))
+        repeats = self._repeats(covered, names, match)
+        edits["world_scenario"], edits["world_scenario_change"] = self._scenarios(
+            covered, names, repeats, match
+        )
+        # A thing that nothing else is said of loses its names too.
+        lost = {words(name) for thing in things for name in names[thing]}
+        read = self._read_in_database(covered, names, lost, match)
+        asked = self._asked(read)
+        edits["world_message"], edits["world_conversation"] = self._chats(
+            covered, repeats, match, read, set(asked.values())
+        )
+        edits["world_database_question"] = dict.fromkeys(asked, REMOVED_TEXT)
+        documents = list(edits["world_document"])
+        edits["retrieval_chunk"] = self._passages(match, documents)
+        edits["retrieval_chunk_past"] = self._past_passages(match, documents)
         found = {
             table: tuple(sorted(set(ids) - self.recorded, key=str)) for table, ids in rows.items()
         } | {table: tuple(sorted(texts, key=str)) for table, texts in edits.items()}
@@ -406,7 +447,12 @@ class _Planner:
             texts.setdefault(ref, []).append(text or "")
         out: dict[uuid.UUID, dict[str, Any]] = {}
         for row in rows:
-            found = {q for text in texts.get(row.source_ref, ()) for q in widened(row.quote, text)}
+            found = {
+                quote
+                for text in texts.get(row.source_ref, ())
+                for part in _parts(row.quote, text)
+                for quote in widened(part, text)
+            }
             if len(words(row.quote).split()) >= 5:
                 found.add(row.quote)
             hashes = [digest for quote in found for digest in Removals(self.key).quote(quote)]
@@ -488,8 +534,12 @@ class _Planner:
         return [
             row.id
             for row in rows
-            if match.holds(free := (row.title, row.outcome, row.links))
-            or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            # An approval of a spec holds ids and moments, and nothing that a fact says (#775).
+            if not (row.key or "").startswith("spec:")
+            and (
+                match.holds(free := (row.title, row.outcome, row.links))
+                or (not ids.isdisjoint(map(str, row.fact_ids)) and match.says_any(free))
+            )
         ]
 
     def _merge_rows(self, covered: dict[uuid.UUID, FactData], match: _Match) -> list[uuid.UUID]:
@@ -609,50 +659,307 @@ class _Planner:
 
     def _documents(self, match: _Match) -> dict[uuid.UUID, str]:
         rows = self.session.execute(
-            select(WorldDocument.id, WorldDocument.text).where(
+            select(WorldDocument.id, WorldDocument.text, WorldDocument.title).where(
                 WorldDocument.workspace_id == self.workspace_id,
-                WorldDocument.text.is_not(None),
-                holds_any(match.needles, WorldDocument.text),
+                holds_any(match.needles, WorldDocument.text, WorldDocument.title),
             )
         ).all()
-        masked = {row_id: match.quotes.mask(text or "") for row_id, text in rows}
-        return {row_id: masked[row_id] for row_id, text in rows if masked[row_id] != text}
+        mask = match.quotes.mask
+        return {
+            row_id: mask(text or "")
+            for row_id, text, title in rows
+            if mask(text or "") != (text or "") or mask(title or "") != (title or "")
+        }
+
+    def _places(
+        self,
+        match: _Match,
+        documents: Sequence[uuid.UUID],
+        of: type[RetrievalChunk] | type[RetrievalChunkPast],
+    ) -> set[tuple[uuid.UUID | None, str | None]]:
+        """The source and path of every text that may hold a quote."""
+        hold = select(of.knowledge_source_id, of.path).where(
+            of.workspace_id == self.workspace_id,
+            holds_any(match.needles, of.content, of.chunk_metadata["title"].as_string()),
+        )
+        read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
+            WorldDocument.id.in_(documents)
+        )
+        return {
+            (source_id, path)
+            for query in (hold, read_from)
+            for source_id, path in self.session.execute(query)
+        }
+
+    def _repeats(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        match: _Match,
+    ) -> Callable[[object], bool]:
+        """Whether something repeats a quote, or a fact's value beside a name of what it is
+        about. A value alone says nothing of that fact: the words can be a person's own notes.
+        """
+        pairs = []
+        for fact in covered.values():
+            values = {words(text) for text in self._targets(fact, names)} - {""}
+            # That a thing has a name takes another of its names to say.
+            about = {words(name) for name in names[fact.subject_id]} - {""}
+            if fact.predicate_key == KNOWN_AS_KEY:
+                about -= values
+            pairs.append((about, values))
+
+        def repeats(item: object) -> bool:
+            texts = [f" {words(text)} " for text in strings(item)]
+            return match.holds(item) or any(
+                any(f" {name} " in text for name in about)
+                and any(f" {value} " in text for value in values)
+                for text in texts
+                for about, values in pairs
+            )
+
+        return repeats
+
+    def _scenarios(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        repeats: Callable[[object], bool],
+        match: _Match,
+    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
+        """The scenarios' names, and what their changes say, that go (#783): what replaces such
+        a fact, says it again, or has its value beside a thing it is about."""
+        titles = self.session.execute(
+            select(WorldScenario.id, WorldScenario.name).where(
+                WorldScenario.workspace_id == self.workspace_id,
+                holds_any(match.all_needles, WorldScenario.name),
+            )
+        )
+        of = WorldScenarioChange
+        # A change names a thing by its id, or by a name.
+        about = {str(thing) for thing in self._named_in(covered)}
+        about |= {words(name) for fact in covered.values() for name in names[fact.subject_id]}
+        rows = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                or_(of.fact_id.in_(list(covered)), holds_any(match.all_needles, of.payload)),
+            )
+        )
+
+        def goes(change: WorldScenarioChange) -> bool:
+            return bool(change.payload) and (
+                change.fact_id in covered
+                or match.holds(change.payload)
+                or match.quotes.stated_in(change.payload)
+                or (
+                    match.says_any(change.payload)
+                    and any(
+                        text in about or words(text) in about for text in strings(change.payload)
+                    )
+                )
+            )
+
+        return (
+            {row_id: REMOVED_TEXT for row_id, name in titles if repeats(name)},
+            {row.id: REMOVED_TEXT for row in rows if goes(row)},
+        )
+
+    def _chats(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        repeats: Callable[[object], bool],
+        match: _Match,
+        read: _Read,
+        asked: set[str],
+    ) -> tuple[dict[uuid.UUID, str], dict[uuid.UUID, str]]:
+        """The chat messages and titles that go (#774), in every conversation of the workspace.
+
+        Those that rest on such a fact, for they say it in their own words, and those that
+        repeat it, in their sources too. Only a chat that read a database is held to more, as
+        the question itself is: its rows name no fact.
+        """
+        of = WorldMessage
+        cites = [cast(of.sources, Text).contains(str(fact_id)) for fact_id in covered]
+        ids = {str(fact_id) for fact_id in covered}
+
+        # An answer need not cite the rows, and an earlier removal took the sources of what it
+        # blanked: a chat with one of the questions that go, or a blank message, counts too.
+        in_database = set(
+            self.session.scalars(
+                select(of.conversation_id).where(
+                    of.workspace_id == self.workspace_id,
+                    or_(
+                        cast(of.sources, Text).contains('"kind": "rows"'),
+                        of.text.in_({REMOVED_TEXT, *asked}),
+                    ),
+                )
+            )
+        )
+        messages = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                or_(holds_any(read.needles, of.text, of.sources), *cites),
+            )
+        )
+        titles = self.session.execute(
+            select(WorldConversation.id, WorldConversation.title).where(
+                WorldConversation.workspace_id == self.workspace_id,
+                holds_any(read.needles, WorldConversation.title),
+            )
+        )
+        return (
+            {
+                row.id: REMOVED_TEXT
+                for row in messages
+                if repeats((row.text, row.sources))
+                or any(s["id"] in ids for s in row.sources)
+                or (row.conversation_id in in_database and read.goes((row.text, row.sources)))
+            },
+            {
+                row_id: REMOVED_TEXT
+                for row_id, title in titles
+                if repeats(title) or (row_id in in_database and read.goes(title))
+            },
+        )
+
+    def _read_in_database(
+        self,
+        covered: dict[uuid.UUID, FactData],
+        names: dict[uuid.UUID, set[str]],
+        lost: set[str],
+        match: _Match,
+    ) -> _Read:
+        """What goes of a question to a connected database and of its answer (#786).
+
+        That is a quote, a name or a value that goes. A short number, such as 40, can be about
+        anything: it counts only beside its subject.
+        """
+        gone = lost | {
+            words(fact.value or "")
+            for fact in covered.values()
+            if fact.predicate_key == KNOWN_AS_KEY
+        }
+        long = {value for value in match.values if not re.fullmatch(r"\d{1,4}", value)}
+        alone = match._replace(values=frozenset(gone | long))
+        facts = [
+            (
+                match._replace(values=frozenset(map(words, names[fact.subject_id]))),
+                match._replace(values=frozenset(map(words, self._targets(fact, names)))),
+            )
+            for fact in covered.values()
+        ]
+        return _Read(
+            needles=[*match.all_needles, *map(needle, gone)],
+            goes=lambda said: (
+                match.holds(said)
+                or alone.says_any(said)
+                or any(subject.says_any(said) and value.says_any(said) for subject, value in facts)
+            ),
+        )
+
+    def _asked(self, read: _Read) -> dict[uuid.UUID, str]:
+        """The questions to a connected database that repeat what goes (#786), as asked."""
+        of = WorldDatabaseQuestion
+        rows = self.session.scalars(
+            select(of).where(
+                of.workspace_id == self.workspace_id,
+                holds_any(read.needles, of.question, of.parameters, of.error),
+            )
+        )
+        texts = {row.id: (row.question, row.parameters, row.error or "") for row in rows}
+        return {row_id: said[0] for row_id, said in texts.items() if read.goes(said)}
 
     def _passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
         """The search passages that hold a quote, or part of one cut between two of them."""
         if not match.needles:
             return {}
         of = RetrievalChunk
-        hold = select(of.knowledge_source_id, of.path).where(
-            of.workspace_id == self.workspace_id, holds_any(match.needles, of.content)
-        )
-        read_from = select(WorldDocument.knowledge_source_id, WorldDocument.path).where(
-            WorldDocument.id.in_(documents)
-        )
-        places = {
-            (source_id, path)
-            for query in (hold, read_from)
-            for source_id, path in self.session.execute(query)
-        }
         out: dict[uuid.UUID, str] = {}
-        for source_id, path in places:
+        for source_id, path in self._places(match, documents, of):
             rows = self.session.scalars(
-                select(of)
-                .where(of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path))
-                .order_by(of.start_line, of.end_line, of.id)
+                select(of).where(
+                    of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path)
+                )
             ).all()
-            texts = [match.quotes.mask(row.content) for row in rows]
-            if path is not None:
-                # Past the line each piece repeats, so that a quote runs on.
-                starts, header = [], None
-                for text in texts:
-                    first = text.partition("\n")[0]
-                    repeated = first == header or first.startswith(path)
-                    starts.append(len(first) if repeated else 0)
-                    header = first
-                texts = match.quotes.mask_pieces(texts, starts)
-            out |= {r.id: text for r, text in zip(rows, texts, strict=True) if text != r.content}
+            out |= _masked(match, path, sorted(rows, key=in_document))
         return out
+
+    def _past_passages(self, match: _Match, documents: Sequence[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """Those that a search at a past date finds (#781), put together as they stood then."""
+        if not match.needles:
+            return {}
+        out: dict[uuid.UUID, str] = {}
+        for source_id, path in self._places(match, documents, RetrievalChunkPast):
+            rows: list[Passage] = []
+            for of in (RetrievalChunkPast, RetrievalChunk):
+                rows += self.session.scalars(
+                    select(of)
+                    .where(of.knowledge_source_id == source_id, of.path.is_not_distinct_from(path))
+                    .options(defer(of.embedding), defer(of.tsv))
+                )
+            out |= _masked_then(match, path, rows)
+        return out
+
+
+def _masked(match: _Match, path: str | None, rows: Sequence[Passage]) -> dict[uuid.UUID, str]:
+    """The text, without it, of each of one document's passages that holds a quote, or whose
+    title does."""
+    texts = mask_passages(match.quotes, path, rows)
+    return {
+        row.id: text
+        for row, text in zip(rows, texts, strict=True)
+        if text != row.content or match.quotes.mask(title_of(row)) != title_of(row)
+    }
+
+
+def _masked_then(match: _Match, path: str | None, rows: Sequence[Passage]) -> dict[uuid.UUID, str]:
+    """:func:`_masked` for the past ones of ``rows``, whatever stood beside them when.
+
+    A document can have thousands of versions, most of which repeat the last one. So it is
+    read again only around a passage that may hold a quote, and only with new neighbours.
+    """
+    hold = {row.id for row in rows if match.may_hold(f"{title_of(row)}\n{row.content}")}
+    events: dict[datetime, tuple[list[Passage], list[Passage]]] = {}
+    for row in rows if hold else ():
+        events.setdefault(row.created_at, ([], []))[1].append(row)
+        if isinstance(row, RetrievalChunkPast):
+            events.setdefault(row.gone_at, ([], []))[0].append(row)
+    then: list[Passage] = []
+    sizes: dict[uuid.UUID, int] = {}
+
+    def reach(at: int, step: int) -> int:
+        """The last of the neighbours on one side that can share a quote with a passage, or
+        the cells of a row."""
+        room = match.quotes.longest - 1
+        while 0 <= at + step < len(then):
+            row = then[at + step]
+            if room <= 0 and not one_row(path, then[at], row):
+                break
+            at += step
+            if row.id not in sizes:
+                sizes[row.id] = least_words(path, row.content)
+            room -= sizes[row.id]
+        return at
+
+    seen: set[tuple[uuid.UUID, ...]] = set()
+    out: dict[uuid.UUID, str] = {}
+    for moment in sorted(events):
+        gone, came = events[moment]
+        for row in came:
+            bisect.insort(then, row, key=in_document)
+        for row in gone:
+            if row in then:  # not so where two clocks disagree
+                then.remove(row)
+        for at, row in enumerate(then):
+            if row.id not in hold:
+                continue
+            near = then[reach(at, -1) : reach(at, 1) + 1]
+            ids = tuple(one.id for one in near)
+            if ids not in seen:
+                seen.add(ids)
+                out |= _masked(match, path, near)
+    past = {row.id for row in rows if isinstance(row, RetrievalChunkPast)}
+    return {row_id: text for row_id, text in out.items() if row_id in past}
 
 
 class _Match(NamedTuple):
@@ -668,6 +975,11 @@ class _Match(NamedTuple):
     def all_needles(self) -> list[str | None]:
         return [*self.needles, *map(needle, self.values)]
 
+    def may_hold(self, text: str) -> bool:
+        """A first cut, as :func:`~scf_world.documents.holds_any` makes it in the database."""
+        lower = text.lower()
+        return any(word is None or word in lower for word in self.needles)
+
     def holds(self, item: object) -> bool:
         """Whether it repeats a quote."""
         return self.quotes.found_in(item) or any(words(t) in self.exact for t in strings(item))
@@ -680,6 +992,13 @@ class _Match(NamedTuple):
             for value in self.values
             if value
         )
+
+
+class _Read(NamedTuple):
+    """What goes of what was read in a database: words to look for first, and the rule."""
+
+    needles: list[str | None]
+    goes: Callable[[object], bool]
 
 
 def _mapped(item: Any, change: Callable[[str], str]) -> Any:
@@ -767,10 +1086,40 @@ def remove_fact(
     for document in session.scalars(
         select(WorldDocument).where(WorldDocument.id.in_(plan.rows["world_document"]))
     ):
-        document.text = plan.edits[document.id]
-        document.content_hash = content_hash(document.text)
+        if document.title is not None:
+            document.title = plan.match.quotes.mask(document.title)
+        if document.text is not None:
+            document.text = plan.edits[document.id]
+            document.content_hash = content_hash(document.text)
         if document.status == "running":  # its reader has the words: it is to start again
             document.status, document.lease_until = "pending", None
+    session.execute(
+        update(WorldMessage)
+        .where(WorldMessage.id.in_(plan.rows["world_message"]))
+        .values(text=REMOVED_TEXT, sources=[], updated_at=now)
+    )
+    session.execute(
+        update(WorldConversation)
+        .where(WorldConversation.id.in_(plan.rows["world_conversation"]))
+        .values(title=REMOVED_TEXT, updated_at=now)
+    )
+    session.execute(
+        update(WorldScenario)
+        .where(WorldScenario.id.in_(plan.rows["world_scenario"]))
+        .values(name=REMOVED_TEXT, updated_at=now)
+    )
+    session.execute(
+        update(WorldScenarioChange)
+        .where(WorldScenarioChange.id.in_(plan.rows["world_scenario_change"]))
+        .values(payload={}, updated_at=now)
+    )
+    for asked in session.scalars(
+        select(WorldDatabaseQuestion).where(
+            WorldDatabaseQuestion.id.in_(plan.rows["world_database_question"])
+        )
+    ):
+        asked.question, asked.parameters = REMOVED_TEXT, []
+        asked.error = asked.error and REMOVED_TEXT
     # Its words are in the numbers of the things it names, and of those near them. The next
     # comparison makes them again; what was judged stays judged.
     session.execute(delete(WorldEntityVector).where(WorldEntityVector.workspace_id == workspace_id))
@@ -848,6 +1197,10 @@ def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
                 end_line=row.end_line,
                 language=row.language,
                 weight=row.weight,
+                # With only another title, it must not pass for the row it replaces.
+                content_hash=content_hash(f"{row.id}\0{row.content}")
+                if plan.edits[row.id] == row.content
+                else None,
                 metadata=_mapped(row.chunk_metadata or {}, plan.match.quotes.mask),
             )
             for row in rows
@@ -857,6 +1210,17 @@ def _rewrite_passages(world: WorldModelService, plan: RemovalPlan) -> None:
             raise RuntimeError("the search passages could not be rewritten")
         store.delete_chunk_ids(str(source_id), [row.id for row in rows])
         store.refresh_counts(str(source_id))
+    # What was replaced since is not rewritten: a search at a past date finds it no more. Last,
+    # so that it takes what a sync that ran meanwhile moved here from the index.
+    session.execute(
+        delete(RetrievalChunkPast)
+        .where(
+            RetrievalChunkPast.id.in_(
+                [*plan.rows["retrieval_chunk_past"], *plan.rows["retrieval_chunk"]]
+            )
+        )
+        .execution_options(synchronize_session=False)
+    )
     session.expire_all()
 
 
@@ -866,6 +1230,10 @@ def _forget_responses(session: Session, plan: RemovalPlan) -> None:
     judged = select(WorldOpinion.proposal_id).where(WorldOpinion.id.in_(plan.rows["world_opinion"]))
     changed = {str(row_id) for ids in plan.rows.values() for row_id in ids}
     changed |= {str(proposal_id) for proposal_id in session.scalars(judged)}
+    # An answer with a scenario's changes names the scenario, and an added fact by its words only.
+    of = WorldScenarioChange
+    tried = select(of.scenario_id).where(of.id.in_(plan.rows["world_scenario_change"]))
+    changed |= {str(scenario_id) for scenario_id in session.scalars(tried)}
     for row in session.scalars(select(IdempotencyKey)):
         body = base64.b64decode(row.response.get("body_b64", "")).decode(errors="replace")
         if plan.match.holds(body) or any(row_id in body for row_id in changed):

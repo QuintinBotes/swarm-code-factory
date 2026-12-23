@@ -16,6 +16,36 @@ smoke install that reaches `/readyz` and checks that boards, API keys and specs
 survive an API pod restart). The `kind` job runs on every pull request that
 changes the chart, the images or the migrations.
 
+## Before you install: storage for runs
+
+By default the chart runs each agent run as [its own Job](#one-job-per-agent-run), and
+each of the run's sandboxes as [a pod](#sandbox-pods). The worker, the run pod and the
+sandbox pods all mount the same checkouts, so you must provide one ReadWriteMany volume
+(EFS, Filestore, Azure Files, NFS) before you install. The chart creates no storage and
+does not render without the claim's name:
+
+1. Create both namespaces. The chart can create the sandbox namespace itself, but a claim
+   has to exist in it first, and Helm does not take over a namespace made by hand:
+
+   ```bash
+   kubectl create namespace scf
+   kubectl create namespace scf-sandbox
+   kubectl label namespace scf-sandbox pod-security.kubernetes.io/enforce=restricted
+   ```
+
+2. Create two claims with the same name, one in each namespace, each bound to a
+   PersistentVolume over the same export or access point. uid 10001 must be able to write
+   to it.
+3. Install with `sandbox.kubernetes.createNamespace=false` and
+   `sandbox.kubernetes.worktreeClaim` set to that name. The chart checks only that a name
+   is set: if a claim is missing, pods stay `Pending`.
+
+A cluster with one node can use a claim that every pod on the node mounts, as the kind
+test does. More than one node needs a ReadWriteMany class.
+
+Without such storage, set `runs.executor=inline`: the loop then runs inside the worker
+pods, and container-backed sandboxes need a Docker daemon that the workers can reach.
+
 ## What the chart deploys
 
 Four stateless workloads, each with multiple replicas, a `HorizontalPodAutoscaler`,
@@ -55,15 +85,19 @@ each, no backups and no failover: evaluation only) or **external/managed mode**
 - (Recommended) cert-manager for automatic TLS.
 - (Optional) the KEDA operator for Redis-queue-length worker autoscaling.
 - (Production) managed Postgres with `CREATE EXTENSION vector` and managed Redis.
+- A ReadWriteMany volume for the runs' checkouts
+  ([above](#before-you-install-storage-for-runs)).
 - A storage class for the spec store (below). On more than one node it must
   offer `ReadWriteMany`.
 
 ## Quick evaluation install (bundled datastores)
 
 ```bash
-kubectl create namespace scf
+# After the steps under "Before you install"
 helm install scf deploy/helm/swarm-code-factory -n scf \
   --set scf.domain=scf.example.com \
+  --set sandbox.kubernetes.createNamespace=false \
+  --set sandbox.kubernetes.worktreeClaim=scf-worktrees \
   --set ingress.tls.certManager.enabled=true \
   --set-string secrets.data.SCF_SECRET_KEY="$(openssl rand -hex 32)" \
   --set-string secrets.data.AUTH_SECRET="$(openssl rand -hex 32)" \
@@ -134,11 +168,16 @@ moves only the four first-party images. The Temporal dev server takes its own
 `temporal.dev.image.repository`; the `helm test` pod always pulls
 `curlimages/curl`.
 
+The Compose stack installs offline too, once its images are on the machine: CI starts it every
+night on networks with no way out (`deploy/scripts/offline-install.sh`).
+
 ## Production install (managed datastores)
 
 Provision managed Postgres (with `vector`) and Redis, store every
 secret in an operator-managed `Secret` (e.g. via External Secrets Operator /
-sealed-secrets / Vault CSI), then:
+sealed-secrets / Vault CSI). Follow [Before you install](#before-you-install-storage-for-runs)
+and set its two values in your copy of the file, or `runs.executor: inline`; the file leaves
+that choice to you and does not render without it. Then:
 
 ```bash
 helm install scf deploy/helm/swarm-code-factory -n scf -f values-production.yaml
@@ -333,6 +372,7 @@ Key blocks:
 | `scf.domain` / `scf.publicUrl` | Public DNS name + base URL. |
 | `image.registry` / per-workload `image.{repository,tag,digest}` | Image refs (digest-pin in production). |
 | `api`/`worker`/`web`/`mcpGateway` | Replicas, resources, probes, `autoscaling`, `pdb`. |
+| `fileReader` | The service that opens PDF and Office files, on by default ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)). |
 | `worker.keda` | Redis-list autoscaling for the Celery worker. |
 | `secrets.create` / `secrets.existingSecret` / `secrets.data` | In-chart Secret (dev) vs operator-managed Secret (prod). |
 | `postgresql` / `externalDatabase` | Bundled (evaluation only) XOR external Postgres. |
@@ -344,12 +384,83 @@ Key blocks:
 | `metrics.serviceMonitor.namespace` | The namespace Prometheus runs in, `monitoring` by default: the network policies let only it reach port 9100. |
 | `metrics.prometheusRule`, `metrics.dashboards`, `otelCollector` | Alert rules, dashboards and a trace collector (see [Monitoring](#monitoring)). |
 | `specs.persistence` | The spec-store claim (see [Durable state and the spec store](#durable-state-and-the-spec-store)). |
+| `runs` | Where agent runs execute: [one Job per run](#one-job-per-agent-run) or `inline`; limits and network destinations. |
 | `sandbox` | Agent sandboxes: workspace minimum `kind`, [sandbox pods](#sandbox-pods) (`kubernetes`), runtime names, `RuntimeClass` renderings (below). |
+
+## One Job per agent run
+
+With `runs.executor: kubernetes`, the default, the worker prepares a run, creates one Job
+for it in the release namespace and closes the run out when the Job ends
+([life cycle](reliability.md#run-executor)). Runs then use the cluster's capacity, not the
+worker's, and a worker can be replaced while a run goes on. Close-out removes the Job, its
+pod, its Secret and any sandbox it left.
+
+Two kinds of work are the exception and need `runs.executor: inline`: an automation line's
+agent stations, which read `not_configured` otherwise, and a run over
+[several repositories](../trust-layer.md#one-run-over-several-repositories-381), which
+admission holds otherwise.
+
+```yaml
+runs:
+  executor: kubernetes      # or inline
+  timeLimitSeconds: 3600
+  cpus: 2                   # request and limit of each run pod
+  memoryMb: 2048
+sandbox:
+  kubernetes:
+    worktreeClaim: scf-worktrees
+```
+
+**Two identities.** Neither has a right outside these two namespaces.
+
+| Service account | Release namespace | Sandbox namespace |
+|---|---|---|
+| `<release>-worker` (Celery and Temporal workers) | create, get, list, watch and delete Jobs; get and list pods; create Secrets, never read them | manage pods and exec into them |
+| `<release>-run` (run pods) | nothing | manage pods and exec into them |
+
+With `serviceAccount.create: false`, create an account for run pods yourself and name it in
+`runs.serviceAccountName`. The chart refuses the workers' account there. Your own account for
+everything else then holds the worker's rights above, but only the workers mount its token.
+
+**What a run pod holds.** The model credentials, by reference to their keys in the chart's
+Secret, and a token for its own run, in a Secret that its Job owns. It never holds the
+database credential, the master key or the source-control key. It mounts its own run's
+directory and, read-only, the mirror of its repository.
+
+**What a run pod can reach.** No traffic comes in. It goes out to SCF's API, cluster DNS,
+the cluster API (to start its sandboxes) and the model. A NetworkPolicy knows addresses and
+not host names, so `runs.egress.model` allows HTTPS to every public address until you name
+your provider's ranges or your gateway's pods. The cluster API's addresses are read from
+the cluster at install. Set `runs.egress.clusterApi` when Helm renders without a cluster
+(`helm template`, Argo CD), and upgrade the release when those addresses change. The policy
+needs `networkPolicy.enabled` and a network plugin that enforces NetworkPolicy.
+
+**What this does and does not isolate:**
+
+- The loop no longer shares a process or a pod with the platform's own secrets. A run pod
+  mounts only its own run's checkout, and another run's token and memory are in other pods.
+- **This does not hold against a run process that is itself compromised.** Its account can
+  exec into every other run's sandbox, and can start a pod in the sandbox namespace that
+  mounts the whole worktree claim: every run's checkout and every mirror. Kubernetes cannot
+  limit either right to one run's pods. The model's commands do not run in the run pod but
+  in the sandbox, which holds no such account.
+- The worker still holds every secret, and whoever can create Jobs in a namespace can mount
+  any Secret or service account there. Give the release a namespace of its own.
+- Run pods share the node's kernel with other pods. The sandbox tier decides how the
+  repository's own code is isolated ([below](#stronger-sandbox-isolation-gvisor--kata-firecracker--f34)).
+
+Run pods meet the `restricted` Pod Security Standard. The chart does not create the release
+namespace, so label it yourself:
+
+```bash
+kubectl label namespace scf pod-security.kubernetes.io/enforce=restricted
+```
 
 ## Sandbox pods
 
 An agent runs a repository's commands in a sandbox. With the pod backend each sandbox is
-one pod in a namespace of its own, and no container daemon is needed:
+one pod in a namespace of its own, and no container daemon is needed. It is always on with
+one Job per run; `enabled: true` turns it on for inline runs:
 
 ```yaml
 sandbox:
@@ -384,7 +495,8 @@ What the chart adds when it is enabled:
   the cloud metadata address. Your cluster's network plugin has to enforce
   NetworkPolicy: a sandbox gets its first command only once its policy is in effect, and
   a run fails when that takes over 30 seconds. SCF checks it against the API server's
-  address; `sandbox.kubernetes.policyCheckAddress` names another one
+  address; `sandbox.kubernetes.policyCheckAddress` names another one, which run pods
+  must reach too: add it to `runs.egress.model` when it is not a public HTTPS address
   ([details](security.md#kubernetes-pod-backend-233)). Some plugins, kind's own among them,
   do not filter traffic from a pod to its own node. There a sandbox can connect to what
   listens on that node, the API server included on a single-node cluster, though it holds

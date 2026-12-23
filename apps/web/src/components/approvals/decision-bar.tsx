@@ -52,11 +52,16 @@ export interface DecisionBarProps {
   disabled?: boolean;
   /** The gate's details are not shown: Approve says so and is no longer the primary. */
   detailsMissing?: boolean;
+  /** Why this person may not decide the gate, shown before they try. */
+  cannotDecide?: string | null;
   errorMessage?: ReactNode;
   onTrigger: (action: ApprovalAction) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
+
+/** The API's reason a person may not decide a gate, as a sentence. */
+export const cannotDecideMessage = (reason: string) => `You can't decide this gate: ${reason}.`;
 
 /**
  * The decision surface (must-show item 9). Approve is the single ember primary.
@@ -74,11 +79,13 @@ export function DecisionBar({
   offerReason = false,
   disabled = false,
   detailsMissing = false,
+  cannotDecide,
   errorMessage,
   onTrigger,
   onConfirm,
   onCancel,
 }: DecisionBarProps) {
+  const blocked = disabled || pending || Boolean(cannotDecide);
   const ordered = ACTION_ORDER.filter((a) => actions.includes(a));
 
   const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -96,6 +103,11 @@ export function DecisionBar({
       data-testid="decision-bar"
       className="border-t border-border bg-card/80 px-6 py-3 backdrop-blur"
     >
+      {cannotDecide ? (
+        <p data-testid="cannot-decide" className="mb-2 text-xs text-muted-foreground">
+          {cannotDecideMessage(cannotDecide)}
+        </p>
+      ) : null}
       {errorMessage ? (
         <p role="alert" className="mb-2 text-xs font-medium text-danger">
           {errorMessage}
@@ -153,7 +165,7 @@ export function DecisionBar({
                 value={note}
                 onChange={(e) => onNoteChange(e.target.value)}
                 placeholder="Reason (optional)"
-                disabled={disabled || pending}
+                disabled={blocked}
                 data-testid="decision-reason"
                 className="h-8 min-w-0 flex-1 basis-48 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
@@ -172,7 +184,7 @@ export function DecisionBar({
                 variant={
                   isApprove ? "default" : isReject || isUnseen ? "outline" : "ghost"
                 }
-                disabled={disabled || pending}
+                disabled={blocked}
                 onClick={() => onTrigger(action)}
                 data-testid={`decision-${action}`}
                 className={cn(

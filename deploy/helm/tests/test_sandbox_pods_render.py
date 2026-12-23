@@ -10,6 +10,8 @@ import pytest
 import yaml
 from helm_chart_lib import CHART_DIR, PROFILES, require_helm
 
+#: Inline runs, so that only sandbox.kubernetes.enabled decides (#242 implies it otherwise).
+INLINE = "runs.executor=inline"
 ON = (
     "sandbox.kubernetes.enabled=true",
     "sandbox.kubernetes.worktreeClaim=worktrees",
@@ -17,7 +19,7 @@ ON = (
 
 
 def _helm_template(*args: str) -> subprocess.CompletedProcess[str]:
-    cmd = [require_helm(), "template", "scf", str(CHART_DIR), "-n", "scf", *args]
+    cmd = [require_helm(), "template", "scf", str(CHART_DIR), "-n", "scf", "--set", INLINE, *args]
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
@@ -37,7 +39,7 @@ def _config(docs: list[dict]) -> dict[str, str]:
     return _of(docs, "ConfigMap")["scf-env"]["data"]
 
 
-def test_off_by_default_and_nothing_of_it_renders() -> None:
+def test_off_with_inline_runs_and_nothing_of_it_renders() -> None:
     docs = _render()
     assert not {"Namespace", "Role", "RoleBinding", "ClusterRole"} & {d["kind"] for d in docs}
     assert not any(k.startswith("SCF_SANDBOX_K8S") for k in _config(docs))

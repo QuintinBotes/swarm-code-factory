@@ -101,6 +101,27 @@ A retry after a transient error runs.
 | `SCF_AGENT_RUN_SOFT_TIME_LIMIT` / `SCF_AGENT_RUN_TIME_LIMIT` | the task limits, or `3000` with the local-CLI provider / soft + `60` | an inline agent run's own limits (s), see below |
 | `SCF_TASK_MAX_RETRIES` | `3` | transient-error retry budget (exp. backoff + jitter) |
 
+### Failed tasks
+
+A task that fails with no retry left is kept, whatever kind of task it is, and a
+workspace admin finds it under **Settings, Failed tasks** (`GET /failed-tasks`)
+with its arguments and error. Secrets are removed from both before they are
+stored. The same task failing again with the same arguments counts on the same
+entry, and each kind of task pages a person once a day
+([`task_failed`](../integrations/slack-digest.md#pages)). If the database cannot
+be reached, the entry waits in the queue for up to a day.
+
+An admin retries or discards an entry, once, and both are in the audit log. A task
+may have done part of its work before it failed, and a retry does that part again,
+so the admin must confirm it (`{"acknowledge_repeat": true}`). Not every task can
+be retried: an agent run (start a new run), a knowledge sync or deletion (start
+it again), and a task whose arguments held a secret or were larger than 64 KiB.
+
+A task that belongs to no workspace, such as a periodic sweep, is shown only when
+the deployment has a single workspace; otherwise it is in the worker's log and in
+the `failed_task` table. Tasks a request waits for are not kept: the caller gets
+the error.
+
 ### Agent run time limit
 
 An inline agent run (`forge.agent.run`) makes many model calls, so it has its own
@@ -164,10 +185,15 @@ starting the stage again.
 
 `SCF_RUN_EXECUTOR` chooses where an agent run's loop runs: `inline` (inside the
 worker's Celery task, under the soft time limit above), `docker` (one container
-per run) or `kubernetes` (one Job per run). Unset means `inline` for now. The
-`docker` and `kubernetes` executors are not built yet: until they are, every run
-fails with an error that names the executor. The worker never runs the loop
-itself in place of a failed executor.
+per run) or `kubernetes` (one Job per run). Unset means `inline`. A run whose unit
+cannot be launched fails with an error that names the executor and the reason. The
+worker never runs the loop itself in place of a failed executor.
+
+An automation line's agent stations need `inline`: they share one worktree in the
+worker, which a unit does not see. With another executor the station is refused
+before its agent starts, and reads `not_configured`. A run over several repositories
+needs `inline` as well, because a unit is given one repository; otherwise admission refuses it
+with the gap `needs_inline_executor`, whose text names the setting.
 
 The worker refuses to start when the value is unknown, when a non-inline executor
 is combined with the `worktree` sandbox tier, when the executor and
@@ -200,7 +226,9 @@ lock always wins over its own verdict:
 
 - a unit that exited with a handoff is closed out from it;
 - a unit that exited without a handoff, or is missing, leaves the run failed with
-  the reason `executor_lost`;
+  the reason `executor_lost`, followed by the platform's reason when it gives one (a
+  Job whose pod did not start within `SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS`, for
+  example because its image cannot be pulled);
 - a unit still running past `SCF_RUN_TIME_LIMIT` plus the grace period is
   stopped, and the run is recorded escalated (`wall_clock_limit_exceeded`);
 - when the executor cannot be reached, nothing is decided until that same
@@ -243,6 +271,30 @@ write does not fail the run.
 | `SCF_RUN_API_URL` | unset | the address of SCF's API that a launched unit reaches its run record at; set it on the worker (required with a non-inline executor) |
 | `SCF_RUN_HANDOFF_MAX_BODY_BYTES` | `16777216` | the largest handoff the API accepts (set on the API) |
 | `SCF_RUN_TOKEN` | set per unit | the run's own token; the worker issues it at launch, never set it yourself |
+
+### The kubernetes executor
+
+The worker creates one Job per run, with no retries, a deadline of `SCF_RUN_TIME_LIMIT`
+and deletion an hour after it ends. The Job's text holds no secret value: model
+credentials are references to keys of the Secret `SCF_RUN_K8S_SECRET`, where a key has
+the name of the environment variable, and the run's token is in a Secret that the worker
+creates for that run. The Job owns that Secret, so it is deleted with the Job. The worker
+needs permission to create Secrets in that one namespace and to do nothing else with
+them.
+
+The run pod mounts its run's own directory of the shared volume claim and, read-only, the
+mirror of its repository. It starts its sandboxes as pods, with its own service account.
+A setting without a default fails every run with an error that names it.
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `SCF_RUN_IMAGE` | none | the worker image a run pod uses |
+| `SCF_RUN_K8S_NAMESPACE` | none | the namespace of the Jobs and their Secrets |
+| `SCF_RUN_K8S_SERVICE_ACCOUNT` | none | what a run pod runs as |
+| `SCF_RUN_K8S_SECRET` | none | the Secret that holds the model credentials |
+| `SCF_SANDBOX_WORKTREE_VOLUME` | none on Kubernetes | the ReadWriteMany claim with checkouts and mirrors |
+| `SCF_SANDBOX_WORKTREE_ROOT` | none | where the worker mounts that claim; the mirrors must be under it |
+| `SCF_RUN_CPUS`, `SCF_RUN_MEMORY_MB`, `SCF_RUN_TMPFS_MB` | `2`, `2048`, `512` | a run pod's CPU, memory and `/tmp` |
 
 ## Related
 

@@ -46,7 +46,9 @@ CONTEXT_TOOLS: tuple[McpTool, ...] = (
         "One token-budgeted context bundle for a task: world facts with evidence and "
         "conflict markers, knowledge passages (with the honest legs/vector_leg envelope), "
         "spec requirements with their status, memories by effective confidence, and repo "
-        "instruction files. With `agent_run_id`, records the bundle's refs on that run.",
+        "instruction files. With `at`, facts and passages are those of that moment and "
+        "`history_starts` names the sources that don't go back so far. With `agent_run_id`, "
+        "records the bundle's refs on that run.",
         AssembleIn,
         _assemble,
         # The bundle is already token-budgeted (and requirement blocks are

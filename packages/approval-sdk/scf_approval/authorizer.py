@@ -8,12 +8,13 @@ so the rules cannot be bypassed by choosing a different surface:
 - ``policy_override`` is admin-only; escalation raises any gate's bar to admin;
 - ``pr`` honours repo ``review_rules``; ``deploy`` requires deploy permission;
 - a person never decides a request they raised, unless their workspace allows it,
-  and an agent's author can never approve its run.
+  and an agent's author can never approve its run;
+- a person whose external runner made commits in a change never decides its ``pr`` gate.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
@@ -102,11 +103,15 @@ class ApprovalAuthorizer:
         policy_reader: PolicyReader | None = None,
         *,
         requester_may_decide: Callable[[UUID], bool] | None = None,
+        runner_owners: Callable[[ApprovalRequest], Collection[UUID]] | None = None,
     ) -> None:
         """``requester_may_decide(workspace_id)``: whether that workspace lets a person
-        decide a request they raised (for one-person installs). Unset, never."""
+        decide a request they raised (for one-person installs). Unset, never.
+        ``runner_owners(request)``: the people whose external runners made commits in the
+        change a ``pr`` gate is for. No setting lets them decide it."""
         self._policy = policy_reader or DefaultPolicyReader()
         self._requester_may_decide = requester_may_decide
+        self._runner_owners = runner_owners
 
     def check(
         self,
@@ -143,6 +148,15 @@ class ApprovalAuthorizer:
                 )
 
         self._check_self_approval(actor, request)
+        if (
+            request.gate_type is GateType.PR
+            and self._runner_owners is not None
+            and actor.id in self._runner_owners(request)
+        ):
+            raise AuthorizationError(
+                "your runner made this change, so another person who may approve must decide"
+                " it (if nobody else in the workspace can, the run waits until someone can)"
+            )
 
     # ------------------------------------------------------------------ #
 

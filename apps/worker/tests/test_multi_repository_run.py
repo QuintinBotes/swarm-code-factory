@@ -572,6 +572,42 @@ def test_only_a_secondary_changed_opens_only_its_pull_request(
     assert [p["repository"] for p in context["pull_requests"]] == [WEB]
 
 
+def test_a_revisions_reviewer_is_independent_of_the_fallback_that_wrote_a_secondary(
+    factory: Factory, repos: Repos, host: FakeHost
+) -> None:
+    """#944: only the second repository changed, so its pull request is the only record of
+    the commit the first builder's fallback model wrote."""
+    for entry in repos.entries:
+        if entry["repo"] == APP:
+            entry |= {"changed": False, "head_commit": entry["base_commit"]}
+    run_id = _seed(factory, repos)
+    _open(factory, run_id)
+    revised = multi_repo_run.revision_branches(_context(factory, run_id))
+    assert list(revised) == [WEB]
+    work = repos.root / "work" / "web"
+    _git(work, "commit", "-q", "--allow-empty", "-m", "revision")
+    _git(work, "push", "-q", str(repos.mirror(WEB)), BRANCH)
+    head = _git(work, "rev-parse", "HEAD")
+    entries = [e | {"head_commit": head} if e["repo"] == WEB else e for e in repos.entries]
+    with factory() as s:
+        [first] = s.scalars(select(AgentRun).where(AgentRun.workflow_run_id == run_id))
+        output = dict(first.output or {})
+        fell_back = {"from": first.model, "to": "gpt-6.1-sol"}
+        first.output = {**output, "artifacts": {**output["artifacts"], "model_fallback": fell_back}}
+        run = s.get_one(WorkflowRun, run_id)
+        _builder(s, run, entries, attempt=1)
+        s.flush()
+        revision = s.get_one(AgentRun, uuid.uuid5(run_id, f"{run_id}:run_agent:1"))
+        revision.inputs = {**(revision.inputs or {}), "context": {"revision_branches": revised}}
+        s.commit()
+    reviewer = Reviewer()
+
+    result = _checks(factory, run_id, attempt=1, reviewer=reviewer)
+
+    assert result.pause_reason == "reviewer_same_family"
+    assert reviewer.clients == []
+
+
 # --- the pr gate ---------------------------------------------------------------- #
 
 

@@ -311,7 +311,7 @@ def test_advisories_that_do_not_answer_pause_for_a_person(
     assert result.results["dependency_check"] is False
     assert result.pause_reason == (
         "could_not_verify: dependency_check: "
-        "the vulnerability advisories did not answer (ConnectError)"
+        "the vulnerability lookup did not run: the advisories did not answer (ConnectError)"
     )
 
 

@@ -20,6 +20,7 @@ from scf_agent.providers.base import (
     ModelClientError,
     ModelClientUnavailable,
     ModelCreditExhausted,
+    busy_error,
 )
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
 
@@ -78,21 +79,24 @@ class OpenAIModelClient:
         return translate.from_openai_completion(completion)
 
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+        model = self._resolve_model(request)
         kwargs = translate.openai_create_kwargs(
-            request,
-            model=self._resolve_model(request),
-            max_tokens=self._max_tokens,
-            effort=self._effort,
+            request, model=model, max_tokens=self._max_tokens, effort=self._effort
         )
+        # Without it a streamed reply reports no tokens.
+        kwargs["stream_options"] = {"include_usage": True}
         try:
             with self._client.chat.completions.stream(**kwargs) as stream:
                 for event in stream:
                     text = _event_text(event)
                     if text:
                         yield ModelStreamEvent(type="text", text=text, delta=text)
+                completion = stream.get_final_completion()
         except Exception as exc:
             raise_if_out_of_time(exc)
             raise self._error(exc) from exc
+        self._log(completion, model)
+        yield ModelStreamEvent(type="end", response=translate.from_openai_completion(completion))
 
     # ------------------------------------------------------------------ #
     def _resolve_model(self, request: ModelRequest) -> str:
@@ -103,10 +107,11 @@ class OpenAIModelClient:
 
     def _error(self, exc: Exception) -> ModelClientError:
         # The SDK's ``APIError.code`` is the documented error code; a rate limit
-        # (also HTTP 429) carries another and stays a plain ``ModelClientError``.
-        quota = getattr(exc, "code", None) == "insufficient_quota"
-        kind = ModelCreditExhausted if quota else ModelClientError
-        return kind(self._redactor(str(exc)))
+        # (also HTTP 429) carries another, and waiting helps there.
+        message = self._redactor(str(exc))
+        if getattr(exc, "code", None) == "insufficient_quota":
+            return ModelCreditExhausted(message)
+        return busy_error(exc, message) or ModelClientError(message)
 
     def _log(self, completion: Any, model: str) -> None:
         usage = getattr(completion, "usage", None)

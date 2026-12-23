@@ -11,7 +11,7 @@ import hashlib
 import logging
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import partial
@@ -47,6 +47,7 @@ from scf_api.services.projection_service import (
 )
 from scf_api.services.repairs import proposal_for
 from scf_api.services.run_plan import PlanChanged, approved_plan
+from scf_api.services.spec_facts import changed_since_approval
 from scf_api.services.workflow_gate_hook import GATE_BLOCKED, STEP_SUBJECT, agent_actor_for_run
 from scf_approval.models import ApprovalRequest as DomainApprovalRequest
 from scf_approval.models import GateType
@@ -83,6 +84,7 @@ from scf_contracts.run_context import (
     RED_TEAM_CHECK,
     REPOSITORIES_KEY,
     REVIEWS_KEY,
+    SPEC_FACTS_TOLD_KEY,
     TESTS_MODIFIED_KEY,
 )
 from scf_contracts.run_events import RunEventDraft, RunEventType
@@ -139,6 +141,8 @@ from scf_worker.external_delivery import prepare_external_run
 from scf_worker.finalizer import Pusher, github_code_host, push_and_open_pr, push_branch
 from scf_worker.held_out_check import HOOKS_CHANGED, changed_test_hooks, run_scenario
 from scf_worker.held_out_drafting import VERIFIER_ROLE
+from scf_worker.launched_runs import run_in_unit
+from scf_worker.model_fallback import ADVERSARY, REVIEWER
 from scf_worker.multi_repo_run import (
     REVISION_BRANCHES_KEY,
     check_each,
@@ -157,11 +161,13 @@ from scf_worker.multi_repo_run import (
 )
 from scf_worker.mutation_check import mutation_facts
 from scf_worker.readiness import REPOSITORY_GAPS, Gap, readiness_gaps
-from scf_worker.red_team import RED_TEAM_OFF, adversary_model, attack_change
+from scf_worker.red_team import ADVERSARY_OFF, RED_TEAM_OFF, adversary_model, attack_change
 from scf_worker.review import (
     REVIEWER_ROLE,
+    HomogeneousReviewerError,
     ReviewerRefused,
-    ensure_heterogeneous,
+    builder_models,
+    independent_model,
     metered_check_client,
     refuse_silent_cli,
     review_change,
@@ -170,6 +176,7 @@ from scf_worker.review import (
 )
 from scf_worker.review_rules import POLICY_COMMIT_KEY, policy_at, review_rules_stamp
 from scf_worker.run_events import RunEventSink
+from scf_worker.run_executor import INLINE, configured_executor
 from scf_worker.run_knowledge import supply_knowledge
 from scf_worker.run_workspace import (
     E2E_CHECK,
@@ -982,6 +989,16 @@ def _record_on_run(
             session.commit()
 
 
+def _needs_inline(repo_targets: Sequence[Any]) -> str | None:
+    """Why a run over ``repo_targets`` cannot run on the configured executor, if it cannot."""
+    executor = configured_executor()
+    if executor == INLINE or len(repo_targets) < 2:
+        return None
+    # shortcut: a unit is given one repository's mirror and hands back one branch; give it
+    # each repository's when runs over several (#381) have to leave the worker.
+    return f"a run over several repositories needs SCF_RUN_EXECUTOR=inline, not {executor}"
+
+
 def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> list[Gap]:
     """What the run's repository lacks; none when no connected target can be read."""
     with factory() as session:
@@ -995,6 +1012,8 @@ def _admission_gaps(factory: sessionmaker[Session], req: GuardInputsRequest) -> 
             targets, _ = merge_plan(task.repo_targets)
         except WorkflowError as exc:  # before anything is cloned (#381)
             return [{"code": "repository_plan_invalid", "detail": str(exc)}]
+        if refused := _needs_inline(targets):
+            return [{"code": "needs_inline_executor", "detail": refused}]
         repos = [t.repo for t in targets]
         if not repos or not all(repo_connected(session, req.workspace_id, r) for r in repos):
             return []  # the execute guard waits for one
@@ -1095,7 +1114,16 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
     """
 
     def run(inp: RunAgentInput) -> AgentRunResultDTO:
+        executor = configured_executor()
         if inp.station_visit_id is not None:
+            if executor != INLINE:
+                # shortcut: a unit works on its own clone, and a line's stations share the
+                # worker's worktree; launch one per station when a unit can take that branch.
+                raise ApplicationError(
+                    f"a line's agent station needs SCF_RUN_EXECUTOR=inline, not {executor}",
+                    type="ActivityNotConfigured",
+                    non_retryable=True,
+                )
             return run_station_agent(factory, inp, _owned_run)
         agent_run_id = uuid.uuid5(inp.workflow_run_id, inp.idempotency_key)
         with factory() as session:
@@ -1140,6 +1168,8 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
                     type="RunnerSettingsNotSupported",
                     non_retryable=True,
                 )
+            if refused := _needs_inline(task.repo_targets or []):
+                raise ApplicationError(refused, type="ActivityNotConfigured", non_retryable=True)
             for repo in target_repos(task.repo_targets):
                 if not repo_connected(session, inp.workspace_id, repo):
                     raise ApplicationError(
@@ -1238,6 +1268,8 @@ def agent_run_service(factory: sessionmaker[Session]) -> RunAgentFn:
         if external:
             prepare_external_run(agent_run_id)
             return AgentRunResultDTO(agent_run_id=agent_run_id, status="parked")
+        if executor != INLINE:  # the run's own unit runs the loop (#240)
+            return _workflow_result(agent_run_id, run_in_unit(objective, executor))
         result, _ = run_agent_objective(objective, deliver=False)
         with factory() as session:
             record_workspaces(session, inp.workspace_id, agent_run_id, result)
@@ -1384,6 +1416,7 @@ def run_checks_service(
             if resolve_task_bases(session, inp.workspace_id, task):
                 session.commit()
             targets, allowed_paths = task.repo_targets, list(task.allowed_paths or [])
+            builders = builder_models(session, agent_run) if agent_run is not None else []
         if inp.repository is None and (repos := repositories_to_check(agent_run)):
             return check_each(factory, inp, repos, run)
         if agent_run is not None and inp.repository is not None:
@@ -1410,8 +1443,14 @@ def run_checks_service(
                 workflow_run_id=inp.workflow_run_id,
                 task=task,
                 repository=target.repo,
+                role=role,
+                builders=builders,
             )
-            for make in (reviewer, adversary, verifier)
+            for make, role in (
+                (reviewer, REVIEWER),
+                (adversary, ADVERSARY),
+                (verifier, REVIEWER),
+            )
         )
         objective = AgentObjective(
             objective="checks",
@@ -1779,6 +1818,16 @@ def _red_team(
     started_at = datetime.now(UTC)
     with factory() as session:
         model = adversary_model(session, workspace_id=inp.workspace_id, project_id=task.project_id)
+        builders = builder_models(session, builder)
+        # The scan compares two models: the adversary and a builder of its family, if any.
+        compared = str(builders[0] or "")
+        if model and model.strip().lower() != ADVERSARY_OFF:
+            try:
+                model = independent_model(model, ADVERSARY, builders)
+            except HomogeneousReviewerError as clash:
+                compared = clash.builder_model
+            except ReviewerRefused:
+                compared = ""  # a family nobody knows: the scan says so
 
         def scan(_: RedTeamInput) -> RedTeamResult:
             session.commit()  # hold no transaction open while the adversary runs
@@ -1787,7 +1836,7 @@ def _red_team(
                 base=base,
                 head=head,
                 criteria=list((builder.inputs or {}).get("acceptance_criteria") or []),
-                builder_model=str(builder.model or ""),
+                builder_model=compared,
                 adversary=model,
                 client=adversary,
                 policy=policy,
@@ -1857,7 +1906,8 @@ def _independent_review(
         row = session.get(AgentRun, review_id)
         recorded = (row.output or {}).get("verdict") if row is not None else None
         model = reviewer_model(session, workspace_id=inp.workspace_id, project_id=project_id)
-    ensure_heterogeneous(builder.model, model)
+        builders = builder_models(session, builder)
+        model = independent_model(model, REVIEWER, builders)
     started_at = datetime.now(UTC)
     if recorded is not None:
         assert row is not None
@@ -1874,7 +1924,7 @@ def _independent_review(
             criteria=criteria,
             client=reviewer(model),
             reviewer=model,
-            builder_model=str(builder.model),
+            builder_model=str(builders[0]),
             read_first=read_first,
             survivors=survivors,
         )
@@ -1887,7 +1937,7 @@ def _independent_review(
                     workflow_run_id=inp.workflow_run_id,
                     task_id=builder.task_id,
                     role=REVIEWER_ROLE,
-                    model=model,
+                    model=verdict.reviewer_model or model,
                     inputs=objective.model_dump(mode="json"),
                     output={
                         **verdict.model_dump(mode="json"),
@@ -2150,6 +2200,9 @@ def open_pr_service(
             task = session.get(Task, workflow_run.task_id)
             if task is not None and resolve_task_bases(session, inp.workspace_id, task):
                 session.commit()
+            changed = changed_since_approval(
+                session, workspace_id=inp.workspace_id, spec_id=task.spec_id if task else None
+            )
             agent_run = _attempt_agent_run(
                 session, inp.workflow_run_id, inp.workspace_id, inp.attempt
             )
@@ -2269,6 +2322,8 @@ def open_pr_service(
             )
         if e2e := checked.get(E2E_CHECK):  # what proved user-facing behaviour (#404)
             body += "\n\n" + _E2E_SAYS.get(e2e, f"End-to-end check `{E2E_CHECK}`: `{e2e}`.")
+        if changed is not None:  # the run went on; whoever merges must know (#775)
+            body += f"\n\n{changed[0]}"
         with factory() as session:
             # Signed before a person sees the pull request, once per head commit (#175).
             attestation = AttestationService(session).attest_pull_request(
@@ -2306,6 +2361,8 @@ def open_pr_service(
                 update = pull_request_records(
                     workflow_run.context, target.repo, opened, primary=primary
                 )
+            if changed is not None and not workflow_run.context.get(PULL_REQUEST_KEY):
+                update[SPEC_FACTS_TOLD_KEY] = {"digest": changed[1], "tries": 0, "told": True}
             if inp.review is not None and not replied:
                 done = workflow_run.context.get(REVIEW_REPLIES_KEY) or []
                 update[REVIEW_REPLIES_KEY] = [*done, inp.review.get("review_id")]

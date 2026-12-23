@@ -614,6 +614,100 @@ async def test_attempt_is_contained_in_a_sandbox_pod(
 
 
 # --------------------------------------------------------------------------- #
+# #242: each agent run is its own Job.                                        #
+# --------------------------------------------------------------------------- #
+def _watch(ctx: str, namespace: str, kind: str) -> subprocess.Popen[str]:
+    """Each state the objects of ``kind`` go through, as ``name phase`` lines."""
+    fields = '{.metadata.name}{" "}{.status.phase}{"\\n"}'
+    return subprocess.Popen(
+        [KUBECTL, "--context", ctx, "-n", namespace, "get", kind, "-w", "-o", f"jsonpath={fields}"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _seen(watch: subprocess.Popen[str]) -> str:
+    watch.terminate()
+    return watch.communicate(timeout=30)[0]
+
+
+@requires_kind
+def test_an_agent_run_is_its_own_job_and_leaves_nothing_behind(pod_backend: str) -> None:
+    ctx = pod_backend
+    enabled = _helm(
+        ctx, "upgrade", RELEASE, str(CHART_DIR), "--reuse-values",
+        "--set", "runs.executor=kubernetes,runs.memoryMb=512",
+        "--set-json", "runs.cpus=0.25",
+        "--set", "networkPolicy.enabled=true",
+        "--set-string", "secrets.data.SCF_ALLOW_SCRIPTED_AGENT=1",
+        "--set-string", "secrets.data.SCF_RUN_RECONCILE_INTERVAL_SECONDS=5",
+        "--wait", "--timeout", "10m",
+    )  # fmt: skip
+    assert enabled.returncode == 0, enabled.stdout + enabled.stderr
+    # From here on the namespace takes only pods that meet the restricted standard.
+    label = "pod-security.kubernetes.io/enforce=restricted"
+    _run([KUBECTL, "--context", ctx, "label", "namespace", NAMESPACE, label, "--overwrite"])
+
+    pods, sandboxes = _watch(ctx, NAMESPACE, "pods"), _watch(ctx, SANDBOX_NAMESPACE, "pods")
+    with (E2E_DIR / "launch_run.py").open() as script:
+        ran = _run(
+            [KUBECTL, "--context", ctx, "-n", NAMESPACE, "exec", "-i",
+             f"deploy/{RELEASE}-worker", "--", "python", "-"],
+            stdin=script,
+        )  # fmt: skip
+    pods_seen, sandboxes_seen = _seen(pods), _seen(sandboxes)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    started, ended = (json.loads(line) for line in ran.stdout.splitlines()[-2:])
+    unit = f"scf-run-{started['run_id']}"
+
+    assert ended["ended"] and ended["status"] == "succeeded", ended
+    executor = ended["output"]["executor"]
+    assert (executor["name"], executor["unit"]) == ("kubernetes", unit)
+    assert any(ln.startswith(unit) and ln.endswith("Running") for ln in pods_seen.splitlines())
+    assert f"scf-sbx-{started['run_id']} Running" in sandboxes_seen, sandboxes_seen
+
+    # Close-out removes the Job, and with it the pod and the run's own Secret.
+    for _ in range(60):
+        left = _kubectl(ctx, "get", "jobs,pods,secrets", "-o", "name").stdout
+        left += _sandbox_pods(ctx)
+        if started["run_id"] not in left:
+            break
+        time.sleep(1)
+    assert started["run_id"] not in left
+
+
+@requires_kind
+@pytest.mark.parametrize(
+    ("account", "verb", "resource", "namespace", "allowed"),
+    [
+        ("worker", "create", "jobs", NAMESPACE, True),
+        ("worker", "create", "secrets", NAMESPACE, True),
+        ("worker", "get", "secrets", NAMESPACE, False),
+        ("worker", "create", "pods", NAMESPACE, False),
+        ("worker", "create", "jobs", SANDBOX_NAMESPACE, False),
+        ("worker", "create", "secrets", SANDBOX_NAMESPACE, False),
+        ("run", "create", "pods", SANDBOX_NAMESPACE, True),
+        ("run", "create", "pods/exec", SANDBOX_NAMESPACE, True),
+        ("run", "get", "secrets", SANDBOX_NAMESPACE, False),
+        ("run", "get", "pods", NAMESPACE, False),
+        ("run", "create", "jobs", NAMESPACE, False),
+        ("run", "get", "secrets", NAMESPACE, False),
+    ],
+)
+def test_the_worker_and_run_accounts_hold_only_their_own_rights(
+    pod_backend: str, account: str, verb: str, resource: str, namespace: str, allowed: bool
+) -> None:
+    ctx = pod_backend
+    if _kubectl(ctx, "get", "serviceaccount", f"{RELEASE}-run").returncode != 0:
+        pytest.fail("per-run execution is not on: the case above enables it")
+    answer = _run(
+        [KUBECTL, "--context", ctx, "-n", namespace, "auth", "can-i", verb, resource,
+         "--as", f"system:serviceaccount:{NAMESPACE}:{RELEASE}-{account}"]
+    )  # fmt: skip
+    assert answer.stdout.strip() == ("yes" if allowed else "no"), answer.stdout + answer.stderr
+
+
+# --------------------------------------------------------------------------- #
 # #407: upgrade from the previous released chart, with data in it.            #
 # --------------------------------------------------------------------------- #
 SEED = REPO_ROOT / "deploy" / "e2e" / "seed.py"

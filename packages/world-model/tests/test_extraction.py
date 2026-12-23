@@ -82,6 +82,43 @@ def test_verify_quote_not_in_chunk() -> None:
     assert [drop.reason for drop in drops] == [DropReason.QUOTE_NOT_IN_CHUNK]
 
 
+PRICES = """Prices.
+
+| Plan | Price |
+| --- | --- |
+| Small | 10 |
+| Large | 20 |
+
+| Old | Price |
+| --- | --- |
+| Tiny | 5 |"""
+
+
+@pytest.mark.parametrize(
+    ("quote", "row"),
+    [
+        ("| Plan | Price |\n| Large | 20 |", "| Large | 20 |"),
+        ("| Plan | Price |\n| --- | --- |\n| Large | 20 |", "| Large | 20 |"),
+        ("| Pl\u2026 | Price |\n| Large | 20 |", "| Large | 20 |"),  # a name that was shortened
+        ("| Co\u2026 | Price |\n| Large | 20 |", None),
+        ("|Plan|Price|\n|Tiny|5|", None),  # of another table
+        ("| Small | 10 |\n| Tiny | 5 |", None),
+        ("Prices.\n| Large | 20 |", None),
+        ("| Plan | Price |\n| Large | 30 |", None),
+    ],
+)
+def test_a_row_may_be_quoted_with_its_heading_row_and_nothing_else(
+    quote: str, row: str | None
+) -> None:
+    item = _item(quote=quote, subject="Large", time=None, value="20", object_kind="value")
+    accepted, drops = verify(PRICES, "", [item])
+    if row is None:
+        assert [drop.reason for drop in drops] == [DropReason.QUOTE_NOT_IN_CHUNK]
+    else:
+        (found,) = accepted
+        assert PRICES[found.start_offset : found.end_offset] == row
+
+
 def test_verify_name_not_in_text() -> None:
     accepted, drops = verify(CHUNK, HEAD, [_item(subject="Globex")])
     assert accepted == []

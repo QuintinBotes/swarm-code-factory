@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
+from scf_agent.providers import ResilientModelClient
 from scf_contracts import ModelClient, ModelRequest, ModelResponse, ModelStreamEvent
 from scf_obs.cost.models import ModelUsage
 
@@ -55,13 +56,15 @@ class MeteredModelClient:
     def complete(self, request: ModelRequest) -> ModelResponse:
         response = self._inner.complete(request)
         scope, usage = self._scope, response.usage
+        inner = self._inner  # after a fallback the call was another provider's (#944)
+        provider = inner.provider if isinstance(inner, ResilientModelClient) else self._provider
         # A local CLI reports no tokens: the call is still recorded, unpriced.
         scope.meter.record(
             ModelUsage(
                 workspace_id=scope.workspace_id,
                 # A fresh id per call: a re-run's real calls are new spend, never dedups.
                 request_id=uuid.uuid4().hex,
-                provider=self._provider,
+                provider=provider,
                 model=response.model or request.model or self._model or "unknown",
                 prompt_tokens=usage.input_tokens if usage else 0,
                 completion_tokens=usage.output_tokens if usage else 0,

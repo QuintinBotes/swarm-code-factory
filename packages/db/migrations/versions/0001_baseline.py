@@ -90,12 +90,18 @@ DEFERRED_TABLES = frozenset(
         # #755 a thing's past names (FK -> world_entity, which 0041 drops on downgrade) — created
         # by 0093_world_entity_past.
         "world_entity_past",
+        # #784 uploaded files (FK -> world_document, which 0089 drops on downgrade) — created by
+        # 0121_knowledge_upload.
+        "knowledge_upload",
         # #762 linking documents' words (FK -> world_fact and world_proposal, which 0041 drops
         # on downgrade) — created by 0103_world_links.
         "world_job",
         "world_phrase_link",
         "world_fact_link",
         "world_check",
+        # #786 a database table's meaning (FK -> world_proposal, which 0041 drops on downgrade)
+        # — created by 0120_world_table_link.
+        "world_table_link",
         # #765 (FK -> world_entity) — created by 0107_world_entity_vector.
         "world_entity_vector",
         # #766 (FK -> world_proposal) — created by 0110_world_opinion.

@@ -72,7 +72,11 @@ from scf_spec.errors import (
     SpecReconcileWarning,
     SpecUnreadableError,
 )
-from scf_spec.gates import IMPLEMENTABLE_STATUSES, check_implementation_gate
+from scf_spec.gates import (
+    IMPLEMENTABLE_STATUSES,
+    REVIEWABLE_STATUSES,
+    check_implementation_gate,
+)
 from scf_spec.ids import (
     DEFAULT_SPEC_PREFIX,
     constitution_id_for,
@@ -112,6 +116,7 @@ __all__ = [
     "DEFAULT_SPEC_PREFIX",
     "GHERKIN",
     "IMPLEMENTABLE_STATUSES",
+    "REVIEWABLE_STATUSES",
     "CellStatus",
     "ChecklistItem",
     "CriterionProof",

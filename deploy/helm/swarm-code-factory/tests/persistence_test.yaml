@@ -1,4 +1,5 @@
 suite: durable stores, canonical names and the spec store (#366)
+values: [./run-storage.yaml]
 release:
   name: scf
   namespace: scf

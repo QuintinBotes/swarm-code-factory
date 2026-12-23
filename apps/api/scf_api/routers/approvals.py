@@ -28,6 +28,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission
@@ -50,6 +51,7 @@ from scf_api.services.approval_service import (
 from scf_api.services.audit import SqlAuditWriter
 from scf_api.services.automation_actions import AUTO_INTEGRATION_SUBJECT
 from scf_api.services.held_out import ScenariosUndecided, ensure_scenarios_decided
+from scf_api.services.spec_facts import SpecApproval, UnknownFactsError, spec_of_run
 from scf_api.services.workflow_gate_hook import (
     APPROVED_EVENT_BY_GATE,
     STEP_SUBJECT,
@@ -337,26 +339,44 @@ async def decide_approval(
     A run's ``spec`` gate is not approved while a held-out scenario drafted for its
     spec is undecided (#288): ``409`` ``held_out_scenarios_undecided``, checked after
     the gate's status and the authorizer, before the vote is recorded.
+    Approving one records the world-model facts the spec rests on (#775); ``422`` for a
+    ``fact_ids`` entry that is no fact of this workspace.
     """
+    spec_approval = SpecApproval(session, principal.workspace_id)
 
-    def scenarios_decided(gate: ApprovalRequest) -> None:
+    async def before_decision(gate: ApprovalRequest) -> None:
         if (
-            body.decision is ApprovalAction.APPROVE
-            and gate.gate_type is GateType.SPEC
-            and gate.workflow_run_id is not None
+            body.decision is not ApprovalAction.APPROVE
+            or gate.gate_type is not GateType.SPEC
+            or gate.workflow_run_id is None
         ):
-            ensure_scenarios_decided(
-                session, workspace_id=gate.workspace_id, workflow_run_id=gate.workflow_run_id
+            return
+        ensure_scenarios_decided(
+            session, workspace_id=gate.workspace_id, workflow_run_id=gate.workflow_run_id
+        )
+        spec_id = spec_of_run(session, gate.workspace_id, gate.workflow_run_id)
+        if spec_id is not None:
+            # Choosing the facts takes up to five seconds, which no other request waits for.
+            await run_in_threadpool(
+                spec_approval.begin,
+                spec_id,
+                actor=str(principal.user_id),
+                fact_ids=body.fact_ids,
+                workflow_run_id=gate.workflow_run_id,
             )
 
     try:
-        resolution = await service.resolve(
-            approval_id,
-            body,
-            actor,
-            workspace_id=principal.workspace_id,
-            before_decision=scenarios_decided,
-        )
+        with spec_approval:
+            resolution = await service.resolve(
+                approval_id,
+                body,
+                actor,
+                workspace_id=principal.workspace_id,
+                before_decision=before_decision,
+            )
+            spec_approval.approved = resolution.status is GateStatus.APPROVED
+            # Kept until the gate has the approvals it asks for.
+            spec_approval.voted = resolution.status is GateStatus.PENDING
     except ApprovalNotFoundError:
         raise _not_found(approval_id) from None
     except AuthorizationError as err:
@@ -370,6 +390,10 @@ async def decide_approval(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="this approver has already voted on this gate",
+        ) from None
+    except UnknownFactsError as err:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(err)
         ) from None
     except ScenariosUndecided as err:
         raise HTTPException(

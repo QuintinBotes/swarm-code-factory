@@ -204,7 +204,7 @@ def test_a_failed_cli_reports_the_bounded_tail_of_its_stderr():
 def test_stream_yields_one_chunk():
     client = LocalCliModelClient(cli_name=CliName.claude, runner=_runner(ENVELOPE))
     events = list(client.stream(_request()))
-    assert len(events) == 1
+    assert [event.type for event in events] == ["text", "end"]
     assert events[0].text == "ok"
 
 

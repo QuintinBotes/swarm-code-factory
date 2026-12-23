@@ -11,6 +11,11 @@ on:
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
       - "packages/agent-runtime/scf_agent/sandbox/**"
+      - "apps/worker/scf_worker/kubernetes_executor.py"  # the kind install starts a run Job
+      - "apps/worker/scf_worker/launched_runs.py"
+      - "apps/worker/scf_worker/run_areas.py"
+      - "apps/worker/scf_worker/run_executor.py"
+      - "apps/worker/scf_worker/run_main.py"
       - ".github/workflows/helm-chart.yml"
   pull_request:
     paths:
@@ -21,6 +26,11 @@ on:
       - "deploy/docker-compose.yml"
       - "packages/db/migrations/**"
       - "packages/agent-runtime/scf_agent/sandbox/**"
+      - "apps/worker/scf_worker/kubernetes_executor.py"  # the kind install starts a run Job
+      - "apps/worker/scf_worker/launched_runs.py"
+      - "apps/worker/scf_worker/run_areas.py"
+      - "apps/worker/scf_worker/run_executor.py"
+      - "apps/worker/scf_worker/run_main.py"
       - ".github/workflows/helm-chart.yml"
   workflow_dispatch:
 
@@ -69,9 +79,9 @@ jobs:
 
       - name: helm template (three profiles)
         run: |
-          helm template scf ${CHART} > /dev/null
-          helm template scf ${CHART} -f ${CHART}/values.example.yaml > /dev/null
-          helm template scf ${CHART} -f ${CHART}/values-production.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml -f ${CHART}/values.example.yaml > /dev/null
+          helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml -f ${CHART}/values-production.yaml > /dev/null
 
       - name: helm unittest
         run: helm unittest ${CHART}
@@ -79,7 +89,7 @@ jobs:
       - name: kubeconform (three profiles)
         run: |
           for profile in "" "-f ${CHART}/values.example.yaml" "-f ${CHART}/values-production.yaml"; do
-            helm template scf ${CHART} $profile | \
+            helm template scf ${CHART} -f ${CHART}/tests/run-storage.yaml $profile | \
               kubeconform -strict -ignore-missing-schemas \
                 -kubernetes-version 1.28.0 -schema-location default -summary
           done

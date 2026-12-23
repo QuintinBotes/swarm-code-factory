@@ -12,7 +12,7 @@ import { useInfiniteQuery, type UseInfiniteQueryResult } from "@tanstack/react-q
 import { SearchX } from "lucide-react";
 import { useMemo, useRef, useState, type FormEvent } from "react";
 
-import { errorDetail } from "@/components/world/world-format";
+import { errorDetail, passagePlace } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -35,7 +35,9 @@ import type {
 /** Source kinds `scope.source_types` filters on. */
 const SOURCE_KINDS = ["repo", "url", "document", "mcp"] as const;
 
-const TRACKER_ITEM = /^(issues|pulls)\/\d+$/;
+/** A GitHub or GitLab number, or a Jira key. */
+const TRACKER_ITEM = /^(issues|pulls)\/(\d+|[A-Z][A-Z0-9_]*-\d+)$/;
+const WEB_ADDRESS = /^https?:\/\//i;
 const COMMIT = /^commits\/[0-9a-f]+$/;
 
 /** What kind of external (untrusted) content a passage is, else null. */
@@ -47,6 +49,9 @@ export function externalContent(passage: KnowledgePassage): string | null {
   }
   if (kind === "url" && TRACKER_ITEM.test(path)) {
     return "tracker item";
+  }
+  if (kind === "url" && WEB_ADDRESS.test(path)) {
+    return "web page";
   }
   if (kind === "repo" && COMMIT.test(path)) {
     return "commit message";
@@ -125,6 +130,35 @@ function LegsLine({ data }: { data: KnowledgeSearchResponse }) {
   );
 }
 
+/** The last moment of a day, in the reader's own time zone. */
+function endOf(day: string): string {
+  return new Date(`${day}T23:59:59.999`).toISOString();
+}
+
+function formatDay(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, { dateStyle: "long" });
+}
+
+/** Stays above the results while a date is set, so that old text is never taken for today's. */
+function PastNotice({ at, data }: { at: string; data: KnowledgeSearchResponse }) {
+  return (
+    <div
+      role="status"
+      className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-foreground"
+    >
+      <p>
+        This is what the documents said at the end of {formatDay(at)}, not what they say now. Code
+        that changed since is not found: git has it.
+      </p>
+      {(data.history_starts ?? []).map((source) => (
+        <p key={source.source_id}>
+          History for {source.name} starts on {formatDay(source.starts_at)}.
+        </p>
+      ))}
+    </div>
+  );
+}
+
 const FIELD =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -151,12 +185,42 @@ export interface KnowledgeSearchProps {
   sources?: KnowledgeSourceSummary[];
 }
 
+/** What a document that was added by hand is called, else where it is. */
+function nameOf(passage: KnowledgePassage): string {
+  const title = passage.metadata?.title;
+  return typeof title === "string" ? title : (passage.path ?? "");
+}
+
+/** "page 12", for a passage of a file that isn't text itself. */
+function Place({ passage }: { passage: KnowledgePassage }) {
+  const place = passagePlace(passage.metadata);
+  return place === null ? null : <span className="text-muted-foreground">{place}</span>;
+}
+
+/** Where a page, a feed entry or an MCP resource opens. Its address is untrusted: only http(s). */
+function OriginalLink({ passage }: { passage: KnowledgePassage }) {
+  const url = passage.metadata?.url;
+  if (typeof url !== "string" || !WEB_ADDRESS.test(url)) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      Open original <span className="sr-only">{passage.path}</span>
+    </a>
+  );
+}
+
 export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const [text, setText] = useState("");
   const [filters, setFilters] = useState(NO_FILTERS);
+  const [day, setDay] = useState("");
   const [submitted, setSubmitted] = useState<{
     query: string;
     scope?: KnowledgeScope;
+    at?: string;
   } | null>(null);
   const [open, setOpen] = useState<KnowledgePassage | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -174,6 +238,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
       client.searchKnowledge({
         query: submitted?.query ?? "",
         scope: submitted?.scope,
+        at: submitted?.at,
         offset: pageParam,
       }),
     initialPageParam: undefined as number | undefined,
@@ -183,9 +248,12 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   const found = search.data?.pages.flatMap((page) => page.results) ?? [];
 
   const doc = useInfiniteQuery({
-    queryKey: ["knowledge", "document", open?.source_id, open?.path],
+    queryKey: ["knowledge", "document", open?.source_id, open?.path, submitted?.at],
     queryFn: ({ pageParam }) =>
-      client.getKnowledgeDocument(open?.source_id ?? "", open?.path ?? "", pageParam),
+      client.getKnowledgeDocument(open?.source_id ?? "", open?.path ?? "", {
+        cursor: pageParam,
+        at: submitted?.at,
+      }),
     initialPageParam: undefined as string | undefined,
     // A part without passages would be asked for again and again.
     getNextPageParam: (part) =>
@@ -199,7 +267,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
     event.preventDefault();
     const query = text.trim();
     if (query !== "") {
-      setSubmitted({ query, scope: toScope(filters) });
+      setSubmitted({ query, scope: toScope(filters), at: day ? endOf(day) : undefined });
     }
   };
 
@@ -230,6 +298,7 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
   } else if (search.data) {
     results = (
       <div className="flex flex-col gap-3">
+        {submitted.at ? <PastNotice at={submitted.at} data={search.data.pages[0]} /> : null}
         <LegsLine data={search.data.pages[0]} />
         {found.length === 0 ? (
           <EmptyState
@@ -254,13 +323,15 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                       }}
                       className="break-all text-left text-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      {passage.path}
+                      {nameOf(passage)}
                     </button>
                   ) : (
                     <span className="break-all text-sm font-medium text-foreground">
                       {passage.path ?? "(no path)"}
                     </span>
                   )}
+                  <Place passage={passage} />
+                  <OriginalLink passage={passage} />
                   <span>{sourceName(passage)}</span>
                   <span>{passage.chunk_type ?? "chunk"}</span>
                   <span>score {passage.score.toFixed(3)}</span>
@@ -377,6 +448,18 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
             />
           </div>
         ))}
+        <div className="flex flex-col gap-1">
+          <label htmlFor="knowledge-day" className="text-sm font-medium text-foreground">
+            On a past date (optional)
+          </label>
+          <input
+            id="knowledge-day"
+            type="date"
+            value={day}
+            onChange={(event) => setDay(event.target.value)}
+            className={FIELD}
+          />
+        </div>
         <Button type="submit">Search</Button>
       </form>
       {results}
@@ -391,9 +474,10 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
           }}
         >
           <DialogHeader>
-            <DialogTitle className="break-all pr-6">{open?.path}</DialogTitle>
+            <DialogTitle className="break-all pr-6">{open ? nameOf(open) : null}</DialogTitle>
             <DialogDescription className="break-all">
               {open ? `${sourceName(open)} · ${open.source}` : null}
+              {submitted?.at ? ` · as it was at the end of ${formatDay(submitted.at)}` : null}
             </DialogDescription>
           </DialogHeader>
           {open ? <ExternalBadge passage={open} /> : null}
@@ -415,7 +499,10 @@ export function KnowledgeSearch({ client, sources }: KnowledgeSearchProps) {
                 </p>
               ) : null}
               {read.map((passage, index) => (
-                <PlainText key={passage.id ?? index} text={passage.content} />
+                <div key={passage.id ?? index} className="flex flex-col gap-1 text-xs">
+                  <Place passage={passage} />
+                  <PlainText text={passage.content} />
+                </div>
               ))}
               <NextPage query={doc} label="Read on" />
             </div>

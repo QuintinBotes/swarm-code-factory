@@ -20,6 +20,7 @@ from typing import Any, Literal, NamedTuple, cast
 
 from sqlalchemy import (
     Select,
+    Uuid,
     and_,
     case,
     delete,
@@ -31,6 +32,7 @@ from sqlalchemy import (
     union_all,
     update,
 )
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import InstrumentedAttribute, Session, aliased
@@ -56,6 +58,7 @@ from scf_db.models.world import (
     WorldRemoval,
 )
 from scf_knowledge.removed import RemovalKey, Removals
+from scf_world.checking import DOUBTFUL
 from scf_world.jobs import note_change
 from scf_world.ledger import (
     KNOWN_AS_KEY,
@@ -174,6 +177,23 @@ def _shown_sql(as_of: datetime | None = None) -> ColumnElement[bool]:
         select(WorldFactLink.id)
         .join(typed, typed.id == WorldFactLink.typed_fact_id)
         .where(WorldFactLink.open_fact_id == WorldFact.id, *held)
+    )
+
+
+def _doubtful_sql() -> ColumnElement[bool]:
+    """Stated facts recorded with little confidence, that no person said are right; one that
+    was worked out rests on others."""
+    confirmed = select(
+        sql_cast(func.replace(WorldCheck.key, "-", ""), Uuid(as_uuid=True))  # as SQLite keeps ids
+    ).where(
+        WorldCheck.workspace_id == WorldFact.workspace_id,
+        WorldCheck.kind == "fact",
+        WorldCheck.decided_by.is_not(None),
+    )
+    return and_(
+        WorldFact.confidence < DOUBTFUL,
+        WorldFact.layer != Layer.DERIVED.value,
+        WorldFact.id.not_in(confirmed),
     )
 
 
@@ -331,6 +351,21 @@ def _evidence_data(row: WorldEvidence) -> EvidenceData:
     )
 
 
+def _decision_data(row: WorldDecision) -> DecisionData:
+    return DecisionData(
+        id=row.id,
+        title=row.title,
+        outcome=row.outcome,
+        actor=row.actor,
+        as_of=ensure_utc(row.as_of),
+        at=ensure_utc(row.at),
+        fact_ids=tuple(uuid.UUID(str(f)) for f in row.fact_ids),
+        links=dict(row.links),
+        created_at=ensure_utc(row.created_at),
+        key=row.key,
+    )
+
+
 class WorldRepository:
     """Workspace-scoped SQL over the world tables (flush-only)."""
 
@@ -366,7 +401,12 @@ class WorldRepository:
     # --- ontology ------------------------------------------------------ #
 
     def insert_class(
-        self, workspace_id: uuid.UUID, definition: ClassDef, *, now: datetime
+        self,
+        workspace_id: uuid.UUID,
+        definition: ClassDef,
+        *,
+        import_id: uuid.UUID | None = None,
+        now: datetime,
     ) -> ClassDef:
         row = WorldClass(
             workspace_id=workspace_id,
@@ -375,6 +415,7 @@ class WorldRepository:
             parent_keys=list(definition.parent_keys),
             disjoint_with=list(definition.disjoint_with),
             iri=definition.iri,
+            import_id=import_id,
             created_at=now,
             updated_at=now,
         )
@@ -398,7 +439,12 @@ class WorldRepository:
         return [_class_def(row) for row in rows]
 
     def insert_relation(
-        self, workspace_id: uuid.UUID, definition: RelationDef, *, now: datetime
+        self,
+        workspace_id: uuid.UUID,
+        definition: RelationDef,
+        *,
+        import_id: uuid.UUID | None = None,
+        now: datetime,
     ) -> RelationDef:
         row = WorldRelation(
             workspace_id=workspace_id,
@@ -419,6 +465,7 @@ class WorldRepository:
             inverse_of=definition.inverse_of,
             sub_property_of=definition.sub_property_of,
             iri=definition.iri,
+            import_id=import_id,
             created_at=now,
             updated_at=now,
         )
@@ -930,6 +977,17 @@ class WorldRepository:
         if removals.refuses(hashes):
             raise RemovedError("this fact was removed for good, so it can't be added again")
 
+    def live_twin(self, workspace_id: uuid.UUID, fact: FactData) -> FactData | None:
+        """The live fact that says exactly what ``fact`` says."""
+        row = self._session.scalar(
+            select(WorldFact).where(
+                WorldFact.workspace_id == workspace_id,
+                WorldFact.dedup_key == fact.dedup_key,
+                WorldFact.invalidated_at.is_(None),
+            )
+        )
+        return _fact_data(row) if row is not None else None
+
     def _fact_row(self, workspace_id: uuid.UUID, fact_id: uuid.UUID) -> WorldFact | None:
         row = self._session.get(WorldFact, fact_id)
         if row is None or row.workspace_id != workspace_id:
@@ -989,6 +1047,7 @@ class WorldRepository:
         predicate_keys: Collection[str] | None = None,
         phrases: Collection[str] | None = None,
         layer: Layer | None = None,
+        doubtful: bool = False,
         limit: int | None = None,
         offset: int = 0,
     ) -> list[FactData]:
@@ -1002,6 +1061,8 @@ class WorldRepository:
             _held_at_sql(as_of),
             _shown_sql(as_of),
         )
+        if doubtful:
+            stmt = stmt.where(_doubtful_sql())
         if subject_ids is not None:
             stmt = stmt.where(WorldFact.subject_id.in_(list(subject_ids)))
         if object_ids is not None:
@@ -1020,6 +1081,21 @@ class WorldRepository:
         if offset:
             stmt = stmt.offset(offset)
         return [_fact_data(row) for row in self._session.scalars(stmt).all()]
+
+    def count_doubtful(self, workspace_id: uuid.UUID, *, now: datetime) -> int:
+        """How many facts :meth:`query_facts` gives now with ``doubtful``."""
+        return (
+            self._session.scalar(
+                select(func.count()).where(
+                    WorldFact.workspace_id == workspace_id,
+                    _holds_at_sql(now),
+                    _held_at_sql(now),
+                    _shown_sql(now),
+                    _doubtful_sql(),
+                )
+            )
+            or 0
+        )
 
     def facts_known_later(
         self,
@@ -1150,6 +1226,15 @@ class WorldRepository:
                 )
             )
         )
+
+    def count_stated(self, workspace_id: uuid.UUID, *, as_of: datetime) -> int:
+        """How many facts were held at ``as_of``, but for what was worked out."""
+        stmt = select(func.count()).where(
+            WorldFact.workspace_id == workspace_id,
+            WorldFact.layer != Layer.DERIVED.value,
+            _held_at_sql(as_of),
+        )
+        return self._session.scalar(stmt) or 0
 
     def group_facts(
         self,
@@ -1295,6 +1380,29 @@ class WorldRepository:
             )
         )
 
+    def confirm_fact(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, decided_by: str) -> None:
+        """A person's word on a fact takes the place of the model's check of it."""
+        self.lock_names(workspace_id)  # as the check does, so neither writes over the other
+        self._keep_word(workspace_id, fact_id, decided_by=decided_by)
+
+    def _word_on(self, workspace_id: uuid.UUID, fact_id: uuid.UUID) -> WorldCheck | None:
+        return self._session.scalar(
+            select(WorldCheck).where(
+                WorldCheck.workspace_id == workspace_id,
+                WorldCheck.kind == "fact",
+                WorldCheck.key == str(fact_id),
+            )
+        )
+
+    def _keep_word(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, decided_by: str) -> None:
+        row = self._word_on(workspace_id, fact_id)
+        if row is None:
+            row = WorldCheck(workspace_id=workspace_id, kind="fact", key=str(fact_id))
+            self._session.add(row)
+        if row.decided_by is None:  # who said it first stays, also when two facts become one
+            row.verdict, row.decided_by = "confirmed", decided_by
+        self._session.flush()
+
     def dismissed_conflicts(self, workspace_id: uuid.UUID) -> set[str]:
         return set(
             self._session.scalars(
@@ -1362,7 +1470,10 @@ class WorldRepository:
     def carry_fact_links(
         self, workspace_id: uuid.UUID, old_id: uuid.UUID, new_id: uuid.UUID, *, now: datetime
     ) -> None:
-        """Have a fact's corrected copy come from the same words."""
+        """Have a fact's corrected copy come from the same words, and keep a person's word on it."""
+        word = self._word_on(workspace_id, old_id)
+        if word is not None and word.decided_by is not None:
+            self._keep_word(workspace_id, new_id, decided_by=word.decided_by)
         for link in self.fact_links_of(workspace_id, [old_id]):
             self.insert_fact_link(
                 workspace_id,
@@ -1446,6 +1557,7 @@ class WorldRepository:
         *,
         as_of: datetime | None = None,
     ) -> dict[uuid.UUID, list[EvidenceData]]:
+        """Each fact's quotes; with ``as_of``, those that were recorded by then."""
         if not fact_ids:
             return {}
         stmt = select(WorldEvidence).where(
@@ -1673,6 +1785,7 @@ class WorldRepository:
         *,
         status: ProposalStatus | None = None,
         kinds: Sequence[str] = (),
+        oldest_first: bool = False,
         limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
@@ -1682,7 +1795,10 @@ class WorldRepository:
         if status is not None:
             stmt = stmt.where(WorldProposal.status == status.value)
         rows = self._session.scalars(
-            stmt.order_by(WorldProposal.created_at.desc(), WorldProposal.id)
+            stmt.order_by(
+                WorldProposal.created_at if oldest_first else WorldProposal.created_at.desc(),
+                WorldProposal.id,
+            )
             .limit(limit)
             .offset(offset)
         ).all()
@@ -1876,9 +1992,11 @@ class WorldRepository:
         fact_ids: Sequence[uuid.UUID],
         links: Mapping[str, Any],
         now: datetime,
+        key: str | None = None,
     ) -> DecisionData:
         row = WorldDecision(
             workspace_id=workspace_id,
+            key=key,
             title=title,
             outcome=outcome,
             actor=actor,
@@ -1891,33 +2009,25 @@ class WorldRepository:
         )
         self._session.add(row)
         self._session.flush()
-        return DecisionData(
-            id=row.id,
-            title=row.title,
-            outcome=row.outcome,
-            actor=row.actor,
-            as_of=ensure_utc(row.as_of),
-            at=ensure_utc(row.at),
-            fact_ids=tuple(uuid.UUID(str(f)) for f in row.fact_ids),
-            links=dict(row.links),
-            created_at=ensure_utc(row.created_at),
-        )
+        return _decision_data(row)
 
     def get_decision(self, workspace_id: uuid.UUID, decision_id: uuid.UUID) -> DecisionData | None:
         row = self._session.get(WorldDecision, decision_id)
         if row is None or row.workspace_id != workspace_id:
             return None
-        return DecisionData(
-            id=row.id,
-            title=row.title,
-            outcome=row.outcome,
-            actor=row.actor,
-            as_of=ensure_utc(row.as_of),
-            at=ensure_utc(row.at),
-            fact_ids=tuple(uuid.UUID(str(f)) for f in row.fact_ids),
-            links=dict(row.links),
-            created_at=ensure_utc(row.created_at),
+        return _decision_data(row)
+
+    def decisions_about(self, workspace_id: uuid.UUID, prefix: str) -> list[DecisionData]:
+        """The decisions whose key starts with ``prefix``, oldest first."""
+        rows = self._session.scalars(
+            select(WorldDecision)
+            .where(
+                WorldDecision.workspace_id == workspace_id,
+                WorldDecision.key.startswith(prefix, autoescape=True),
+            )
+            .order_by(WorldDecision.created_at, WorldDecision.id)
         )
+        return [_decision_data(row) for row in rows]
 
     # --- outcome feedback (append-only, spec J §2.5) -------------------- #
 
@@ -1953,9 +2063,13 @@ class WorldRepository:
         return True
 
     def feedback_counts(
-        self, workspace_id: uuid.UUID, fact_ids: Sequence[uuid.UUID]
+        self,
+        workspace_id: uuid.UUID,
+        fact_ids: Sequence[uuid.UUID],
+        *,
+        as_of: datetime | None = None,
     ) -> dict[uuid.UUID, tuple[int, int]]:
-        """``fact_id -> (reinforced, weakened)`` for the facts that have rows."""
+        """``fact_id -> (reinforced, weakened)`` for the facts that have rows (by ``as_of``)."""
         if not fact_ids:
             return {}
         rows = self._session.execute(
@@ -1967,6 +2081,7 @@ class WorldRepository:
             .where(
                 WorldFactFeedback.workspace_id == workspace_id,
                 WorldFactFeedback.fact_id.in_(list(fact_ids)),
+                *([WorldFactFeedback.created_at <= as_of] if as_of is not None else []),
             )
             .group_by(WorldFactFeedback.fact_id, WorldFactFeedback.outcome)
         ).all()

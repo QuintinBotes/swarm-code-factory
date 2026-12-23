@@ -14,7 +14,7 @@ supersessions; this module only computes it.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
@@ -72,6 +72,7 @@ def compute_ends(
     *,
     side: Literal["subject", "object"] = "subject",
     sides: Sequence[Literal["subject", "object"]] | None = None,
+    tick: Callable[[], object] = lambda: None,
 ) -> tuple[list[Closure], list[Conflict]]:
     """Compute derived ends (and unordered pairs) for a fact set.
 
@@ -82,7 +83,8 @@ def compute_ends(
     closed from both sides ends at the earliest successor either side
     sees — independent of arrival order. ``side`` is the single-side
     shorthand used when ``sides`` is not given. Invalidated and mood
-    facts never participate.
+    facts never participate. ``tick`` is called as it goes, so that a caller
+    with a time limit can raise.
     """
     active_sides: list[Literal["subject", "object"]] = list(sides) if sides is not None else [side]
     participating = [fact for fact in facts if fact.invalidated_at is None and fact.mood is None]
@@ -102,6 +104,7 @@ def compute_ends(
             known = sorted((f for f in group if f.valid_from is not None), key=_successor_key)
 
             for fact in unknown:
+                tick()
                 for other in group:
                     if other.id == fact.id or _value_key(other, current_side) == _value_key(
                         fact, current_side
@@ -127,6 +130,7 @@ def compute_ends(
                     )
 
             for fact in known:
+                tick()
                 candidates = [
                     other
                     for other in known

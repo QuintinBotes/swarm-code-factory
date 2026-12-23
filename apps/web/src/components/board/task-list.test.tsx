@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import type { TaskDTO } from "@/lib/api/types";
+import type { ApprovalSummary, TaskDTO } from "@/lib/api/types";
 import { TaskList } from "./task-list";
 
 const tasks: TaskDTO[] = [
@@ -77,10 +77,21 @@ describe("TaskList", () => {
     );
   });
 
-  it("invokes onSelect when a row is activated", () => {
-    const onSelect = vi.fn();
-    render(<TaskList tasks={tasks} onSelect={onSelect} />);
-    fireEvent.click(screen.getByTestId("task-row-t3"));
-    expect(onSelect).toHaveBeenCalledWith(tasks[2]);
+  it("links a row to the approval its run waits for, and leaves Enter to the link", () => {
+    const approval: ApprovalSummary = {
+      id: "a1",
+      gate_type: "spec",
+      status: "pending",
+      title: "Add logout",
+      task_id: "t2",
+    };
+    render(<TaskList tasks={tasks} approvals={[approval]} />);
+    const link = screen.getByRole("link", { name: "Waits for approval: Spec of Add logout" });
+    expect(screen.getByTestId("task-row-t2")).toContainElement(link);
+    expect(link).toHaveAttribute("href", "/approvals?id=a1");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+
+    fireEvent.keyDown(screen.getByTestId("task-list"), { key: "j" });
+    expect(fireEvent.keyDown(link, { key: "Enter" })).toBe(true);
   });
 });

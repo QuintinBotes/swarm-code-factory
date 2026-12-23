@@ -47,11 +47,18 @@ import type {
   CapacityReport,
   CFDSeries,
   ChainVerifyResult,
+  ChatConversation,
+  ChatConversationDetail,
+  ChatConversationList,
+  ChatEvent,
+  ChatQuestion,
+  ChatSettings,
   BurndownSeries,
   CompleteSprintRequest,
   Constitution,
   CycleLeadTimeReport,
   DeploymentDecisionRequest,
+  DocumentAdded,
   DeploymentDetail,
   DeploymentListQuery,
   DeploymentRead,
@@ -64,6 +71,7 @@ import type {
   FactoryMetricsReport,
   FactoryPauseScope,
   FactoryStatus,
+  FailedTask,
   GoalAlignment,
   HealthResponse,
   HeldOutScenario,
@@ -80,6 +88,7 @@ import type {
   HelpGuide,
   HelpSearchResponse,
   KnowledgeDocumentResponse,
+  KnowledgeHistorySettings,
   KnowledgeSearchRequest,
   KnowledgeSearchResponse,
   KnowledgeReading,
@@ -140,6 +149,7 @@ import type {
   SpecDashboard,
   SpecDraft,
   SpecImport,
+  SpecFacts,
   SpecManifest,
   SpecVersionDetail,
   SpecVersionDiff,
@@ -149,6 +159,10 @@ import type {
   SprintReport,
   ChangesOut,
   ConflictsOut,
+  DatabaseCatalogue,
+  DatabaseTableLinkIn,
+  DatabaseTableLinkOut,
+  DatabaseTableLinksOut,
   EntityListOut,
   EntityOut,
   EntityProfileOut,
@@ -159,11 +173,16 @@ import type {
   TaskDTO,
   TaskStatus,
   ValidationReport,
+  WebFormat,
   WorldChangeQuery,
   WorldClassEditIn,
+  WorldActivityListOut,
   WorldAgreementOut,
   WorldClassIn,
   WorldClassOut,
+  WorldDatabaseEditIn,
+  WorldDatabaseIn,
+  WorldDatabaseOut,
   WorldDocumentOut,
   WorldDocumentPageOut,
   WorldDropsOut,
@@ -179,9 +198,20 @@ import type {
   WorldRuleIn,
   WorldRuleMatchesOut,
   WorldRuleOut,
+  WorldScenarioChangeIn,
+  WorldScenarioDetailOut,
+  WorldScenarioIn,
+  WorldScenarioOut,
+  WorldScenarioResultOut,
   WorldTimeQuery,
   WorldStatementIn,
+  WorldVocabularyImportIn,
+  WorldVocabularyImportOut,
+  WorldVocabularyImportsOut,
+  WorldVocabularyPackOut,
+  WorldVocabularyPreviewOut,
   WorldVocabularyProblemOut,
+  WorldVocabularySource,
   WorldWithdrawReason,
   VelocityDashboard,
   HrdDiscoverRequest,
@@ -203,6 +233,11 @@ import type {
   WorkflowRunPage,
   WorkflowValidationIssue,
   WorldRemovalIn,
+  WorldFactsOut,
+  WorldJobOut,
+  WorldJobsOut,
+  WorldOneDecided,
+  WorldQueueOut,
   WorldRemovalPreviewOut,
 } from "./types";
 
@@ -314,14 +349,22 @@ export class ScfApiClient {
   }
 
   async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const response = await this.send(path, options, "application/json");
+    return (await parseBody(response)) as T;
+  }
+
+  /** The answer to a request, not read yet; an {@link ApiError} when it was refused. */
+  private async send(path: string, options: RequestOptions, accept: string): Promise<Response> {
     const url = buildUrl(this.baseUrl, path, options.query);
-    const headers: Record<string, string> = { Accept: "application/json" };
+    const headers: Record<string, string> = { Accept: accept };
     const token = options.token ?? this.token;
     if (token) {
       headers.Authorization = `Bearer ${token}`;
     }
-    let body: string | undefined;
-    if (options.body !== undefined) {
+    let body: BodyInit | undefined;
+    if (options.body instanceof Blob) {
+      body = options.body; // a file goes as it is
+    } else if (options.body !== undefined) {
       headers["Content-Type"] = "application/json";
       body = JSON.stringify(options.body);
     }
@@ -333,7 +376,6 @@ export class ScfApiClient {
       signal: options.signal,
     });
 
-    const payload = await parseBody(response);
     if (response.status === 401 && typeof window !== "undefined") {
       window.dispatchEvent(new Event(SIGNED_OUT_EVENT));
     }
@@ -341,10 +383,10 @@ export class ScfApiClient {
       throw new ApiError(
         response.status,
         `${options.method ?? "GET"} ${path} failed with ${response.status}`,
-        payload,
+        await parseBody(response),
       );
     }
-    return payload as T;
+    return response;
   }
 
   // --- Service ------------------------------------------------------------ //
@@ -515,6 +557,40 @@ export class ScfApiClient {
     });
   }
 
+  /** Create a source for a public web page or feed; its first sync starts at once. */
+  createWebKnowledgeSource(
+    url: string,
+    format: WebFormat,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { url, format, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: read the issues of a connected GitLab or Jira board; its first sync starts at once. */
+  createBoardKnowledgeSource(
+    connectionId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { pm_connection_id: connectionId, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Choose how often a source is read again; null is only by hand. */
+  updateKnowledgeSource(
+    sourceId: string,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>(
+      `/knowledge/sources/${encodeURIComponent(sourceId)}`,
+      { method: "PATCH", body: { refresh_minutes: refreshMinutes } },
+    );
+  }
+
   /** Create a source for the issues and pull requests of a connected repository. */
   createIssuesKnowledgeSource(
     repositoryConnectionId: string,
@@ -567,10 +643,37 @@ export class ScfApiClient {
   listWorldDocuments(query: {
     source?: string;
     status?: string;
+    kind?: string;
+    /** Part of the document's name. */
+    q?: string;
     latest?: boolean;
+    /** Only those that couldn't be read, oldest first. */
+    failed?: boolean;
     limit?: number;
-  }): Promise<{ items: WorldDocumentOut[] }> {
+    offset?: number;
+  }): Promise<{ items: WorldDocumentOut[]; next_cursor?: number | null }> {
     return this.request("/world/documents", { query });
+  }
+
+  /** Add a document from text; the same text is added once. */
+  addDocumentText(text: string, title?: string): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents", { method: "POST", body: { text, title } });
+  }
+
+  /** Have an uploaded file that could not be read read again. */
+  retryDocumentFile(id: string): Promise<WorldDocumentOut> {
+    return this.request(`/knowledge/documents/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+    });
+  }
+
+  /** Add a text, Markdown, HTML, CSV, PDF, Word, PowerPoint or Excel file. */
+  addDocumentFile(file: File): Promise<DocumentAdded> {
+    return this.request("/knowledge/documents/file", {
+      method: "POST",
+      query: { name: file.name },
+      body: file,
+    });
   }
 
   /** One version of a document, with its text. */
@@ -599,10 +702,23 @@ export class ScfApiClient {
   getKnowledgeDocument(
     source: string,
     path: string,
-    cursor?: string,
+    { at, cursor }: { at?: string; cursor?: string } = {},
   ): Promise<KnowledgeDocumentResponse> {
     return this.request<KnowledgeDocumentResponse>("/knowledge/document", {
-      query: { source, path, cursor },
+      query: { source, path, at, cursor },
+    });
+  }
+
+  /** How many days documents that changed or went can be searched back. */
+  getKnowledgeHistory(): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history");
+  }
+
+  /** Set it (admin). What is older is deleted the next night. */
+  setKnowledgeHistory(days: number): Promise<KnowledgeHistorySettings> {
+    return this.request<KnowledgeHistorySettings>("/knowledge/settings/history", {
+      method: "PUT",
+      body: { days },
     });
   }
 
@@ -710,6 +826,26 @@ export class ScfApiClient {
       `/integration/repositories/${encodeURIComponent(connectionId)}`,
       { method: "DELETE" },
     );
+  }
+
+  /** Background tasks that failed for good and wait for an admin (#950). */
+  listFailedTasks(): Promise<FailedTask[]> {
+    return this.request<FailedTask[]>("/failed-tasks");
+  }
+
+  /** Send a failed task again; it may repeat work it already did. */
+  retryFailedTask(id: string): Promise<FailedTask> {
+    return this.request<FailedTask>(`/failed-tasks/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+      body: { acknowledge_repeat: true },
+    });
+  }
+
+  /** Close a failed task without running it again. */
+  discardFailedTask(id: string): Promise<FailedTask> {
+    return this.request<FailedTask>(`/failed-tasks/${encodeURIComponent(id)}/discard`, {
+      method: "POST",
+    });
   }
 
   /** Every board with its routes in the order they are tried. */
@@ -984,11 +1120,16 @@ export class ScfApiClient {
   }
 
   /** Approve a spec — the human gate that advances it out of clarification. */
-  approveSpec(specId: string): Promise<SpecManifest> {
+  approveSpec(specId: string, factIds?: string[]): Promise<SpecManifest> {
     return this.request<SpecManifest>(
       `/spec/specs/${encodeURIComponent(specId)}/approve`,
-      { method: "POST" },
+      { method: "POST", ...(factIds ? { body: { fact_ids: factIds } } : {}) },
     );
+  }
+
+  /** The world-model facts behind a spec's approval, or that would be behind it now (#775). */
+  getSpecFacts(specId: string): Promise<SpecFacts> {
+    return this.request<SpecFacts>(`/spec/specs/${encodeURIComponent(specId)}/facts`);
   }
 
   /** Reject a spec at the human gate — persists the decision + note (409 once approved). */
@@ -1988,6 +2129,118 @@ export class ScfApiClient {
     });
   }
 
+  // --- Connected databases (/world/databases, #786) -------------------------- //
+
+  listWorldDatabases(): Promise<{ items: WorldDatabaseOut[] }> {
+    return this.request("/world/databases");
+  }
+
+  connectWorldDatabase(body: WorldDatabaseIn): Promise<WorldDatabaseOut> {
+    return this.request("/world/databases", { method: "POST", body });
+  }
+
+  updateWorldDatabase(
+    id: string,
+    body: WorldDatabaseEditIn,
+  ): Promise<WorldDatabaseOut> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  removeWorldDatabase(id: string): Promise<void> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** Every table and column that the login can read (admin). */
+  getWorldDatabaseCatalogue(id: string): Promise<DatabaseCatalogue> {
+    return this.request(
+      `/world/databases/${encodeURIComponent(id)}/catalogue`,
+    );
+  }
+
+  /** What the tables mean in the vocabulary, and what SCF suggests. */
+  listWorldDatabaseLinks(id: string): Promise<DatabaseTableLinksOut> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}/links`);
+  }
+
+  /** Say what a table means, in place of what was said before. */
+  linkWorldDatabaseTable(
+    id: string,
+    body: DatabaseTableLinkIn,
+  ): Promise<DatabaseTableLinkOut> {
+    return this.request(`/world/databases/${encodeURIComponent(id)}/links`, {
+      method: "PUT",
+      body,
+    });
+  }
+
+  unlinkWorldDatabaseTable(id: string, linkId: string): Promise<void> {
+    return this.request(
+      `/world/databases/${encodeURIComponent(id)}/links/${encodeURIComponent(linkId)}`,
+      { method: "DELETE" },
+    );
+  }
+
+  // --- Chat with the world model (/world/chat, #773 and #774) --------------- //
+
+  listConversations(): Promise<ChatConversationList> {
+    return this.request("/world/conversations", { query: { limit: 200 } });
+  }
+
+  createConversation(): Promise<ChatConversation> {
+    return this.request("/world/conversations", { method: "POST", body: {} });
+  }
+
+  getConversation(id: string): Promise<ChatConversationDetail> {
+    return this.request(`/world/conversations/${encodeURIComponent(id)}`);
+  }
+
+  renameConversation(id: string, title: string): Promise<ChatConversation> {
+    return this.request(`/world/conversations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: { title },
+    });
+  }
+
+  deleteConversation(id: string): Promise<void> {
+    return this.request(`/world/conversations/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  getChatSettings(): Promise<ChatSettings> {
+    return this.request("/world/settings/chat");
+  }
+
+  setChatSettings(body: ChatSettings): Promise<ChatSettings> {
+    return this.request("/world/settings/chat", { method: "PUT", body });
+  }
+
+  /** Ask, and get each event of the answer as it arrives. Aborting `signal` stops the answer. */
+  async *askChat(body: ChatQuestion, signal: AbortSignal): AsyncGenerator<ChatEvent> {
+    const response = await this.send(
+      "/world/chat",
+      { method: "POST", body, signal },
+      "text/event-stream",
+    );
+    if (!response.body) return;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let rest = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      const blocks = (rest + decoder.decode(value, { stream: true })).split("\n\n");
+      rest = blocks.pop() ?? "";
+      for (const block of blocks) {
+        const event = /^event: (.*)\ndata: (.*)$/.exec(block);
+        if (event) yield { name: event[1], data: JSON.parse(event[2]) } as ChatEvent;
+      }
+    }
+  }
+
   /** The address of an export, for a download link; the session cookie goes with it. */
   worldExportUrl(
     what: "facts" | "vocabulary",
@@ -1999,7 +2252,12 @@ export class ScfApiClient {
   }
 
   /** Functional conflicts and reasoning violations at a world time. */
-  listWorldConflicts(query?: { at?: string }): Promise<ConflictsOut> {
+  listWorldConflicts(query?: {
+    at?: string;
+    sort?: "oldest";
+    limit?: number;
+    offset?: number;
+  }): Promise<ConflictsOut> {
     return this.request<ConflictsOut>("/world/conflicts", {
       query: query as RequestOptions["query"],
     });
@@ -2032,21 +2290,62 @@ export class ScfApiClient {
     });
   }
 
+  /** How much waits for a person, by queue. */
+  getWorldQueue(): Promise<WorldQueueOut> {
+    return this.request("/world/queue");
+  }
+
+  /** Facts with their evidence, oldest first; `doubtful` ones have little confidence. */
+  listWorldFacts(query: {
+    doubtful?: boolean;
+    limit?: number;
+    offset?: number;
+  }): Promise<WorldFactsOut> {
+    return this.request("/world/facts", { query });
+  }
+
+  /** Say that a low-confidence fact is right, so that it leaves its queue. */
+  confirmWorldFact(factId: string): Promise<unknown> {
+    return this.request(`/world/facts/${encodeURIComponent(factId)}/confirm`, {
+      method: "POST",
+    });
+  }
+
+  /** The background work that runs, failed or waits. */
+  listWorldJobs(query?: { offset?: number }): Promise<WorldJobsOut> {
+    return this.request("/world/jobs", { query: { ...query } });
+  }
+
+  /** Start background work again, or stop it (admin). */
+  changeWorldJob(
+    job: Pick<WorldJobOut, "kind" | "id">,
+    change: "retry" | "cancel",
+  ): Promise<unknown> {
+    return this.request(
+      `/world/jobs/${job.kind}/${encodeURIComponent(job.id)}/${change}`,
+      { method: "POST" },
+    );
+  }
+
+  /** What changed in the world model and who did it, newest first. */
+  listWorldActivity(query?: { offset?: number }): Promise<WorldActivityListOut> {
+    return this.request("/world/activity", { query: { ...query } });
+  }
+
+  /** Decide up to 100 suggestions; one that fails leaves the rest be. */
+  decideWorldProposals(
+    decisions: { proposal_id: string; accept: boolean; reason?: string }[],
+  ): Promise<{ items: WorldOneDecided[] }> {
+    return this.request("/world/proposals/decisions", {
+      method: "POST",
+      body: { decisions },
+    });
+  }
+
   /** The proposal review queue, newest first, optionally by status. */
   listWorldProposals(query?: WorldProposalQuery): Promise<ProposalListOut> {
     return this.request<ProposalListOut>("/world/proposals", {
       query: query as RequestOptions["query"],
-    });
-  }
-
-  /** The words that wait for a link or a place in the vocabulary, most used first. */
-  listWorldWords(): Promise<ProposalListOut> {
-    return this.request("/world/proposals", {
-      query: {
-        status: "proposed",
-        kind: ["link", "vocabulary"],
-        sort: "uses",
-      },
     });
   }
 
@@ -2101,6 +2400,57 @@ export class ScfApiClient {
   ): Promise<WorldRuleMatchesOut> {
     return this.request(`/world/rules/${encodeURIComponent(key)}/matches`, {
       query: query as RequestOptions["query"],
+    });
+  }
+
+  /** The workspace's scenarios, the last changed first. */
+  listWorldScenarios(): Promise<{ items: WorldScenarioOut[] }> {
+    return this.request("/world/scenarios");
+  }
+
+  createWorldScenario(body: WorldScenarioIn): Promise<WorldScenarioDetailOut> {
+    return this.request("/world/scenarios", { method: "POST", body });
+  }
+
+  getWorldScenario(id: string): Promise<WorldScenarioDetailOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}`);
+  }
+
+  updateWorldScenario(
+    id: string,
+    body: WorldScenarioIn,
+  ): Promise<WorldScenarioDetailOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body,
+    });
+  }
+
+  deleteWorldScenario(id: string): Promise<void> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  }
+
+  /** Set all the changes of a scenario, in place of those before. */
+  setWorldScenarioChanges(
+    id: string,
+    changes: WorldScenarioChangeIn[],
+  ): Promise<WorldScenarioDetailOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}/changes`, {
+      method: "PUT",
+      body: { changes },
+    });
+  }
+
+  getWorldScenarioResult(id: string): Promise<WorldScenarioResultOut> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}/result`);
+  }
+
+  /** Suggest its changes for real. Somebody else decides on each. */
+  suggestWorldScenario(id: string): Promise<{ proposal_ids: string[] }> {
+    return this.request(`/world/scenarios/${encodeURIComponent(id)}/suggest`, {
+      method: "POST",
     });
   }
 
@@ -2186,6 +2536,38 @@ export class ScfApiClient {
   /** What is wrong with the vocabulary as a whole. */
   checkWorldVocabulary(): Promise<{ items: WorldVocabularyProblemOut[] }> {
     return this.request("/world/ontology/check");
+  }
+
+  listWorldVocabularyPacks(): Promise<{ items: WorldVocabularyPackOut[] }> {
+    return this.request("/world/ontology/packs");
+  }
+
+  listWorldVocabularyImports(): Promise<WorldVocabularyImportsOut> {
+    return this.request("/world/ontology/imports");
+  }
+
+  /** What importing a pack or a file would do. Changes nothing. */
+  previewWorldVocabulary(
+    body: WorldVocabularySource,
+  ): Promise<WorldVocabularyPreviewOut> {
+    return this.request("/world/ontology/imports/preview", {
+      method: "POST",
+      body,
+    });
+  }
+
+  /** Import it as previewed; 409 when the vocabulary changed since. */
+  importWorldVocabulary(
+    body: WorldVocabularyImportIn,
+  ): Promise<WorldVocabularyImportOut> {
+    return this.request("/world/ontology/imports", { method: "POST", body });
+  }
+
+  /** Remove what an import added; 409 when any of it is in use. */
+  takeOutWorldVocabulary(id: string): Promise<void> {
+    return this.request(`/world/ontology/imports/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
   }
 }
 

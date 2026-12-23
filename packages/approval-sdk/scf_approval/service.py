@@ -11,7 +11,7 @@ from __future__ import annotations
 import builtins
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -222,8 +222,12 @@ class ApprovalService:
             project_id=project_id,
             agent_run_id=agent_run_id,
         )
+        # shortcut: a pr gate costs one read of its runners; read them together if queues grow.
+        refusals = {
+            r.id: self._refusal(actor, r) for r in rows if mine or r.status is GateStatus.PENDING
+        }
         if mine:
-            rows = [r for r in rows if self._can_resolve(actor, r)]
+            rows = [r for r in rows if refusals[r.id] is None]
         rows.sort(
             key=lambda r: (
                 -risk_rank(r.risk_level),
@@ -237,9 +241,12 @@ class ApprovalService:
                 status=r.status,
                 title=r.title or f"{r.gate_type.value} approval",
                 project_id=r.project_id,
+                task_id=r.task_id,
+                workflow_run_id=r.workflow_run_id,
                 risk_level=r.risk_level,
                 requested_actor=r.requested_actor,
                 requested_at=r.requested_at,
+                cannot_decide=refusals.get(r.id),
             )
             for r in rows
         ]
@@ -252,10 +259,9 @@ class ApprovalService:
         status: GateStatus = GateStatus.PENDING,
         mine: bool = False,
     ) -> int:
-        """Nav-badge count — matches the inbox length by construction."""
-        return len(
-            await self.list(workspace_id=workspace_id, actor=actor, status=status, mine=mine)
-        )
+        """Nav-badge count: the inbox length, by the same read and the same rule."""
+        rows = await self._repo.list(workspace_id=workspace_id, status=status)
+        return sum(not mine or self._refusal(actor, r) is None for r in rows)
 
     async def get_context(
         self, approval_id: uuid.UUID, *, workspace_id: uuid.UUID, session: Any = None
@@ -372,7 +378,7 @@ class ApprovalService:
         *,
         workspace_id: uuid.UUID,
         session: Any = None,
-        before_decision: Callable[[ApprovalRequest], None] | None = None,
+        before_decision: Callable[[ApprovalRequest], Awaitable[None] | None] | None = None,
     ) -> ApprovalResolution:
         """Record one reviewer's decision and run the gate's resolution hook.
 
@@ -395,7 +401,9 @@ class ApprovalService:
 
         self._authorizer.check(actor, request, decision)
         if before_decision is not None:
-            before_decision(request)
+            waiting = before_decision(request)
+            if waiting is not None:
+                await waiting
 
         assert actor.id is not None  # guaranteed: authorizer requires kind == "user"
         await self._repo.add_decision(
@@ -658,14 +666,15 @@ class ApprovalService:
             return self._registry.provider(request.gate_type).available_actions(request)
         return default_actions(request.gate_type)
 
-    def _can_resolve(self, actor: Principal, request: ApprovalRequest) -> bool:
+    def _refusal(self, actor: Principal, request: ApprovalRequest) -> str | None:
+        """Why ``actor`` may not decide ``request``; ``None`` when they may."""
         try:
             self._authorizer.check(
                 actor, request, ApprovalDecisionRequest(decision=ApprovalAction.APPROVE)
             )
-        except AuthorizationError:
-            return False
-        return True
+        except AuthorizationError as err:
+            return err.reason
+        return None
 
     async def _partial_approval(
         self,

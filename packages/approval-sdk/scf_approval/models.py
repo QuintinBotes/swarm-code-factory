@@ -202,9 +202,13 @@ class ApprovalSummary(BaseModel, _Provenance):
     status: GateStatus
     title: str
     project_id: UUID | None = None
+    task_id: UUID | None = None
+    workflow_run_id: UUID | None = None
     risk_level: str = "info"
     requested_actor: str = "system"
     requested_at: datetime | None = None
+    #: Why the caller may not decide this pending gate; ``None`` when they may.
+    cannot_decide: str | None = None
 
 
 class ApprovalDecisionRequest(BaseModel):
@@ -216,6 +220,8 @@ class ApprovalDecisionRequest(BaseModel):
 
     decision: ApprovalAction
     note: str | None = None
+    #: On a run's ``spec`` gate: the world-model facts the person had on the screen (#775).
+    fact_ids: list[UUID] | None = Field(default=None, max_length=30)
 
     @field_validator("note")
     @classmethod

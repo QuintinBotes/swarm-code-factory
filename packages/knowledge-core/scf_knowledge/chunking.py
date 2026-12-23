@@ -30,10 +30,13 @@ policy/AGENTS.md 1.5, spec/plan/validation 1.4, summary 1.2, default 1.0.
 from __future__ import annotations
 
 import ast
+import csv
 import hashlib
+import io
 import os
 import re
 import sys
+import textwrap
 from dataclasses import dataclass, field
 
 from scf_contracts.constants import CHUNK_TYPE_WEIGHTS
@@ -45,16 +48,20 @@ from scf_knowledge.treesitter_chunking import (
     language_for_path,
     treesitter_available,
 )
+from scf_reader.marks import markdown_table
 
 __all__ = [
+    "CELL_END_RE",
     "CHUNKER_VERSION",
     "DEFAULT_MAX_CHARS",
+    "TABLE_RULE_RE",
     "TREE_SITTER_LANGUAGES",
     "chunk_code",
     "chunk_file",
     "chunk_markdown",
     "chunk_paragraphs",
     "classify_path",
+    "csv_to_markdown",
     "treesitter_available",
     "weight_for",
 ]
@@ -69,6 +76,18 @@ DEFAULT_MAX_CHARS: int = 1200
 # from group(2) in code below, which is linear.
 _HEADING_RE = re.compile(r"^[ ]{0,3}(#{1,6})[ \t]+(\S.*)$")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+#: Markdown, and what the file reader turns into it (#784).
+_MARKDOWN_SUFFIXES = (".md", ".mdx", ".mdc", ".markdown", ".pdf", ".docx", ".pptx", ".xlsx", ".csv")
+#: The row of dashes under a table's heading row, and what ends a cell.
+TABLE_RULE_RE = re.compile(r"^(?=[^|]*\|)(?=[^-]*-)[\s|:-]+$")
+CELL_END_RE = re.compile(r"(?<!\\)\|")
+#: A quoted cell of a CSV file, with what stands before it.
+_QUOTED_RE = re.compile(r'(^|[,;\t|\n])"(?:[^"]|"")*(?:"|$)')
+#: Where in a file that isn't text itself what follows is from (``scf_reader.marks``).
+_MARK_RE = re.compile(
+    r"^<!-- (?:(?P<kind>page|slide) (?P<number>\d{1,6})"
+    r"|sheet (?P<sheet>.+) (?P<cells>[A-Z]+\d+:[A-Z]+\d+)) -->$"
+)
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 # A top-level front-matter key (no indentation), and a body line that starts
 # exactly with `Status:` or `**Status:**` (never a list item or a quote).
@@ -79,12 +98,15 @@ _DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 #: Joins the path and headings in a chunk's breadcrumb line (U+203A, spec J §2.4.1).
 _CRUMB_SEP = " \u203a "
 
+#: The longest name of a sheet that every chunk of it carries.
+MAX_SHEET_CHARS = 100
+
 #: Longest document status carried in every chunk's breadcrumb line.
 _MAX_STATUS_CHARS = 120
 
 #: Bumped whenever chunk output changes, so syncs that skip unchanged
 #: resources (the MCP ledger) re-chunk each of them once.
-CHUNKER_VERSION = 6
+CHUNKER_VERSION = 7
 
 # File extensions treated as source code for path classification.
 _CODE_EXTENSIONS: frozenset[str] = frozenset(
@@ -376,7 +398,7 @@ def _chunk_python_ast(path: str, src: str, language: str) -> list[Chunk]:
 def _split_markdown_blocks(lines: list[str]) -> list[tuple[int, int]]:
     """Return inclusive 0-based ``(start, end)`` spans for each markdown block.
 
-    A block is a heading line, a blank-line-separated paragraph, or a fenced
+    A block is a heading line, a mark of a place, a blank-line-separated paragraph, or a fenced
     code block (kept whole — blank lines and headings inside a fence do not
     split it).
     """
@@ -407,7 +429,7 @@ def _split_markdown_blocks(lines: list[str]) -> list[tuple[int, int]]:
             flush(i)
             i += 1
             continue
-        if _HEADING_RE.match(line):
+        if _HEADING_RE.match(line) or _MARK_RE.match(line):
             flush(i)
             blocks.append((i, i))
             i += 1
@@ -419,6 +441,15 @@ def _split_markdown_blocks(lines: list[str]) -> list[tuple[int, int]]:
     return blocks
 
 
+def _is_table_head(lines: list[str], at: int) -> bool:
+    """Whether the heading row of a table is at ``at``, with the row of dashes below it."""
+    return "|" in lines[at] and at + 1 < len(lines) and bool(TABLE_RULE_RE.match(lines[at + 1]))
+
+
+def _size(lines: list[str]) -> int:
+    return sum(map(len, lines)) + len(lines) - 1
+
+
 def _split_long_block(
     block_lines: list[str], base_line: int, max_chars: int
 ) -> list[tuple[str, int, int]]:
@@ -426,30 +457,96 @@ def _split_long_block(
 
     A single line longer than ``max_chars`` (minified code, one-line JSON) is cut
     by characters, every piece keeping that line's number (#570, #586).
+    Every piece of a table starts with its heading row, which is shortened when it takes over
+    half of the room, and a row that is too long is cut inside its longest cell (#784);
+    ``start`` and ``end`` are then of the rows alone.
     """
     pieces: list[tuple[str, int, int]] = []
     buffer: list[str] = []
+    start = base_line
     length = 0
-    for line_no, line in enumerate(block_lines, base_line):
-        if buffer and length + 1 + len(line) > max_chars:
-            pieces.append(("\n".join(buffer), line_no - len(buffer), line_no - 1))
+    head: list[str] = []  # what leads the pieces after the first
+    rows_from = 0
+
+    def flush(end: int) -> None:
+        nonlocal buffer
+        # A heading row without a row under it goes with the row that comes next.
+        if head and end + 1 >= base_line + rows_from and buffer[-2:] == head:
+            buffer, end = buffer[:-2], end - 2
+        if any(line.strip() for line in buffer):
+            pieces.append(("\n".join(buffer), start, end))
+        buffer = []
+
+    for i, line in enumerate(block_lines):
+        line_no = base_line + i
+        if head and i >= rows_from and "|" not in line:
+            head = []
+        needed = len(line)
+        if not head and _is_table_head(block_lines, i):
+            whole, rows_from = block_lines[i : i + 2], i + 2
+            head = _short_head(whole, max_chars // 2)
+            if head == whole:
+                needed = _size(head)
+        if head and i == rows_from and len(buffer) == 1:  # a row of dashes with no names above
             buffer = []
-        if len(line) > max_chars:
-            pieces.extend(
-                (line[i : i + max_chars], line_no, line_no) for i in range(0, len(line), max_chars)
-            )
+        lead = head if i >= rows_from else []
+        if buffer and length + 1 + needed > max_chars:
+            flush(line_no - 1)
+        room = max_chars - (_size(lead) + 1 if lead else 0)
+        if len(line) > room:
+            parts = _split_row(line, room) if lead else _by_chars(line, room)
+            pieces.extend(("\n".join([*lead, part]), line_no, line_no) for part in parts)
             continue
-        length = len(line) + (length + 1 if buffer else 0)
+        if not buffer:
+            buffer, start = list(lead), line_no
+            length = _size(lead) if lead else -1
+        length += 1 + len(line)
         buffer.append(line)
     if buffer:
-        end = base_line + len(block_lines) - 1
-        pieces.append(("\n".join(buffer), end - len(buffer) + 1, end))
+        pieces.append(("\n".join(buffer), start, base_line + len(block_lines) - 1))
     return pieces
 
 
+def _short_head(head: list[str], room: int) -> list[str]:
+    """A table's heading row and the dashes under it in at most ``room``: long names are cut.
+
+    shortcut: nothing for a table with too many columns for four letters each (over about 50);
+    split it by column once such tables turn up.
+    """
+    if _size(head) <= room:
+        return head
+    names = [name.strip() for name in CELL_END_RE.split(head[0].strip())]
+    names = names[not names[0] : len(names) - (not names[-1])]
+    left = room - 7 * len(names) - 3  # the bars, spaces and dashes
+    if not names or (width := left // len(names)) < 4:
+        return []
+    longest = max(map(len, names))
+    while width < longest and sum(min(len(name), width + 1) for name in names) <= left:
+        width += 1
+    names = [n if len(n) <= width else n[: width - 1].rstrip("\\ ") + "\u2026" for n in names]
+    return ["| " + " | ".join(names) + " |", "|" + "---|" * len(names)]
+
+
+def _by_chars(line: str, room: int) -> list[str]:
+    return [line[i : i + room] for i in range(0, len(line), room)]
+
+
+def _split_row(row: str, room: int) -> list[str]:
+    """A table's row as rows of at most ``room``: the longest cell in parts, the others whole."""
+    cells = CELL_END_RE.split(row)
+    longest = max(range(len(cells)), key=lambda i: len(cells[i]))
+    left = room - (len(row) - len(cells[longest])) - 2
+    if left < 20:  # the other cells take all the room
+        return _by_chars(row, room)
+    return [
+        "|".join([*cells[:longest], f" {part} ", *cells[longest + 1 :]])
+        for part in textwrap.wrap(cells[longest].strip(), left)
+    ]
+
+
 def _prose_language(path: str) -> str | None:
-    """``markdown`` for a markdown file; any other file has no known language."""
-    return "markdown" if path.lower().endswith((".md", ".mdx", ".mdc", ".markdown")) else None
+    """``markdown`` for a file that is or is read as it; any other has no known language."""
+    return "markdown" if path.lower().endswith(_MARKDOWN_SUFFIXES) else None
 
 
 def chunk_paragraphs(
@@ -461,7 +558,8 @@ def chunk_paragraphs(
     """Chunk markdown/text into heading and paragraph chunks (no breadcrumb).
 
     The pre-section chunker, kept for callers that need each chunk to be a
-    verbatim slice of ``src`` (world-model evidence offsets). Each chunk's
+    verbatim slice of ``src`` (world-model evidence offsets), but for the heading row that
+    leads each part of a long table. Each chunk's
     ``chunk_type`` (and weight) is derived from ``path`` via :func:`classify_path`.
     Paragraph chunks carry the active heading breadcrumb in
     ``metadata['heading']`` / ``metadata['heading_path']`` for retrieval
@@ -477,6 +575,8 @@ def chunk_paragraphs(
     heading_stack: list[tuple[int, str]] = []
 
     for start, end in _split_markdown_blocks(lines):
+        if _MARK_RE.match(lines[start]):
+            continue
         block_lines = lines[start : end + 1]
         content = "\n".join(block_lines)
         if not content.strip():
@@ -626,6 +726,13 @@ def _not_prose(line: str) -> bool:
     )
 
 
+def _place(mark: re.Match[str]) -> dict[str, object]:
+    if mark["kind"]:
+        return {mark["kind"]: int(mark["number"])}
+    # A spreadsheet program allows 31 letters, a file any number.
+    return {"sheet": mark["sheet"][:MAX_SHEET_CHARS], "cells": mark["cells"]}
+
+
 def _fit_header(header: str, max_chars: int) -> tuple[str, int]:
     """``header``, shortened past half of ``max_chars``, and the body room left after it.
 
@@ -643,6 +750,7 @@ def _pack(
     units: list[tuple[int, int]],
     budget: int,
     *,
+    places: list[int] | None = None,
     heading_first: bool = False,
 ) -> list[tuple[str, int, int]]:
     """Group whole units into pieces of at most ``budget`` chars (``(text, start, end)``).
@@ -651,6 +759,7 @@ def _pack(
     boundaries, and a line over the budget by characters (#586).
     With ``heading_first``, ``units[0]`` is a heading that joins the unit
     after it rather than standing alone; it counts against the budget (#670).
+    No piece holds lines of two ``places``.
     """
     pieces: list[tuple[str, int, int]] = []
     current: tuple[int, int] | None = None
@@ -660,11 +769,13 @@ def _pack(
 
     for i, (unit_start, end) in enumerate(units):
         start = unit_start
-        if current is not None and len(text(current[0], end)) <= budget:
+        together = current is not None and (places is None or places[current[0]] == places[end])
+        if current is not None and together and len(text(current[0], end)) <= budget:
             current = (current[0], end)
             continue
         if current is not None and heading_first and i == 1:
-            start = current[0]  # the lone heading travels with this unit
+            if together:
+                start = current[0]  # the lone heading travels with this unit
         elif current is not None:
             pieces.append((text(*current), *current))
         current = None
@@ -700,6 +811,9 @@ def chunk_markdown(
     amendment-heading date; the parenthesis is omitted when there is
     neither. ``metadata['heading']`` / ``metadata['heading_path']`` carry the
     breadcrumb too; ``start_line``/``end_line`` span the body after it.
+
+    A mark such as ``<!-- page 12 -->`` ends a chunk and isn't part of any; those after it
+    have ``page``, ``slide``, or ``sheet`` and ``cells`` in their metadata (#784).
     """
     if not src.strip():
         return []
@@ -711,7 +825,13 @@ def chunk_markdown(
     root = _Section(level=0, title=None)
     stack = [root]
     headings: list[str] = []
+    marks: list[dict[str, object]] = [{}]
+    places = [0] * len(lines)  # for each line, which of the marks it comes after
     for start, end, heading in _units(lines):
+        if mark := _MARK_RE.match(lines[start]):
+            marks.append(_place(mark))
+            continue
+        places[start : end + 1] = [len(marks) - 1] * (end + 1 - start)
         if heading is None:
             stack[-1].units.append((start, end))
             continue
@@ -754,6 +874,8 @@ def chunk_markdown(
             }
         units = list(section.units)
         span = section.span()
+        if carry is not None and span and places[carry] != places[span[0]]:
+            carry = None  # its title is in the breadcrumb
         if carry is not None and units and span:
             units[0] = (carry, units[0][1])
             span = (carry, span[1])
@@ -764,7 +886,8 @@ def chunk_markdown(
             # Headings with no body anywhere below: the first opens the next section.
             return units[0][0]
         # The preamble (level 0) never absorbs the sections after it.
-        if section.level > 0 and span and len(whole) <= budget:
+        fits = len(whole) <= budget
+        if section.level > 0 and span and fits and places[span[0]] == places[span[1]]:
             pieces = [(whole, span[0], span[1])]
             children = []
             carry = None
@@ -772,9 +895,10 @@ def chunk_markdown(
             carry = units[0][0]  # a heading with only subsections opens the first one
         else:
             carry = None
-            pieces = _pack(lines, units, budget, heading_first=section.level > 0)
+            pieces = _pack(lines, units, budget, places=places, heading_first=section.level > 0)
         for body, start, end in pieces:
             content = f"{header}\n{body}"
+            place = marks[places[start]]
             chunks.append(
                 Chunk(
                     content=content,
@@ -785,8 +909,9 @@ def chunk_markdown(
                     language=_prose_language(path),
                     symbol=section.title,
                     weight=weight,
-                    content_hash=_hash(content),
-                    metadata=dict(metadata),
+                    # The same words on another page are another passage.
+                    content_hash=_hash(f"{content}\0{place}" if place else content),
+                    metadata={**metadata, **place},
                 )
             )
         for i, child in enumerate(children):
@@ -821,4 +946,29 @@ def chunk_file(path: str, src: str, *, max_chars: int = DEFAULT_MAX_CHARS) -> li
     block_language = language or _BLOCK_LANGUAGES.get(os.path.splitext(path)[1].lower())
     if block_language is not None:
         return _cap_code(_chunk_blocks(path, src, block_language, max_chars), max_chars)
+    if path.lower().endswith(".csv"):
+        src = csv_to_markdown(src)
     return chunk_markdown(path, src, max_chars=max_chars)
+
+
+def csv_to_markdown(text: str) -> str:
+    """A CSV file as one Markdown table, whose first row is the heading (#784).
+
+    A file that is no table, or not one that can be read, stays as it is. It needs no file
+    reader: only the standard library looks at it.
+    """
+    try:
+        rows = list(csv.reader(io.StringIO(text), delimiter=_delimiter(text[:4096])))
+    except csv.Error:
+        return text
+    return markdown_table(rows) if max(map(len, rows), default=0) > 1 else text
+
+
+def _delimiter(sample: str) -> str:
+    """What ends a cell: that which is in every one of the first rows, or else the most often.
+
+    Not ``csv.Sniffer``, which takes seconds for a few hundred odd quotes.
+    """
+    rows = _QUOTED_RE.sub(r"\1", sample).splitlines()[:20]
+    counts = {mark: [row.count(mark) for row in rows if row.strip()] for mark in ",;\t|"}
+    return max(counts, key=lambda mark: (min(counts[mark], default=0), sum(counts[mark])))

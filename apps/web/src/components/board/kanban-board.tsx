@@ -3,7 +3,7 @@
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import Link from "next/link";
 
-import type { TaskDTO, TaskStatus } from "@/lib/api/types";
+import type { ApprovalSummary, TaskDTO, TaskStatus } from "@/lib/api/types";
 import {
   PRIORITY_LABELS,
   STATUS_COLUMNS,
@@ -15,11 +15,14 @@ import {
 } from "@/lib/board/status";
 import { cn } from "@/lib/utils";
 
+import { TaskApprovals } from "./task-approvals";
+
 export interface KanbanBoardProps {
   tasks: TaskDTO[];
+  /** The pending approvals; a card links to those of its task. */
+  approvals?: ApprovalSummary[];
   /** Fired when a card is moved to an adjacent column. */
   onStatusChange?: (taskId: string, status: TaskStatus) => void;
-  onSelect?: (task: TaskDTO) => void;
   /** Restrict the visible columns (defaults to the full workflow order). */
   columns?: readonly TaskStatus[];
 }
@@ -31,8 +34,8 @@ export interface KanbanBoardProps {
  */
 export function KanbanBoard({
   tasks,
+  approvals,
   onStatusChange,
-  onSelect,
   columns = STATUS_COLUMNS,
 }: KanbanBoardProps) {
   const grouped = groupByStatus(tasks);
@@ -70,8 +73,8 @@ export function KanbanBoard({
                   <KanbanCard
                     key={task.id}
                     task={task}
+                    approvals={approvals}
                     onStatusChange={onStatusChange}
-                    onSelect={onSelect}
                   />
                 ))
               )}
@@ -85,11 +88,11 @@ export function KanbanBoard({
 
 interface KanbanCardProps {
   task: TaskDTO;
+  approvals?: ApprovalSummary[];
   onStatusChange?: (taskId: string, status: TaskStatus) => void;
-  onSelect?: (task: TaskDTO) => void;
 }
 
-function KanbanCard({ task, onStatusChange, onSelect }: KanbanCardProps) {
+function KanbanCard({ task, approvals, onStatusChange }: KanbanCardProps) {
   const status = statusOf(task);
   const back = prevStatus(status);
   const forward = nextStatus(status);
@@ -100,13 +103,8 @@ function KanbanCard({ task, onStatusChange, onSelect }: KanbanCardProps) {
       data-testid={`card-${taskId ?? task.title}`}
       className="rounded-md border border-border bg-background p-2 shadow-sm"
     >
-      <button
-        type="button"
-        onClick={() => onSelect?.(task)}
-        className="block w-full rounded text-left text-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {task.title}
-      </button>
+      <h3 className="text-sm font-medium">{task.title}</h3>
+      <TaskApprovals task={task} approvals={approvals} />
       {task.last_run ? (
         <p className="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
           <Link

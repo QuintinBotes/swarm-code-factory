@@ -22,7 +22,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 import scf_api.auth.service as auth_service_module
@@ -98,8 +98,11 @@ def cli(
 ) -> Callable[..., tuple[int, str, str]]:
     monkeypatch.setattr(cli_mod, "_db_session_factory", lambda: factory)
 
-    def _run(email: str = "first@acme.test", workspace: str = "acme") -> tuple[int, str, str]:
-        code = cli_mod.main(["admin", "sign-in-link", "--workspace", workspace, "--email", email])
+    def _run(
+        email: str = "first@acme.test", workspace: str | None = "acme"
+    ) -> tuple[int, str, str]:
+        named = [] if workspace is None else ["--workspace", workspace]
+        code = cli_mod.main(["admin", "sign-in-link", *named, f"--email={email}"])
         out, err = capsys.readouterr()
         return code, out, err
 
@@ -286,6 +289,31 @@ def test_an_unknown_workspace_is_refused(
     code, _, err = cli(workspace="nope")
     assert code != 0 and "nope" in err
     assert counts(factory) == (0, 0)
+
+
+def test_the_workspace_may_be_left_out_only_when_one_exists(
+    cli: Callable[..., tuple[int, str, str]], factory: sessionmaker[Session]
+) -> None:
+    code, _, err = cli(workspace=None)
+    assert code != 0 and "--workspace" in err and "acme, globex" in err
+    assert counts(factory) == (0, 0)
+
+    with factory() as session:
+        session.delete(session.get_one(Workspace, OTHER_WS))
+        session.commit()
+    code, out, err = cli(workspace=None)
+    assert code == 0, err
+    assert link_of(out)
+    with factory() as session:
+        assert session.scalars(select(SignInLink)).one().workspace_id == WS
+
+    with factory() as session:
+        session.execute(delete(SignInLink))
+        session.execute(delete(User))
+        session.execute(delete(Workspace))
+        session.commit()
+    code, _, err = cli(workspace=None)
+    assert code != 0 and "none exists" in err
 
 
 @pytest.mark.parametrize("protocol", ["oidc", "saml"])

@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
-from scf_db.models.world import WorldCheck, WorldPhraseLink
+from scf_db.models.world import WorldCheck, WorldPhraseLink, WorldTableLink
 from scf_world.identity import ancestors
 from scf_world.ledger import (
     ClassDef,
@@ -269,9 +269,20 @@ def retarget(
             world.session.delete(link)
         else:
             link.target_key, link.target_fingerprint = to.key, target_fingerprint(to)
+    for table in world.session.scalars(
+        select(WorldTableLink).where(WorldTableLink.workspace_id == workspace_id)
+    ):
+        if kind == "relation":
+            meant = {c: to.key if to and r == key else r for c, r in table.columns.items()}
+            table.columns = {c: r for c, r in meant.items() if to or r != key}
+        elif table.type_key == key and to is None:
+            world.session.delete(table)
+        elif table.type_key == key and to is not None:
+            table.type_key = to.key
     linked = {row.phrase_norm for row in world.repository.phrase_links(workspace_id)}
+    checks = _checks(world, workspace_id)
     for proposal in _pending(world, workspace_id):
-        if (proposal.payload["kind"], proposal.payload["target_key"]) != (kind, key):
+        if _aim(proposal) != (kind, key):
             continue
         world.repository.decide_proposal(
             workspace_id,
@@ -282,14 +293,40 @@ def retarget(
             fact_id=None,
             now=world._now(),
         )
-        if proposal.payload["phrase"] not in linked:
+        if proposal.payload["kind"] != kind:  # of a database's table or column
+            for judged in checks.values():
+                if judged.proposal_id == proposal.id:
+                    world.session.delete(judged)
+        elif proposal.payload["phrase"] not in linked:
             again.append(proposal.payload["phrase"])
-    checks = _checks(world, workspace_id)
     for phrase in set(again):
         check = checks.get(_check_key(kind, phrase))
         if check is not None:
             world.session.delete(check)
     world.session.flush()
+
+
+def _aim(proposal: ProposalData) -> tuple[str, str]:
+    """Whether a suggested link is to a kind or a relation, and which."""
+    kind = str(proposal.payload["kind"])
+    means = {"table": "class", "column": "relation"}
+    return means.get(kind, kind), str(proposal.payload["target_key"])
+
+
+def drop_targets(
+    world: WorldModelService, workspace_id: uuid.UUID, gone: Iterable[RelationDef | ClassDef]
+) -> None:
+    """The links to several relations and kinds that were removed go with them."""
+    named = {(link.kind, link.target_key) for link in world.repository.phrase_links(workspace_id)}
+    named |= {_aim(proposal) for proposal in _pending(world, workspace_id)}
+    for table in world.session.scalars(
+        select(WorldTableLink).where(WorldTableLink.workspace_id == workspace_id)
+    ):
+        named |= {("class", table.type_key), *(("relation", key) for key in table.columns.values())}
+    for entry in gone:
+        kind: LinkKind = "class" if isinstance(entry, ClassDef) else "relation"
+        if (kind, entry.key) in named:
+            retarget(world, workspace_id, kind, entry.key, None)
 
 
 def _pending(world: WorldModelService, workspace_id: uuid.UUID) -> list[ProposalData]:
@@ -567,8 +604,9 @@ def _quotes(
     return tuple(dict.fromkeys(q.quote for rows in quotes.values() for q in rows))[:QUOTES_SHOWN]
 
 
-def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
-    """Link the words that are a relation's or kind's own key or label; how many."""
+def _own_words(world: WorldModelService, workspace_id: uuid.UUID) -> dict[tuple[str, str], str]:
+    """The key or label of each relation and kind that still has to be linked to it, by kind
+    and phrase. Not one that two of them have, or that a person decided on."""
     linked = {(row.kind, row.phrase_norm) for row in world.repository.phrase_links(workspace_id)}
     checks = _checks(world, workspace_id)
     named: dict[tuple[str, str], set[str]] = {}
@@ -576,19 +614,46 @@ def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
         for key, target in _vocabulary(world, workspace_id, kind).items():
             for name in (key, normalise_phrase(target.label)):
                 named.setdefault((kind, name), set()).add(key)
+
+    def decided(kind: str, phrase: str) -> bool:
+        check = checks.get(_check_key(kind, phrase))
+        return check is not None and check.decided_by is not None
+
+    return {
+        word: next(iter(targets))
+        for word, targets in named.items()
+        if len(targets) == 1 and word not in linked and not decided(*word)
+    }
+
+
+def meanings(world: WorldModelService, workspace_id: uuid.UUID) -> dict[str, tuple[str, bool]]:
+    """The relation each phrase stands for, or will at the next refresh, and whether the other
+    way round."""
+    own = {
+        phrase: (key, False)
+        for (kind, phrase), key in _own_words(world, workspace_id).items()
+        if kind == "relation"
+    }
+    return own | {
+        row.phrase_norm: (row.target_key, row.inverse)
+        for row in world.repository.phrase_links(workspace_id)
+        if row.kind == "relation"
+    }
+
+
+def link_same_words(world: WorldModelService, workspace_id: uuid.UUID) -> int:
+    """Link the words that are a relation's or kind's own key or label; how many."""
+    own = _own_words(world, workspace_id)
     made = 0
     for kind, phrase in _used_words(world, workspace_id):
-        targets = named.get((kind, phrase), set())
-        check = checks.get(_check_key(kind, phrase))
-        decided = check is not None and check.decided_by is not None
-        if len(targets) != 1 or (kind, phrase) in linked or decided:
+        if (kind, phrase) not in own:
             continue
         make_link(
             world,
             workspace_id,
             kind=kind,
             phrase=phrase,
-            target_key=next(iter(targets)),
+            target_key=own[kind, phrase],
             inverse=False,
             decided_by=LINK_ACTOR,
         )

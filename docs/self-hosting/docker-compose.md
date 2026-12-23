@@ -24,12 +24,14 @@ first, see [quickstart.md](quickstart.md).
 | `redis` | `redis:7.4-alpine` | Queue, cache, and session store |
 | `api` | built from `deploy/docker/api.Dockerfile` | FastAPI application |
 | `worker` | built from `deploy/docker/worker.Dockerfile` | Celery worker (indexer, syncer, agent runner) and the stack's one beat scheduler (`-B`, see [Periodic jobs](#periodic-jobs-celery-beat)) |
+| `file-reader` | the `worker` image | Opens PDF and Office files, apart from everything else ([PDF and Office files](knowledge-sync.md#pdf-and-office-files)) |
 | `mcp-gateway` | built from `deploy/docker/mcp-gateway.Dockerfile` | MCP client manager |
 | `web` | built from `deploy/docker/web.Dockerfile` | Next.js frontend |
 | `caddy` | `caddy:2.8-alpine` | TLS termination and reverse proxy |
 | `autoheal` | `willfarrell/autoheal` | Restarts containers that fail their healthcheck |
 | `docker-proxy` | `tecnativa/docker-socket-proxy:0.3.0` | Read-only-socket, verb-restricted Docker API proxy — the only component near the raw Docker socket, used by `worker` to create/exec/inspect per-task sandbox containers |
 | `sandbox-proxy` | `ubuntu/squid:6.6-24.04_edge` | Allow-listing forward proxy (squid) — the only egress route for sandboxed agent containers on the `network: egress` sandbox mode and for a policy's dependency `setup` |
+| `run-docker-proxy` | the worker image (`python -m scf_worker.run_unit_proxy`) | The run containers' Docker API endpoint: forwards to `docker-proxy` only the calls a run makes for its own sandbox containers (see [Per-run execution](#per-run-execution)) |
 
 ## Hardening applied
 
@@ -42,12 +44,15 @@ The production file follows the spec's "Production Docker Compose Requirements":
 - **Resource limits** — CPU and memory limits on every container.
 - **Named volumes** for all stateful data (`db-data`, `redis-data`,
   `caddy-data`, `caddy-config`) — never bind mounts.
-- **Segmented networks** — seven networks: `edge`, `backend`, `data`, `mcp`,
-  `sandbox_ctl`, `sandbox_egress`, and `observability`. `data`, `sandbox_ctl`,
-  `sandbox_egress`, and `observability` are marked `internal` (no route to the
+- **Segmented networks** — nine networks: `edge`, `backend`, `data`, `mcp`,
+  `sandbox_ctl`, `file_reader`, `sandbox_egress`, `run_units` and `observability`. `data`,
+  `sandbox_ctl`, `file_reader`, `sandbox_egress`, and `observability` are marked `internal` (no route to the
   public internet): `data` isolates the database from the edge; `sandbox_ctl`
-  is `worker`'s private route to `docker-proxy`; `sandbox_egress` is the only
+  is `worker`'s private route to `docker-proxy`, and `file_reader` is how
+  `api` and `worker` reach the service of that name; `sandbox_egress` is the only
   route out for sandboxed agent containers, bridged by `sandbox-proxy`.
+  `run_units` holds only `api`, `run-docker-proxy` and the per-run containers
+  (see [Per-run execution](#per-run-execution)).
   `observability` is only populated when the `observability` Compose profile
   is enabled (`otel-collector`, `prometheus`, `grafana`, `loki`, `tempo`,
   `alertmanager`); `temporal-ui` similarly only starts under the `temporal`
@@ -132,7 +137,7 @@ its own one-replica `beat` Deployment instead (see [kubernetes.md](kubernetes.md
 | Dispatch due scheduled (cron) automation rules | every minute | none |
 | Dispatch, once, an automation trigger left unprocessed for `SCF_AUTOMATION_SWEEP_AFTER_SECONDS` (default 300); delete processed triggers after 30 days | 300s | none |
 | Reap orphaned sandbox containers | 300s | `SCF_SANDBOX_REAP_INTERVAL_SECONDS` |
-| Refresh stale sync-and-index MCP sources | 300s | `MCP_INDEX_POLL_SECONDS` |
+| Read knowledge sources again when their [refresh time](knowledge-sync.md#refresh-times) has come | 300s | `MCP_INDEX_POLL_SECONDS` |
 | Fail knowledge sync runs that reported no progress for `SCF_KNOWLEDGE_SYNC_STALE_SECONDS` (default 3600) | 300s | none |
 | Post due daily Slack digests ([details](../integrations/slack-digest.md)) | 300s | `SCF_SLACK_DIGEST_INTERVAL_SECONDS` |
 | Send due pages to Slack ([details](../integrations/slack-digest.md#pages)) | 60s | fixed |
@@ -197,6 +202,116 @@ to the worker once:
 ```bash
 docker compose -f deploy/docker-compose.yml run --rm --user root --entrypoint chown worker 1000:1000 /srv/scf/worktrees
 ```
+
+## Per-run execution
+
+With `SCF_RUN_EXECUTOR=docker` (the default, owner decision of 2026-11-15) an
+agent run's loop runs in a container of its own, started when the run is dispatched
+and removed after the run is closed out. To run the loop inside the worker's own
+container instead, set it explicitly in `.env`:
+
+```bash
+SCF_RUN_EXECUTOR=inline
+```
+
+**Which runs get a container.** Every agent run: `worker` launches those without a
+workflow, and `temporal-worker` the agent step of a workflow (every run that changes
+a repository), which waits for the container and leaves the pull request to the
+workflow. The workflow's checks, reviews and clarifier run in `temporal-worker`,
+their commands in sandbox containers as before. Two things differ from `inline`: a run
+container cannot store a recording (`SCF_RECORD_RUNS`), and the packages its
+policy's `setup` downloads are not kept for later runs. An automation line's
+agent stations do not run in a container of their own: they need `inline`, and read
+`not_configured` otherwise. A run over
+[several repositories](../trust-layer.md#one-run-over-several-repositories-381) needs
+`inline` too: with another executor it is refused at admission, with a message that names the
+setting. A task for an external runner starts no container.
+
+The development stack (`docker-compose.dev.yml`) and the single-user profile
+(`docker-compose.single-user.yml`) are unchanged and run the loop inline.
+
+**What a run container is.** It runs `python -m scf_worker.run_main RUN_ID
+WORKSPACE_ID` from the worker image (`SCF_RUN_IMAGE`) as its non-root user
+(uid 1000), with a read-only root filesystem and tmpfs scratch, every capability
+dropped, `no-new-privileges`, and the limits below. It carries the labels
+`scf.run_unit=true` and `scf.agent_run_id=<run>`, distinct from the
+`scf.sandbox=true` label of sandbox containers, so neither reaper touches the
+other's containers. It joins one network, `run_units` (`SCF_RUN_NETWORK`,
+default `scf_run_units`), which reaches the `api` service, `run-docker-proxy` and
+the internet (for the model provider). Change `SCF_RUN_NETWORK` only while no run is
+open: `worker` cleans up leftover run containers only on the network it is set to, so
+that it leaves those of another stack on the same daemon alone.
+
+**What it mounts.** Two directories of the `scf_repos` volume, at the paths
+`worker` sees them: its run's own area, `runs/<run>`, read-write, and the mirror
+of its run's repository, `mirrors/<workspace>/<owner>/<name>`, read-only (a run
+without a repository mounts no mirror). Before the container starts, `worker`
+clears any area left from an earlier launch of the run and clones that one mirror
+into it (`git clone --shared`, so the objects stay in the mirror), and the run
+creates its branch and checkout there. When it finishes, the run writes the commits it added to its branch to one
+`git bundle` file in its area (`SCF_RUN_BUNDLE`). At close-out, before delivery,
+`worker` copies that file out (a plain file only, at most 1 GiB), verifies it
+against its mirror and fetches the run's own branch from the copy, fast-forward
+only. It never reads the repositories in the area. A run that added no commit gets
+its branch at a commit the mirror already has. Close-out removes the area, also
+when the container is already gone, and each reconciliation pass deletes areas
+that belong to no open run (and no launch in progress) once they are older than
+the close-out lease. A run container cannot write a mirror, read another
+repository's mirror, or reach another run's area or another workspace's files,
+and every git call a run makes disables repository hooks.
+
+| Variable | Default | Bounds |
+|---|---|---|
+| `SCF_RUN_TIME_LIMIT` | `3600` | Seconds a run may take; past it plus `SCF_RUN_RECONCILE_GRACE_SECONDS`, the reconciler stops the container and escalates the run |
+| `SCF_RUN_CPUS` | `2.0` | CPUs |
+| `SCF_RUN_MEMORY_MB` | `2048` | Memory |
+| `SCF_RUN_PIDS_LIMIT` | `512` | Processes |
+| `SCF_RUN_TMPFS_MB` | `512` | Size of `/tmp` |
+
+**What it holds.** Only the names on the run process allow-list
+(`RUN_PROCESS_ALLOWED_ENV` in `apps/worker/scf_worker/run_main.py`): model
+access, the sandbox settings and its run's own short-lived token, used against
+`SCF_RUN_API_URL` (`http://api:8000`) to read the run's inputs and record its
+events and handoff. It never holds the database credential, the master secret
+key, the source-control application key or webhook secrets, and it cannot reach
+`db`, `redis` or `docker-proxy`. Delivery and tracker write-back stay in
+`worker`, after the run container exits.
+
+**Its daemon endpoint.** A run creates its sandbox containers through
+`run-docker-proxy`, never `docker-proxy`, which allows exec into any container,
+`worker` included. `run-docker-proxy` binds each caller to its own run: it serves
+a connection only when its source address is the `run_units` address of a running
+run container, which it looks up through `docker-proxy`, and takes the run from
+that container's `scf.agent_run_id` label. Run containers drop every
+capability, so none can send from another's address; any other caller is
+refused. For that run it allows only: creating a container named
+`scf-sbx-<run>` that carries the sandbox label and the run, from an allowed
+sandbox image, as a non-root user, with no network (a policy's `setup`, named
+`scf-setup-<run>.<registry>`, joins `sandbox_egress`), a read-only root, every
+capability dropped, no new privileges, resource limits and only directories of
+the run's area of `scf_repos` mounted; and inspect, start, stop, kill, wait,
+remove and non-root, unprivileged exec on sandbox containers labelled with the
+run (an exec without a user runs as the container's, which must not be root). A
+container or exec is named only by its full 64-hex ID, or the run's sandbox by
+its exact name, never by an ID prefix. It reads each request body strictly: a key
+repeated, or repeated with different case, is refused, every field must be one the
+sandbox providers send, and what it forwards is the checked document serialised
+again, never the bytes it received. Everything else gets `403`.
+
+**What it does not isolate.**
+
+- Environment values in a container create request, the run token and model
+  keys included, are visible to anything that can inspect containers on the
+  daemon (`worker`, and through `docker-proxy` anything on `sandbox_ctl`). Agent
+  commands cannot: sandbox containers have no route to either proxy, and
+  `run-docker-proxy` does not let a run inspect another run container.
+- It shares the host kernel, as any container does.
+
+If the daemon is unreachable or `SCF_RUN_IMAGE` is not on the host, the run is
+recorded as failed with that reason; it never falls back to running inline. On
+each reconciliation pass (`SCF_RUN_RECONCILE_INTERVAL_SECONDS`) the worker also
+removes run containers that no open run records, such as one left behind by a
+launch whose record was never stored.
 
 ## Known follow-ups
 

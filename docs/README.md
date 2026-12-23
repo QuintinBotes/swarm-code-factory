@@ -25,6 +25,7 @@ Start here and follow the path that fits you.
 | **[Paired test: watch and approve in tervin](./integrations/tervin-paired-test.md)** · **[tervin as a runner](./integrations/tervin-runner-paired-test.md)** | Step-by-step scripts a person follows on a Mac; not run yet |
 | **[Runner protocol](./architecture/runner-protocol.md)** | How an external runner leases a parked run and reports back; off by default |
 | **[Deploy providers and health checks](./integrations/deploy-providers.md)** | What a project deploys with, and what decides that the deploy worked |
+| **[Ask your own database](./integrations/databases.md)** | Connect a PostgreSQL database read-only, choose what may be read, and ask about it in chat |
 | **[A2A](./integrations/a2a.md)** | The Agent Card and the interface other agent platforms use to start and follow governed runs |
 | **[Runbooks](./runbooks)** | Live setup for GitHub App, model providers, reranker, MCP, and Slack |
 | **[Examples](../examples/README.md)** | Copy-paste, schema-validated policies, skills, workflows, MCP connectors, and specs |
@@ -39,9 +40,10 @@ Start here and follow the path that fits you.
 | **[Infrastructure as Code](./self-hosting/iac.md)** | OpenTofu apply for Hetzner + Cloudflare + Fly.io (dev/staging/prod) |
 | **[Local agent CLI provider](./self-hosting/local-cli-provider.md)** | Drive a locally installed `claude`/`codex` CLI instead of a BYOK API key (dev/self-host only) |
 | **[Knowledge sync from checkouts](./self-hosting/knowledge-sync.md)** | `SCF_KNOWLEDGE_SYNC_ROOT`, the mount the api and worker share, and the source and sync calls |
-| **[Backup](./self-hosting/backup.md)** · **[Restore](./self-hosting/restore.md)** · **[Upgrade](./self-hosting/upgrade.md)** · **[Rename to Swarm Code Factory](./self-hosting/rename-to-swarm-code-factory.md)** | Day-2 operations |
+| **[Backup](./self-hosting/backup.md)** · **[Restore](./self-hosting/restore.md)** · **[Recovery objectives](./self-hosting/recovery.md)** · **[Workspace data](./self-hosting/workspace-data.md)** · **[Upgrade](./self-hosting/upgrade.md)** · **[Rename to Swarm Code Factory](./self-hosting/rename-to-swarm-code-factory.md)** | Day-2 operations |
 | **[Observability](./self-hosting/observability.md)** · **[Reliability](./self-hosting/reliability.md)** · **[Performance](./self-hosting/performance.md)** | Running it well |
 | **[Troubleshooting](./self-hosting/troubleshooting.md)** | When something won't come up |
+| **[Retention](./self-hosting/retention.md)** | Delete old run logs and unused search content |
 
 ## Security
 

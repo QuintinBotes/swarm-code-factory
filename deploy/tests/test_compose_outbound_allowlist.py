@@ -31,6 +31,20 @@ def test_the_outbound_allowlist_reaches_the_api_and_every_worker(name: str) -> N
         )
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.single-user.yml"],
+)
+def test_the_vulnerability_lookup_settings_reach_every_worker(name: str) -> None:
+    services = yaml.safe_load(without_fallbacks((DEPLOY / name).read_text(encoding="utf-8")))[
+        "services"
+    ]
+    for worker in {"worker", "temporal-worker"} & services.keys():
+        environment = services[worker]["environment"]
+        assert environment.get("SCF_OSV_LOOKUP") == "${SCF_OSV_LOOKUP:-true}", worker
+        assert environment.get("SCF_OSV_MIRROR_DIR") == "${SCF_OSV_MIRROR_DIR:-}", worker
+
+
 def test_the_github_api_address_reaches_the_api_and_every_worker() -> None:
     """Delivery uses the same GitHub server as the API, whichever worker runs it."""
     text = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")

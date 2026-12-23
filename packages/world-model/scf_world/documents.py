@@ -35,9 +35,10 @@ from sqlalchemy.orm import Session, aliased
 
 from scf_contracts.redaction import redact_secrets
 from scf_db.models import KnowledgeSource, RetrievalChunk
-from scf_db.models.enums import ChunkType
+from scf_db.models.enums import ChunkType, KnowledgeSourceKind
 from scf_db.models.world import WorldAllowance, WorldDocument, WorldEvidence, WorldFact
 from scf_knowledge.removed import RemovalKey, Removals
+from scf_world.extraction import table_row
 from scf_world.reading import split_pages
 from scf_world.time import DocumentDate
 
@@ -48,11 +49,27 @@ RETRY_AFTER = (timedelta(minutes=1), timedelta(minutes=5), timedelta(minutes=25)
 #: How long a claimed document belongs to the reader that claimed it.
 LEASE = timedelta(minutes=35)
 
+#: Why a document waits for tomorrow, and why one is not read that an admin stopped (#771).
+LIMIT_REACHED = "the daily limit is reached"
+CANCELLED = "an admin cancelled it"
+
 #: How many versions of a document keep their text, where its source does not say.
 VERSIONS_KEPT = 5
 
 #: Read of what a source syncs; code and commits never are.
-_TEXT_SUFFIXES = (".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc")
+_TEXT_SUFFIXES = (
+    ".md",
+    ".mdx",
+    ".markdown",
+    ".txt",
+    ".rst",
+    ".adoc",
+    ".pdf",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".csv",
+)
 _MCP_TEXT = (None, "text/markdown", "text/x-markdown", "text/plain", "text/html")
 
 
@@ -129,16 +146,28 @@ def _source_documents(session: Session, source_id: uuid.UUID) -> list[tuple[str,
         )
         bodies: list[str] = []
         header = None
+        at = ""
         for piece in of_path:
             first, _, body = piece.content.partition("\n")
             repeated = first == header or first.startswith(path)
             bodies.append(body if repeated else piece.content)
             header = first
+            if (mark := _mark(piece.chunk_metadata or {})) != at:
+                at = mark
+                bodies.insert(-1, mark)
         text = "\n\n".join(body.strip("\n") for body in bodies)
         if text.strip():
             documents.append((max(piece.updated_at for piece in of_path), path, text))
     documents.sort(key=lambda doc: doc[0], reverse=True)
     return [(path, text) for _, path, text in documents]
+
+
+def _mark(place: Mapping[str, Any]) -> str:
+    """The line that says where in its file a piece is from (``scf_reader.marks``)."""
+    if "sheet" in place:
+        return f"<!-- sheet {place['sheet']} {place['cells']} -->"
+    kind = next((kind for kind in ("page", "slide") if kind in place), None)
+    return f"<!-- {kind} {place[kind]} -->" if kind else ""
 
 
 def content_hash(text: str) -> str:
@@ -185,6 +214,8 @@ def queue_documents(
         .with_for_update(skip_locked=True)
     )
     if source is None or not pages_per_day(source.config) or source.last_synced_at is None:
+        return 0
+    if source.kind is KnowledgeSourceKind.DOCUMENT:  # queued when it was added (#777)
         return 0
     world, synced = source.config["world"], source.last_synced_at.isoformat()
     if world.get("queued_sync") == synced:
@@ -275,7 +306,11 @@ def due_documents(
 
 @dataclass(frozen=True)
 class Claim:
-    """A document one reader holds: ``attempt`` tells it apart from any other's claim."""
+    """A document one reader holds.
+
+    ``lease_until`` tells it apart from any other's claim: attempts start again when a
+    person has a document read once more.
+    """
 
     document_id: uuid.UUID
     workspace_id: uuid.UUID
@@ -284,12 +319,13 @@ class Claim:
     text: str
     pages: tuple[str, ...]
     attempt: int
+    lease_until: datetime
 
     def held(self) -> ColumnElement[bool]:
         return and_(
             WorldDocument.id == self.document_id,
             WorldDocument.status == "running",
-            WorldDocument.attempts == self.attempt,
+            WorldDocument.lease_until == self.lease_until,
         )
 
 
@@ -315,7 +351,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     source = session.get(KnowledgeSource, row.knowledge_source_id) if row else None
     if row is None or source is None or row.text is None:
         return None
-    limit = pages_per_day(source.config)
+    limit, lease = pages_per_day(source.config), now + LEASE
     if not limit or not _changed(
         session,
         update(WorldDocument)
@@ -323,7 +359,7 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
         .values(
             status="running",
             attempts=WorldDocument.attempts + 1,
-            lease_until=now + LEASE,
+            lease_until=lease,
             next_attempt_at=None,
             error=None,
         ),
@@ -344,13 +380,15 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
     row.pages = len(pages)
     if row.attempts > len(RETRY_AFTER) + 1:
         row.status, row.error = "failed", "the reading was interrupted every time it was tried"
+    elif len(row.text) > MAX_DOCUMENT_CHARS:  # one added by hand keeps its text
+        row.status, row.error = "failed", f"longer than {MAX_DOCUMENT_CHARS:,} characters"
     elif len(pages) > limit:
         row.status = "failed"
         row.error = f"it has {len(pages)} pages, more than the daily limit of {limit}"
     elif not reserve(
         session, row.workspace_id, f"source:{source.id}", len(pages), limit=limit, now=now
     ):
-        row.status, row.error = "waiting", "the daily limit is reached"
+        row.status, row.error = "waiting", LIMIT_REACHED
         row.attempts -= 1
         row.next_attempt_at = datetime.combine(now.date() + timedelta(days=1), time(), UTC)
     if row.status != "running":
@@ -362,10 +400,11 @@ def claim_document(session: Session, document_id: uuid.UUID, *, now: datetime) -
         document_id,
         row.workspace_id,
         row.source_ref,
-        row.path or row.source_ref,
+        row.title or row.path or row.source_ref,
         row.text,
         pages,
         row.attempts,
+        lease,
     )
 
 
@@ -428,11 +467,27 @@ def set_pages_per_day(session: Session, source: KnowledgeSource, pages: int) -> 
         update(WorldDocument)
         .where(
             WorldDocument.knowledge_source_id == source.id,
-            WorldDocument.status.in_(("waiting", "failed")),
+            WorldDocument.status.in_(("waiting", "failed", "unread")),
             WorldDocument.text.is_not(None),
         )
         .values(status="pending", attempts=0, next_attempt_at=None, error=None)
     )
+
+
+def is_newest() -> ColumnElement[bool]:
+    """The newest version of its document."""
+    other = aliased(WorldDocument)
+    newer = select(other.id).where(
+        other.workspace_id == WorldDocument.workspace_id,
+        other.source_ref == WorldDocument.source_ref,
+        other.version > WorldDocument.version,
+    )
+    return ~newer.exists()
+
+
+def failed_readings() -> ColumnElement[bool]:
+    """The documents that are still there and whose newest version could not be read."""
+    return and_(WorldDocument.status == "failed", WorldDocument.deleted_at.is_(None), is_newest())
 
 
 def documents_of(
@@ -442,23 +497,34 @@ def documents_of(
     source_id: uuid.UUID | None,
     status: str | None,
     latest: bool = False,
+    failed_only: bool = False,
+    kind: KnowledgeSourceKind | None = None,
+    name: str | None = None,
     limit: int,
     offset: int,
 ) -> list[WorldDocument]:
-    """The workspace's documents, newest first; with ``latest``, one version of each."""
+    """The workspace's documents, newest first; with ``latest``, one version of each.
+
+    With ``failed_only``, those whose reading failed and that are still there, oldest first.
+    """
     stmt = select(WorldDocument).where(WorldDocument.workspace_id == workspace_id)
     if source_id is not None:
         stmt = stmt.where(WorldDocument.knowledge_source_id == source_id)
     if status is not None:
         stmt = stmt.where(WorldDocument.status == status)
-    if latest:
-        other = aliased(WorldDocument)
-        newer = select(other.id).where(
-            other.workspace_id == WorldDocument.workspace_id,
-            other.source_ref == WorldDocument.source_ref,
-            other.version > WorldDocument.version,
+    if kind is not None:
+        of_kind = select(KnowledgeSource.id).where(
+            KnowledgeSource.workspace_id == workspace_id, KnowledgeSource.kind == kind
         )
-        stmt = stmt.where(~newer.exists())
+        stmt = stmt.where(WorldDocument.knowledge_source_id.in_(of_kind))
+    if name:
+        shown = func.coalesce(WorldDocument.title, WorldDocument.path, WorldDocument.source_ref)
+        stmt = stmt.where(func.lower(shown).contains(name.lower(), autoescape=True))
+    if failed_only:
+        stmt = stmt.where(failed_readings()).order_by(WorldDocument.created_at, WorldDocument.id)
+        return list(session.scalars(stmt.limit(limit).offset(offset)))
+    if latest:
+        stmt = stmt.where(is_newest())
     stmt = stmt.order_by(WorldDocument.created_at.desc(), WorldDocument.id)
     return list(session.scalars(stmt.limit(limit).offset(offset)))
 
@@ -496,13 +562,53 @@ def fail_document(session: Session, claim: Claim, reason: str, *, now: datetime)
     )
 
 
+def cancel_document(session: Session, document_id: uuid.UUID) -> bool:
+    """Stop a reading, or keep it from starting. One that runs finds out at its next page.
+
+    Nothing of it is stored: a reading writes its facts at the end, once it is still held.
+    """
+    return _changed(
+        session,
+        update(WorldDocument)
+        .where(
+            WorldDocument.id == document_id,
+            WorldDocument.status.in_(("pending", "waiting", "running")),
+        )
+        .values(status="cancelled", error=CANCELLED, lease_until=None, next_attempt_at=None),
+    )
+
+
+def retry_document(session: Session, document_id: uuid.UUID) -> bool:
+    """Read a document again that failed, or that an admin cancelled; its newest version only.
+
+    One that was handed in is gone with what came with it, once its reading has failed.
+    """
+    return _changed(
+        session,
+        update(WorldDocument)
+        .where(
+            WorldDocument.id == document_id,
+            or_(
+                WorldDocument.status == "failed",
+                and_(WorldDocument.status == "cancelled", WorldDocument.error == CANCELLED),
+            ),
+            or_(WorldDocument.knowledge_source_id.is_not(None), WorldDocument.handed.is_not(None)),
+            WorldDocument.text.is_not(None),
+            WorldDocument.deleted_at.is_(None),
+            is_newest(),
+        )
+        .values(status="pending", attempts=0, next_attempt_at=None, error=None),
+    )
+
+
 # --- versions --------------------------------------------------------------- #
 
 
 def prune_versions(session: Session, *of: ColumnElement[bool], keep: int) -> None:
     """Blank the text of the versions of the documents ``of`` past the newest ``keep``.
 
-    The version that counts as current, the one read last, always keeps its text. So does
+    The version that counts as current, the one read last, always keeps its text. The newest
+    of a document that nobody reads does too, for ``keep`` is at least one. So does
     one that a live fact quotes, and one of a deleted document, for as long as it can return.
     """
     other = aliased(WorldDocument)
@@ -538,14 +644,19 @@ def prune_versions(session: Session, *of: ColumnElement[bool], keep: int) -> Non
 def is_stated(session: Session, workspace_id: uuid.UUID, quotes: Iterable[str]) -> set[str]:
     """Those of ``quotes`` that a document still holds, ignoring how it is spaced.
 
-    Only the version of a document that was read last counts, and none of a deleted one.
+    Only the version of a document that was read last counts, or that was added and is not
+    to be read, and none of a deleted one.
     """
     looked_for = {quote: "".join(quote.split()) for quote in quotes}
     newest = (
         select(WorldDocument.source_ref, func.max(WorldDocument.version).label("version"))
         .where(
             WorldDocument.workspace_id == workspace_id,
-            WorldDocument.status == "done",
+            # An added document can have statements before it is read (#777).
+            or_(
+                WorldDocument.status.in_(("done", "unread")),
+                and_(WorldDocument.index_state.is_not(None), WorldDocument.status != "cancelled"),
+            ),
             WorldDocument.text.is_not(None),
             WorldDocument.deleted_at.is_(None),
         )
@@ -571,7 +682,11 @@ def is_stated(session: Session, workspace_id: uuid.UUID, quotes: Iterable[str]) 
     found: set[str] = set()
     for text in texts:
         page = "".join((text or "").split())
-        found |= {quote for quote, plain in looked_for.items() if plain in page}
+        found |= {
+            quote
+            for quote, plain in looked_for.items()
+            if plain in page or table_row(quote, text or "") is not None
+        }
     return found
 
 

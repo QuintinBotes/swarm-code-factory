@@ -55,7 +55,7 @@ export type ApprovalFilters = Record<
   string | number | boolean | undefined
 >;
 
-/** The pending (or filtered) approval queue. */
+/** The pending (or filtered) approval queue; re-read on a timer for when the socket is down. */
 export function useApprovals(
   filters?: ApprovalFilters,
   client: ScfApiClient = apiClient,
@@ -63,6 +63,7 @@ export function useApprovals(
   return useQuery({
     queryKey: approvalKeys.list(filters),
     queryFn: () => client.listApprovals(filters),
+    refetchInterval: 30_000,
   });
 }
 

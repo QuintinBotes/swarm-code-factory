@@ -22,12 +22,27 @@ from scf_contracts import (
     TokenUsage,
 )
 from scf_db.base import Base
-from scf_db.models import AuditLog, CostEvent, KnowledgeSource, Workspace
+from scf_db.models import (
+    AuditLog,
+    CostEvent,
+    KnowledgeSource,
+    KnowledgeUpload,
+    RetrievalChunk,
+    Workspace,
+)
 from scf_db.models.cost import ModelPrice
-from scf_db.models.world import WorldDocument, WorldEvidence, WorldFact
+from scf_db.models.world import (
+    WorldDocument,
+    WorldEntity,
+    WorldEvidence,
+    WorldExtractionDrop,
+    WorldFact,
+)
 from scf_knowledge import DeterministicEmbeddingClient, FixtureRerankerClient, KnowledgeService
+from scf_reader.client import FileRefusedError, ReaderLostError, ReaderUnavailableError
+from scf_worker import world_reading
 from scf_worker.syncer import sync_files
-from scf_worker.world_reading import MAX_READINGS, Reader, read_document, sweep
+from scf_worker.world_reading import MAX_READINGS, Reader, index_documents, read_document, sweep
 from scf_world import (
     RelationKind,
     SourceKind,
@@ -35,6 +50,16 @@ from scf_world import (
     WorldModelService,
     WorldRepository,
 )
+from scf_world.added import add_document
+from scf_world.documents import (
+    cancel_document,
+    claim_document,
+    retry_document,
+    set_pages_per_day,
+)
+from scf_world.ledger import ConflictError
+from scf_world.uploads import KEPT_FOR, add_upload, refuse_upload, retry_upload
+from scf_world.versions import UNDO_FOR, delete_document, forget_deleted, restore_document
 
 WS = uuid.UUID("00000000-0000-0000-0000-000000007601")
 NOW = datetime(2026, 12, 10, 9, tzinfo=UTC)
@@ -499,6 +524,60 @@ def guide(factory: sessionmaker[Session], knowledge: KnowledgeService) -> uuid.U
     return source_id
 
 
+def test_a_cancelled_reading_leaves_nothing_and_can_be_started_again(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    """#771: an admin cancels it while the model reads its page."""
+    _sync(factory, knowledge, _source(factory), {"README.md": README})
+    [document_id] = map(uuid.UUID, _sweep(factory))
+
+    class Cancelled(ScriptedClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as s:
+                assert cancel_document(s, document_id)
+                s.commit()
+            return super().complete(request)
+
+    reader = (Cancelled(), "cheap-model", "anthropic")
+    assert read_document(factory, document_id, reader, clock=lambda: NOW) == "dropped"
+
+    for model in (WorldFact, WorldEvidence, WorldEntity, WorldExtractionDrop):
+        assert _count(factory, model) == 0
+    [document] = _documents(factory)
+    assert (document.status, document.error) == ("cancelled", "an admin cancelled it")
+    assert _sweep(factory, NOW + timedelta(days=1)) == []
+
+    with factory() as s:
+        assert retry_document(s, document_id)
+        s.commit()
+    assert _read(factory, _reader(), NOW + timedelta(days=1)) == ["done"]
+    assert _count(factory, WorldFact) > 0
+
+
+def test_a_reading_started_again_is_not_the_one_that_was_cancelled(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    """Both are a first attempt, and the old one's model answers late."""
+    _sync(factory, knowledge, _source(factory), {"README.md": README})
+    [document_id] = map(uuid.UUID, _sweep(factory))
+    later = NOW + timedelta(minutes=1)
+
+    class Late(ScriptedClient):
+        def complete(self, request: ModelRequest) -> ModelResponse:
+            with factory() as s:
+                assert cancel_document(s, document_id) and retry_document(s, document_id)
+                s.commit()
+                assert claim_document(s, document_id, now=later)
+                s.commit()
+            return super().complete(request)
+
+    reader = (Late(), "cheap-model", "anthropic")
+    assert read_document(factory, document_id, reader, clock=lambda: NOW) == "dropped"
+    [document] = _documents(factory)
+    assert (document.status, document.attempts) == ("running", 1), "the new one still reads it"
+    assert _count(factory, WorldFact) == 0
+
+
 def test_a_new_version_sends_what_changed_and_withdraws_what_it_dropped(
     factory: sessionmaker[Session], knowledge: KnowledgeService, guide: uuid.UUID
 ) -> None:
@@ -628,6 +707,72 @@ def test_a_document_still_in_search_when_a_sync_broke_off_is_not_deleted(
     assert _stated(factory) == {"uses": None, "costs": None}
 
 
+# --- documents that were added by hand (#777) --------------------------------- #
+
+
+def _added(factory: sessionmaker[Session], text: str, ref: str | None = None) -> uuid.UUID:
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        row, _ = add_document(world, WS, text=text, title="Note", client_ref=ref, added_by="me")
+        s.commit()
+        return row.id
+
+
+def test_an_added_document_is_found_by_search_and_is_read_once_switched_on(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    document_id = _added(factory, README)
+    assert index_documents(knowledge) == 1
+    assert index_documents(knowledge) == 0  # it is done
+
+    scope = KnowledgeScope(workspace_id=str(WS))
+    [hit] = knowledge.search("billing service", scope)
+    assert "Acme runs the billing service" in hit.content
+    [document] = _documents(factory)
+    assert (document.index_state, document.status) == ("done", "unread")
+    with factory() as s:
+        source = s.get_one(KnowledgeSource, document.knowledge_source_id)
+        assert (source.chunk_count, source.last_synced_at is not None) == (1, True)
+        set_pages_per_day(s, source, 10)
+        s.commit()
+    assert _read(factory, _reader()) == ["done"]
+    with factory() as s:
+        assert set(s.scalars(select(WorldEvidence.document_id))) == {document_id}
+
+
+def test_a_new_version_replaces_the_text_in_search(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    _added(factory, "Acme sells bolts.", "note")
+    _added(factory, "Acme sells nuts.", "note")  # before the worker saw the first one
+    assert index_documents(knowledge) == 2
+    _added(factory, "Acme sells screws.", "note")
+    assert index_documents(knowledge) == 1
+    with factory() as s:
+        [passage] = s.scalars(select(RetrievalChunk.content))
+    assert "screws" in passage
+
+
+def test_one_document_that_cannot_be_indexed_leaves_the_others_alone(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = _added(factory, "One.")
+    _added(factory, "Two.")
+    real = world_reading.index_added
+
+    def index(world: WorldModelService, document_id: uuid.UUID) -> uuid.UUID | None:
+        if document_id == bad:
+            raise RuntimeError("no")
+        return real(world, document_id)
+
+    monkeypatch.setattr(world_reading, "index_added", index)
+    assert index_documents(knowledge) == 1
+    states = {d.text: (d.index_state, d.index_error) for d in _documents(factory)}
+    assert states == {"One.": ("pending", "RuntimeError"), "Two.": ("done", None)}
+    monkeypatch.setattr(world_reading, "index_added", real)
+    assert index_documents(knowledge) == 1
+
+
 # --- a large document handed to POST /world/ingest (#932) --------------------- #
 
 BASED = {"subject": "Acme", "phrase": "is based in", "object_kind": "value"}
@@ -747,3 +892,201 @@ def test_a_handed_in_document_a_dead_worker_left_is_taken_again(
         s.commit()
     assert _read(factory, _reader(), NOW) == []
     assert _read(factory, _reader(), NOW + timedelta(minutes=36)) == ["done"]
+
+
+# --- files that the file reader reads (#784) --------------------------------- #
+
+
+def _uploaded(
+    factory: sessionmaker[Session], data: bytes, ref: str | None = None
+) -> tuple[uuid.UUID, bool]:
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        row, created = add_upload(
+            world, WS, name="Plan.PDF", data=data, client_ref=ref, added_by="me"
+        )
+        s.commit()
+        return row.id, created
+
+
+def _reads(monkeypatch: pytest.MonkeyPatch, *answers: str | Exception) -> list[tuple[str, bytes]]:
+    """Stand in for the file reader; what it was asked."""
+    asked: list[tuple[str, bytes]] = []
+    left = list(answers)
+
+    def ask(name: str, data: bytes) -> dict[str, str]:
+        asked.append((name, data))
+        answer = left.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"text": answer}
+
+    monkeypatch.setattr(world_reading, "ask_reader", ask)
+    return asked
+
+
+def test_an_uploaded_file_is_read_then_searched_and_not_kept(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = b"%PDF-" + b"0123456789" * 250_000  # three parts
+    first, created = _uploaded(factory, data)
+    assert (created, _uploaded(factory, data)) == (True, (first, False))
+    assert _count(factory, KnowledgeUpload) == 3
+    asked = _reads(monkeypatch, "<!-- page 4 -->\n\nAcme runs the billing service.")
+    assert index_documents(knowledge) == 1
+    assert asked == [("file.pdf", data)]
+    assert _count(factory, KnowledgeUpload) == 0
+    [document] = _documents(factory)
+    assert (document.title, document.index_state, document.status) == ("Plan.PDF", "done", "unread")
+    [hit] = knowledge.search("billing service", KnowledgeScope(workspace_id=str(WS)))
+    assert hit.metadata["page"] == 4
+    assert "<!--" not in hit.content
+    assert index_documents(knowledge) == 0
+
+
+def test_a_file_waits_for_the_reader_and_a_refused_one_can_be_tried_again(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document_id, _ = _uploaded(factory, b"%PDF-1")
+    other, _ = _uploaded(factory, b"%PDF-2")
+    asked = _reads(
+        monkeypatch,
+        ReaderUnavailableError("the file reader did not answer"),
+        FileRefusedError("it is locked with a password"),
+        FileRefusedError("it is broken"),
+        "Hello.",
+    )
+
+    def states() -> dict[uuid.UUID, tuple[str | None, str | None]]:
+        return {d.id: (d.index_state, d.index_error) for d in _documents(factory)}
+
+    assert index_documents(knowledge) == 0
+    assert len(asked) == 1  # and the other one isn't tried while there is no reader
+    waits = ("pending", "the file reader did not answer")
+    assert states() == {document_id: waits, other: ("pending", None)}
+    assert index_documents(knowledge) == 0
+    assert states()[document_id] == ("failed", "it is locked with a password")
+    assert index_documents(knowledge) == 0
+    assert len(asked) == 3
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        retry_upload(world, s.get_one(WorldDocument, document_id))
+        s.commit()
+    assert index_documents(knowledge) == 1
+    assert states()[document_id] == ("done", None)
+
+
+def test_a_file_that_stops_the_reader_waits_behind_the_others_and_then_fails(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad, _ = _uploaded(factory, b"%PDF-bad")
+    other, _ = _uploaded(factory, b"%PDF-other")
+    lost = ReaderLostError("it stopped")
+    away = ReaderUnavailableError("the file reader is busy")
+    asked = _reads(monkeypatch, lost, "Hello.", away, lost, lost, "Read after all.")
+    for _ in range(4):
+        index_documents(knowledge)
+    assert [data for _, data in asked] == [b"%PDF-bad", b"%PDF-other", *[b"%PDF-bad"] * 3]
+    states = {d.id: (d.index_state, d.index_error) for d in _documents(factory)}
+    assert states == {
+        bad: ("failed", "the file reader stopped each time it read this file"),
+        other: ("done", None),
+    }
+    with factory() as s:
+        retry_upload(WorldModelService(WorldRepository(s)), s.get_one(WorldDocument, bad))
+        s.commit()
+    assert index_documents(knowledge) == 1
+    assert {d.attempts for d in _documents(factory)} == {0}
+
+
+def test_a_file_that_waits_is_still_read_after_its_document_was_deleted_and_brought_back(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, "Acme sells bolts.", "Acme sells nuts.")
+    _uploaded(factory, b"%PDF-1", "price list")
+    index_documents(knowledge)
+    newest, _ = _uploaded(factory, b"%PDF-2", "price list")
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        row = s.get_one(WorldDocument, newest)
+        delete_document(world, row, actor="user:a")
+        restore_document(world, row)
+        s.commit()
+    assert index_documents(knowledge) == 1
+    with factory() as s:
+        [passage] = s.scalars(select(RetrievalChunk.content))
+    assert "nuts" in passage
+
+
+def test_the_name_of_a_deleted_file_that_was_never_read_is_forgotten(
+    factory: sessionmaker[Session],
+) -> None:
+    document_id, _ = _uploaded(factory, b"%PDF-1")
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        delete_document(world, s.get_one(WorldDocument, document_id), actor="user:a")
+        forget_deleted(s, now=datetime.now(UTC) + UNDO_FOR + timedelta(hours=1))
+        s.commit()
+    [document] = _documents(factory)
+    assert document.title is None
+
+
+def test_only_files_that_still_wait_count_as_waiting(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("scf_world.uploads.MAX_WAITING", 1)
+    failed, _ = _uploaded(factory, b"%PDF-1")
+    with factory() as s:
+        refuse_upload(s, failed, "it is broken")
+        s.commit()
+    deleted, _ = _uploaded(factory, b"%PDF-2")
+    with factory() as s:
+        world = WorldModelService(WorldRepository(s))
+        delete_document(world, s.get_one(WorldDocument, deleted), actor="user:a")
+        s.commit()
+    _uploaded(factory, b"%PDF-3")
+    with pytest.raises(ConflictError, match="are waiting"):
+        _uploaded(factory, b"%PDF-4")
+
+
+def test_a_new_version_of_a_file_replaces_the_text_once_it_is_read(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _reads(monkeypatch, "Acme sells bolts.", FileRefusedError("no"), "Acme sells nuts.")
+    _uploaded(factory, b"%PDF-1", "price list")
+    assert index_documents(knowledge) == 1
+    for data, sold in ((b"%PDF-2", "bolts"), (b"%PDF-3", "nuts")):
+        _uploaded(factory, data, "price list")
+        index_documents(knowledge)
+        with factory() as s:
+            [passage] = s.scalars(select(RetrievalChunk.content))
+        assert sold in passage
+    assert [d.status for d in _documents(factory)] == ["cancelled", "cancelled", "unread"]
+
+
+def test_a_file_that_is_never_read_is_let_go(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document_id, _ = _uploaded(factory, b"%PDF-1")
+    monkeypatch.setattr(
+        world_reading, "utc_now", lambda: datetime.now(UTC) + KEPT_FOR + timedelta(hours=1)
+    )
+    _reads(monkeypatch)
+    assert index_documents(knowledge) == 0
+    assert _count(factory, KnowledgeUpload) == 0
+    [document] = _documents(factory)
+    assert document.index_state == "failed"
+    assert "add it again" in (document.index_error or "")
+    with factory() as s, pytest.raises(ConflictError, match="add it again"):
+        retry_upload(WorldModelService(WorldRepository(s)), s.get_one(WorldDocument, document_id))
+
+
+def test_the_text_of_a_file_is_masked(
+    factory: sessionmaker[Session], knowledge: KnowledgeService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "ghp_" + "a1B2" * 9
+    _reads(monkeypatch, f"The key is {secret}.")
+    _uploaded(factory, b"%PDF-1")
+    index_documents(knowledge)
+    [document] = _documents(factory)
+    assert secret not in (document.text or "")

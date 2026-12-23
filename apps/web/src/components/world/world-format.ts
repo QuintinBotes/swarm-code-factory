@@ -162,8 +162,17 @@ export function disputedFacts(
  * A fact's valid time as `from – to` ("unknown" start, "open" end), or the day it was
  * known true on when nobody knows its start.
  */
-export function formatValidRange(fact: FactOut): string {
-  const known = formatValidBound(fact.known_on, fact.known_on_precision);
+export function formatValidRange(
+  fact: Pick<
+    FactOut,
+    "valid_from" | "valid_from_precision" | "valid_to" | "valid_to_precision"
+  > &
+    Partial<Pick<FactOut, "known_on" | "known_on_precision">>,
+): string {
+  const known = formatValidBound(
+    fact.known_on ?? null,
+    fact.known_on_precision ?? "unknown",
+  );
   if (!fact.valid_from && known) {
     const end = formatValidBound(fact.valid_to, fact.valid_to_precision);
     return `known true on ${known}${end ? `, until ${end}` : ""}`;
@@ -172,6 +181,15 @@ export function formatValidRange(fact: FactOut): string {
     formatValidBound(fact.valid_from, fact.valid_from_precision) ?? "unknown";
   const to = formatValidBound(fact.valid_to, fact.valid_to_precision) ?? "open";
   return `${from} – ${to}`;
+}
+
+/** A `datetime-local` value as an ISO string (empty/invalid means "now"). */
+export function toIso(value: string): string | undefined {
+  if (value === "") {
+    return undefined;
+  }
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
 /** A recorded-at / created-at instant, in the viewer's locale. */
@@ -255,6 +273,22 @@ export function proposalPayloadEntries(
   return entries;
 }
 
+/** A suggestion in one line, to tell it from the others. */
+export function proposalName(proposal: ProposalOut): string {
+  const { payload, things } = proposal;
+  if (proposal.about) {
+    return proposal.about.text;
+  }
+  if (things && things.length > 0) {
+    return things.map((thing) => thing.label).join(" and ");
+  }
+  const said = [payload.subject, payload.phrase, payload.object ?? payload.value]
+    .map(formatUnknown)
+    .filter(Boolean)
+    .join(" ");
+  return said || proposal.kind;
+}
+
 /** Who proposed this: a person, or an agent and the person it worked for. */
 export function proposedBy(proposal: ProposalOut): string {
   const name = proposal.proposer_name;
@@ -268,17 +302,49 @@ export function proposedBy(proposal: ProposalOut): string {
     : (name ?? proposal.proposer);
 }
 
-/** Where a document is, without the source's id. */
-export function documentName(document: { path: string | null; source_ref: string }): string {
-  return document.path ?? sourceName(document.source_ref);
+/** What a document is called, or where it is without the source's id. */
+export function documentName(document: {
+  title?: string | null;
+  path: string | null;
+  source_ref: string;
+}): string {
+  return document.title ?? document.path ?? sourceName(document.source_ref);
 }
 
 export function sourceName(sourceRef: string): string {
   return sourceRef.replace(/^knowledge:[^/]*\//, "");
 }
 
-/** The start and end of `quote` in `text`, however either is spaced. */
+/** Where in a file that isn't text itself a passage is from: "page 12". */
+export function passagePlace(metadata: Record<string, unknown> | undefined): string | null {
+  const { page, slide, sheet, cells } = metadata ?? {};
+  if (typeof page === "number") return `page ${page}`;
+  if (typeof slide === "number") return `slide ${slide}`;
+  return typeof sheet === "string" ? `${sheet}, ${String(cells)}` : null;
+}
+
+/** A document's text with its marks of a place, `<!-- page 12 -->`, made readable. */
+export function readableMarks(text: string): string {
+  return text
+    .replace(/^<!-- (page|slide) (\d+) -->$/gm, "— $1 $2 —")
+    .replace(/^<!-- sheet (.+) ([A-Z]+\d+:[A-Z]+\d+) -->$/gm, "— $1, $2 —");
+}
+
+/** Whether a document came from a file that SCF took the text of, and didn't keep. */
+export function isReadFile(document: { title?: string | null; path: string | null }): boolean {
+  return /\.(pdf|docx|pptx|xlsx)$/i.test(document.title ?? document.path ?? "");
+}
+
+/**
+ * The start and end of `quote` in `text`, however either is spaced. A quote from a table
+ * may have the table's heading row above its own; then it is the row that is found.
+ */
 export function findQuote(text: string, quote: string): [number, number] | null {
+  const row = quote.trim().split("\n").at(-1) ?? "";
+  return findWords(text, quote) ?? (row.includes("|") ? findWords(text, row) : null);
+}
+
+function findWords(text: string, quote: string): [number, number] | null {
   const letters = [...quote.replace(/\s+/g, "")];
   if (letters.length === 0) return null;
   const pattern = letters.map((c) => c.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&")).join("\\s*");

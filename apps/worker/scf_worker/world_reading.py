@@ -18,6 +18,7 @@ has takes its facts with it, and brings them back when it returns.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -35,12 +36,22 @@ from scf_contracts.audit import AuditEvent
 from scf_db.audit.writer import SqlAuditWriter
 from scf_db.models import KnowledgeSource
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
+from scf_knowledge import KnowledgeService
+from scf_knowledge.sync import embed_backlog, refresh_counts
 from scf_obs.cost.meter import UsageMeter
 from scf_obs.cost.models import ModelUsage
 from scf_obs.cost.pricing import DbPriceBook
 from scf_obs.cost.repository import SqlCostLedger
+from scf_reader.client import (
+    FileRefusedError,
+    ReaderLostError,
+    ReaderUnavailableError,
+    ask_reader,
+)
 from scf_worker.beat import WORLD_SWEEP_TASK
 from scf_worker.celery_app import celery_app
+from scf_worker.indexer import build_knowledge_service
+from scf_world.added import index_added, pending_added
 from scf_world.documents import (
     LEASE,
     RETRY_AFTER,
@@ -58,6 +69,14 @@ from scf_world.documents import (
     versions_kept,
 )
 from scf_world.reading import find_document_date, given_document_date, read_pages, split_pages
+from scf_world.uploads import (
+    forget_uploads,
+    keep_text,
+    lost_with_upload,
+    refuse_upload,
+    take_upload,
+    wait_with_upload,
+)
 from scf_world.versions import changed_by_syncs, follow_sync, forget_deleted
 
 if TYPE_CHECKING:
@@ -66,6 +85,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 READ_DOCUMENT_TASK = "scf.world.read_document"
+INDEX_DOCUMENTS_TASK = "scf.knowledge.index_documents"
 ACTOR = "scf:reading"
 PHASE = "world_read"
 #: How many documents are read at once, so that readings never fill the worker.
@@ -73,6 +93,8 @@ MAX_READINGS = 2
 #: Seconds a reading may take; the lease on its document is five minutes longer.
 TIME_LIMIT = 1_800
 MAX_TOKENS = 4_096
+#: Seconds one run reads uploaded files for; the next one, a minute later, goes on.
+FILES_FOR = 600
 
 #: A model client, its cheap tier model and its provider.
 Reader = tuple[ModelClient, str, str]
@@ -178,6 +200,7 @@ def _claim_handed(session: Session, document_id: uuid.UUID, *, now: datetime) ->
         row.text,
         pages,
         row.attempts,
+        row.lease_until,
         row.handed,
     )
 
@@ -366,12 +389,89 @@ def _prune(session: Session, claim: Claim) -> None:
     )
 
 
+def index_documents(service: KnowledgeService) -> int:
+    """Put the added documents that wait for it in search, and embed them; how many (#777).
+
+    One that fails keeps waiting, with the reason; the next sweep tries it again.
+    """
+    factory = service.session_factory
+    with factory() as session:
+        forget_uploads(session, now=utc_now())
+        session.commit()
+        waiting = pending_added(session)
+    indexed, sources = 0, set()
+    reader_there = True
+    until = time.monotonic() + FILES_FOR
+    for document_id in waiting:
+        try:
+            if reader_there and time.monotonic() < until:
+                reader_there = _read_file(factory, document_id)
+            with factory() as session:
+                source_id = index_added(make_world_service(session), document_id)
+                session.commit()
+        except Exception as exc:  # one document's trouble leaves the others alone
+            logger.warning("could not index document %s", document_id, exc_info=True)
+            with factory() as session:
+                session.get_one(WorldDocument, document_id).index_error = type(exc).__name__
+                session.commit()
+            continue
+        if source_id is not None:
+            indexed += 1
+            sources.add(source_id)
+    for source_id in sources:
+        # Its vectors, made outside any transaction; those that fail wait for the next one.
+        embed_backlog(service, str(source_id))
+        refresh_counts(service, str(source_id))
+        with factory() as session:
+            source = session.get(KnowledgeSource, source_id)
+            if source is not None:
+                source.last_synced_at = utc_now()
+                session.commit()
+    return indexed
+
+
+def _read_file(factory: Callable[[], Session], document_id: uuid.UUID) -> bool:
+    """Read an uploaded file that waits for it, outside any transaction (#784).
+
+    ``False`` when there is no file reader to ask: the files wait for it.
+    """
+    with factory() as session:
+        taken = take_upload(session, document_id, now=utc_now())
+        session.commit()
+    if taken is None:
+        return True
+    there, wait = True, wait_with_upload
+    try:
+        text, refused, waits = str(ask_reader(*taken)["text"]), None, None
+    except FileRefusedError as exc:
+        text, refused, waits = "", str(exc), None
+    except ReaderUnavailableError as exc:
+        text, refused, waits, there = "", None, str(exc), False
+        if isinstance(exc, ReaderLostError):
+            wait = lost_with_upload
+    with factory() as session:
+        if waits is not None:
+            wait(session, document_id, waits)
+        elif refused is not None:
+            refuse_upload(session, document_id, refused)
+        else:
+            keep_text(make_world_service(session), document_id, text)
+        session.commit()
+    return there
+
+
 def _sweep_task() -> list[str]:  # pragma: no cover - prod seam
+    from scf_api.settings import get_settings
+    from scf_worker.spec_approvals import follow_spec_approvals
     from scf_worker.tasks.pm_dispatch import _session_factory
     from scf_worker.world_upkeep import RUN_JOB_TASK, sweep_jobs
 
     factory, now = _session_factory(), utc_now()
     configured = ModelClientConfig.from_env() is not None
+    follow_spec_approvals(factory, get_settings().spec_root, now=now)
+    with factory() as session:
+        if pending_added(session):
+            celery_app.send_task(INDEX_DOCUMENTS_TASK, expires=600)
 
     # A worker too busy to start one in ten minutes is asked again by a later sweep.
     def start(task: str) -> Callable[[str], object]:
@@ -392,7 +492,12 @@ def _read_document_task(document_id: str) -> str:  # pragma: no cover - prod sea
     return read_document(_session_factory(), uuid.UUID(document_id), reader)
 
 
+def _index_documents_task() -> int:  # pragma: no cover - prod seam
+    return index_documents(build_knowledge_service())
+
+
 celery_app.task(name=WORLD_SWEEP_TASK)(_sweep_task)
+celery_app.task(name=INDEX_DOCUMENTS_TASK)(_index_documents_task)
 celery_app.task(name=READ_DOCUMENT_TASK, soft_time_limit=TIME_LIMIT, time_limit=TIME_LIMIT + 60)(
     _read_document_task
 )

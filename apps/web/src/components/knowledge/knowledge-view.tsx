@@ -10,6 +10,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Library, RefreshCw } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 
 import { formatTimestamp, errorDetail } from "@/components/world/world-format";
@@ -22,8 +23,12 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
+import { HistoryDays } from "./history-days";
+import { AddDocument, FIELD, Library as DocumentLibrary } from "./library";
 import { KnowledgeSearch } from "./knowledge-search";
 import { SourceReading } from "./source-reading";
+import { BoardSourceForm } from "./board-source";
+import { SourceRefresh, WebSourceForm } from "./web-source";
 
 const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -49,6 +54,9 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           What SCF has indexed for retrieval, how fresh it is, and a search
           that says which retrieval legs ran.
         </p>
+        <Link href="/knowledge/jobs" className="self-start text-sm underline">
+          Background jobs
+        </Link>
       </div>
 
       <section aria-labelledby="knowledge-sources" className="flex flex-col gap-2">
@@ -81,15 +89,23 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           <SourcesTable sources={sources.data} client={client} />
         )}
         <SourceForm client={client} />
+        <WebSourceForm client={client} />
+        <BoardSourceForm client={client} />
       </section>
 
       <KnowledgeSearch client={client} sources={sources.data} />
+      <HistoryDays client={client} />
+
+      <section aria-labelledby="knowledge-library" className="flex flex-col gap-2">
+        <h2 id="knowledge-library" className="text-sm font-semibold text-foreground">
+          Library
+        </h2>
+        <AddDocument client={client} />
+        <DocumentLibrary client={client} sources={sources.data} />
+      </section>
     </div>
   );
 }
-
-const FIELD =
-  "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
  * Admin only: a source for the files of a checkout under the workspace's sync
@@ -251,7 +267,7 @@ function SourcesTable({
           <tr>
             <th scope="col" className="px-3 py-2 font-medium">Source</th>
             <th scope="col" className="px-3 py-2 font-medium">Last synced</th>
-            <th scope="col" className="px-3 py-2 font-medium">Newest chunk</th>
+            <th scope="col" className="px-3 py-2 font-medium">Newest chunk, next read</th>
             <th scope="col" className="px-3 py-2 font-medium">Embedded</th>
             <th scope="col" className="px-3 py-2 font-medium">Facts</th>
             {isAdmin ? (
@@ -348,6 +364,7 @@ function SourceRow({
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-foreground">
         {source.newest_chunk_at ? formatTimestamp(source.newest_chunk_at) : "—"}
+        <SourceRefresh source={source} client={client} isAdmin={isAdmin} />
       </td>
       <td className="min-w-40 px-3 py-2">
         <div

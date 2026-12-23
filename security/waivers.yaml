@@ -180,3 +180,19 @@ waivers:
     owner: forge-security
     created: 2026-12-13
     expires: 2027-03-13
+
+  - id: W-012
+    tool: pip-audit
+    rule: CVE-2026-137940
+    location: uv.lock (pillow 13.0.0)
+    finding: 'Integer division crash in the divide and modulo operators of ImageMath.'
+    justification: >
+      No fixed pillow release exists: 13.0.0 is the newest and is still
+      affected. pillow comes in only through pdfplumber, which the file reader
+      uses for the text of a PDF and which can't be imported without it.
+      Neither SCF, pdfplumber nor pdfminer.six uses ImageMath. The pip-audit
+      steps skip this ID by name; remove the flag and this entry once pillow
+      ships a fix.
+    owner: forge-security
+    created: 2026-12-22
+    expires: 2027-03-22

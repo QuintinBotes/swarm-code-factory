@@ -36,9 +36,11 @@ from scf_worker.criterion_proof import (
     _test_paths,
 )
 from scf_worker.held_out_drafting import VERIFIER_ROLE, verifier_tools
+from scf_worker.model_fallback import REVIEWER, model_used
 from scf_worker.review import (
     ReviewerRefused,
-    ensure_heterogeneous,
+    builder_models,
+    independent_model,
     refuse_silent_cli,
     reviewer_model,
 )
@@ -190,7 +192,7 @@ def audit_criteria(
     try:
         with factory() as session:
             model = reviewer_model(session, workspace_id=inp.workspace_id, project_id=project_id)
-        ensure_heterogeneous(builder.model, model)
+            model = independent_model(model, REVIEWER, builder_models(session, builder))
         client = verifier(model)  # no key for its provider: not configured
     except ReviewerRefused as refused:
         spent = refused.reason.startswith("spend_cap")  # a spent hard cap (#899)
@@ -224,7 +226,7 @@ def audit_criteria(
                             workflow_run_id=inp.workflow_run_id,
                             task_id=builder.task_id,
                             role=VERIFIER_ROLE,
-                            model=model,
+                            model=model_used(client, model),
                             inputs=objective.model_dump(mode="json"),
                             output={"would_still_pass": answer, "reason": reason},
                             status=DbRunStatus(status.value),
@@ -234,7 +236,7 @@ def audit_criteria(
         entry["audit"] = {
             "would_still_pass": answer,
             "reason": reason,
-            "model": model,
+            "model": model_used(client, model),
             "agent_run_id": str(run_id),
         }
         if answer != "no":

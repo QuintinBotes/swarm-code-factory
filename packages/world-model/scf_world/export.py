@@ -236,6 +236,10 @@ def _relation_node(relation: RelationDef, address: _Addresses) -> Node:
         node.say("rdf:type", _term("owl:SymmetricProperty"))
     if relation.transitive:
         node.say("rdf:type", _term("owl:TransitiveProperty"))
+    if relation.asymmetric:
+        node.say("rdf:type", _term("owl:AsymmetricProperty"))
+    if relation.irreflexive:
+        node.say("rdf:type", _term("owl:IrreflexiveProperty"))
     node.say("rdfs:label", relation.label)
     node.say("scf:key", relation.key)
     if relation.domain_class is not None:

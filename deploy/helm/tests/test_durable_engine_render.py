@@ -16,6 +16,7 @@ from helm_chart_lib import (
     CHART_DIR,
     ENGINE_CODEC_KEY,
     ENGINE_HOST,
+    RUN_STORAGE,
     render_docs,
     require_helm,
 )
@@ -40,7 +41,7 @@ ENGINE_WORKLOADS = ("scf-api", "scf-worker", "scf-temporal-worker")
 
 
 def _helm(*set_args: str) -> subprocess.CompletedProcess[str]:
-    args = [require_helm(), "template", "scf", str(CHART_DIR)]
+    args = [require_helm(), "template", "scf", str(CHART_DIR), *RUN_STORAGE]
     for pair in set_args:
         args += ["--set", pair]
     return subprocess.run(args, capture_output=True, text=True, check=False)

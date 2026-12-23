@@ -39,6 +39,8 @@ services:
 networks:
   sandbox_egress:
     name: ${COMPOSE_PROJECT_NAME}_sandbox_egress
+  run_units:
+    name: ${COMPOSE_PROJECT_NAME}_run_units
 volumes:
   scf_repos:
     name: ${COMPOSE_PROJECT_NAME}_repos

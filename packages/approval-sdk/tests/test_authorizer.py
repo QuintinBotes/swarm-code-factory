@@ -119,6 +119,23 @@ def test_a_requester_decides_their_own_request_when_the_workspace_allows_it() ->
         )
 
 
+@pytest.mark.parametrize("action", list(ApprovalAction))
+def test_a_runner_owner_never_decides_the_change_their_runner_made(
+    action: ApprovalAction,
+) -> None:
+    """Whatever the decision, their role and the workspace's setting; another person does."""
+    authorizer = ApprovalAuthorizer(
+        requester_may_decide=lambda _ws: True, runner_owners=lambda _request: {MEMBER_ID}
+    )
+    request, decision = make_request(GateType.PR), ApprovalDecisionRequest(decision=action)
+    for role in (Role.MEMBER, Role.ADMIN):
+        with pytest.raises(AuthorizationError, match="your runner made this change"):
+            authorizer.check(make_principal(role=role), request, decision)
+    authorizer.check(make_principal(principal_id=uuid.uuid4()), request, decision)
+    # What the run was asked to do is not its runner's work.
+    authorizer.check(make_principal(), make_request(GateType.SPEC), decision)
+
+
 def test_another_member_decides_a_persons_request() -> None:
     request = make_request(GateType.PR, requested_actor=f"user:{uuid.uuid4()}")
     ApprovalAuthorizer().check(make_principal(), request, APPROVE)

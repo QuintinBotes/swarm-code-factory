@@ -16,6 +16,7 @@ from scf_agent.providers import (
     OpenAIModelClient,
     ProviderName,
     build_model_client,
+    translate,
 )
 from scf_contracts import ModelClient, ModelRequest
 
@@ -46,8 +47,10 @@ def test_anthropic_complete_and_stream() -> None:
     sdk = FakeAnthropicSDK(text_chunks=["he", "llo"])
     streaming = AnthropicModelClient(model="claude-opus-4-8", api_key="k", client=sdk)
     events = list(streaming.stream(ModelRequest(model="claude-opus-4-8")))
-    assert [e.text for e in events] == ["he", "llo"]
-    assert all(e.type == "text" for e in events)
+    assert [e.text for e in events[:-1]] == ["he", "llo"]
+    # The closing event carries what the call used (#773).
+    assert events[-1].type == "end"
+    assert events[-1].response.usage == translate.from_anthropic_message(sdk.message).usage
 
 
 def test_openai_complete_and_stream() -> None:
@@ -59,7 +62,9 @@ def test_openai_complete_and_stream() -> None:
     sdk = FakeOpenAISDK(events=["h", "i"])
     streaming = OpenAIModelClient(model="gpt-4o", api_key="k", client=sdk)
     events = list(streaming.stream(ModelRequest(model="gpt-4o")))
-    assert [e.text for e in events] == ["h", "i"]
+    assert [e.text for e in events[:-1]] == ["h", "i"]
+    assert events[-1].response.usage == translate.from_openai_completion(sdk.completion).usage
+    assert sdk.captured_kwargs[0]["stream_options"] == {"include_usage": True}
 
 
 def test_anthropic_honors_per_request_model() -> None:

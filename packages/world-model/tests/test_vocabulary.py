@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import tracemalloc
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from conftest import T0, WS, FakeClock
+from sqlalchemy import select
 
+from scf_db.models.world import WorldCheck
 from scf_world import (
     AssertResult,
     ClassDef,
@@ -24,7 +27,7 @@ from scf_world import (
     WorldValidationError,
     types_compatible,
 )
-from scf_world.vocabulary import check_vocabulary
+from scf_world.vocabulary import _loops, check_vocabulary
 
 
 def _say(service: WorldModelService, subject: str, relation: str, **rest: Any) -> AssertResult:
@@ -210,6 +213,22 @@ def test_a_replaced_relations_facts_keep_their_quotes(service: WorldModelService
     assert quote.quote == "Ada runs Acme"
 
 
+def test_a_replaced_relations_facts_keep_a_persons_word(service: WorldModelService) -> None:
+    _relation(service, "run_by", range_class="value")
+    _relation(service, "led_by", range_class="value")
+    both = [_say(service, "Acme", key, value="Ada").fact for key in ("run_by", "led_by")]
+    alone = _say(service, "Acme", "run_by", value="Ben").fact
+    for fact, person in zip((*both, alone), ("u1", "u2", "u3"), strict=True):
+        service.confirm(WS, fact.id, actor=person)
+    service.delete_relation(WS, "run_by", replace_with="led_by")
+
+    facts = {fact.value: fact.id for fact in service.query_facts(WS, predicate="led_by")}
+    assert facts["Ada"] == both[1].id, "two that say the same became one"
+    checks = service.session.execute(select(WorldCheck.key, WorldCheck.decided_by)).tuples()
+    word = dict(checks.all())
+    assert (word[str(facts["Ada"])], word[str(facts["Ben"])]) == ("u2", "u3")
+
+
 # --- check ---------------------------------------------------------------------- #
 
 
@@ -228,6 +247,18 @@ def _found(problem: str, *entries: ClassDef | RelationDef) -> list[str]:
     items = check_vocabulary(classes, relations, used_classes=classes, used_relations=relations)
     assert {item.problem for item in items} <= {problem}
     return [item.key for item in items]
+
+
+def test_loops_in_a_long_chain_are_found_without_every_pair() -> None:
+    tracemalloc.start()
+    chain = {f"k{n}": (f"k{n + 1}",) for n in range(5000)}
+    assert list(_loops(chain)) == []
+    [loop] = _loops({**chain, "k4999": ("k0",)})
+    assert len(loop) == 5000
+    assert list(_loops({"a": ("b", "a"), "b": ("c",), "c": ("b", "gone")})) == [("a",), ("b", "c")]
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert peak < 20_000_000
 
 
 def test_check_finds_loops() -> None:

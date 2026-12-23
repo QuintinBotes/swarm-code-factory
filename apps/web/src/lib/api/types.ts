@@ -183,6 +183,20 @@ export interface KnowledgeSearchRequest {
   k?: number;
   /** `next_offset` of the page before. */
   offset?: number;
+  /** Search what the documents said at this moment instead of now. */
+  at?: string;
+}
+
+/** A source that can't say what it held at the moment asked for. */
+export interface KnowledgeHistoryStart {
+  source_id: string;
+  name: string;
+  starts_at: string;
+}
+
+/** `GET /knowledge/settings/history`: how long passages that changed or went are kept. */
+export interface KnowledgeHistorySettings {
+  days: number;
 }
 
 /** `POST /knowledge/search` (spec J §2.5): the hits plus which legs ran. */
@@ -193,6 +207,10 @@ export interface KnowledgeSearchResponse {
   vector_leg: string;
   /** "off", the provider name, or "fallback" when this call fell back to RRF. */
   rerank: string;
+  /** The moment that was searched, null for now. */
+  at?: string | null;
+  /** The sources whose history begins only after it. */
+  history_starts?: KnowledgeHistoryStart[];
   /** `offset` of the next page; null after the last one. */
   next_offset: number | null;
 }
@@ -252,7 +270,15 @@ export interface KnowledgeSourceSummary {
   chunk_count: number;
   embedded_chunk_count: number;
   newest_chunk_at: string | null;
+  /** How often it is read again, null for only by hand; and when next. */
+  refresh_minutes: number | null;
+  next_refresh_at: string | null;
+  /** Failed syncs in a row; each doubles the wait. */
+  failures: number;
 }
+
+/** What is at the address of a web source. */
+export type WebFormat = "page" | "feed" | "json_feed";
 
 /** `GET /knowledge/sources/{id}/reading`: reading its documents for facts. 0 pages a day is off. */
 export interface KnowledgeReading {
@@ -272,6 +298,11 @@ export interface WorldDocumentOut {
   id: string;
   source_ref: string;
   path: string | null;
+  /** What it was called by who added it; null for a synced one. */
+  title?: string | null;
+  /** `pending` until an added document is in search. */
+  index_state?: string | null;
+  index_error?: string | null;
   version: number;
   /** When the document says it was written. */
   doc_date: string | null;
@@ -282,6 +313,12 @@ export interface WorldDocumentOut {
   deleted_at: string | null;
   /** Whether a person can undo its deletion. */
   can_restore: boolean;
+}
+
+/** A document that was added, or was here already (`created` is false). */
+export interface DocumentAdded {
+  created: boolean;
+  document: WorldDocumentOut;
 }
 
 /** `GET /world/documents/{id}`: one version, with the facts read from any version. */
@@ -295,6 +332,176 @@ export interface WorldDocumentPageOut extends WorldDocumentOut {
     phrase: string;
     target: string;
   }[];
+}
+
+// --- Chat with the world model (`/world/chat`, `/world/conversations`) ------- //
+
+/** What a number in an answer stands for, as it was shown. */
+export interface ChatSource {
+  number: number;
+  kind: "fact" | "passage" | "rows";
+  id: string;
+  source: string;
+  text: string;
+  quote: string | null;
+  document_id?: string | null;
+  labels: string[];
+  subject_id: string | null;
+  valid_from: string | null;
+  valid_to: string | null;
+  recorded_at: string | null;
+  path: string | null;
+  start_line: number | null;
+  end_line: number | null;
+  /** What a database was asked, and answered. */
+  sql?: string | null;
+  parameters?: string[];
+  columns?: string[];
+  rows?: (string | null)[][];
+  at: string | null;
+  as_of: string | null;
+}
+
+/** A table of a connected database, by the name a question uses: `schema.table`. */
+export interface DatabaseTable {
+  table: string;
+  schema_name: string;
+  name: string;
+  /** A view runs whatever its owner put in it. */
+  view: boolean;
+  columns: { name: string; type: string }[];
+  links: { columns: string[]; table: string; to_columns: string[] }[];
+}
+
+/** One connected database. Only an admin gets where it is. */
+export interface WorldDatabaseOut {
+  id: string;
+  name: string;
+  /** What may be read. */
+  tables: DatabaseTable[];
+  row_limit: number;
+  created_at: string;
+  host: string | null;
+  port: number | null;
+  database: string | null;
+  username: string | null;
+  tls: "verify-full" | "disable" | null;
+}
+
+/** Body for POST /world/databases. The password is never sent back. */
+export interface WorldDatabaseIn {
+  name: string;
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+  tls: "verify-full" | "disable";
+}
+
+/** Body for PATCH /world/databases/{id}: a new place needs the password again. */
+export interface WorldDatabaseEditIn extends Partial<WorldDatabaseIn> {
+  row_limit?: number;
+  tables?: { table: string; columns: string[] }[];
+}
+
+/** What a table means: each row is a thing of a kind, and columns give relations. */
+export interface DatabaseTableLinkIn {
+  table: string;
+  type_key: string;
+  /** The column with the thing's name. */
+  key_column: string;
+  /** The key of a relation, by the name of the column. */
+  columns: Record<string, string>;
+}
+
+export interface DatabaseTableLinkOut extends DatabaseTableLinkIn {
+  id: string;
+  decided_by: string;
+  decided_by_name: string | null;
+}
+
+/** A suggested meaning of a table, or of one column of a linked table. */
+export interface DatabaseTableLinkSuggestion {
+  proposal_id: string;
+  table: string;
+  column: string | null;
+  /** The kind, or for a column the relation. */
+  target_key: string;
+  key_column: string | null;
+  why: string;
+}
+
+export interface DatabaseTableLinksOut {
+  items: DatabaseTableLinkOut[];
+  suggestions: DatabaseTableLinkSuggestion[];
+}
+
+export interface DatabaseCatalogue {
+  tables: DatabaseTable[];
+  /** There are more columns than are listed. */
+  cut: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  sources: ChatSource[];
+  /** World time, and what was known by when; null is now. */
+  at: string | null;
+  as_of: string | null;
+  /** What the person set of that moment; null is what the model chose. */
+  set_at: string | null;
+  set_as_of: string | null;
+  status: "running" | "done" | "stopped" | "failed";
+  error: string | null;
+  /** The first answer to the same question. */
+  retry_of: string | null;
+  cost_usd: string;
+  created_at: string;
+}
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  created_at: string;
+  last_asked_at: string;
+}
+
+export interface ChatConversationList {
+  items: ChatConversation[];
+  total: number;
+}
+
+export interface ChatConversationDetail extends ChatConversation {
+  messages: ChatMessage[];
+}
+
+/** A question, or with `retry_of` the answer whose question is asked again. */
+export interface ChatQuestion {
+  conversation_id: string;
+  question?: string;
+  retry_of?: string;
+  at?: string;
+  as_of?: string;
+}
+
+/** One server-sent event of `POST /world/chat`. */
+export type ChatEvent =
+  | { name: "started"; data: { message_id: string } }
+  | { name: "step"; data: { tool: string; error: string | null } }
+  | { name: "sources"; data: { items: ChatSource[] } }
+  | { name: "text"; data: { text: string; sources: number[] } }
+  | {
+      name: "done";
+      data: { status: "done" | "stopped"; at: string | null; as_of: string | null };
+    }
+  | { name: "error"; data: { message: string } };
+
+export interface ChatSettings {
+  /** 0 switches chat off. */
+  questions_per_day: number;
 }
 
 // --- Service / stub envelopes (apps/api) ----------------------------------- //
@@ -365,9 +572,13 @@ export interface ApprovalSummary {
   status: GateStatus;
   title: string;
   project_id?: string | null;
+  task_id?: string | null;
+  workflow_run_id?: string | null;
   risk_level?: string;
   requested_actor?: string;
   requested_at?: string | null;
+  /** Why the caller may not decide this pending gate; null when they may. */
+  cannot_decide?: string | null;
 }
 
 /** One full approval-request row (GET /approvals/{id}). */
@@ -463,6 +674,8 @@ export interface ApprovalDecisionRecord {
 export interface ApprovalDecisionRequest {
   decision: ApprovalAction;
   note?: string | null;
+  /** On a run's spec gate: the facts that were on the screen (#775). */
+  fact_ids?: string[];
 }
 
 /** What the gate's resolution hook did (or could not yet do). */
@@ -497,17 +710,22 @@ export type InboxKind =
   | "factory_resumed"
   | "deploy_gate"
   | "spec_question"
+  | "spec_fact_changed"
+  | "spec_facts_unrecorded"
   | "incident"
   | "budget_over_cap"
   | "page"
   | "autonomy_proposal"
-  | "autonomy_lowered";
+  | "autonomy_lowered"
+  | "world_review"
+  | "world_alert";
 
 /** Why an item needs a person: `ExceptionReason` of the API (#625). */
 export type ExceptionReason =
   | "kill_switch"
   | "fuse_tripped"
   | "benchmark_regression"
+  | "task_failed"
   | "canary_restore_failed"
   | "security_finding"
   | "factory_paused"
@@ -517,6 +735,8 @@ export type ExceptionReason =
   | "approval_expired"
   | "changes_requested"
   | "spec_question"
+  | "spec_fact_changed"
+  | "spec_facts_unrecorded"
   | "needs_human_input"
   | "reviewer_unavailable"
   | "red_team_not_run"
@@ -535,7 +755,9 @@ export type ExceptionReason =
   | "not_ready"
   | "run_failed"
   | "incident"
-  | "autonomy_proposal";
+  | "autonomy_proposal"
+  | "world_review"
+  | "world_alert";
 
 /** The member's mark on an item: `open` takes one back. */
 export type InboxItemState = "open" | "done" | "dismissed";
@@ -1044,6 +1266,28 @@ export interface SpecDashboard {
   project_id: string;
   constitution?: Constitution | null;
   specs: SpecOverview[];
+}
+
+/** One fact a spec rests on, with what it says now when it changed (#775). */
+export interface SpecFact {
+  id: string;
+  text: string;
+  source: string | null;
+  changed: boolean;
+  /** Null when nothing stands in its place. */
+  now: string | null;
+  since: string | null;
+}
+
+/** GET /spec/specs/{id}/facts. */
+export interface SpecFacts {
+  version: number;
+  recorded: boolean;
+  waiting: boolean;
+  shown: boolean | null;
+  approved_at: string | null;
+  unavailable: boolean;
+  facts: SpecFact[];
 }
 
 // --- ss-versioning: spec version history + diff --------------------------- //
@@ -3312,6 +3556,9 @@ export interface ChangeOut {
 /** An entity's change timeline (GET /world/entities/{id}/changes). */
 export interface ChangesOut {
   items: ChangeOut[];
+  /** The things in the facts, by the id the fact gives. */
+  things?: Record<string, { id: string; label: string }>;
+  next_cursor?: number | null;
 }
 
 /** One functional conflict / unordered succession / reasoning violation. */
@@ -3347,6 +3594,68 @@ export interface WorldStatementIn {
   object_id?: string;
   object?: string;
   value?: string;
+}
+
+/** What a scenario supposes: a fact more, another in its place, or one less. */
+export interface WorldScenarioChangeIn {
+  action: "add" | "change" | "withdraw";
+  fact_id: string | null;
+  /** One that names its thing says `subject`. */
+  statement: Partial<WorldStatementIn & { subject: string }> | null;
+}
+
+export interface WorldScenarioChangeOut extends WorldScenarioChangeIn {
+  /** The fact it changes or withdraws, in words. */
+  fact: string | null;
+  /** What it says instead, in words; null once that was removed for good. */
+  text: string | null;
+}
+
+/** What if this were so (GET /world/scenarios). Nothing in it is a fact. */
+export interface WorldScenarioOut {
+  id: string;
+  name: string;
+  at: string;
+  as_of: string;
+  started_at: string;
+  owner_name: string | null;
+  can_edit: boolean;
+}
+
+export interface WorldScenarioDetailOut extends WorldScenarioOut {
+  changes: WorldScenarioChangeOut[];
+}
+
+/** What is left out is now, or stays as it is. */
+export interface WorldScenarioIn {
+  name: string;
+  at?: string;
+  as_of?: string;
+}
+
+export interface WorldScenarioFactOut {
+  text: string;
+  subject: { id: string; label: string; type_key: string | null };
+  valid_from: string | null;
+  valid_from_precision: WorldPrecision;
+  valid_to: string | null;
+  valid_to_precision: WorldPrecision;
+  /** What works it out; null when it is stated. */
+  rule: string | null;
+  because: string[];
+}
+
+/** What would follow from a scenario (GET /world/scenarios/{id}/result). */
+export interface WorldScenarioResultOut {
+  /** The limit it goes over; then all else is empty. */
+  refused: string | null;
+  problems: string[];
+  added: WorldScenarioFactOut[];
+  gone: WorldScenarioFactOut[];
+  conflicts: { kind: string; detail: string; facts: string[] }[];
+  specs: { spec_key: string; name: string; version: number }[];
+  /** What really changed since it started; `next_cursor` is set when there is more. */
+  changed: ChangesOut;
 }
 
 /** Why a person withdraws a fact. */
@@ -3402,6 +3711,72 @@ export interface WorldDropsOut {
 /** The proposal review queue (GET /world/proposals), newest first. */
 export interface ProposalListOut {
   items: ProposalOut[];
+}
+
+/** What waits for a person, by queue (GET /world/queue). */
+export interface WorldQueueOut {
+  suggestions: number;
+  duplicates: number;
+  links: number;
+  contradictions: number;
+  doubtful: number;
+  failed_readings: number;
+}
+
+/** One page of GET /world/facts. */
+export interface WorldFactsOut {
+  items: FactOut[];
+  /** The things in the facts, by their id. */
+  things: Record<string, { id: string; label: string; type_key: string | null }>;
+  next_cursor: number | null;
+}
+
+/** How one of several decisions went (POST /world/proposals/decisions). */
+export interface WorldOneDecided {
+  proposal_id: string;
+  decided: boolean;
+  /** Why it could not be decided. */
+  error: string | null;
+  proposal: ProposalOut | null;
+}
+
+/** Work on the world model in the background (GET /world/jobs). */
+export interface WorldJobOut {
+  /** A reading, a job over the whole model, or a source's sync. */
+  kind: "document" | "upkeep" | "sync";
+  id: string;
+  name: string;
+  state: "running" | "failed" | "waiting" | "cancelled";
+  reason: string | null;
+  /** Null for a sync, which is not measured. */
+  cost_usd: number | null;
+  since: string;
+  next_attempt_at: string | null;
+  can_retry: boolean;
+  can_cancel: boolean;
+}
+
+export interface WorldJobsOut {
+  items: WorldJobOut[];
+  next_cursor: number | null;
+}
+
+/** One change to the world model (GET /world/activity). */
+export interface WorldActivityOut {
+  id: string;
+  /** Such as `world.fact_asserted`. */
+  action: string;
+  /** Null when SCF did it. */
+  actor: string | null;
+  created_at: string;
+  /** What it was about, as it is called now. */
+  thing_id: string | null;
+  thing: string | null;
+}
+
+export interface WorldActivityListOut {
+  items: WorldActivityOut[];
+  next_cursor: number | null;
 }
 
 /** Body for POST /world/proposals/{id}/decision. */
@@ -3572,10 +3947,98 @@ export interface WorldVocabularyProblemOut {
   detail: string;
 }
 
+/** A vocabulary that ships with SCF (GET /world/ontology/packs). */
+export interface WorldVocabularyPackOut {
+  key: string;
+  name: string;
+  source: string | null;
+  licence: string | null;
+  kinds: string[];
+  relations: string[];
+  imported: boolean;
+}
+
+/** One vocabulary someone imported (GET /world/ontology/imports). */
+export interface WorldVocabularyImportOut {
+  id: string;
+  name: string;
+  source: string | null;
+  licence: string | null;
+  created_by: string | null;
+  created_at: string;
+  /** How many of the kinds and relations it added are still here. */
+  entries: number;
+}
+
+export interface WorldVocabularyImportsOut {
+  items: WorldVocabularyImportOut[];
+  /** Whether a person's own file can be imported here, or only a pack. */
+  files: boolean;
+}
+
+/** What to import (POST /world/ontology/imports/preview): a pack or a file. */
+export type WorldVocabularySource =
+  | { pack: string }
+  | {
+      file: {
+        name: string;
+        format: "turtle" | "xml" | "json-ld";
+        content: string;
+      };
+    };
+
+export interface WorldVocabularyNewOut {
+  entry: "class" | "relation";
+  theirs: WorldClassOut | WorldRelationOut;
+}
+
+export interface WorldVocabularyDifferentOut extends WorldVocabularyNewOut {
+  mine: WorldClassOut | WorldRelationOut;
+}
+
+/** What an import would do. Nothing has changed yet. */
+export interface WorldVocabularyPreviewOut {
+  name: string;
+  source: string | null;
+  licence: string | null;
+  /** Sent back with the import, which is refused when the vocabulary changed. */
+  version: string;
+  already_imported: boolean;
+  new: WorldVocabularyNewOut[];
+  different: WorldVocabularyDifferentOut[];
+  /** What the file says that SCF has no place for. */
+  unused: { what: string; count: number }[];
+  /** The other files it builds on, which aren't fetched. */
+  imports: string[];
+}
+
+/** Body for POST /world/ontology/imports. */
+export type WorldVocabularyImportIn = WorldVocabularySource & {
+  version: string;
+  use_theirs: { entry: "class" | "relation"; key: string }[];
+};
+
 /** Query parameters accepted by GET /world/proposals (all optional). */
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
   kind?: string[];
+  sort?: "newest" | "oldest" | "uses";
   limit?: number;
   offset?: number;
+}
+
+/** A background task that failed for good (`GET /failed-tasks`, #950). */
+export interface FailedTask {
+  id: string;
+  task_name: string;
+  /** Redacted; `null` when too large to keep. */
+  arguments: { args: unknown[]; kwargs: Record<string, unknown> } | null;
+  error: string;
+  failures: number;
+  first_failed_at: string;
+  last_failed_at: string;
+  state: "open" | "retried" | "discarded";
+  resolved_at: string | null;
+  /** Why it can't be retried; `null` when it can. */
+  retry_refused: string | null;
 }

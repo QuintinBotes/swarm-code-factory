@@ -21,6 +21,7 @@ from scf_contracts import SandboxKind
 from scf_contracts import env as scf_env
 
 __all__ = [
+    "DEADLINE_EXCEEDED",
     "DEFAULT_RECONCILE_GRACE",
     "INLINE",
     "RECONCILE_GRACE_ENV",
@@ -48,6 +49,10 @@ RECONCILE_GRACE_ENV = "SCF_RUN_RECONCILE_GRACE_SECONDS"
 DEFAULT_RECONCILE_GRACE = 300.0
 
 
+#: The ``UnitState.reason`` of a unit its platform stopped at the run's wall-clock limit.
+DEADLINE_EXCEEDED = "DeadlineExceeded"
+
+
 class ExecutorUnavailable(Exception):
     """The executor's runtime cannot launch a unit."""
 
@@ -58,6 +63,8 @@ class UnitState:
 
     phase: Literal["running", "exited", "missing"]
     exit_code: int | None = None
+    #: Why it ended or never started, as the platform says.
+    reason: str | None = None
 
 
 class RunExecutor(Protocol):
@@ -69,18 +76,29 @@ class RunExecutor(Protocol):
         """Raise :class:`ExecutorUnavailable` when no unit can be launched."""
         ...
 
-    def launch(self, run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str]) -> str:
+    def launch(
+        self,
+        run_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        env: Mapping[str, str],
+        repository: str | None = None,
+    ) -> str:
         """Start the unit that runs one run's loop and return its identifier at once.
 
         ``env`` is the unit's whole environment, and the one place per-unit
-        credentials go; the database credential is never in it.
+        credentials go; the database credential is never in it. ``repository``
+        (``owner/name``) is the run's, the only one the unit is given.
         """
         ...
 
     def state(self, unit: str) -> UnitState: ...
 
-    def remove(self, unit: str) -> None:
-        """Stop and remove the unit; a missing unit is already removed."""
+    def remove(self, unit: str, run_id: uuid.UUID) -> None:
+        """Stop and remove the unit and whatever it left for ``run_id``.
+
+        A missing unit is already removed; what its run left is removed all the same.
+        """
         ...
 
     def list_units(self) -> dict[str, uuid.UUID]:
@@ -97,13 +115,20 @@ class UnavailableExecutor:
     def preflight(self) -> NoReturn:
         raise ExecutorUnavailable(f"the {self.name} run executor is not available in this release")
 
-    def launch(self, run_id: uuid.UUID, workspace_id: uuid.UUID, *, env: Mapping[str, str]) -> str:
+    def launch(
+        self,
+        run_id: uuid.UUID,
+        workspace_id: uuid.UUID,
+        *,
+        env: Mapping[str, str],
+        repository: str | None = None,
+    ) -> str:
         self.preflight()
 
     def state(self, unit: str) -> UnitState:
         self.preflight()
 
-    def remove(self, unit: str) -> None:
+    def remove(self, unit: str, run_id: uuid.UUID) -> None:
         self.preflight()
 
     def list_units(self) -> dict[str, uuid.UUID]:
@@ -112,14 +137,21 @@ class UnavailableExecutor:
 
 def build_executor(name: str) -> RunExecutor:
     """The executor ``name`` selects."""
-    # shortcut: docker and kubernetes refuse every launch until #240 and #241 build them.
+    if name == "docker":
+        from scf_worker.docker_executor import DockerRunExecutor  # needs the docker SDK
+
+        return DockerRunExecutor.from_env()
+    if name == "kubernetes":
+        from scf_worker.kubernetes_executor import KubernetesRunExecutor
+
+        return KubernetesRunExecutor.from_env()
     return UnavailableExecutor(name)
 
 
 def configured_executor(env: Mapping[str, str] | None = None) -> str:
     """The executor ``SCF_RUN_EXECUTOR`` names; ``ValueError`` naming the setting otherwise."""
     raw = scf_env.getenv(RUN_EXECUTOR_ENV, "", env).strip()
-    # Unset means inline while no other executor exists; #240 and #242 set the shipped defaults.
+    # Unset means inline; Compose sets docker (#240), and #242 sets the chart's default.
     name = raw.lower() or INLINE
     if name not in RUN_EXECUTORS:
         raise ValueError(
@@ -186,4 +218,12 @@ def check_run_executor(env: Mapping[str, str] | None = None) -> str:
             f"{RUN_EXECUTOR_ENV}={name} needs {RUN_API_URL_ENV}: "
             "its units reach their run record only through SCF's API"
         )
+    if name == "docker":
+        from scf_worker.docker_executor import DockerExecutorSettings
+
+        DockerExecutorSettings.from_env(source)  # a limit that is not a number stops the worker
+    else:
+        from scf_worker.kubernetes_executor import KubernetesExecutorSettings
+
+        KubernetesExecutorSettings.from_env(source)
     return name

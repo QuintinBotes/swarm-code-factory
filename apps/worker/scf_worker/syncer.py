@@ -47,8 +47,11 @@ from scf_db.session import create_session_factory
 from scf_integrations.errors import GitHubError
 from scf_integrations.github import DEFAULT_BASE_URL, GitHubClient, RetryPolicy
 from scf_knowledge import KnowledgeService, full_sync, sync_source
+from scf_knowledge.history import forget_past
 from scf_knowledge.interrupts import SyncStopped
+from scf_knowledge.schedule import settle
 from scf_knowledge.sync import (
+    NO_FILE_READER,
     PageClient,
     SyncProgress,
     checkout_commit,
@@ -62,7 +65,7 @@ from scf_knowledge.sync import (
 )
 from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH
 from scf_worker import finalizer
-from scf_worker.beat import SYNC_RUN_SWEEP_TASK
+from scf_worker.beat import FORGET_PAST_TASK, SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
 from scf_worker.indexer import build_knowledge_service
 from scf_worker.reliability import ScfTask, _env_int
@@ -268,6 +271,12 @@ def _load_source(store: KnowledgeService, source_id: str) -> KnowledgeSource | N
         return session.get(KnowledgeSource, uuid.UUID(source_id))
 
 
+def _commit_read(result: IndexResult, commit: str | None) -> str | None:
+    """``commit``, or none when files still wait for the file reader (#784): the next push has
+    to read everything, for their changes are not in its own."""
+    return None if result.files_skipped.get(NO_FILE_READER) else commit
+
+
 def _record_sync(store: KnowledgeService, source_id: str, commit: str | None) -> None:
     """Stamp ``last_synced_at`` after a successful sync, and the commit it read, if known."""
     with store.session_factory() as session:
@@ -275,6 +284,15 @@ def _record_sync(store: KnowledgeService, source_id: str, commit: str | None) ->
         if source is not None:
             source.last_synced_at = datetime.now(UTC)
             source.last_synced_commit = commit
+            session.commit()
+
+
+def _settle(store: KnowledgeService, source_id: str, *, ok: bool) -> None:
+    """Note how a sync ended, which sets when the source is next read (#778)."""
+    with store.session_factory() as session:
+        source = session.get(KnowledgeSource, uuid.UUID(source_id), with_for_update=True)
+        if source is not None:
+            settle(source, ok=ok, now=datetime.now(UTC))
             session.commit()
 
 
@@ -486,8 +504,12 @@ def sync_source_task(
             finished_at=datetime.now(UTC),
             **_counts(result),
         )
+        _settle(service, source_id, ok=not result.errors)
     except Exception as exc:  # the soft time limit too: no exception leaves the run running
         _fail_run(service, sync_run_id, exc)
+        if not _raised(_WorkerStopping, exc):  # a restart is not the source's failure
+            with contextlib.suppress(Exception):  # the run's error is what matters
+                _settle(service, source_id, ok=False)
         raise
     finally:
         signal.signal(signal.SIGUSR2, previous)
@@ -549,7 +571,7 @@ def _sync(
     else:
         raise ValueError("sync_source_task requires either 'files' or 'root'")
     if not result.errors:  # a sync that raised or reported errors is not fresh
-        _record_sync(service, source_id, commit)
+        _record_sync(service, source_id, _commit_read(result, commit))
     return result
 
 
@@ -605,7 +627,7 @@ def _sync_pushed(service: KnowledgeService, source_id: str, sync_run_id: str) ->
                 ),
             )
     if not result.errors:
-        _record_sync(service, source_id, commit)
+        _record_sync(service, source_id, _commit_read(result, commit))
     return result
 
 
@@ -662,20 +684,39 @@ def sweep_abandoned_sync_runs(
     """
     now = now or datetime.now(UTC)
     stale_before = now - timedelta(seconds=float(scf_env.getenv(SYNC_RUN_STALE_ENV, "3600")))
+    stale = (
+        KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
+        KnowledgeSyncRun.updated_at < stale_before,
+    )
+    failed = 0
     with (session_factory or create_session_factory())() as session:
-        result = session.execute(
-            update(KnowledgeSyncRun)
-            .where(
-                KnowledgeSyncRun.status.in_((RunStatus.PENDING, RunStatus.RUNNING)),
-                KnowledgeSyncRun.updated_at < stale_before,
+        found = select(KnowledgeSyncRun.knowledge_source_id).where(*stale).distinct()
+        for source_id in session.scalars(found).all():
+            # The source first, then its runs: the order in which a run is opened.
+            source = session.get(KnowledgeSource, source_id, with_for_update=True)
+            result = session.execute(
+                update(KnowledgeSyncRun)
+                .where(KnowledgeSyncRun.knowledge_source_id == source_id, *stale)
+                .values(status=RunStatus.FAILED, error=ABANDONED, finished_at=now)
             )
-            .values(status=RunStatus.FAILED, error=ABANDONED, finished_at=now)
-        )
-        session.commit()
-    return int(cast("CursorResult[Any]", result).rowcount or 0)
+            count = int(cast("CursorResult[Any]", result).rowcount or 0)
+            if source is not None and count:  # its worker could not note that it failed
+                settle(source, ok=False, now=now)
+            session.commit()
+            failed += count
+    return failed
 
 
 @celery_app.task(name=SYNC_RUN_SWEEP_TASK)
 def sweep_abandoned_sync_runs_task() -> int:
     """Beat entrypoint: one sweep over abandoned sync runs."""
     return sweep_abandoned_sync_runs()
+
+
+@celery_app.task(name=FORGET_PAST_TASK)
+def forget_past_task() -> int:
+    """Beat entrypoint: forget the passages of a past that is kept no longer (#781)."""
+    with create_session_factory()() as session:
+        forgotten = forget_past(session, now=datetime.now(UTC))
+        session.commit()
+    return forgotten

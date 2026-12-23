@@ -23,6 +23,7 @@ from scf_agent.providers.base import (
     ModelClientError,
     ModelClientUnavailable,
     ModelCreditExhausted,
+    busy_error,
 )
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
 
@@ -87,9 +88,10 @@ class AnthropicModelClient:
         return translate.from_anthropic_message(message)
 
     def stream(self, request: ModelRequest) -> Iterator[ModelStreamEvent]:
+        model = self._resolve_model(request)
         kwargs = translate.anthropic_stream_kwargs(
             request,
-            model=self._resolve_model(request),
+            model=model,
             effort=self._effort,
             max_tokens=self._max_tokens,
             prompt_cache=self._prompt_cache,
@@ -98,9 +100,12 @@ class AnthropicModelClient:
             with self._client.messages.stream(**kwargs) as stream:
                 for text in stream.text_stream:
                     yield ModelStreamEvent(type="text", text=text, delta=text)
+                message = stream.get_final_message()
         except Exception as exc:
             raise_if_out_of_time(exc)
             raise self._error(exc) from exc
+        self._log(message, model)
+        yield ModelStreamEvent(type="end", response=translate.from_anthropic_message(message))
 
     # ------------------------------------------------------------------ #
     def _resolve_model(self, request: ModelRequest) -> str:
@@ -112,8 +117,10 @@ class AnthropicModelClient:
         return request.model or self._model
 
     def _error(self, exc: Exception) -> ModelClientError:
-        kind = ModelCreditExhausted if _credit_exhausted(exc) else ModelClientError
-        return kind(self._redactor(str(exc)))
+        message = self._redactor(str(exc))
+        if _credit_exhausted(exc):
+            return ModelCreditExhausted(message)
+        return busy_error(exc, message) or ModelClientError(message)
 
     def _log(self, message: Any, model: str) -> None:
         usage = getattr(message, "usage", None)

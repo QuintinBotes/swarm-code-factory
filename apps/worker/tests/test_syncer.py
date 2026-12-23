@@ -49,7 +49,12 @@ from scf_knowledge import (
     FixtureRerankerClient,
     KnowledgeService,
 )
-from scf_knowledge.sync import SYNC_BATCH_FILES, OutsideSyncRootError, resolve_sync_root
+from scf_knowledge.sync import (
+    SYNC_BATCH_FILES,
+    FileReading,
+    OutsideSyncRootError,
+    resolve_sync_root,
+)
 from scf_worker import syncer
 from scf_worker.beat import BEAT_SCHEDULE, SYNC_RUN_SWEEP_TASK
 from scf_worker.celery_app import celery_app
@@ -472,11 +477,11 @@ def test_a_deletion_that_fails_part_way_is_reported_and_a_second_one_finishes_it
     delete_in = store._delete_in
     pages: list[int] = []
 
-    def fail_on_the_second_page(*args: Any) -> int:
+    def fail_on_the_second_page(*args: Any, **options: Any) -> int:
         if pages:
             raise ConnectionError("the database went away")
         pages.append(1)
-        return delete_in(*args)
+        return delete_in(*args, **options)
 
     with monkeypatch.context() as broken:
         broken.setattr(store, "_delete_in", fail_on_the_second_page)
@@ -663,6 +668,8 @@ def test_the_sweep_fails_sync_runs_with_no_progress_past_a_configurable_timeout(
         run = _run(session_factory, run_id)
         assert run.status == RunStatus.FAILED and run.error == ABANDONED
         assert run.finished_at is not None
+    with session_factory() as session:  # and the source waits longer, as after any failure
+        assert session.get_one(KnowledgeSource, source_id).failures == 1
     assert _run(session_factory, fresh).status == RunStatus.RUNNING
     assert _run(session_factory, ended).status == RunStatus.SUCCEEDED
     assert sweep_abandoned_sync_runs(session_factory, now=now) == 0
@@ -1168,6 +1175,25 @@ def test_a_push_reads_only_what_changed_since_the_last_synced_commit(
 
     again = _pushed(session_factory, source_id)
     assert (again.status, again.resources_seen) == (RunStatus.SUCCEEDED, 0)
+
+
+def test_a_file_that_waited_for_the_reader_is_read_after_the_next_push(
+    monkeypatch: pytest.MonkeyPatch,
+    session_factory: sessionmaker[Session],
+    source_id: uuid.UUID,
+    origin: Path,
+) -> None:
+    monkeypatch.delenv("SCF_FILE_READER_URL", raising=False)
+    (origin / "plan.pdf").write_bytes(b"%PDF-1.7")
+    _commit(origin, a_md="# A\n\none\n")
+    assert _pushed(session_factory, source_id).status == RunStatus.SUCCEEDED
+    assert _synced_commit(session_factory, source_id) is None
+
+    monkeypatch.setitem(FileReading.__init__.__kwdefaults__, "ask", lambda *_: {"text": "May."})
+    last = _commit(origin, a_md="# A\n\ntwo\n")  # and not the PDF
+    _pushed(session_factory, source_id)
+    assert _paths(session_factory, source_id) == {"a.md", "plan.pdf"}
+    assert _synced_commit(session_factory, source_id) == last
 
 
 def test_a_push_reads_everything_when_the_last_commit_is_gone_or_the_policy_changed(

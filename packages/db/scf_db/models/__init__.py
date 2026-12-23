@@ -98,6 +98,7 @@ from scf_db.models.enums import (
 from scf_db.models.external_runner import ExternalRun, ExternalRunner, ExternalRunnerOptIn
 from scf_db.models.factory_metrics import ChangeOutcome, ChangeVerdict, RunIntervention
 from scf_db.models.factory_pause import FactoryPause, FactoryStop
+from scf_db.models.failed_task import FailedTask
 from scf_db.models.feature_flag import FeatureFlag
 from scf_db.models.held_out import HeldOutScenario
 from scf_db.models.idempotency import IdempotencyKey
@@ -115,6 +116,7 @@ from scf_db.models.knowledge import (
     EMBEDDING_DIM,
     KnowledgeSource,
     RetrievalChunk,
+    RetrievalChunkPast,
     RetrievalTermStat,
     RetrievalWorkspaceStat,
 )
@@ -212,11 +214,17 @@ from scf_db.models.workflow_editor import (
     WorkflowDefinitionSource,
 )
 from scf_db.models.workspace import APIKey, DeviceAuthorization, SignInLink, User, Workspace
+from scf_db.models.workspace_retention import WorkspaceRetention
 from scf_db.models.world import (
+    KnowledgeUpload,
     WorldAllowance,
     WorldCheck,
     WorldClass,
+    WorldConversation,
+    WorldDatabase,
+    WorldDatabaseQuestion,
     WorldDecision,
+    WorldDecisionDue,
     WorldDerivation,
     WorldDocument,
     WorldEntity,
@@ -229,12 +237,17 @@ from scf_db.models.world import (
     WorldFactFeedback,
     WorldFactLink,
     WorldJob,
+    WorldMessage,
     WorldOpinion,
     WorldPhraseLink,
     WorldProposal,
     WorldRelation,
     WorldRemoval,
     WorldRule,
+    WorldScenario,
+    WorldScenarioChange,
+    WorldTableLink,
+    WorldVocabularyImport,
 )
 
 __all__ = [
@@ -305,6 +318,7 @@ __all__ = [
     "ExternalRunnerOptIn",
     "FactoryPause",
     "FactoryStop",
+    "FailedTask",
     "FeatureFlag",
     "FxRate",
     "GateCheckName",
@@ -323,6 +337,7 @@ __all__ = [
     "KnowledgeSource",
     "KnowledgeSourceKind",
     "KnowledgeSyncRun",
+    "KnowledgeUpload",
     "LineIntegrationSlot",
     "LinePathClaim",
     "MCPAuthType",
@@ -378,6 +393,7 @@ __all__ = [
     "RepositoryAutonomy",
     "RepositoryConnection",
     "RetrievalChunk",
+    "RetrievalChunkPast",
     "RetrievalTermStat",
     "RetrievalWorkspaceStat",
     "RevisionStatus",
@@ -438,10 +454,15 @@ __all__ = [
     "WorkflowState",
     "WorkflowStationVisit",
     "Workspace",
+    "WorkspaceRetention",
     "WorldAllowance",
     "WorldCheck",
     "WorldClass",
+    "WorldConversation",
+    "WorldDatabase",
+    "WorldDatabaseQuestion",
     "WorldDecision",
+    "WorldDecisionDue",
     "WorldDerivation",
     "WorldDocument",
     "WorldEntity",
@@ -454,11 +475,16 @@ __all__ = [
     "WorldFactFeedback",
     "WorldFactLink",
     "WorldJob",
+    "WorldMessage",
     "WorldOpinion",
     "WorldPhraseLink",
     "WorldProposal",
     "WorldRelation",
     "WorldRemoval",
     "WorldRule",
+    "WorldScenario",
+    "WorldScenarioChange",
+    "WorldTableLink",
+    "WorldVocabularyImport",
     "enums",
 ]

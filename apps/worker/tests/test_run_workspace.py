@@ -247,7 +247,7 @@ def _configure_provider(monkeypatch: pytest.MonkeyPatch, client: ModelClient | N
             raise ModelClientError("the provider SDK is unusable here")
         return client
 
-    monkeypatch.setattr(agent_runner_module, "build_model_client", build)
+    monkeypatch.setattr("scf_worker.model_fallback.build_model_client", build)
 
 
 def _assisted_by(repo: Path, ref: str) -> str:

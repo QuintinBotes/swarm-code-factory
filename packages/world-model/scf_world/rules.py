@@ -525,12 +525,16 @@ class _Prepared:
     def spans(
         self, facts: Sequence[FactData], limits: _Limits
     ) -> Iterator[tuple[WorldBound, WorldBound, tuple[FactData, ...]]]:
-        """Every span of time in which the rule holds, with the first facts that made it so.
+        """Every span of time in which the rule holds, with why: up to ``MAX_PREMISES`` facts.
+
+        First those that have a date at which it starts or ends, for it repeats that date and
+        has to go when they are removed; then the first ones that made it so.
 
         Between two dates of its facts nothing changes, so each stretch is asked about once.
         Stretches that touch are one span: other facts may come to make it so, but it is so.
         """
         turns: dict[datetime, WorldBound] = {}
+        dated: dict[datetime, list[FactData]] = {}
         for fact in facts:
             ends = [fact.from_bound if fact.valid_from is not None else fact.known_bound]
             if fact.predicate_key not in self.events:
@@ -538,6 +542,14 @@ class _Prepared:
             for bound in ends:
                 if bound.instant is not None:
                     turns.setdefault(bound.instant, replace(bound, end_after_period=False))
+                    dated.setdefault(bound.instant, []).append(fact)
+
+        def why(*ends: WorldBound) -> tuple[FactData, ...]:
+            each = MAX_PREMISES // 2  # so that neither end leaves the other without a fact
+            at_ends = [f for end in ends if end.instant for f in dated[end.instant][:each]]
+            used = {fact.id: fact for fact in (*at_ends, *made.values())}
+            return tuple(used.values())[:MAX_PREMISES]
+
         start: WorldBound | None = None
         made: dict[uuid.UUID, FactData] = {}
         for moment in (_EARLIEST, *sorted(turns)):
@@ -548,19 +560,17 @@ class _Prepared:
                 now = None
             if now is None:
                 if start is not None:
-                    yield start, turns[moment], tuple(made.values())
+                    yield start, turns[moment], why(start, turns[moment])
                 start, made = None, {}
                 continue
             if start is None:
                 start = turns.get(moment, WorldBound.unknown())
-                # The fact that made the difference first, so that it is always a reason.
-                now = tuple(sorted(now, key=lambda fact: _since(fact) != moment))
             for fact in now:
                 if len(made) >= MAX_PREMISES:
                     break
                 made.setdefault(fact.id, fact)
         if start is not None:
-            yield start, WorldBound.unknown(), tuple(made.values())
+            yield start, WorldBound.unknown(), why(start)
 
 
 def _by_thing(facts: Iterable[FactData]) -> dict[uuid.UUID, list[FactData]]:
@@ -917,8 +927,15 @@ def apply_rules(
     worked_out: Sequence[DerivedFact],
     *,
     now: datetime,
+    facts: Sequence[FactData] | None = None,
+    kinds: Mapping[uuid.UUID, str] | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> RuleRun:
-    """What the rules that are on give now. It writes nothing, and can take long."""
+    """What the rules that are on give now. It writes nothing, and can take long.
+
+    A scenario (#783) gives its own ``facts``, in the vocabulary's words and about merged
+    things as one, and the ``kinds`` of the things that have one only in it.
+    """
     every = list_rules(world, workspace_id)
     rows = [row for row in every if row.enabled]
     if not rows:
@@ -927,21 +944,26 @@ def apply_rules(
     rules, problems = _parsed(rows)
     merged = world._merge_map(workspace_id, as_of=now)
     rules = [_merged_rule(world, rule, merged) for rule in rules]
+    if facts is None:
+        stated = world.repository.group_facts(workspace_id, as_of=now, layer=Layer.TYPED)
+        facts = world._merged_view(workspace_id, stated, as_of=now)
+    classes = world._classes_map(workspace_id)
+
+    def things(rule: Rule) -> list[uuid.UUID]:
+        wanted = rule.definition.kind
+        there = [thing.id for thing in _things(world, workspace_id, wanted, as_of=now)]
+        more = [i for i, kind in (kinds or {}).items() if wanted in ancestors(kind, classes)]
+        return list(dict.fromkeys([*there, *more]))
+
     run = run_rules(
         rules,
-        world._merged_view(
-            workspace_id,
-            world.repository.group_facts(workspace_id, as_of=now, layer=Layer.TYPED),
-            as_of=now,
-        ),
+        facts,
         worked_out,
-        {
-            rule.key: [t.id for t in _things(world, workspace_id, rule.definition.kind, as_of=now)]
-            for rule in rules
-        },
+        {rule.key: things(rule) for rule in rules},
         world._relations_map(workspace_id),
-        world._classes_map(workspace_id),
+        classes,
         now=now,
+        clock=clock,
         unread={
             row.key: _gives(row)
             for row in every

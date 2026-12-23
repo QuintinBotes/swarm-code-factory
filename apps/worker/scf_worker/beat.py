@@ -16,7 +16,8 @@ from scf_contracts.env import getenv
 from scf_worker.celery_app import celery_app
 
 SANDBOX_REAP_TASK = "sandbox.reap_orphans"
-MCP_REFRESH_TASK = "scf.knowledge.refresh_stale_mcp_sources"
+# #778: start a sync of every knowledge source whose refresh time has come.
+SOURCE_REFRESH_TASK = "scf.knowledge.refresh_sources"
 # F40: minute-resolution cron dispatch for SCHEDULED automation rules.
 AUTOMATION_SCHEDULED_TASK = "scf.automations.dispatch_due_scheduled"
 # #415: dispatch stored triggers whose message was lost; drop old processed ones (every 5m).
@@ -29,6 +30,8 @@ AUTHZ_PURGE_TASK = "authz.purge_expired_grants"
 # F37: revoke expired platform API keys every 15m (hygiene + audit; expiry is
 # authoritative at verify time — Security "automatic expiry for agent tokens").
 AUTH_PURGE_KEYS_TASK = "auth.purge_expired_keys"
+# Delete cached responses to repeated requests past their expiry (daily).
+IDEMPOTENCY_PURGE_TASK = "auth.purge_idempotency_keys"
 # F32: hourly marketplace catalog sync + update-flag refresh across all workspaces.
 MARKETPLACE_SYNC_TASK = "marketplace.sync_all_registries"
 MARKETPLACE_REFRESH_TASK = "marketplace.refresh_update_flags"
@@ -63,6 +66,8 @@ EXTERNAL_RUN_SWEEP_TASK = "agent.expire_external_run_leases"
 INTEGRATION_SWEEP_TASK = "scf.integration.sweep_queues"
 # #560: fail knowledge sync runs that reported no progress past a timeout (every 5m).
 SYNC_RUN_SWEEP_TASK = "knowledge.sweep_abandoned_sync_runs"
+# #781: delete the past passages that are older than a workspace keeps (nightly).
+FORGET_PAST_TASK = "scf.knowledge.forget_past"
 # #760: queue synced documents and start reading them for facts (every minute).
 WORLD_SWEEP_TASK = "scf.world.sweep"
 # #612: poll every deployment that waits for its deploy, health or rollback (every 30s).
@@ -75,6 +80,8 @@ AUTONOMY_FUSE_TASK = "scf.autonomy.check_fuses"
 AUTONOMY_PROPOSE_TASK = "scf.autonomy.propose_promotions"
 # #627: queue the benchmark checks now due in workspaces that have them on (hourly).
 BENCHMARK_CHECK_TASK = "scf.benchmark.check"
+# #949: delete what workspaces with a retention setting keep no longer (daily).
+RETENTION_TASK = "scf.retention.sweep"
 
 
 def reap_interval_seconds() -> float:
@@ -97,7 +104,7 @@ def auth_purge_keys_seconds() -> float:
 
 
 def mcp_index_poll_seconds() -> float:
-    """Beat cadence for the F20 stale-MCP-source refresh (``MCP_INDEX_POLL_SECONDS``)."""
+    """Beat cadence for the source refresh (``MCP_INDEX_POLL_SECONDS``, from when it was F20's)."""
     return float(os.environ.get("MCP_INDEX_POLL_SECONDS", "300"))
 
 
@@ -158,9 +165,8 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": SANDBOX_REAP_TASK,
             "schedule": reap_interval_seconds(),
         },
-        # F20: periodically refresh stale sync-and-index MCP sources.
-        "mcp-refresh-stale-sources": {
-            "task": MCP_REFRESH_TASK,
+        "knowledge-refresh-sources": {
+            "task": SOURCE_REFRESH_TASK,
             "schedule": mcp_index_poll_seconds(),
         },
         # F40: dispatch SCHEDULED (cron) automation rules due this minute.
@@ -280,9 +286,22 @@ def configure_beat(app: object) -> dict[str, object]:
             "task": BENCHMARK_CHECK_TASK,
             "schedule": 3600.0,
         },
+        # At a fixed hour: an interval would start over each time the beat restarts.
+        "retention-sweep": {
+            "task": RETENTION_TASK,
+            "schedule": crontab(hour=3, minute=30),
+        },
+        "auth-purge-idempotency-keys": {
+            "task": IDEMPOTENCY_PURGE_TASK,
+            "schedule": crontab(hour=3, minute=15),
+        },
         "knowledge-sweep-abandoned-sync-runs": {
             "task": SYNC_RUN_SWEEP_TASK,
             "schedule": 300.0,
+        },
+        "knowledge-forget-past": {
+            "task": FORGET_PAST_TASK,
+            "schedule": crontab(hour=3, minute=20),
         },
         "world-sweep": {
             "task": WORLD_SWEEP_TASK,
@@ -311,18 +330,21 @@ __all__ = [
     "BENCHMARK_CHECK_TASK",
     "DEPLOYMENT_RESUME_TASK",
     "EXTERNAL_RUN_SWEEP_TASK",
+    "FORGET_PAST_TASK",
+    "IDEMPOTENCY_PURGE_TASK",
     "INTEGRATION_SWEEP_TASK",
     "MARKETPLACE_REFRESH_TASK",
     "MARKETPLACE_SYNC_TASK",
-    "MCP_REFRESH_TASK",
     "OBS_FRESHNESS_TASK",
     "OUTCOME_SWEEP_TASK",
     "PAGING_TASK",
     "PM_POLL_TASK",
     "PM_REPROCESS_TASK",
+    "RETENTION_TASK",
     "RUN_RECONCILE_TASK",
     "SANDBOX_REAP_TASK",
     "SLACK_DIGEST_TASK",
+    "SOURCE_REFRESH_TASK",
     "SPRINT_SNAPSHOT_TASK",
     "SSO_METADATA_REFRESH_TASK",
     "SSO_REPLAY_CLEANUP_TASK",

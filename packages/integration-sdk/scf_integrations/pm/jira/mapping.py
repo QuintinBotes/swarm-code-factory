@@ -63,8 +63,14 @@ def markdown_to_adf(markdown: str | None) -> dict[str, Any]:
     return {"type": "doc", "version": 1, "content": content}
 
 
+#: What holds text itself. Anything else holds blocks, as a list holds its items.
+_TEXT_BLOCKS = frozenset(
+    {"paragraph", "heading", "codeBlock", "caption", "taskItem", "decisionItem"}
+)
+
+
 def adf_to_markdown(adf: Any) -> str:
-    """Best-effort ADF -> markdown: concatenate text nodes, paragraph-separated."""
+    """Best-effort ADF -> markdown: a blank line between blocks, a line for what is in one."""
     if adf is None:
         return ""
     if isinstance(adf, str):
@@ -73,13 +79,20 @@ def adf_to_markdown(adf: Any) -> str:
         return ""
     blocks: list[str] = []
 
-    def walk_inline(node: dict[str, Any]) -> str:
-        if node.get("type") == "text":
+    def walk(node: dict[str, Any]) -> str:
+        kind = node.get("type")
+        if kind == "text":
             return str(node.get("text", ""))
-        return "".join(walk_inline(c) for c in node.get("content", []) or [])
+        if kind == "hardBreak":
+            return "\n"
+        if not node.get("content"):  # a mention, an emoji or a link's card
+            attrs = node.get("attrs") or {}
+            return str(attrs.get("text") or attrs.get("url") or "")
+        inner = [walk(child) for child in node["content"]]
+        return "".join(inner) if kind in _TEXT_BLOCKS else "\n".join(i for i in inner if i)
 
     for block in adf.get("content", []) or []:
-        blocks.append(walk_inline(block))
+        blocks.append(walk(block))
     return "\n\n".join(b for b in blocks if b)
 
 

@@ -199,7 +199,9 @@ pending          # repeat until it shows a pr approval
 ```
 
 **Expected:** the status is `succeeded`, `executed_by` names the runner and `model` is the one tervin says it used.
-SCF's checks, reviewer and adversary then take some minutes. After them one `pr` approval waits for a person, and
+SCF's checks, reviewer and adversary then take some minutes. After them one `pr` approval waits for a person other
+than you, as your runner made the change: `approve pr` answers `403` and says so, and a second person who may
+approve decides it from their own account, or it stays waiting. Meanwhile
 GitHub shows one pull request with tervin's change, whose text says that an external runner made it. If tervin
 names no model, or one of the reviewer's family, the run stops for a person instead: record that as a finding.
 

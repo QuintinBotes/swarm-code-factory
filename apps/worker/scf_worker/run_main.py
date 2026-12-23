@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import subprocess
 import sys
 import threading
 import uuid
@@ -47,6 +48,7 @@ from scf_worker.run_record import RecordUsageSink, RunRecord
 
 __all__ = [
     "RUN_API_URL_ENV",
+    "RUN_BUNDLE_ENV",
     "RUN_PROCESS_ALLOWED_ENV",
     "RUN_PROCESS_DENIED_ENV",
     "RUN_TIME_LIMIT_ENV",
@@ -55,6 +57,7 @@ __all__ = [
     "execute",
     "existing_mirror",
     "main",
+    "write_branch_bundle",
 ]
 
 #: The run's wall-clock limit in seconds. A run process has no Celery time limit.
@@ -63,6 +66,8 @@ DEFAULT_RUN_TIME_LIMIT = 3600.0
 #: The run's own token (issued per unit at launch) and the API address it is used against.
 RUN_TOKEN_ENV = "SCF_RUN_TOKEN"  # nosec B105  # an environment variable name, not a password
 RUN_API_URL_ENV = "SCF_RUN_API_URL"
+#: Where a run unit leaves its branch's new commits for the worker (``git bundle``).
+RUN_BUNDLE_ENV = "SCF_RUN_BUNDLE"
 
 #: What a run process may receive: model access, its run record, the loop's own
 #: settings, the sandbox backend and the mirrors the worker prepared (FR-011).
@@ -76,6 +81,7 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         RUN_TIME_LIMIT_ENV,
         RUN_TOKEN_ENV,
         RUN_API_URL_ENV,
+        RUN_BUNDLE_ENV,
         "SCF_REPO_MIRRORS_DIR",
         "SCF_AGENT_RUN_TOKEN_BUDGET",
         "SCF_AGENT_MAX_ITERATIONS",
@@ -85,6 +91,7 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         "SCF_MODEL_API_KEY",
         "SCF_MODEL_BASE_URL",
         "SCF_MODEL_EFFORT",
+        "SCF_MODEL_FALLBACKS",
         "SCF_MODEL_MAX_RETRIES",
         "SCF_MODEL_MAX_TOKENS",
         "SCF_MODEL_PROMPT_CACHE",
@@ -98,6 +105,7 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         "SCF_LOCAL_CLI_PREFERENCE",
         "SCF_LOCAL_CLI_TIMEOUT_S",
         "SCF_SANDBOX_ALLOWED_IMAGES",
+        "SCF_SANDBOX_BACKEND",
         "SCF_SANDBOX_CPUS",
         "SCF_SANDBOX_DOCKER_HOST",
         "SCF_SANDBOX_EGRESS_ALLOWLIST",
@@ -106,10 +114,18 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         "SCF_SANDBOX_EXEC_TIMEOUT_SECONDS",
         "SCF_SANDBOX_GVISOR_PLATFORM",
         "SCF_SANDBOX_GVISOR_RUNTIME",
+        "SCF_SANDBOX_IMAGE_DOTNET",
         "SCF_SANDBOX_IMAGE_GO",
         "SCF_SANDBOX_IMAGE_NODE",
+        "SCF_SANDBOX_IMAGE_POLYGLOT",
         "SCF_SANDBOX_IMAGE_PYTHON",
+        "SCF_SANDBOX_IMAGE_RUST",
         "SCF_SANDBOX_JAILER_ROOT",
+        "SCF_SANDBOX_K8S_GVISOR_RUNTIME_CLASS",
+        "SCF_SANDBOX_K8S_MICROVM_RUNTIME_CLASS",
+        "SCF_SANDBOX_K8S_NAMESPACE",
+        "SCF_SANDBOX_K8S_POD_START_TIMEOUT_SECONDS",
+        "SCF_SANDBOX_K8S_POLICY_CHECK_ADDRESS",
         "SCF_SANDBOX_KIND",
         "SCF_SANDBOX_MAX_TTL_SECONDS",
         "SCF_SANDBOX_MEMORY_MB",
@@ -124,6 +140,8 @@ RUN_PROCESS_ALLOWED_ENV = scf_env.aliases(
         "SCF_SANDBOX_RUN_GID",
         "SCF_SANDBOX_RUN_UID",
         "SCF_SANDBOX_TMPFS_MB",
+        "SCF_SANDBOX_WORKTREE_ROOT",
+        "SCF_SANDBOX_WORKTREE_SUBPATH",
         "SCF_SANDBOX_WORKTREE_VOLUME",
         "MULTI_AGENT_CONFIDENCE_THRESHOLD",
         "MULTI_AGENT_ENABLED",
@@ -234,6 +252,35 @@ def existing_mirror(objective: AgentObjective) -> AgentObjective:
     return objective.model_copy(update={"context": {**context, "repo_path": str(path)}})
 
 
+def write_branch_bundle(objective: AgentObjective, result: AgentRunResult, path: str) -> None:
+    """Bundle the commits the run added to its branch at ``path``, for the worker.
+
+    The worker reads the run's branch from this one file, never from the run's
+    repository. Nothing is written when the run added no commit.
+    """
+    branch, base, head = (result.artifacts.get(k) for k in ("branch", "base_commit", "head_commit"))
+    repo = objective.context.get("repo_path")
+    if not (repo and branch and base and head) or base == head:
+        return
+    subprocess.run(  # nosec B603 B607  # fixed argv, no shell
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            f"--git-dir={repo}",
+            "bundle",
+            "create",
+            "--quiet",
+            path,
+            f"refs/heads/{branch}",
+            f"^{base}",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=300,
+    )
+
+
 def execute(
     record: RunRecord, run_id: uuid.UUID, workspace_id: uuid.UUID, *, time_limit: float
 ) -> AgentRunResult:
@@ -271,9 +318,15 @@ def execute(
                 )
             run = PreparedRun(existing_mirror(objective), run_id, workspace_id, True, record)
             # Recordings are stored through the database, which this process never reaches.
-            return execute_run(
+            result = execute_run(
                 run, persist_recording=False, spend_cap=spend_cap, cost_scope=cost_scope
             )
+        if bundle := os.environ.get(RUN_BUNDLE_ENV):
+            try:
+                write_branch_bundle(run.objective, result, bundle)
+            except subprocess.SubprocessError as exc:  # the worker then has no new commits
+                result.artifacts["bundle_error"] = str(exc)
+        return result
     except RunTimeLimitExceeded:  # the same marker as the Celery path's soft time limit
         return failure_result(
             run_id,

@@ -23,6 +23,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -34,15 +35,19 @@ from scf_api.schemas.context import (
     ContextRefOut,
     DroppedItemOut,
 )
+from scf_api.schemas.knowledge import KnowledgeHistoryStart
 from scf_contracts import KnowledgeScope, RetrievedChunk
 from scf_db.models import (
     AgentRun,
     KnowledgeSource,
     KnowledgeSourceKind,
     RetrievalChunk,
+    RetrievalChunkPast,
     RunStatus,
 )
 from scf_knowledge import KnowledgeService
+from scf_knowledge.history import history_starts
+from scf_knowledge.stores import passage_tables, there_at
 from scf_knowledge.text import is_instruction_path, strip_uri_credentials
 from scf_spec import (
     FileSpecEngine,
@@ -135,12 +140,16 @@ class _Candidate:
         return count_tokens(self.text)
 
 
-def _all_entities(world: WorldModelService, workspace_id: uuid.UUID) -> list[EntityData]:
+def _all_entities(
+    world: WorldModelService, workspace_id: uuid.UUID, at: datetime | None
+) -> list[EntityData]:
     """Every entity in the workspace, paged (never capped at one page)."""
     directory: list[EntityData] = []
     offset = 0
     while True:
-        page = world.search_entities(workspace_id, q=None, limit=ENTITY_SCAN_LIMIT, offset=offset)
+        page = world.search_entities(
+            workspace_id, q=None, at=at, as_of=at, limit=ENTITY_SCAN_LIMIT, offset=offset
+        )
         directory.extend(page)
         if len(page) < ENTITY_SCAN_LIMIT:
             return directory
@@ -148,7 +157,7 @@ def _all_entities(world: WorldModelService, workspace_id: uuid.UUID) -> list[Ent
 
 
 def _known_as_names(
-    world: WorldModelService, workspace_id: uuid.UUID
+    world: WorldModelService, workspace_id: uuid.UUID, at: datetime | None
 ) -> dict[uuid.UUID, list[str]]:
     """Current ``known_as`` values by subject entity id (one paged read)."""
     names: dict[uuid.UUID, list[str]] = {}
@@ -156,7 +165,12 @@ def _known_as_names(
     page_size = 500
     while True:
         page = world.query_facts(
-            workspace_id, predicate=KNOWN_AS_KEY, limit=page_size, offset=offset
+            workspace_id,
+            predicate=KNOWN_AS_KEY,
+            at=at,
+            as_of=at,
+            limit=page_size,
+            offset=offset,
         )
         for fact in page:
             if fact.value:
@@ -186,6 +200,7 @@ def _resolve_entities(
     *,
     task: str,
     entities: Sequence[str] | None,
+    at: datetime | None,
 ) -> tuple[list[EntityData], dict[uuid.UUID, str]]:
     """Entities named by the caller or in the task, plus an id->label map."""
     found: dict[uuid.UUID, EntityData] = {}
@@ -196,17 +211,17 @@ def _resolve_entities(
         try:
             entity_id = uuid.UUID(name)
         except ValueError:
-            for entity in world.search_entities(workspace_id, q=name, limit=20):
+            for entity in world.search_entities(workspace_id, q=name, at=at, as_of=at, limit=20):
                 found.setdefault(entity.id, entity)
             continue
         try:
-            profile = world.get_entity_profile(workspace_id, entity_id)
+            profile = world.get_entity_profile(workspace_id, entity_id, at=at, as_of=at)
         except NotFoundError:
             continue  # foreign or missing ids simply never appear
         found.setdefault(profile.entity.id, profile.entity)
-    directory = _all_entities(world, workspace_id)
+    directory = _all_entities(world, workspace_id, at)
     labels = {entity.id: entity.label for entity in directory}
-    known_as = _known_as_names(world, workspace_id)
+    known_as = _known_as_names(world, workspace_id, at)
     task_folded = task.casefold()
     for entity in directory:
         if entity.id in found:
@@ -252,26 +267,29 @@ def _fact_candidates(
     workspace_id: uuid.UUID,
     entities: Sequence[EntityData],
     labels: Mapping[uuid.UUID, str],
+    at: datetime | None,
 ) -> tuple[list[_Candidate], list[_Candidate]]:
-    """(fact, memory) candidates for the resolved entities, holding now."""
+    """(fact, memory) candidates for the resolved entities, holding ``at`` (default now)."""
     if not entities:
         # No entity matched: no facts, and conflicts are not computed at all.
         return [], []
     facts_by_id: dict[uuid.UUID, FactData] = {}
     for entity in entities:
-        profile = world.get_entity_profile(workspace_id, entity.id)
+        profile = world.get_entity_profile(workspace_id, entity.id, at=at, as_of=at)
         for fact in (*profile.facts, *profile.object_of):
             if fact.predicate_key == KNOWN_AS_KEY:
                 continue  # names identify entities; they are not bundle content
             facts_by_id.setdefault(fact.id, fact)
     facts = list(facts_by_id.values())
-    evidence = world.evidence_for(workspace_id, [fact.id for fact in facts])
-    effective = world.effective_confidences(workspace_id, facts)
+    evidence = world.evidence_for(workspace_id, [fact.id for fact in facts], as_of=at)
+    effective = world.effective_confidences(workspace_id, facts, now=at)
     conflict_details: dict[uuid.UUID, str] = {}
     conflict_group_of: dict[uuid.UUID, str] = {}
     if facts:
         # Conflicts only for the resolved entities (never workspace-wide).
-        conflicts = world.conflicts(workspace_id, entity_ids=[entity.id for entity in entities])
+        conflicts = world.conflicts(
+            workspace_id, at=at, as_of=at, entity_ids=[entity.id for entity in entities]
+        )
         parent: dict[uuid.UUID, uuid.UUID] = {fact_id: fact_id for fact_id in facts_by_id}
 
         def _find(fact_id: uuid.UUID) -> uuid.UUID:
@@ -334,6 +352,13 @@ def _fact_candidates(
     return fact_items, [candidate for _, candidate in memory_items]
 
 
+def facts_about(world: WorldModelService, workspace_id: uuid.UUID, text: str) -> list[uuid.UUID]:
+    """The facts a brief for ``text`` would hold, in its order: what ``text`` names decides."""
+    entities, labels = _resolve_entities(world, workspace_id, task=text, entities=None, at=None)
+    facts, _ = _fact_candidates(world, workspace_id, entities, labels, None)
+    return [uuid.UUID(fact.id) for fact in facts]
+
+
 def source_label(kind: str | None, uri: str | None, path: str | None) -> str:
     """A knowledge passage's label (ADR-0014): ``"{source kind}:{source uri}:{path}"``.
 
@@ -344,9 +369,15 @@ def source_label(kind: str | None, uri: str | None, path: str | None) -> str:
 
 
 def chunk_label(chunk: RetrievedChunk) -> str:
-    """:func:`source_label` of a retrieved chunk (the store sets ``source_kind``)."""
+    """:func:`source_label` of a retrieved chunk (the store sets ``source_kind``).
+
+    With its place in a file that isn't text itself: ``#page=12`` (#784).
+    """
     uri = chunk.source_uri or f"knowledge_source:{chunk.source_id}"
-    return source_label(chunk.metadata.get("source_kind"), uri, chunk.path)
+    label = source_label(chunk.metadata.get("source_kind"), uri, chunk.path)
+    names = ("page", "slide", "sheet", "cells")
+    place = [f"{name}={chunk.metadata[name]}" for name in names if name in chunk.metadata]
+    return f"{label}#{'&'.join(place)}" if place else label
 
 
 def _chunk_id(chunk: RetrievedChunk) -> str:
@@ -384,6 +415,7 @@ def _instruction_candidates(
     *,
     repos: Sequence[str] | None,
     seen_ids: set[str],
+    at: datetime | None,
 ) -> list[_Candidate]:
     """Instruction files from ``repo`` knowledge sources only, by path.
 
@@ -408,15 +440,21 @@ def _instruction_candidates(
     }
     if not sources:
         return []
-    rows = session.scalars(
-        select(RetrievalChunk)
-        .where(
-            RetrievalChunk.workspace_id == workspace_id,
-            RetrievalChunk.knowledge_source_id.in_(list(sources)),
-            RetrievalChunk.is_instruction.is_(True),
+    rows: list[RetrievalChunk | RetrievalChunkPast] = []
+    for of in passage_tables(at):
+        rows += session.scalars(
+            select(of)
+            .join(KnowledgeSource, KnowledgeSource.id == of.knowledge_source_id)
+            .where(
+                of.workspace_id == workspace_id,
+                of.knowledge_source_id.in_(list(sources)),
+                of.is_instruction.is_(True),
+                *there_at(of, at),
+            )
+            .order_by(of.path, of.start_line, of.id)
         )
-        .order_by(RetrievalChunk.path, RetrievalChunk.start_line, RetrievalChunk.id)
-    ).all()
+    if at is not None:
+        rows.sort(key=lambda row: (row.path or "", row.start_line or 0, str(row.id)))
     candidates: list[_Candidate] = []
     for row in rows:
         source_row = sources[row.knowledge_source_id]
@@ -635,6 +673,7 @@ def assemble_context(
     entities: Sequence[str] | None = None,
     spec_ids: Sequence[str] | None = None,
     repos: Sequence[str] | None = None,
+    at: datetime | None = None,
     only_repo: str | None = None,
 ) -> AssembleOut:
     """Build the bundle; with ``agent_run_id``, record ``context_refs`` on it.
@@ -642,6 +681,10 @@ def assemble_context(
     ``repos`` scopes instruction files to those repositories; left out, a
     run's own ``repo_targets`` scope them, and with neither every repository
     in the workspace contributes.
+
+    With ``at``, the facts are those that held and were known at that moment, and the
+    passages and instruction files as SCF had them then (#781). Specs are today's: git has
+    the earlier ones.
 
     ``only_repo`` is for a run that publishes to one repository from a task a stranger
     may have written: only that repository's own passages, facts and lessons are used,
@@ -668,14 +711,14 @@ def assemble_context(
             )
 
     resolved_entities, labels = _resolve_entities(
-        world, workspace_id, task=only_repo or task, entities=entities
+        world, workspace_id, task=only_repo or task, entities=entities, at=at
     )
     if only_repo is not None:
         repos = []
         resolved_entities = [
             e for e in resolved_entities if e.label.casefold() == only_repo.casefold()
         ]
-    fact_items, memory_items = _fact_candidates(world, workspace_id, resolved_entities, labels)
+    fact_items, memory_items = _fact_candidates(world, workspace_id, resolved_entities, labels, at)
 
     # Instructions come only from repo sources (found by path, labelled
     # with their origin). A search hit is an instruction only when its id
@@ -683,9 +726,11 @@ def assemble_context(
     # plain chunk in the knowledge section.
     if repos is None and run is not None:
         repos = _run_repos(run)
-    instructions = _instruction_candidates(session, workspace_id, repos=repos, seen_ids=set())
+    scope = KnowledgeScope(workspace_id=workspace_id, repos=[only_repo] if only_repo else [], at=at)
+    instructions = _instruction_candidates(
+        session, workspace_id, repos=repos, seen_ids=set(), at=scope.at
+    )
     instruction_by_id = {candidate.id: candidate for candidate in instructions}
-    scope = KnowledgeScope(workspace_id=workspace_id, repos=[only_repo] if only_repo else [])
     retrieved = knowledge.search(task[:MAX_QUERY_CHARS], scope, k=KNOWLEDGE_K)
     hits = [(chunk, _chunk_id(chunk)) for chunk in retrieved]
     hit_ids = list(dict.fromkeys(cid for _, cid in hits if cid in instruction_by_id))
@@ -779,6 +824,10 @@ def assemble_context(
         dropped_total=len(dropped),
         context_refs=refs,
         agent_run_id=agent_run_id,
+        at=scope.at,
+        history_starts=[
+            KnowledgeHistoryStart(**start._asdict()) for start in history_starts(session, scope)
+        ],
     )
 
 

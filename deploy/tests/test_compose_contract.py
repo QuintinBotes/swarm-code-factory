@@ -66,6 +66,27 @@ def test_workers_default_to_the_container_tier() -> None:
         assert env["SCF_SANDBOX_KIND"] == "${SCF_SANDBOX_KIND:-container}", name
 
 
+@pytest.mark.parametrize(
+    "name", ["docker-compose.yml", "docker-compose.dev.yml", "docker-compose.single-user.yml"]
+)
+def test_the_file_reader_is_given_nothing_and_reaches_nothing(name: str) -> None:
+    """#784: it opens files from anyone, so it has no secret, database or way out."""
+    compose = yaml.safe_load(without_fallbacks((DEPLOY / name).read_text(encoding="utf-8")))
+    services = compose["services"]
+    reader = services["file-reader"]
+    assert not {"environment", "env_file", "volumes", "secrets", "configs", "ports"} & set(reader)
+    assert (reader["user"], reader["read_only"]) == ("1000:1000", True)
+    assert reader["cap_drop"] == ["ALL"]
+    assert reader["security_opt"] == ["no-new-privileges:true"]
+    assert reader["networks"] == ["file_reader"]
+    assert compose["networks"]["file_reader"]["internal"] is True
+    joined = {n for n, svc in services.items() if "file_reader" in (svc.get("networks") or [])}
+    assert joined == {"api", "file-reader", "worker"}
+    for service in ("api", "worker"):
+        url = services[service]["environment"]["SCF_FILE_READER_URL"]
+        assert url == "${SCF_FILE_READER_URL-http://file-reader:8090}", service
+
+
 @pytest.mark.parametrize("file", sorted(DEPLOY.glob("docker-compose*.yml")), ids=lambda f: f.name)
 def test_every_setting_a_service_gets_is_one_the_code_reads(file: Path) -> None:
     """#867 — a name nothing reads is a switch that does nothing."""
@@ -675,6 +696,74 @@ def test_docker_proxy_verbs_unchanged_by_f34() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# #240: one container per agent run                                           #
+# --------------------------------------------------------------------------- #
+
+
+def _on_network(network: str) -> set[str]:
+    services = _compose()["services"]
+    return {name for name, svc in services.items() if network in svc.get("networks", [])}
+
+
+def test_the_worker_runs_each_run_in_its_own_container_unless_inline_is_set() -> None:
+    """#240 AC6: docker is the default; inline only when SCF_RUN_EXECUTOR says so."""
+    worker = _service("worker")
+    env = worker["environment"]
+    # A workflow's agent step, which changes repositories, runs in temporal-worker.
+    workflows = _service("temporal-worker")
+    shared = {
+        k: v for k, v in env.items() if k.startswith(("SCF_RUN_", "SCF_SANDBOX_", "SCF_MODEL_"))
+    }
+    assert shared.items() <= workflows["environment"].items()
+    assert env["SCF_RUN_EXECUTOR"] == "${SCF_RUN_EXECUTOR:-docker}"
+    # The run image is the worker image: it holds the one-run entry point.
+    assert env["SCF_RUN_IMAGE"] == f"${{SCF_RUN_IMAGE:-{worker['image']}}}"
+    assert env["SCF_RUN_API_URL"] == "http://api:8000"
+    assert env["SCF_RUN_NETWORK"] == "${SCF_RUN_NETWORK:-scf_run_units}"
+    assert env["SCF_RUN_UNIT_DOCKER_HOST"] == "tcp://run-docker-proxy:2375"
+    for name, default in (
+        ("SCF_RUN_TIME_LIMIT", "3600"),
+        ("SCF_RUN_CPUS", "2.0"),
+        ("SCF_RUN_MEMORY_MB", "2048"),
+        ("SCF_RUN_PIDS_LIMIT", "512"),
+        ("SCF_RUN_TMPFS_MB", "512"),
+    ):
+        assert env[name] == f"${{{name}:-{default}}}", name
+    for service in (worker, workflows):
+        assert "run-docker-proxy" in service["depends_on"]
+
+
+def test_run_containers_reach_only_the_api_and_their_own_daemon_endpoint() -> None:
+    """#240 AC3: one named network, shared with the API and the unit proxy alone."""
+    network = _compose()["networks"]["run_units"]
+    assert network["name"] == "${SCF_RUN_NETWORK:-scf_run_units}"
+    assert not network.get("internal"), "a run reaches its model provider"
+    # Not the worker, docker-proxy, the database or the broker.
+    assert _on_network("run_units") == {"api", "run-docker-proxy"}
+
+
+def test_run_containers_get_a_daemon_endpoint_that_serves_only_sandboxes() -> None:
+    """#240: docker-proxy allows exec into the worker; units get the filter instead."""
+    proxy = _service("run-docker-proxy")
+    assert proxy["image"] == _service("worker")["image"]  # no new image
+    assert proxy["command"] == ["python", "-m", "scf_worker.run_unit_proxy"]
+    assert proxy["environment"]["SCF_SANDBOX_DOCKER_HOST"] == "tcp://docker-proxy:2375"
+    assert set(proxy["networks"]) == {"sandbox_ctl", "run_units"}
+    assert proxy["user"] == "1000:1000" and proxy["read_only"] is True
+    assert proxy["cap_drop"] == ["ALL"]
+    assert proxy["security_opt"] == ["no-new-privileges:true"]
+    assert "ports" not in proxy and "volumes" not in proxy
+    assert "healthcheck" in proxy and "limits" in proxy["deploy"]["resources"]
+    worker = _service("worker")["environment"]
+    for name in (
+        "SCF_SANDBOX_WORKTREE_VOLUME",
+        "SCF_SANDBOX_IMAGE_PYTHON",
+        "SCF_RUN_NETWORK",
+    ):
+        assert proxy["environment"][name] == worker[name], name
+
+
+# --------------------------------------------------------------------------- #
 # #657 — the migrate one-shot                                                  #
 # --------------------------------------------------------------------------- #
 
@@ -726,8 +815,9 @@ def test_a_script_that_removes_volumes_names_them_after_its_project(
     # A docker that only notes its environment and fails: the script cleans up at once.
     docker = tmp_path / "docker"
     docker.write_text(
-        '#!/bin/sh\necho "$* $SCF_WORKTREE_VOLUME $SCF_SANDBOX_EGRESS_NETWORK" >>"$DOCKER_LOG"\n'
-        "exit 1\n",
+        "#!/bin/sh\n"
+        'echo "$* $SCF_WORKTREE_VOLUME $SCF_SANDBOX_EGRESS_NETWORK $SCF_RUN_NETWORK"'
+        ' >>"$DOCKER_LOG"\nexit 1\n',
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -746,4 +836,5 @@ def test_a_script_that_removes_volumes_names_them_after_its_project(
     assert result.returncode != 0
     calls = log.read_text(encoding="utf-8").splitlines()
     assert any(" down -v " in call for call in calls)
-    assert all(call.endswith(" mine_repos mine_sandbox_egress") for call in calls), calls
+    names = " mine_repos mine_sandbox_egress mine_run_units"
+    assert all(call.endswith(names) for call in calls), calls

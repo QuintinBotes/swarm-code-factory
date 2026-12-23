@@ -272,6 +272,8 @@ counts them per reason:
 | `excluded_dir` | sits under an excluded directory (see [What a sync reads](#what-a-sync-reads)) |
 | `link` | is a link, to a file or a directory |
 | `special` | is a special file, such as a FIFO |
+| `no_file_reader` | is a PDF or Office file and the file reader did not answer; what search held of it stays |
+| a sentence | is a PDF or Office file the reader refused, and says why, such as `it is locked with a password` |
 
 `files_skipped_sample` lists up to 20 of them as `"<path> (<reason>)"`. For
 example, a run that left out one large file and two binaries ends with:
@@ -341,6 +343,105 @@ source again.
 
 The knowledge page offers it to admins as **Delete** on the source's row.
 
+## Web pages and feeds
+
+A source can be a public web address instead: one page, an RSS or Atom feed, or
+a [custom feed](../integrations/custom-feed.md) in JSON. It needs none of the
+settings above. An admin adds one on the Knowledge page under **Add a web page
+or feed**; through the API any role that may write can:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"url": "https://docs.example.com/guide", "format": "page", "refresh_minutes": 1440}'
+```
+
+`format` is `page` (the default), `feed` or `json_feed`. The first sync starts
+at once. An address that is already a source is refused with `409`, and one that
+is not public with `422`.
+
+- **A page is one document.** SCF reads the text of the page and leaves out its
+  menus, scripts and forms. It follows no links, and a page that shows its text
+  with a script cannot be read.
+- **A feed has one document for each entry.** An entry that the feed no longer
+  lists is kept. Where a feed has only summaries, SCF reads the linked pages, 50
+  in one sync. While a page cannot be read, its last text is kept, or the summary
+  if there is none, and every sync tries it again.
+- **A page that starts to redirect to another site**, such as a login, keeps the
+  text it had, and its sync fails with the reason.
+- **Limits**: 1 MB for a page or an entry, before and after it is turned into
+  text, 10 MB for a feed, 50 MB for all
+  the pages of a custom feed together, 30 seconds and 5 redirects for each address. `robots.txt` is respected for the user agent `scf-knowledge`.
+- **Every address is checked before it is read**, redirects included: one on a
+  private or local network is refused.
+- **Everyone in the workspace** can find what was read. Do not add a page whose
+  address holds a secret key: the address of a page is shown with its passages.
+
+## Issues of a GitLab or Jira board
+
+The issues and comments of a [connected](../integrations/byok-and-boards.md)
+GitLab or Jira board can be a source too. An admin adds it on the Knowledge page
+under **Add a board's issues**, or with the connection's id:
+
+```bash
+curl -fsS -X POST "$SCF_API/knowledge/sources" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"pm_connection_id": "00000000-0000-0000-0000-0000000000c1", "refresh_minutes": 1440}'
+```
+
+- SCF reads with the key that the board was connected with, and only reads. The
+  key needs to see the issues and their comments: `read_api` on GitLab, browse
+  access to the project on Jira.
+- **Everyone in the workspace can find what that key can see**, also a
+  confidential issue, an internal note or a comment for one group. SCF does not
+  copy the board's own permissions. Connect the board with a key that sees less
+  if that is not what you want.
+- A sync lists every issue, up to the 5,000 that changed last
+  (`MCP_INDEX_MAX_RESOURCES`), and reads the comments of those that changed. An
+  issue that a sync no longer finds is asked for by itself, and goes from the
+  index when the board says that it is gone, that it moved to another project, or
+  that the key can't see it any more. One sync asks for 500 at most, and the next
+  syncs for the rest.
+- **On a board with more issues than `MCP_INDEX_MAX_RESOURCES`, nothing is
+  removed**: a sync can't tell a deleted issue from one it did not get to, so a
+  deleted issue stays findable. Set it higher than the number of issues to have
+  deleted ones removed.
+- An issue whose comments can't be read does not stop the others. What was read
+  of it before stays; a new one is kept without its comments. The next sync tries
+  again. `files_skipped` counts these as `comments_not_found`, or as `too_large`
+  above 25 MB in one answer or 50 pages of comments.
+- A key that is refused or can't be read, or a connection that is switched off, is
+  a failed sync: what was read stays.
+- Only Jira Cloud is read. A GitLab of your own on a private network needs its
+  host in `SCF_OUTBOUND_ALLOWLIST`.
+
+## Refresh times
+
+Every source that SCF can read by itself can be read again **hourly**,
+**daily** or **weekly**, or only by hand, which is how a new repository source
+starts. Whoever adds a page or a feed chooses its first one. Only an admin can change
+it, or set it for another source, with **Read again** on the source's row, or:
+
+```bash
+curl -fsS -X PATCH "$SCF_API/knowledge/sources/00000000-0000-0000-0000-0000000000b1" \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"refresh_minutes": 1440}'
+```
+
+`refresh_minutes` is `60`, `1440`, `10080` or `null`.
+
+- A repository source must have been synced once from a `root`. Later refreshes,
+  and **Sync now**, read that same directory. SCF does not pull it: whatever
+  updates the checkout stays yours.
+- A connected MCP server that is synced keeps the interval of its freshness SLA,
+  30 minutes without one.
+- The worker looks for sources that are due every 5 minutes
+  (`MCP_INDEX_POLL_SECONDS`). One source has one sync at a time.
+- After a failed sync the wait doubles with each failure, up to a week. The row
+  shows the reason and the next try. A sync that succeeds resets it.
+- A source that suddenly lists nothing keeps its documents, and its sync fails
+  with the reason.
+
 ## Time limit
 
 A sync stops after `SCF_KNOWLEDGE_SYNC_TIME_LIMIT` seconds, 3600 by default. The
@@ -383,7 +484,8 @@ A sync leaves out these directories at any depth:
 
 It also leaves out binary, media and archive files, lock files, `*.min.js`,
 `*.g.cs`, `*.designer.cs`, files over 1 MB, and files that are not UTF-8 or
-UTF-16 text. In a git checkout it reads only the files git lists, so
+UTF-16 text. PDF and Office files are read too, up to 25 MB each (see
+[PDF and Office files](#pdf-and-office-files)). In a git checkout it reads only the files git lists, so
 everything git's ignore rules leave out stays out.
 
 A sync never follows a link, to a file or a directory, and never opens a
@@ -402,6 +504,9 @@ knowledge_rules:
 
 - `index_paths`: when given, only files that match one of these globs are read.
 - `exclude_paths`: files that match one of these globs are left out.
+
+The next sync takes the files that these rules now leave out from the index, and
+from what a [search at a past date](#searching-a-past-date) finds.
 
 An `index_paths` glob that names an excluded directory as a path segment, such
 as `generated/**`, brings that directory back. `.git`, `.hg` and `.svn` never
@@ -470,6 +575,85 @@ returns the same `document_id`.
 A document is data to the model: its text cannot call a tool. A reading adds
 facts and suggestions, and withdraws a fact only as described below.
 
+## Adding documents by hand
+
+A document needs no source: a member adds one on the Knowledge page, and a
+program does it with a person's key that has write access. A text, Markdown, CSV or
+HTML document of up to 1 MB is taken, before and after an HTML page is turned into
+text, and a PDF or Office file of up to 25 MB; secrets in it are masked before it is
+kept.
+
+| Call | What it does |
+| --- | --- |
+| `POST /knowledge/documents` | Adds `text` (`format`: `text`, `markdown` or `html`), with an optional `title` and `client_ref`. |
+| `POST /knowledge/documents/file?name=note.md` | Adds the file sent as the request's body. |
+| `POST /knowledge/documents/{id}/retry` | Reads a PDF or Office file again that could not be read, within 7 days. |
+| `POST /knowledge/documents/{id}/statements` | Records up to 500 statements the document makes, each with its `quote`. One that fails the check says why; the rest are kept. |
+| `GET /world/documents/{id}` | The document. `index_state` is `done` once search holds it. |
+
+The same text is added once. Send your own `client_ref` to replace a document:
+other text under the same one is a new version.
+
+They all belong to the source "Added by hand". Its documents are read for facts
+like any other source's, once an admin sets its limit (see
+[Reading documents for facts](#reading-documents-for-facts)). An agent can't add
+a document or a fact. Over MCP it can call `world_remember` with a sentence: SCF
+makes suggestions from it that a person decides. That is off until an admin sets
+how many model calls a day it may make, on the Knowledge page.
+
+## PDF and Office files
+
+A PDF, Word (`.docx`), PowerPoint (`.pptx`) or Excel (`.xlsx`) file becomes text when
+a sync meets it or a person adds it. Search and the world model use that text, and a result says which page,
+slide or cells it is from. Text in two columns is read one column after the other, a table stays a
+table, and what repeats at the top or the bottom of each page is left out. The
+file itself isn't kept: one that a person added is deleted once it is read, or
+after 7 days.
+
+- **PowerPoint**: each slide with its title, text, tables and speaker notes. Pictures and
+  charts aren't read.
+- **Excel**: the values last saved, not the formulas. Rows that follow each other are one
+  table; an empty row starts the next.
+- **Hidden** slides and sheets are left out, and the text says how many.
+- **CSV** is read as one table without the reader, up to 1 MB.
+
+| Limit | Value |
+| --- | --- |
+| One file | 25 MB |
+| Pages of a PDF, slides or sheets | 500 |
+| Filled cells in an Excel file | 200,000 |
+| What an Office file unpacks to | 200 MB, 10,000 parts |
+| Text in one file | 2,000,000 characters |
+| Time to read one | 2 minutes |
+| Memory to read one | 1 GB |
+| Files waiting to be read in a workspace | 100 |
+
+A file over a limit is refused, never cut short. When only some pages of a PDF have
+no text, the last line of its text names them.
+
+A sync asks for a refused file again only when the file changes. When the reader stops
+three times on the same file, that file counts as one that can't be read; until then it
+waits behind the others.
+
+Not read either: files locked with a password, files with macros, `.doc`, `.ppt` and
+`.xls` files, and scans: a PDF without any text.
+
+These files can come from anyone, so they are opened only in the `file-reader`
+service. Every Compose file and the Helm chart start it. It runs from the worker's
+image, as a user without rights, on a read-only disk. It is given no secret, no
+settings and no volume. Its network has only the API and the worker on it, and no
+route to the internet; ports that your host publishes may still be reachable from
+there. From it, the API answers on port 8000, where it asks for a key as it does
+anywhere, and with Compose on port 9100, which gives its
+[metrics](observability.md) without one. Each file is read in a process of its own
+that ends with it.
+
+On Kubernetes that isolation is a NetworkPolicy, so it needs a network plugin that
+enforces those. To do without the reader, set `SCF_FILE_READER_URL` to an empty
+value (Compose) or `fileReader.enabled: false` (Helm). Adding a PDF or Office file,
+or importing a vocabulary from a file of your own, then answers `503`, and a sync
+counts such files as `no_file_reader`.
+
 ## Versions of a document
 
 A changed document keeps its earlier versions. A quote under a fact opens the
@@ -504,6 +688,35 @@ removed it from the index, and it returns by itself when the source has it
 again. A sync that fails, stops half-way or reads nothing never counts, and
 neither does a file that is there but could not be read.
 
+## Searching a past date
+
+**On a past date** beside the search box finds what the documents said at the
+end of that day. The API and the agent tools take the moment as `at`:
+`POST /knowledge/search`, `GET /knowledge/document`, `POST /context/assemble`,
+`knowledge_search`, `knowledge_document` and `assemble_context`. A brief for a
+past moment has the facts, passages and instruction files of that moment; its
+specs are today's.
+
+- The date is when **SCF** had the text. A document written in March and first
+  synced in June is found from June on.
+- **What is kept**: passages of documents, tracker items, pages and MCP
+  resources that changed or went. Code and commits are not, for git has them: a
+  past search finds only the code that did not change since.
+- **Where history begins**: at the upgrade that added this, or when the source
+  was added. For an earlier date a source gives nothing, and the answer names it
+  in `history_starts`.
+- **How long**: 365 days. An admin changes it under the search box, or with
+  `PUT /knowledge/settings/history` and `{"days": 90}`. What is older is deleted
+  the next night, about 8 KB for each passage that is searched by meaning.
+- Deleting a source deletes its past too. Leaving out a path with
+  `knowledge_rules` deletes the past of that path at the next sync. A document
+  that a person deleted is found at earlier dates for 30 days, as long as it can
+  be brought back.
+- A passage that SCF would mask today, because it holds a removed quote or what
+  looks like a credential, is not kept when it leaves the index.
+- A passage that was replaced before it got its vector is found by its words
+  only.
+
 ## Removing a fact for good
 
 Withdrawing a fact keeps it readable at a past moment. When its words have to
@@ -521,12 +734,16 @@ kind of reason. A read at a past moment says "Removed".
 Reading the same document again brings back neither the fact nor the passage,
 and a person who states the fact again is refused (`409`). A rewritten passage
 is found by its words at once, and by its meaning after the source's next sync.
+A search at a date before the removal finds neither the words nor the rest of
+the passages that held them.
 
 It does not reach:
 
 - **Older backups.** They still hold the words. Restoring one brings them back,
   and the removal has to be repeated.
 - **The original document.** Whoever owns it has to change it.
+- **A file that waits to be read**, or could not be. It is kept for 7 days at most, and is
+  not opened to look for the words. They are taken out of its text once it is read.
 - **Records of past agent work** that used the fact: run transcripts, pull
   requests and logs, and what the model provider keeps under its own terms.
 - **Audit entries from before this release**, which hold up to 200 characters

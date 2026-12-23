@@ -49,6 +49,12 @@ const COUNTED: Record<string, [one: string, many: string]> = {
   world_rule: ["rule", "rules"],
   world_document: ["stored document", "stored documents"],
   retrieval_chunk: ["search passage", "search passages"],
+  world_message: ["chat message", "chat messages"],
+  world_conversation: ["chat title", "chat titles"],
+  world_scenario: ["scenario name", "scenario names"],
+  world_scenario_change: ["scenario change", "scenario changes"],
+  world_database_question: ["question to a database", "questions to a database"],
+  retrieval_chunk_past: ["earlier search passage", "earlier search passages"],
 };
 
 function says(fact: WorldRemovalFactOut): string {
@@ -252,6 +258,12 @@ function WhatGoes({
         {others.length > 0 ? (
           <p className="text-muted-foreground">
             And its words in {others.join(", ")}.
+          </p>
+        ) : null}
+        {preview.counts.world_message || preview.counts.world_conversation ? (
+          <p className="text-muted-foreground">
+            Chats are private, so these can include other people&apos;s messages
+            and titles that you can&apos;t see. They lose their whole text.
           </p>
         ) : null}
       </section>

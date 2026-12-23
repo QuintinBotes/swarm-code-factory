@@ -137,13 +137,17 @@ export function TextField({
   maxLength?: number;
   pattern?: string;
   title?: string;
+  type?: "text" | "password" | "number" | "datetime-local";
+  min?: number;
+  max?: number;
+  autoComplete?: string;
 }) {
   return (
     <label className="flex flex-col gap-1 text-sm font-medium text-foreground">
       {label}
       <input
-        {...input}
         type="text"
+        {...input}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className={FIELD}
