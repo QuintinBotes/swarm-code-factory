@@ -223,6 +223,10 @@ Whether that branch leaves the stack as a pull request depends on the stack:
 | Dev stack with `COMPOSE_PROFILES=temporal` and `WORKFLOW_ENGINE_BACKEND=temporal` in `deploy/.env.dev` | Governed, as in production | A pull request, then the `pr` approval gate |
 | [Single-user profile](./self-hosting/single-user.md) | Refused: it runs no workflow engine and is not a development stack | None |
 
+A governed run stops for a person at its spec gate and, when its task has a spec
+document, at its plan gate. A task written as plain text, or made from an issue, has no
+plan to approve: its spec gate says so, and approving it starts the build.
+
 On the dev stack's default backend (`WORKFLOW_ENGINE_BACKEND=postgres_fsm`) a run
 that ends `succeeded` was not verified by the repository's checks. The `commands`
 in `.scf/policy.yaml` and its `tests_command` run there only to judge the acceptance

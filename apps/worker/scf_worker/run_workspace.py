@@ -408,6 +408,7 @@ def prepared_workspace(
                 run_id=str(run_id),
                 model=model,
                 commands=policy.commands if policy else None,
+                tests_command=policy.tests_command if policy else None,
                 run_command=run_command,
                 git_dir=git_dir,
                 identity=policy.commit_identity if policy else None,

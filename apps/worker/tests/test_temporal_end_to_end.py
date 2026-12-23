@@ -447,9 +447,6 @@ async def test_a_governed_run_reaches_the_pr_gate_and_is_synced_to_its_approval(
             await _wait_awaiting(engine.workflow_handle(run.id), "spec_approved_by_human")
             [spec] = await _pending(factory, GateType.SPEC)
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
-            await _wait_awaiting(engine.workflow_handle(run.id), "plan_approved_by_human")
-            [plan] = await _pending(factory, GateType.PLAN)
-            await approvals.resolve(plan.id, approve, approver, workspace_id=WS)
 
             await _wait_awaiting(engine.workflow_handle(run.id), "review_approved_by_human")
 
@@ -631,13 +628,9 @@ async def test_a_code_host_takes_a_governed_run_to_the_pr_gate_with_no_github_ca
             run = await engine.astart(task_id)
             session.commit()
             assert run.id is not None
-            for event, gate in (
-                ("spec_approved_by_human", GateType.SPEC),
-                ("plan_approved_by_human", GateType.PLAN),
-            ):
-                await _wait_awaiting(engine.workflow_handle(run.id), event)
-                [pending] = await _pending(factory, gate)
-                await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
+            await _wait_awaiting(engine.workflow_handle(run.id), "spec_approved_by_human")
+            [pending] = await _pending(factory, GateType.SPEC)
+            await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
             await _wait_awaiting(engine.workflow_handle(run.id), "review_approved_by_human")
 
             [pr] = await _pending(factory, GateType.PR)
@@ -742,14 +735,13 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
             await _wait_awaiting(handle, "spec_approved_by_human")
             [spec] = await _pending(factory, GateType.SPEC)
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
-            await _wait_awaiting(handle, "plan_approved_by_human")
-            [plan] = await _pending(factory, GateType.PLAN)
-            await approvals.resolve(plan.id, approve, approver, workspace_id=WS)
             # Two builder attempts, each checked, reviewed and attacked for real.
             await _wait_awaiting(handle, "review_approved_by_human", tries=3600)
 
     # Criterion 2: the first attempt's failure opened no pull request; the second did.
     assert len(two_attempts) == 2 and len(github.created) == 1
+    remote = remotes / "acme" / "app.git"
+    pushed = _git(remote, "log", "--format=%H", f"main..{github.created[0]['head']}").splitlines()
     with factory() as s:
         outcomes = [
             row.details["passed"]
@@ -763,6 +755,7 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
             select(AgentRun).where(AgentRun.role == "primary").order_by(AgentRun.created_at)
         ).all()
         retry_context = builders[1].inputs["context"]
+        heads = [b.output["artifacts"]["head_commit"] for b in builders]
         records = [
             json.dumps([r.inputs, r.output, r.steps, r.context_refs], default=str)
             for r in s.scalars(select(AgentRun))
@@ -777,6 +770,7 @@ async def test_a_held_out_scenario_stays_hidden_from_the_builder_through_a_gover
         assert workflow_run is not None
         context = json.dumps(workflow_run.context)
     assert outcomes == [False, True]
+    assert pushed == heads[::-1], "the second attempt builds on the first one's commit (#1071)"
     assert retry_context["held_out_failed"] == 1 and "failing_checks" not in retry_context
     assert "1 held-out acceptance scenario(s) failed" in (two_attempts[1].requests[0].system or "")
     assert len(cassettes) == 2 and all("write_file" in c for c in cassettes)
@@ -983,21 +977,22 @@ async def test_an_issue_delivery_reaches_the_pr_gate_and_the_issue_hears_of_it(
             assert ("Acceptance criteria", "health() returns ok") in [
                 (row["section"], row["text"]) for row in shown.requirements
             ]
+            # An issue's task has no spec, so the gate says that nobody will be asked again.
+            assert shown.requirements[0]["section"] == "What approving starts"
+            assert "Approving this spec starts the build" in shown.requirements[0]["text"]
             assert fake_tracker.comments == [], "a run waiting at its spec gate has not finished"
             await approvals.resolve(spec.id, approve, approver, workspace_id=WS)
-            await _wait_awaiting(handle, "plan_approved_by_human")
-            [plan] = await _pending(factory, GateType.PLAN)
-            # #727: an issue's task has no spec, so the gate says no plan was written.
-            with factory() as fresh:
-                shown = await approvals.get_context(plan.id, workspace_id=WS, session=fresh)
-            assert "No plan was written" in (shown.details_missing or "")
-            await approvals.resolve(plan.id, approve, approver, workspace_id=WS)
 
             await _wait_awaiting(handle, "review_approved_by_human")
 
             with factory() as fresh:
                 waiting = SqlAlchemyWorkflowStore(fresh, workspace_id=WS).get(run_id)
             assert waiting.current_state == "awaiting_review"
+            assert await _pending(factory, GateType.PLAN) == []
+            steps = waiting.context["transitions"]
+            [skipped] = [step for step in steps if step["from_state"] == "plan_review"]
+            assert (skipped["event"], skipped["actor"]) == ("plan_gate_skipped", "system")
+            assert skipped["payload"]["spec_approval_id"] == str(spec.id)
             assert waiting.context["trigger"]["started_by"] == "github:octocat"
             [created] = github.created
             # The branch reached the remote with the agent's commit on it.
@@ -1052,13 +1047,9 @@ async def test_an_issue_run_whose_pull_request_cannot_open_tells_the_issue_it_fa
             )
             run_id = uuid.UUID(str(outcome["run_id"]))
             handle = time_skip_env.client.get_workflow_handle(workflow_id(run_id))
-            for gate, event in (
-                (GateType.SPEC, "spec_approved_by_human"),
-                (GateType.PLAN, "plan_approved_by_human"),
-            ):
-                await _wait_awaiting(handle, event)
-                [request] = await _pending(factory, gate)
-                await approvals.resolve(request.id, approve, approver, workspace_id=WS)
+            await _wait_awaiting(handle, "spec_approved_by_human")
+            [request] = await _pending(factory, GateType.SPEC)
+            await approvals.resolve(request.id, approve, approver, workspace_id=WS)
             with pytest.raises(WorkflowFailureError):
                 await handle.result()
 
@@ -1122,13 +1113,9 @@ async def _to_the_pr_gate(
     run = await engine.astart(task_id)
     session.commit()  # as the API does after start
     assert run.id is not None
-    for gate, event in (
-        (GateType.SPEC, "spec_approved_by_human"),
-        (GateType.PLAN, "plan_approved_by_human"),
-    ):
-        await _wait_awaiting(engine.workflow_handle(run.id), event)
-        [request] = await _pending(factory, gate)
-        await approvals.resolve(request.id, approve, approver, workspace_id=WS)
+    await _wait_awaiting(engine.workflow_handle(run.id), "spec_approved_by_human")
+    [request] = await _pending(factory, GateType.SPEC)
+    await approvals.resolve(request.id, approve, approver, workspace_id=WS)
     await _wait_awaiting(engine.workflow_handle(run.id), "review_approved_by_human")
     return run.id
 
@@ -1339,13 +1326,9 @@ async def _past_the_plan(
     run = await engine.astart(**start)
     session.commit()
     assert run.id is not None
-    for gate, event in (
-        (GateType.SPEC, "spec_approved_by_human"),
-        (GateType.PLAN, "plan_approved_by_human"),
-    ):
-        await _wait_awaiting(engine.workflow_handle(run.id), event)
-        [request] = await _pending(factory, gate)
-        await _approvals(factory, engine).resolve(request.id, approve, approver, workspace_id=WS)
+    await _wait_awaiting(engine.workflow_handle(run.id), "spec_approved_by_human")
+    [request] = await _pending(factory, GateType.SPEC)
+    await _approvals(factory, engine).resolve(request.id, approve, approver, workspace_id=WS)
     return run.id
 
 
@@ -1406,6 +1389,11 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
             await _wait_awaiting(handle, "review_approved_by_human")
             assert len(github.created) == 1
             assert _git(remote, "rev-parse", f"{opened['head']}^") == head
+            with factory() as s:  # what the record names is the whole change, not the revision
+                kept = [
+                    r.output["artifacts"] for r in s.scalars(select(AgentRun).join(ExternalRun))
+                ]
+            assert {a["base_commit"] for a in kept} == {_git(remote, "rev-parse", "main")}
 
             decider = Principal(kind="user", id=uuid.uuid4(), role=Role.MEMBER, workspace_id=WS)
             [pr] = await _pending(factory, GateType.PR)
@@ -1613,13 +1601,9 @@ async def test_an_issue_routed_to_two_repositories_waits_at_one_pr_gate_with_two
             assert outcome["dispatch_action"] == "dispatched", outcome
             run_id = uuid.UUID(str(outcome["run_id"]))
             handle = time_skip_env.client.get_workflow_handle(workflow_id(run_id))
-            for event, gate in (
-                ("spec_approved_by_human", GateType.SPEC),
-                ("plan_approved_by_human", GateType.PLAN),
-            ):
-                await _wait_awaiting(handle, event)
-                [pending] = await _pending(factory, gate)
-                await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
+            await _wait_awaiting(handle, "spec_approved_by_human")
+            [pending] = await _pending(factory, GateType.SPEC)
+            await approvals.resolve(pending.id, approve, approver, workspace_id=WS)
             await _wait_awaiting(handle, "review_approved_by_human", tries=1200)
 
             [gate] = await _pending(factory, GateType.PR)
