@@ -970,15 +970,6 @@ def _spread(session: Session, world: WorldModelService, clock: FakeClock) -> uui
             Change("add", statement=stays),
         ],
     )
-    # The stored answer to that: it names the scenario, and what is added by its words only.
-    kept = json.dumps({"id": str(plan.id), "changes": [{"text": f"Acme pays {also.value}"}]})
-    session.add(
-        IdempotencyKey(
-            key="scenario",
-            response={"body_b64": base64.b64encode(kept.encode()).decode()},
-            expires_at=clock.now + timedelta(1),
-        )
-    )
     session.commit()
     return newest.id
 
@@ -1085,7 +1076,7 @@ def test_removing_a_fact_leaves_its_words_nowhere(
     problems = scenarios.work_out(world, scenario).problems
     assert [text for text in problems if "removed for good" in text] == list(problems)
     assert len(problems) == 2
-    # Nothing else was deleted but the stored answers, and the index still counts its terms right.
+    # Nothing else was deleted but the stored answer, and the index still counts its terms right.
     assert session.scalar(select(func.count()).select_from(WorldFact)) == facts
     assert len(session.scalars(select(RetrievalChunk.id)).all()) == passages
     assert session.scalar(select(func.count()).select_from(IdempotencyKey)) == 1
@@ -2988,6 +2979,28 @@ def test_a_scenario_is_read_again_once_a_removal_lets_go(team: Library) -> None:
     [made] = scenarios.suggest(world, scenario, proposer="user:a")
     assert made.rationale == 'From the scenario "[removed]".'
     team.session.commit()
+
+
+def test_a_removal_forgets_the_stored_answer_with_a_scenarios_changes(team: Library) -> None:
+    """It names the scenario and not its changes, so an added fact is there by its words only."""
+    world, session = team.world, team.session
+    [debt] = [f for f in world.query_facts(WS) if f.value == "€9000"]
+    said = StatementInput(phrase="must pay", subject_id=debt.subject_id, value="€9000")
+    other = replace(said, phrase="sells", value="nails")
+    ids = [_scenario(team, Change("add", statement=one)).id for one in (said, other)]
+    for scenario_id, text_ in zip(ids, ("must pay €9000", "sells nails"), strict=True):
+        body = json.dumps({"id": str(scenario_id), "changes": [{"text": f"Acme {text_}"}]})
+        session.add(
+            IdempotencyKey(
+                key=str(scenario_id),
+                response={"body_b64": base64.b64encode(body.encode()).decode()},
+                expires_at=team.clock() + timedelta(1),
+            )
+        )
+    plan = plan_removal(world, WS, debt.id)
+    remove_fact(world, WS, debt.id, digest=plan.digest, reason_kind="other", actor="user:a")
+    session.commit()
+    assert session.scalars(select(IdempotencyKey.key)).all() == [str(ids[1])]
 
 
 @pytest.mark.parametrize("write", ["suggest", "edit", "set", "delete"])
