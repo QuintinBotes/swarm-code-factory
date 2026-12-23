@@ -266,6 +266,7 @@ class DockerRunExecutor(RunAreas):
                     container.remove(force=True)
 
     def list_units(self) -> dict[str, uuid.UUID]:
+        """Every unit on this stack's run network: the daemon may hold another stack's too."""
         listed = self._docker().containers.list(
             all=True, filters={"label": f"{RUN_UNIT_LABEL}=true"}
         )
@@ -274,6 +275,8 @@ class DockerRunExecutor(RunAreas):
             labels = container.attrs.get("Config", {}).get("Labels") or {}
             if labels.get(RUN_UNIT_LABEL) != "true":
                 continue  # the daemon filtered already; a fake or proxy might not
+            if container.attrs.get("HostConfig", {}).get("NetworkMode") != self._settings.network:
+                continue
             try:
                 units[str(container.id)] = uuid.UUID(labels.get(RUN_LABEL, ""))
             except ValueError:

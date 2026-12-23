@@ -123,6 +123,7 @@ class FakeContainers:
     def create(self, **kwargs: Any) -> FakeContainer:
         self.client.created.append(kwargs)
         container = FakeContainer(self.client, dict(kwargs["labels"]))
+        container.attrs["HostConfig"] = {"NetworkMode": kwargs["network_mode"]}
         self.client.store[container.id] = container
         return container
 
@@ -603,6 +604,18 @@ def test_a_sandbox_of_the_same_run_is_never_listed_stated_or_removed_as_a_unit()
     assert executor.state(sandbox.id) == UnitState("missing")
     executor.remove(sandbox.id, RUN)
     assert sandbox.id in client.store and client.removed == []
+
+
+def test_a_unit_of_another_stack_on_the_same_daemon_is_not_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = FakeClient()
+    unit = _executor(client).launch(RUN, WS, env=_unit_env())
+    monkeypatch.setitem(ENV, "SCF_RUN_NETWORK", "other_run_units")
+    other = _executor(client)
+
+    assert other.list_units() == {}
+    assert _executor(client).state(unit) == UnitState("running")
 
 
 def test_removing_a_killed_unit_removes_the_sandbox_it_left_and_no_other() -> None:
