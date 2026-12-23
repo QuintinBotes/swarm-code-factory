@@ -79,7 +79,12 @@ from scf_contracts import (
     UnmetCriterion,
 )
 from scf_contracts.env import getenv
-from scf_contracts.run_context import CRITERIA_KEY, REPOSITORIES_KEY
+from scf_contracts.run_context import (
+    CRITERIA_KEY,
+    MODEL_FALLBACK_KEY,
+    POLICY_SHA256_KEY,
+    REPOSITORIES_KEY,
+)
 from scf_db.models import AgentRun, RunRecording, Task
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import SandboxKind as DbSandboxKind
@@ -93,7 +98,6 @@ from scf_worker.finalizer import push_and_open_pr, push_branch, workspace_creden
 from scf_worker.held_out_check import changed_test_hooks
 from scf_worker.model_fallback import (
     BUILDER,
-    MODEL_FALLBACK_KEY,
     fallback_record,
     resilient_client,
     with_fallback,
@@ -114,6 +118,7 @@ from scf_worker.review_rules import (
     pin_policy_commit,
     policy_at,
     policy_ref,
+    policy_sha256,
 )
 from scf_worker.risk_classification import classify_change
 from scf_worker.run_events import terminal_drafts
@@ -989,6 +994,8 @@ def _record_work(result: AgentRunResult, parsed: AgentObjective, workspace: RunW
     result.artifacts["base_commit"] = base
     # The run's checks read the policy where its preflight did (#681).
     result.artifacts[POLICY_COMMIT_KEY] = policy_ref(parsed)
+    if digest := policy_sha256(Path(str(parsed.context["repo_path"])), policy_ref(parsed)):
+        result.artifacts[POLICY_SHA256_KEY] = digest
     if head != base:  # the run committed: record what (#533)
         diff = f"{base}..{head}"
         result.repo_change_sets = [

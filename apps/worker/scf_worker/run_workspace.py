@@ -60,6 +60,7 @@ from scf_contracts import (
     SandboxSpec,
 )
 from scf_contracts.legacy_names import BRANCH_PREFIX, LEGACY_BRANCH_PREFIX, warn_once
+from scf_contracts.run_context import REVISION_BRANCH_KEY
 from scf_policy.diff_gate import is_test_file
 from scf_worker.deps_cache import DepsCache
 from scf_worker.review_rules import policy_at, policy_ref, run_policy
@@ -82,10 +83,6 @@ class RunWorkspace:
     #: Each repository's own workspace, the primary's first, when the run has several (#381).
     repositories: tuple[tuple[RepoTarget, RunWorkspace], ...] = ()
 
-
-#: Server-owned objective context: the pull request branch and pushed head a revision
-#: continues from (#387).
-REVISION_BRANCH_KEY = "revision_branch"
 
 #: Server-owned objective context of a line's agent station: its tools and token cap (#327).
 STATION_KEY = "station"

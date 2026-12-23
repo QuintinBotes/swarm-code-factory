@@ -69,6 +69,7 @@ from scf_contracts import (
     SandboxSession,
     SubAgentRole,
 )
+from scf_contracts.run_context import MODEL_FALLBACK_KEY
 from scf_coordinator import (
     CoordinatorDeps,
     CoordinatorSettings,
@@ -82,7 +83,7 @@ from scf_db.session import create_session_factory
 from scf_db.task_board import agent_run_ended, agent_run_started
 from scf_obs.genai import INVOKE_WORKFLOW, agent_span
 from scf_worker.dispatch import RepositoryUnavailable, resolve_run_repository
-from scf_worker.model_fallback import MODEL_FALLBACK_KEY, fallback_record
+from scf_worker.model_fallback import fallback_record
 from scf_worker.observability.cost import RunCostScope
 from scf_worker.observability.genai import TracedToolRegistry
 from scf_worker.review_rules import pin_policy_commit, policy_at, policy_ref

@@ -31,8 +31,6 @@ from scf_worker.run_workspace import activity_deadline
 logger = logging.getLogger("scf_worker.model_fallback")
 
 MODEL_FALLBACKS_ENV = "SCF_MODEL_FALLBACKS"
-#: The run artifact that says a fallback took over (:func:`fallback_record`).
-MODEL_FALLBACK_KEY = "model_fallback"
 BUILDER, REVIEWER, ADVERSARY = "builder", "reviewer", "adversary"
 
 #: The worker's model settings, under both prefixes (``scf_contracts.env``).
