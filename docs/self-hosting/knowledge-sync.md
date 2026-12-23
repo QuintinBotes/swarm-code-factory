@@ -415,6 +415,12 @@ curl -fsS -X POST "$SCF_API/knowledge/sources" \
 - Only Jira Cloud is read. A GitLab of your own on a private network needs its
   host in `SCF_OUTBOUND_ALLOWLIST`.
 
+## Shared drives and cloud storage
+
+A Nextcloud or other WebDAV folder, an S3 bucket, a Notion workspace and a
+Google Drive folder can be sources too: see
+[Shared drives and cloud storage](../integrations/shared-drives.md).
+
 ## Refresh times
 
 Every source that SCF can read by itself can be read again **hourly**,
@@ -655,8 +661,9 @@ or importing a vocabulary from a file of your own, then answers `503`, and a syn
 counts such files as `no_file_reader`. Once the reader is on, the next sync after
 a push reads the whole repository, those files too.
 
-A file that the reader refused is not asked for again until it changes. One that
-took too long is also tried again by a full sync that a person starts.
+A file that the reader refused is not asked for again until it changes. One of a
+repository that took too long is also tried again by a full sync that a person
+starts.
 
 ## Scans and pictures
 

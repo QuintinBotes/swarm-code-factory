@@ -19,6 +19,8 @@ dependencies = [
     "httpx>=0.27",
     # Reads HTML pages (#777); scf-api already parses SAML with it.
     "lxml>=5.3",
+    # Signs in to Google as a service account (#780); scf-api already uses it.
+    "pyjwt[crypto]>=2.15.1",
     # Tree-sitter multi-language code chunking backend (Task H2). The stdlib
     # ``ast`` path remains the Python fallback when these are unavailable.
     "tree-sitter>=0.26.0",

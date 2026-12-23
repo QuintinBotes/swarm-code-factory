@@ -851,6 +851,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "PUT /knowledge/sources/{source_id}/reading": ("KnowledgeSource",),
     "DELETE /knowledge/sources/{source_id}": ("KnowledgeSource",),
     "PATCH /knowledge/sources/{source_id}": ("KnowledgeSource",),
+    "PUT /knowledge/sources/{source_id}/key": ("KnowledgeSource",),
     "PUT /ao/role-config/{role}": ("=coder",),
     "DELETE /ao/role-config/{role}": ("=coder",),
     **dict.fromkeys(

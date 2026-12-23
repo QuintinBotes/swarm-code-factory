@@ -38,6 +38,8 @@ from pydantic import ValidationError
 from sqlalchemy import CursorResult, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from scf_api.auth.service import get_auth_service
+from scf_api.services.drives import forget_key
 from scf_contracts import IndexResult
 from scf_contracts import env as scf_env
 from scf_contracts.enums import SyncMode
@@ -63,6 +65,7 @@ from scf_knowledge.sync import (
     sync_tracker,
     tracker_repo,
 )
+from scf_knowledge.web_sources import drive_kind
 from scf_policy.loader import LEGACY_POLICY_RELATIVE_PATH, POLICY_RELATIVE_PATH
 from scf_reader.client import READER_URL_ENV
 from scf_worker import finalizer
@@ -683,12 +686,16 @@ def delete_source_task(self: ScfTask, source_id: str, *, sync_run_id: str) -> di
     service = build_knowledge_service()
     if (refusal := _start_run(service, sync_run_id)) is not None:
         return refusal
+    with service.session_factory() as session:
+        source = session.get(KnowledgeSource, uuid.UUID(source_id))
     previous = signal.signal(signal.SIGUSR2, _stop)
     try:
         deleted = service.delete_source(
             source_id,
             progress=lambda done: _update_run(service, sync_run_id, chunks_deleted=done),
         )
+        if source is not None and drive_kind(source):  # last, for a deletion can be carried on
+            forget_key(source, get_auth_service().vault)
     except Exception as exc:
         _fail_run(service, sync_run_id, exc)
         raise

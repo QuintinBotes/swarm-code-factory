@@ -358,10 +358,26 @@ class FileReading:
         #: The files of this sync that were not read.
         self.refused: dict[str, Refusal] = {}
 
-    def read(self, path: str, data: bytes) -> tuple[str | None, str | None]:
-        """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``."""
-        mark = f"{READER_VERSION}.{CHUNKER_VERSION}:{hashlib.sha256(data).hexdigest()}"
-        mark += ":scans" if self.scans else ""
+    def _mark(self, content: bytes) -> str:
+        mark = f"{READER_VERSION}.{CHUNKER_VERSION}:{hashlib.sha256(content).hexdigest()}"
+        return mark + (":scans" if self.scans else "")
+
+    def refused_before(self, path: str, known_as: str) -> str | None:
+        """Why the file at ``path`` was refused, if it was when it was ``known_as`` this."""
+        before = self._refused.get(path)
+        if before is None or before[0] != self._mark(known_as.encode()):
+            return None
+        self.refused[path] = before
+        return before[1]
+
+    def read(
+        self, path: str, data: bytes, *, known_as: str | None = None
+    ) -> tuple[str | None, str | None]:
+        """``(text, None)``, ``(None, None)`` for one that stays, or ``(None, skip reason)``.
+
+        ``known_as`` tells its versions apart instead of its bytes.
+        """
+        mark = self._mark(known_as.encode() if known_as else data)
         if self._known.get(path) == mark:
             self.kept.add(path)
             return None, None

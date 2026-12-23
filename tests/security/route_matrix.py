@@ -589,6 +589,8 @@ DECLARED: dict[str, Permission] = {
             "PUT /approvals/settings",
             "PUT /knowledge/sources/{source_id}/reading",
             "PATCH /knowledge/sources/{source_id}",
+            "POST /knowledge/sources/check",
+            "PUT /knowledge/sources/{source_id}/key",
             "POST /ao/self-eval/runs",
             "PATCH /mcp/connections/{connection_id}",
             "POST /mcp/connections/{connection_id}/index/reindex",
