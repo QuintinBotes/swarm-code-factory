@@ -2205,7 +2205,7 @@ def test_a_speaker_is_named_in_one_recording_by_a_person(factory, library) -> No
     assert client.put(f"{url}/speakers/Speaker 2", json={"name": None}).json() == unnamed
     with factory() as session:
         of = AuditLog.action == "world.speaker_named"
-        entries = [entry.details for entry in session.scalars(select(AuditLog).where(of))]
+        entries = session.scalars(select(AuditLog.details).where(of).order_by(AuditLog.seq)).all()
         assert entries[-1] == {"label": "Speaker 2", "named": False}
         assert "Ada" not in str(entries)
 
