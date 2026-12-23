@@ -70,6 +70,17 @@ binds every activity except `scf.resume_agent`:
   by default). A policy's `setup` installs the repository's dependencies first
   (#693): it is recorded as the check `dependency_setup`, and when it fails no
   command runs ([dependencies](self-hosting/security.md#dependencies)).
+- **An attempt after failed checks** continues on the last attempt's commit, as a revision
+  after a review does (#1071, #387), so what was already looked at stays. The prompt says
+  so. Everything that judges the change judges all of its commits against the base: the
+  gates, each criterion's proof, the risk class, the reviewer (independent of the model of
+  every attempt that wrote a part) and the evidence. It starts from the base branch, or
+  from the pull request's head within a revision, when the last checked attempt left no
+  commit, its commit is gone from the mirror or conflicts with the base, or it failed
+  `secret_scan`, which reads every commit: a later one cannot take a credential out. A run over
+  several repositories decides this for each. An
+  [external runner](architecture/runner-protocol.md) always starts from the leased commit:
+  the last attempt's commit is on no server the runner can fetch it from.
 - **The diff gates** (#187, #316) run beside the declared checks, in the worker, on
   the diff from the merge base to the head commit
   (`apps/worker/scf_worker/diff_gates.py` over `scf_policy`'s `secret_gate`,
@@ -263,7 +274,11 @@ binds every activity except `scf.resume_agent`:
     request open and is named in its body. `request_changes` (also any output
     that does not parse, as `unparseable_verdict`, and a reviewer run that did
     not succeed, as `reviewer_run_failed`) fails the checks, so the
-    builder's next attempt sees the findings within the retry budget.
+    builder's next attempt sees the findings within the retry budget. A reviewer
+    that is only unsure (low confidence, or asking for a person) never approves.
+    The changes it asks for go to the builder with their findings. A doubted
+    approval leaves the builder nothing to act on, so the run moves to
+    `needs_human_input` with `reviewer_unsure` and the reviewer's own reason.
   - **Without a usable reviewer**, the run moves to `needs_human_input` with
     the reason: `reviewer_not_configured`, `reviewer_same_family`,
     `reviewer_family_unknown`, or `reviewer_unavailable` when its local CLI gave no
@@ -301,6 +316,21 @@ binds every activity except `scf.resume_agent`:
 - **The pull request** is opened once: a retry finds the one already opened. A
   branch with no commits is not delivered, and without GitHub App credentials
   the step refuses.
+- **A run with no plan has no `plan` gate.** SCF works a plan out from a spec, so a
+  task without a spec document, such as one made from an issue, has none. Its `spec`
+  gate says so before anyone decides ("What approving starts", and
+  `gate_payload.no_plan`), and a person's approval of it starts the build.
+  - **What is recorded:** the transition `plan_gate_skipped` and the audit entry
+    `plan_gate.skipped`, both by `system`, with the reason, the spec approval's id and
+    who gave it. Nothing is recorded as an approved plan: the builder is told that
+    there is none.
+  - **When the `plan` gate opens all the same:** the task has a spec document, also one
+    that cannot be read or lists no requirements; the task or the run's objective sets
+    `requires_approval.plan`; the `spec` request did not say it, as one opened before an
+    update; or policy, not a person, approved the spec. Repository policy has no setting
+    that asks for a plan approval.
+  - **The `postgres_fsm` engine** always opens the `plan` gate: approving a
+    spec there starts nothing by itself.
 - **The gates** (`spec`, `plan`, `pr`) open approval requests, and only an
   approval moves the run past one: the transition route refuses the gate events
   (`409 gate_events_come_from_approvals`), and the web app decides them in the
@@ -556,12 +586,17 @@ the builder's objective.
       key for its provider;
     - `verifier_same_family`: the reviewer model is of the builder's family;
     - `verifier_family_unknown`: the builder's family cannot be shown to differ;
-    - `verifier_run_failed`: the verifier's run failed or escalated, a provider
-      error included;
+    - `verifier_run_failed`: the verifier's run failed or stopped early (a provider
+      error, a refusal, its budget or its iteration cap);
     - `unparseable_scenarios`: its output did not parse;
     - `no_scenarios_drafted`: its output parsed, but nothing could be stored;
     - `no_spec_to_draft_from`: the spec has neither a description nor
       acceptance criteria.
+  - **When the verifier is unsure:** it sees no repository, so it may finish below
+    the confidence threshold or ask for a person. Scenarios that parse are then
+    stored as drafts like any other, and the `spec` gate carries a warning with
+    the confidence. What it says its risks are is not kept, since that text may
+    quote a scenario.
   - **What is kept out of records:** scenario content. The verifier's agent run
     keeps only ids and titles, with no steps and no events; the workflow run
     keeps only ids and counts; the audit entry keeps only counts and the model.
@@ -722,7 +757,11 @@ sees the implementation, the diff, the plan or the builder's report.
   answers `{"would_still_pass": "yes" | "no", "reason"}`. `yes`, output that does
   not parse, a failed verifier run, or test text over 60 000 characters (reason
   `truncated`, and the verifier is not asked) leaves the criterion unproven with
-  reason `audit_failed`.
+  reason `audit_failed`. So does a verifier that is only unsure (low confidence, or
+  asking for a person); the reason it gave for a `yes` is kept.
+- **A doubted `no`** proves nothing, and the builder could do nothing with it. When
+  that is all that failed, the run pauses with `verifier_unsure`, the criterion ids and
+  the verifier's reason. When another criterion failed for sure, the builder goes on.
 - **The check:** `criterion_audit`, before the independent review, through the
   existing `checks_failed` route. The builder's next attempt gets each failed
   criterion id with the verifier's reason. A retry of the same attempt reuses the
@@ -1008,7 +1047,7 @@ two subjects:
 
 The pull-request attestation and the approver's attestation both name the commit.
 The approver's attestation takes it from the run record: the latest builder run
-whose recorded head differs from the commit its branch started from. A run that
+whose recorded head differs from the commit the change starts from. A run that
 made no commit names none, and its `head_commit` is `null`. Statements signed
 before #214 keep their old subjects: the pull-request statement's commit subject
 is named `<owner>/<repository>`, and an earlier approver's statement has no commit

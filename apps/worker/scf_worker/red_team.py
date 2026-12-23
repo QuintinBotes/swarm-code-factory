@@ -125,6 +125,8 @@ def attack_change(
             spec, provider, _ = prepared_sandbox(
                 worktree,
                 policy,
+                repo=repo_path,
+                base=base,
                 run_id=run_id,
                 workspace_id=workspace_id,
                 network=SandboxNetwork.NONE,

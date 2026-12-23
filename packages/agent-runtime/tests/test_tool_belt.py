@@ -91,6 +91,33 @@ def test_command_tools_exist_only_for_declared_commands_with_a_sandbox(repo: Pat
     assert result.output.startswith("exit 1")
 
 
+@pytest.mark.parametrize(
+    ("commands", "tests_command", "runs"),
+    [
+        ({"vitest": "vitest run", "lint": "eslint ."}, "vitest run", "vitest run"),
+        ({"test": "make test"}, "vitest run", "make test"),
+        ({"tests": "make tests"}, "vitest run", "make tests"),
+        ({"vitest": "vitest run"}, None, None),
+    ],
+)
+def test_run_tests_falls_back_to_the_policys_tests_command(
+    repo: Path, commands: dict[str, str], tests_command: str | None, runs: str | None
+) -> None:
+    ran: list[str] = []
+
+    def runner(command: str) -> CommandOutput:
+        ran.append(command)
+        return CommandOutput(exit_code=0)
+
+    belt = agent_tool_belt(
+        repo, run_id="r1", commands=commands, tests_command=tests_command, run_command=runner
+    )
+    assert belt.has("run_tests") is (runs is not None)
+    if runs is not None:
+        belt.dispatch("run_tests", {})
+        assert ran == [runs]
+
+
 def test_command_tools_report_timeouts(repo: Path) -> None:
     belt = agent_tool_belt(
         repo,

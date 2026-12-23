@@ -136,6 +136,7 @@ class Gates:
         workspace_id: uuid.UUID = WS,
         run_id: uuid.UUID | None = None,
         task_id: uuid.UUID | None = None,
+        gate_payload: dict[str, Any] | None = None,
     ) -> uuid.UUID:
         """A gate's request on its own, for what no run over HTTP gets to."""
         request = asyncio.run(
@@ -148,6 +149,7 @@ class Gates:
                 task_id=task_id,
                 title="Show the version",
                 requested_actor="agent:1",
+                gate_payload=gate_payload or {},
             )
         )
         return request.id
@@ -273,6 +275,50 @@ def test_a_gate_warns_of_a_spec_criterion_that_no_task_carries(gates: Gates) -> 
 
     gates.task(spec_id=spec_id, acceptance_criteria=both[1:])
     assert gates.context(gate)["risk_flags"] == []
+
+
+@pytest.mark.parametrize(
+    ("named", "warnings"),
+    [("s-1", ["(confidence 0.55)"]), ("s-2", [])],  # s-2: drafted later, without a doubt
+)
+def test_the_spec_gate_says_when_the_verifier_doubted_its_scenarios(
+    gates: Gates, named: str, warnings: list[str]
+) -> None:
+    run_id = gates.start(gates.task(**ASKED))
+    unsure = {"confidence": 0.55, "why": "confidence_gate"}
+    drafted = {"scenario_ids": ["s-1"], "dropped": 0, "reason": None, "unsure": unsure}
+    with gates.factory() as s:
+        run = s.get_one(WorkflowRun, run_id)
+        run.context = {**run.context, "held_out_drafting": {"d0": drafted}}
+        s.commit()
+    payload = {"held_out_scenarios": [{"id": named, "title": "Refunds"}]}
+    gate = gates.request(GateType.SPEC, run_id=run_id, gate_payload=payload)
+
+    context = gates.context(gate)
+
+    assert context["gate_payload"]["held_out_scenarios"][0]["id"] == named
+    flags = [f["message"] for f in context["risk_flags"] if f["source"] == "held_out_drafting"]
+    assert len(flags) == len(warnings)
+    assert all(text in flag for text, flag in zip(warnings, flags, strict=True))
+
+
+def test_the_spec_gate_says_that_no_plan_follows_and_the_build_starts(gates: Gates) -> None:
+    task_id = gates.task(**ASKED)
+    gate = gates.request(
+        GateType.SPEC, run_id=gates.start(task_id), gate_payload={"no_plan": "it has no spec"}
+    )
+
+    first = gates.context(gate)["requirements"][0]
+
+    assert first["section"] == "What approving starts"
+    assert "no separate plan" in first["text"]
+    assert "Approving this spec starts the build." in first["text"]
+
+    # A spec saved since then gives the run a plan, so its plan gate will open after all.
+    with gates.factory() as s:
+        s.get_one(Task, task_id).spec_id = uuid.uuid4()
+        s.commit()
+    assert _rows(gates.context(gate), "What approving starts") == []
 
 
 def test_a_task_that_is_only_a_title_says_so(gates: Gates) -> None:

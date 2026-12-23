@@ -62,7 +62,15 @@ def report_workspace(
             yield RunWorkspace(tree, "", tools, base_commit=commit)
             return
         with _sandbox_commands(
-            tree, policy, run_id=run_id, workspace_id=workspace_id, settings=settings
+            tree,
+            policy,
+            repo=mirror,
+            base=objective.primary_repo_target.base_branch
+            if objective.primary_repo_target
+            else None,
+            run_id=run_id,
+            workspace_id=workspace_id,
+            settings=settings,
         ) as (kind, run_command, setup):
             check_toolchains(policy, run_command)  # before any model call (#528)
             _add_run_command(tools, policy.commands, run_command)

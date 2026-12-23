@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import scf_worker.held_out_drafting as drafting_module
 from scf_agent.testing import ScriptedModelClient, finish_response
+from scf_contracts import ModelResponse
 from scf_contracts.orchestration_config import AgentRole, Effort
 from scf_db.base import Base
 from scf_db.models import AgentRun, AgentRunEvent, Project, Task, WorkflowRun, Workspace
@@ -94,7 +95,9 @@ class Verifier:
         return self.clients[-1]
 
 
-def _draft(factory: sessionmaker[Session], run_id: uuid.UUID, verifier: Verifier) -> Any:
+def _draft(
+    factory: sessionmaker[Session], run_id: uuid.UUID, verifier: Callable[[str], Any]
+) -> Any:
     with factory() as s:
         run = s.get(WorkflowRun, run_id)
         assert run is not None
@@ -239,10 +242,10 @@ class FailingClient:
     [
         FailingClient(),
         ScriptedModelClient(
-            [finish_response(json.dumps({"scenarios": [SCENARIO]}), needs_human=True)]
+            [ModelResponse(content=json.dumps({"scenarios": [SCENARIO]}), stop_reason="refusal")]
         ),
     ],
-    ids=["provider error", "escalated"],
+    ids=["provider error", "refusal"],
 )
 def test_a_verifier_run_that_does_not_succeed_drafts_nothing_and_the_gate_opens(
     factory: sessionmaker[Session], client: Any
@@ -265,6 +268,34 @@ def test_a_verifier_run_that_does_not_succeed_drafts_nothing_and_the_gate_opens(
         [verifier_run] = s.scalars(select(AgentRun)).all()
         assert verifier_run.status.value in {"failed", "escalated"}
         assert s.scalars(select(HeldOutScenario)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("ending", "why"),
+    [({"confidence": 0.55}, "confidence_gate"), ({"needs_human": True}, "model_choice")],
+)
+def test_an_unsure_verifiers_scenarios_are_drafts_and_its_doubt_is_recorded(
+    factory: sessionmaker[Session], ending: dict[str, Any], why: str
+) -> None:
+    """It sees no repository, so it may doubt them; a person reads each at the spec gate.
+    Its risks stay out of the records: they may quote a scenario."""
+    run_id = _seed(factory)
+    reply = finish_response(json.dumps({"scenarios": [SCENARIO]}), risks=[MARKER], **ending)
+
+    result = _draft(factory, run_id, lambda _model: ScriptedModelClient([reply]))
+
+    assert result.reason is None and len(result.scenario_ids) == 1
+    context = _context(factory, run_id)
+    assert "held_out" not in context
+    step = context["held_out_drafting"]["d0"]
+    assert step["unsure"]["why"] == why
+    assert step["unsure"]["confidence"] == ending.get("confidence")
+    with factory() as s:
+        [scenario] = s.scalars(select(HeldOutScenario)).all()
+        [verifier_run] = s.scalars(select(AgentRun)).all()
+    assert scenario.state == "draft"
+    assert verifier_run.output["unsure"] == step["unsure"]
+    assert MARKER not in json.dumps([context, verifier_run.output], default=str)
 
 
 def test_parsed_output_with_nothing_to_store_says_so(factory: sessionmaker[Session]) -> None:

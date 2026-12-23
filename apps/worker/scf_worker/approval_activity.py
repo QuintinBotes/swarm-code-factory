@@ -37,13 +37,13 @@ from scf_api.observability.redaction import redact_mapping
 from scf_api.realtime.approval_events import create_published, relay_url
 from scf_api.services.approval_repository_db import SqlAlchemyApprovalRepository
 from scf_api.services.held_out import drafted_for_run
-from scf_api.services.run_plan import record_plan
+from scf_api.services.run_plan import NO_PLAN_KEY, no_plan_reason, record_plan
 from scf_api.services.spec_facts import SpecApproval
 from scf_api.services.workflow_gate_hook import WORKFLOW_RUN_SUBJECT, agent_actor_for_run
 from scf_approval import ApprovalAuthorizer, ApprovalService, GateRegistry
 from scf_approval.models import GateStatus, GateType
 from scf_contracts.autonomy import PolicyApproval
-from scf_db.models import ApprovalRequest, ApprovalStatus, Task
+from scf_db.models import ApprovalRequest, ApprovalStatus, Task, WorkflowRun
 from scf_db.risk_repository import DbRiskReader
 from scf_worker.review_rules import review_rules_stamp
 from scf_workflow.temporal.payloads import ApprovalInput
@@ -195,6 +195,12 @@ def make_create_approval_fn(
                 if inp.gate == GateType.SPEC.value
                 else []
             )
+            run = session.get(WorkflowRun, inp.workflow_run_id)
+            no_plan = (
+                no_plan_reason(task, run)
+                if inp.gate == GateType.SPEC.value and task is not None and run is not None
+                else None
+            )
         title = (
             (task.title if task is not None else None)
             or inp.summary
@@ -204,6 +210,8 @@ def make_create_approval_fn(
         payload["idempotency_key"] = inp.idempotency_key
         if scenarios:  # ids and titles: the content is read through the scenario route
             payload["held_out_scenarios"] = [{"id": str(r.id), "title": r.title} for r in scenarios]
+        if no_plan is not None:  # approving the spec then starts the build
+            payload[NO_PLAN_KEY] = no_plan
         if plan is not None:
             payload["plan"] = plan
         if inp.gate == GateType.PR.value:

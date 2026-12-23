@@ -721,6 +721,10 @@ runs:
   # The run pods' service account; empty for one the chart creates. Required with
   # serviceAccount.create=false. The chart binds it to the sandbox namespace only.
   serviceAccountName: ""
+  # host:port a run pod waits to lose before the run starts, so that its network policy is
+  # in effect (networkPolicy.enabled). Empty: the chart's web app. Without web.enabled, name
+  # an address that a pod without the policy reaches and runs.egress does not allow.
+  policyCheckAddress: ""
   # What a run pod may reach besides SCF's API and cluster DNS (networkPolicy.enabled).
   egress:
     # Egress rules for your model provider. A NetworkPolicy knows addresses, not host
