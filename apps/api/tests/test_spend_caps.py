@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_agent import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
@@ -27,9 +27,13 @@ from scf_api.services.agent_dispatch import (
 )
 from scf_contracts import AgentObjective
 from scf_db.models import AgentRun, Project, Task
-from scf_db.models.cost import CostEvent
+from scf_db.models.cost import CostEvent, ModelPrice
 from scf_db.models.enums import BudgetPeriod, BudgetScope, CostEventKind
 from scf_db.models.obs_analytics import Budget
+from scf_obs.cost.meter import UsageMeter
+from scf_obs.cost.models import ModelUsage
+from scf_obs.cost.pricing import DbPriceBook
+from scf_obs.cost.repository import SqlCostLedger
 
 #: conftest's test workspace.
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -234,6 +238,39 @@ def test_a_refusal_says_which_calls_it_does_not_count(
     _spend(agent_session, "0")
     with pytest.raises(SpendCapRefused, match="not counted: 1 call"):
         _admit(agent_session)
+
+
+def test_a_hard_cap_counts_cached_tokens(agent_session: Session) -> None:
+    """#1076: a call whose prompt came from the cache spends the cap too."""
+    agent_session.add(
+        ModelPrice(
+            provider="anthropic",
+            model="m",
+            prompt_usd_per_1k=Decimal("0.002"),
+            cache_read_usd_per_1k=Decimal("0.0001"),
+            effective_from=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    )
+    _cap(agent_session, amount="1")
+    factory = sessionmaker(bind=agent_session.get_bind(), expire_on_commit=False)
+    meter = UsageMeter(ledger=SqlCostLedger(factory), price_book=DbPriceBook(factory))
+    for tokens, admitted in ((9_000_000, True), (1_000_000, False)):
+        meter.record(
+            ModelUsage(
+                workspace_id=WS,
+                request_id=uuid.uuid4().hex,
+                provider="anthropic",
+                model="m",
+                prompt_tokens=tokens,
+                cache_read_tokens=tokens,
+                occurred_at=datetime.now(UTC),
+            )
+        )
+        if admitted:
+            assert len(_admit(agent_session)) == 1
+        else:
+            with pytest.raises(SpendCapRefused, match=r"spent 1\.00 of 1\.00"):
+                _admit(agent_session)
 
 
 def test_a_spent_hard_cap_refuses_a_governed_run_before_it_starts(

@@ -1094,11 +1094,12 @@ def test_a_call_whose_answer_is_lost_is_recorded_once_under_the_tokens_run(facto
     record = _api_record(wire, run_id, _token(factory, run_id))
     wire.only, wire.lost_answers = "POST usage", 1
 
-    assert record.record_usage(_usage())
+    assert record.record_usage(_usage(cache_read_tokens=6, cache_write_tokens=3))
 
     assert wire.calls() == ["POST usage", "POST usage"]
     [row] = _costs(factory)
     assert (row.workspace_id, row.agent_run_id, row.prompt_tokens) == (WS, run_id, 10)
+    assert (row.cache_read_tokens, row.cache_write_tokens) == (6, 3)
 
 
 def test_a_call_that_is_refused_is_logged_and_never_fails_the_run(factory, wire) -> None:

@@ -32,6 +32,7 @@ from scf_knowledge.fetch import WebClient
 from scf_knowledge.web_sources import drive_kind
 
 __all__ = [
+    "NOT_PUBLIC",
     "Drive",
     "check_address",
     "first_names",
@@ -46,6 +47,11 @@ __all__ = [
 #: How many names a person is shown before saving, and how often the place is asked for them.
 FIRST_NAMES = 10
 MAX_LOOKS = 20
+#: What is said of the host of an address that is refused.
+NOT_PUBLIC = (
+    "is not a public address, which only the operator can allow "
+    "(SCF_OUTBOUND_ALLOWLIST or SCF_SSRF_ALLOW_PRIVATE)"
+)
 #: What of a drive's ``config`` is its place.
 _PLACE = {"connector", "url", "bucket", "prefix", "region", "folder"}
 
@@ -164,10 +170,7 @@ def service_client(settings: Settings, **limits: float) -> WebClient:
             allowlist=settings.outbound_allowlist,
         ),
         any_port=settings.outbound_allowlist,
-        refused=(
-            "is not a public address, which only the operator can allow "
-            "(SCF_OUTBOUND_ALLOWLIST or SCF_SSRF_ALLOW_PRIVATE)"
-        ),
+        refused=NOT_PUBLIC,
         **limits,
     )
 

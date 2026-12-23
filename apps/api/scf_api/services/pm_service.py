@@ -44,7 +44,9 @@ from scf_api.auth.vault import SecretNotFoundError, SecretVault
 from scf_api.enqueue import celery_app
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.schemas.pm import LABEL_TRIGGER_PROVIDERS, PMDispatchConfig, check_sender_ids
+from scf_api.services.board_transport import board_transport, check_board_address
 from scf_api.services.pushed_sync import sync_pushed_sources
+from scf_api.settings import get_settings
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.pm import (
     AdapterContext,
@@ -128,6 +130,10 @@ class PMConflictExists(ValueError):
     """Raised when the board (provider + external project key) is already connected."""
 
 
+class PMAddressRefused(ValueError):
+    """Raised for an address that a board can't be connected at."""
+
+
 class PMConnectionAmbiguous(LookupError):
     """Raised when a project holds several connections of the provider asked for."""
 
@@ -139,11 +145,11 @@ def _default_transport_factory(connection: PMConnection) -> PMTransport:
             if (connection.jira_cloud_id)
             else (connection.external_base_url or "")
         )
-        return HttpxJiraTransport(base_url=base)
+        return HttpxJiraTransport(transport=board_transport(), base_url=base)
     if connection.provider == PMProvider.LINEAR:
-        return HttpxLinearTransport()
+        return HttpxLinearTransport(transport=board_transport())
     # Every other client sends absolute URLs (its API host or the connection's base URL).
-    return HttpxPMTransport()
+    return HttpxPMTransport(transport=board_transport())
 
 
 def _now() -> datetime:
@@ -180,6 +186,11 @@ class PMConnectionService:
         # stored; a bad dispatch dict or sender id raises (the router maps 422).
         dispatch = PMDispatchConfig.model_validate(cfg.dispatch or {})
         check_sender_ids(provider, dispatch)
+        if cfg.external_base_url:
+            try:
+                check_board_address(cfg.external_base_url, get_settings())
+            except ValueError as exc:
+                raise PMAddressRefused(str(exc)) from exc
         with self._sf() as session:
             if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
                 raise PMConnectionNotFound(f"no project {cfg.project_id}")
@@ -759,6 +770,7 @@ def _default_maps(provider: PMProvider) -> tuple[dict, dict]:
 
 __all__ = [
     "PROCESS_WEBHOOK_TASK",
+    "PMAddressRefused",
     "PMConflictExists",
     "PMConnectionAmbiguous",
     "PMConnectionNotFound",

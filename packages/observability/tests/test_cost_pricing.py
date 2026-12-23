@@ -49,6 +49,22 @@ def test_compute_cost_exact() -> None:
     assert compute_cost(_usage(), _price("0.003", "0.015")) == Decimal("0.0135")
 
 
+def test_cached_tokens_cost_their_own_price() -> None:
+    """#1076: 100 plain + 700 read + 200 written, at the list prices of claude-sonnet-5-5."""
+    usage = _usage(1000, 0).model_copy(update={"cache_read_tokens": 700, "cache_write_tokens": 200})
+    known = {
+        "cache_read_usd_per_1k": Decimal("0.0001"),
+        "cache_write_usd_per_1k": Decimal("0.0025"),
+    }
+    price = _price("0.002", "0.01")
+    assert compute_cost(usage, price.model_copy(update=known)) == Decimal("0.00077")
+    # Without cache prices: a read at the prompt price, a write at 1.25 times it.
+    assert compute_cost(usage, price) == Decimal("0.0021")
+    # A price of zero is a price.
+    free = dict.fromkeys(known, Decimal(0))
+    assert compute_cost(usage, price.model_copy(update=free)) == Decimal("0.0002")
+
+
 def test_compute_cost_none_price_is_zero() -> None:
     assert compute_cost(_usage(), None) == Decimal(0)
 

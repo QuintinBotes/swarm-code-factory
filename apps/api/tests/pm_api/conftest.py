@@ -70,6 +70,17 @@ def _transport_factory(connection: PMConnection) -> FixturePMTransport:
     )
 
 
+@pytest.fixture(autouse=True)
+def names(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A name that ends in ``.internal`` is on a private network, and no test needs DNS."""
+    monkeypatch.setattr(
+        "scf_api.security.ssrf.socket.getaddrinfo",
+        lambda host, *_a, **_k: [
+            (2, 1, 6, "", ("10.0.0.7" if host.endswith(".internal") else "93.184.216.34", 0))
+        ],
+    )
+
+
 @pytest.fixture
 def session_factory() -> sessionmaker[Session]:
     engine = create_engine(

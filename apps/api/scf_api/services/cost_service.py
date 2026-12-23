@@ -114,6 +114,8 @@ def _price_dto(row: ModelPriceRow) -> ModelPrice:
         kind=row.kind.value if hasattr(row.kind, "value") else row.kind,
         prompt_usd_per_1k=row.prompt_usd_per_1k,
         completion_usd_per_1k=row.completion_usd_per_1k,
+        cache_read_usd_per_1k=row.cache_read_usd_per_1k,
+        cache_write_usd_per_1k=row.cache_write_usd_per_1k,
         currency=row.currency,
         effective_from=row.effective_from,
     )
@@ -160,6 +162,8 @@ class SqlPriceStore:
             kind=CostEventKind(data.kind),
             prompt_usd_per_1k=data.prompt_usd_per_1k,
             completion_usd_per_1k=data.completion_usd_per_1k,
+            cache_read_usd_per_1k=data.cache_read_usd_per_1k,
+            cache_write_usd_per_1k=data.cache_write_usd_per_1k,
             currency=data.currency,
             effective_from=data.effective_from or datetime.now(UTC),
             created_by=created_by,
@@ -233,6 +237,8 @@ class InMemoryPriceStore:
             kind=data.kind,
             prompt_usd_per_1k=data.prompt_usd_per_1k,
             completion_usd_per_1k=data.completion_usd_per_1k,
+            cache_read_usd_per_1k=data.cache_read_usd_per_1k,
+            cache_write_usd_per_1k=data.cache_write_usd_per_1k,
             currency=data.currency,
             effective_from=data.effective_from or datetime.now(UTC),
         )
@@ -368,6 +374,11 @@ class CostService:
                     "kind": price.kind,
                     "prompt_usd_per_1k": str(price.prompt_usd_per_1k),
                     "completion_usd_per_1k": str(price.completion_usd_per_1k),
+                    **{
+                        name: str(value)
+                        for name in ("cache_read_usd_per_1k", "cache_write_usd_per_1k")
+                        if (value := getattr(price, name)) is not None
+                    },
                     "effective_from": price.effective_from.isoformat(),
                 },
             )

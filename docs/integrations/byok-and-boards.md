@@ -86,7 +86,9 @@ up a tool that doesn't have a dedicated adapter without writing code.
 
 1. Open **Settings → Integrations** in the web UI.
 2. Choose your provider and supply its API credentials (stored encrypted in the
-   vault).
+   vault). The address of a self-hosted board begins with `https://`. If it is on a
+   private network, the operator first adds its host to `SCF_OUTBOUND_ALLOWLIST`
+   ([security.md](../self-hosting/security.md)).
 3. Map your workspace/project and status columns to SCF's states.
 4. The **sync engine** reconciles work items in both directions, using content
    hashing to detect changes and a deterministic conflict policy so a two-sided

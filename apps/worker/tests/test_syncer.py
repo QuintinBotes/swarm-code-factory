@@ -27,6 +27,7 @@ from scf_api.auth.crypto import HmacAeadCipher
 from scf_api.auth.vault import SecretVault
 from scf_api.observability.audit import AuditLog
 from scf_api.services.pm_service import PMConnectionService
+from scf_api.settings import Settings
 from scf_contracts import KnowledgeScope
 from scf_contracts.enums import APIKeyKind, SyncMode
 from scf_db.base import Base
@@ -840,6 +841,41 @@ def test_github_tracker_client_is_built_from_the_workspace_connection(
     assert str(client._client.base_url) == "https://ghe.test/api/"
     assert client._retry == RetryPolicy()
     client.close()
+
+
+def test_a_tracker_at_a_private_address_is_only_read_when_the_operator_allows_it(
+    session_factory: sessionmaker[Session],
+    tracker_id: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "scf_api.security.ssrf.socket.getaddrinfo",
+        lambda *_a, **_k: [(2, 1, 6, "", ("10.0.0.7", 0))],
+    )
+    sent: list[httpx.Request] = []
+
+    def answer(_self: object, request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"id": 1})
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", answer)
+    vault = _vault()
+    source = _tracker(session_factory, tracker_id)
+    _connect(session_factory, vault, source.workspace_id, base_url="https://ghe.internal/api/v3")
+    connections = _connections(session_factory, vault)
+
+    client = github_tracker_client(source, connections)
+    with pytest.raises(GitHubError, match="SCF_OUTBOUND_ALLOWLIST"):
+        client._request("GET", "/repos/org/api/issues")
+    client.close()
+    assert sent == []
+
+    allowed = Settings(outbound_allowlist=["ghe.internal"])
+    monkeypatch.setattr("scf_api.services.board_transport.get_settings", lambda: allowed)
+    client = github_tracker_client(source, connections)
+    assert client._request("GET", "/repos/org/api/issues").status_code == 200
+    client.close()
+    assert [request.url.host for request in sent] == ["ghe.internal"]
 
 
 @pytest.fixture

@@ -21,8 +21,9 @@ from collections.abc import Callable, Iterator
 
 from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers import translate
-from scf_agent.providers.local_cli.backends import CliResult, add_usage, backend_for, run_cli
+from scf_agent.providers.local_cli.backends import CliResult, backend_for, run_cli
 from scf_agent.providers.local_cli.detect import CliName
+from scf_agent.providers.usage import add_usage
 from scf_contracts import (
     ModelRequest,
     ModelResponse,

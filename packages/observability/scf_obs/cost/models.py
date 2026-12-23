@@ -30,8 +30,11 @@ class ModelUsage(BaseModel):
     provider: str
     model: str
     kind: str = "completion"  # completion | embedding | rerank
+    #: Everything sent; the two cache counts are the parts of it read and written there.
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
     occurred_at: datetime
     project_id: UUID | None = None
     task_id: UUID | None = None
@@ -57,6 +60,9 @@ class ModelPrice(BaseModel):
     kind: str = "completion"
     prompt_usd_per_1k: Decimal = Decimal(0)
     completion_usd_per_1k: Decimal = Decimal(0)
+    #: ``None`` is unknown, not free: see :func:`scf_obs.cost.pricing.compute_cost`.
+    cache_read_usd_per_1k: Decimal | None = None
+    cache_write_usd_per_1k: Decimal | None = None
     currency: str = "USD"
     effective_from: datetime
 

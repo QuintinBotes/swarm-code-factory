@@ -102,6 +102,8 @@ function mutationMessage(error: unknown): string {
     if (error.status === 409)
       return "A connection for that project already exists.";
     if (error.status === 404) return "That connection no longer exists.";
+    const detail = (error.body as { detail?: unknown } | null)?.detail;
+    if (error.status === 422 && typeof detail === "string") return detail;
     if (error.status === 400)
       return "Some details look invalid. Check the fields and try again.";
   }

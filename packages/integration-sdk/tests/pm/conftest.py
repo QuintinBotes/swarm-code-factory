@@ -176,7 +176,7 @@ def jira_records() -> dict[tuple[str, str], Any]:
         ("PUT", f"{JIRA_API}/issue/10001"): ok({}),
         ("GET", f"{JIRA_API}/issue/10001/transitions"): ok(load_json("jira/transitions.json")),
         ("POST", f"{JIRA_API}/issue/10001/transitions"): ok({}),
-        ("GET", f"{JIRA_API}/search"): ok(load_json("jira/search.json")),
+        ("GET", f"{JIRA_API}/search/jql"): ok(load_json("jira/search.json")),
         ("GET", f"{JIRA_API}/myself"): ok(load_json("jira/myself.json")),
         ("POST", "/rest/webhooks/1.0/webhook"): ok(load_json("jira/webhook_register.json")),
         ("DELETE", "/rest/webhooks/1.0/webhook/55"): ok({}),

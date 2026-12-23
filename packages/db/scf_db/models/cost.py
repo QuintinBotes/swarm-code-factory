@@ -87,6 +87,9 @@ class ModelPrice(ScfModel):
     completion_usd_per_1k: Mapped[Decimal] = mapped_column(
         Numeric(14, 8), default=Decimal(0), server_default=text("0"), nullable=False
     )
+    #: NULL is unknown, not free: ``scf_obs.cost.pricing.compute_cost`` has the rule.
+    cache_read_usd_per_1k: Mapped[Decimal | None] = mapped_column(Numeric(14, 8), nullable=True)
+    cache_write_usd_per_1k: Mapped[Decimal | None] = mapped_column(Numeric(14, 8), nullable=True)
     currency: Mapped[str] = mapped_column(
         String(8), default="USD", server_default=text("'USD'"), nullable=False
     )
@@ -146,6 +149,13 @@ class CostEvent(WorkspaceScopedModel):
         Integer, default=0, server_default=text("0"), nullable=False
     )
     completion_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    #: The parts of ``prompt_tokens`` read from and written to the provider's prompt cache.
+    cache_read_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    cache_write_tokens: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False
     )
     total_tokens: Mapped[int] = mapped_column(

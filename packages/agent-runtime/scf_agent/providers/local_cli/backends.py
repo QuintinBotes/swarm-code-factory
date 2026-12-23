@@ -22,6 +22,7 @@ from typing import Any, Protocol
 
 from scf_agent.interrupts import raise_if_out_of_time
 from scf_agent.providers.local_cli.detect import CliName
+from scf_agent.providers.usage import add_usage
 from scf_contracts import TokenUsage
 
 __all__ = [
@@ -30,7 +31,6 @@ __all__ = [
     "CliResult",
     "CodexCliBackend",
     "MuseCliBackend",
-    "add_usage",
     "backend_for",
     "run_cli",
 ]
@@ -81,16 +81,6 @@ def _events(stdout: str) -> Iterator[dict[str, Any]]:
 def _count(raw: dict[str, object], key: str) -> int:
     value = raw.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
-
-
-def add_usage(a: TokenUsage | None, b: TokenUsage | None) -> TokenUsage | None:
-    """``a + b``; ``None`` only when neither reports usage."""
-    if a is None or b is None:
-        return a or b
-    return TokenUsage(
-        input_tokens=a.input_tokens + b.input_tokens,
-        output_tokens=a.output_tokens + b.output_tokens,
-    )
 
 
 def _token_usage(raw: object, input_keys: tuple[str, ...]) -> TokenUsage | None:
@@ -286,8 +276,8 @@ class ClaudeCliBackend:
     def usage(self, stdout: str) -> TokenUsage | None:
         """The ``usage`` of the JSON result (#653).
 
-        Cache writes and reads count as input: ``TokenUsage`` has no cache field,
-        and a subscription run is unpriced, so the input is all the context sent.
+        Cache writes and reads count as plain input: a subscription run is unpriced,
+        so only how much was sent matters.
         """
         try:
             result = json.loads(stdout)

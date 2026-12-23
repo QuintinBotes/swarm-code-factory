@@ -311,6 +311,8 @@ def _read(
                 model=model,
                 prompt_tokens=tokens_in,
                 completion_tokens=tokens_out,
+                cache_read_tokens=usage.cache_read_tokens if usage else 0,
+                cache_write_tokens=usage.cache_write_tokens if usage else 0,
                 occurred_at=clock(),
                 phase=PHASE,
             )

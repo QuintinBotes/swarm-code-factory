@@ -191,6 +191,8 @@ class RunUsage(BaseModel):
     kind: Literal["completion", "embedding", "rerank"] = "completion"
     prompt_tokens: int = Field(default=0, ge=0, le=MAX_TOKENS)
     completion_tokens: int = Field(default=0, ge=0, le=MAX_TOKENS)
+    cache_read_tokens: int = Field(default=0, ge=0, le=MAX_TOKENS)
+    cache_write_tokens: int = Field(default=0, ge=0, le=MAX_TOKENS)
 
 
 @router.post(

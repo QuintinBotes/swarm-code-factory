@@ -75,6 +75,7 @@ def seeded(db_url: str) -> dict:
             kind="completion",
             prompt_tokens=1000,
             completion_tokens=100,
+            cache_read_tokens=400,
             occurred_at=NOW,
             phase="executing",
         ),
@@ -106,6 +107,8 @@ def test_price_set_reprice_summary_roundtrip(
                 "0.001",
                 "--completion-usd-per-1k",
                 "0.001",
+                "--cache-read-usd-per-1k",
+                "0.0001",
                 "--effective-from",
                 (NOW - timedelta(days=1)).isoformat(),
             ]
@@ -131,13 +134,13 @@ def test_price_set_reprice_summary_roundtrip(
 
     assert main(["--database-url", url, "summary", "--workspace", str(ws)]) == 0
     out = capsys.readouterr().out
-    assert "total=$0.00110000" in out
-    assert "anthropic: $0.00110000" in out
+    assert "total=$0.00074000" in out
+    assert "anthropic: $0.00074000" in out
 
     factory = seeded["factory"]
     with factory() as session:
         assert session.scalars(select(ModelPrice)).all()  # price row landed
         row = session.scalars(select(CostEvent)).one()
-        assert Decimal(str(row.cost_usd)) == Decimal("0.0011")
+        assert Decimal(str(row.cost_usd)) == Decimal("0.00074")
         audit = session.scalars(select(AuditLog).where(AuditLog.action == "cost.repriced")).one()
         assert audit.details["updated"] == 1

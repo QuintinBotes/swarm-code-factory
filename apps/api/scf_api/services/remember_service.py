@@ -214,6 +214,8 @@ def _record_cost(
             model=model,
             prompt_tokens=usage.input_tokens if usage else 0,
             completion_tokens=usage.output_tokens if usage else 0,
+            cache_read_tokens=usage.cache_read_tokens if usage else 0,
+            cache_write_tokens=usage.cache_write_tokens if usage else 0,
             occurred_at=now,
             phase=PHASE,
         )

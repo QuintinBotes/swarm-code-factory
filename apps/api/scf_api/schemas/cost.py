@@ -42,6 +42,9 @@ class PriceCreateRequest(BaseModel):
     kind: str = "completion"  # completion | embedding | rerank
     prompt_usd_per_1k: Decimal = Decimal(0)
     completion_usd_per_1k: Decimal = Decimal(0)
+    #: Omitted: a cache read pays the prompt price, a write 1.25 times it.
+    cache_read_usd_per_1k: Decimal | None = Field(default=None, ge=0)
+    cache_write_usd_per_1k: Decimal | None = Field(default=None, ge=0)
     currency: str = "USD"
     effective_from: datetime | None = None  # None -> now
 

@@ -467,6 +467,31 @@ describe("PmIntegrationsView — connect form", () => {
     );
   });
 
+  it("says why an address is refused", async () => {
+    const detail = "external_base_url: git.internal is not a public address";
+    renderView(
+      makeClient({
+        listPmConnections: vi.fn(() => Promise.resolve([])),
+        createPmConnection: vi.fn(() =>
+          Promise.reject(new ApiError(422, "refused", { detail })),
+        ),
+      }),
+    );
+    fireEvent.click(await screen.findByTestId("pm-empty-connect"));
+    fireEvent.click(await screen.findByTestId("pm-provider-linear"));
+    for (const [label, value] of [
+      ["Connection name", "Platform"],
+      ["External project key", "ENG"],
+      ["SCF project", "proj-1"],
+      ["API token", "a-token"],
+    ] as const) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByTestId("pm-connect"));
+
+    expect(await screen.findByText(detail)).toBeInTheDocument();
+  });
+
   it("offers GitHub Issues as a provider", async () => {
     renderView(makeClient({ listPmConnections: vi.fn(() => Promise.resolve([])) }));
     fireEvent.click(await screen.findByTestId("pm-empty-connect"));

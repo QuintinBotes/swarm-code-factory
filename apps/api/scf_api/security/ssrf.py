@@ -16,6 +16,7 @@ the primary control (see ``docs/self-hosting/security.md``).
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from collections.abc import Iterable
@@ -24,6 +25,8 @@ from urllib.parse import urlsplit
 import httpx
 
 __all__ = [
+    "AsyncSsrfPinnedTransport",
+    "HostNotFoundError",
     "SsrfBlockedError",
     "SsrfPinnedTransport",
     "approved_address",
@@ -44,6 +47,10 @@ _DEFAULT_SCHEMES: frozenset[str] = frozenset({"https", "http"})
 
 class SsrfBlockedError(ValueError):
     """Raised when an outbound URL targets a non-public / disallowed host."""
+
+
+class HostNotFoundError(SsrfBlockedError):
+    """Raised when the host has no address, now."""
 
 
 def _classify_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str | None:
@@ -85,7 +92,7 @@ def _resolve(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
     try:
         infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
     except OSError as exc:
-        raise SsrfBlockedError(f"outbound host {host!r} did not resolve: {exc}") from exc
+        raise HostNotFoundError(f"outbound host {host!r} did not resolve: {exc}") from exc
     ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
     for info in infos:
         try:
@@ -93,7 +100,7 @@ def _resolve(host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
         except ValueError:  # pragma: no cover - non-IP sockaddr families
             continue
     if not ips:
-        raise SsrfBlockedError(f"outbound host {host!r} resolved to no usable address")
+        raise HostNotFoundError(f"outbound host {host!r} resolved to no usable address")
     return ips
 
 
@@ -176,7 +183,22 @@ def assert_safe_url(
     return url
 
 
-class SsrfPinnedTransport(httpx.BaseTransport):
+class _Pinned:
+    """Checks a request and points it at the approved address."""
+
+    _allow_private: bool
+    _allowlist: tuple[str, ...]
+
+    def pin(self, request: httpx.Request) -> None:
+        ip = approved_address(
+            str(request.url), allow_private=self._allow_private, allowlist=self._allowlist
+        )
+        if ip is not None:
+            request.extensions = {**request.extensions, "sni_hostname": request.url.host}
+            request.url = request.url.copy_with(host=str(ip))
+
+
+class SsrfPinnedTransport(_Pinned, httpx.BaseTransport):
     """An httpx transport that checks every request and connects to the approved address.
 
     The URL's host is replaced by the address :func:`approved_address` returned;
@@ -196,13 +218,30 @@ class SsrfPinnedTransport(httpx.BaseTransport):
         self._inner = inner or httpx.HTTPTransport()
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
-        ip = approved_address(
-            str(request.url), allow_private=self._allow_private, allowlist=self._allowlist
-        )
-        if ip is not None:
-            request.extensions = {**request.extensions, "sni_hostname": request.url.host}
-            request.url = request.url.copy_with(host=str(ip))
+        self.pin(request)
         return self._inner.handle_request(request)
 
     def close(self) -> None:
         self._inner.close()
+
+
+class AsyncSsrfPinnedTransport(_Pinned, httpx.AsyncBaseTransport):
+    """:class:`SsrfPinnedTransport` for an ``httpx.AsyncClient``."""
+
+    def __init__(
+        self,
+        *,
+        allow_private: bool = False,
+        allowlist: Iterable[str] = (),
+        inner: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self._allow_private = allow_private
+        self._allowlist = tuple(allowlist)
+        self._inner = inner or httpx.AsyncHTTPTransport()
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.to_thread(self.pin, request)  # looking a name up blocks
+        return await self._inner.handle_async_request(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()

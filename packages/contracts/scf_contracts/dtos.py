@@ -1489,8 +1489,14 @@ class ModelToolCall(_Model):
 
 
 class TokenUsage(_Model):
+    """What one model call used, or several."""
+
+    #: Everything sent, whatever a provider's own count leaves out.
     input_tokens: int = 0
     output_tokens: int = 0
+    #: The parts of ``input_tokens`` read from and written to the provider's prompt cache.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
 
 class ModelRequest(_Model):
