@@ -52,3 +52,6 @@ The design is in section 11 of `docs/superpowers/specs/2026-11-07-world-model-de
 - **The bar is ADR-0021's.** Nothing is accepted automatically until SCF's agreement with people has a
   95% lower bound of 95% over at least 50 decisions, for that kind of suggestion, and an admin
   switches it on.
+- **The fuse counts reversals, not decisions.** Two reversals within seven days of each other
+  switch a kind off, however old the decisions were (#767). It ships switched off for every
+  workspace; switching a kind on is a person's decision after seeing the report.

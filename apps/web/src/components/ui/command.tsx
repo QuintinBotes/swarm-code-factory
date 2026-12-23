@@ -6,6 +6,7 @@ import { Search } from "lucide-react";
 import * as React from "react";
 
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const Command = React.forwardRef<
@@ -30,8 +31,8 @@ interface CommandDialogProps extends DialogProps {
 
 function CommandDialog({
   children,
-  title = "Command Palette",
-  description = "Search for a command to run.",
+  title = t("Command Palette"),
+  description = t("Search for a command to run."),
   ...props
 }: CommandDialogProps) {
   return (

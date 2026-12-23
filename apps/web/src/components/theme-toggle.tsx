@@ -4,6 +4,7 @@ import { Monitor, Moon, Sun, type LucideIcon } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
 import {
   applyTheme,
   readThemePreference,
@@ -22,9 +23,9 @@ const NEXT: Record<ThemePreference, ThemePreference> = {
 };
 
 const LABEL: Record<ThemePreference, string> = {
-  system: "System",
-  light: "Light",
-  dark: "Dark",
+  get system() { return t("System"); },
+  get light() { return t("Light"); },
+  get dark() { return t("Dark"); },
 };
 
 const ICON: Record<ThemePreference, LucideIcon> = {
@@ -59,7 +60,7 @@ export function ThemeToggle() {
   const current = preference ?? "system";
   const next = NEXT[current];
   const Icon = ICON[current];
-  const label = `Theme: ${LABEL[current]}. Switch to ${LABEL[next]}.`;
+  const label = t("Theme: {theme}. Switch to {next}.", { theme: LABEL[current], next: LABEL[next] });
 
   return (
     <Button

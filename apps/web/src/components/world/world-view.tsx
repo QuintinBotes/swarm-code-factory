@@ -36,6 +36,7 @@ import {
   useWorldProfiles,
   useWorldQueue,
 } from "@/lib/api/world";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { ActivityPanel } from "./activity-panel";
@@ -79,19 +80,19 @@ type WorldTab =
   | "activity";
 
 const TABS: { id: WorldTab; label: string; queue?: keyof WorldQueueOut }[] = [
-  { id: "explore", label: "Explore" },
-  { id: "proposals", label: "Proposals", queue: "suggestions" },
-  { id: "duplicates", label: "Duplicates", queue: "duplicates" },
-  { id: "links", label: "Links", queue: "links" },
-  { id: "conflicts", label: "Conflicts", queue: "contradictions" },
-  { id: "doubtful", label: "Low confidence", queue: "doubtful" },
-  { id: "readings", label: "Failed readings", queue: "failed_readings" },
-  { id: "merges", label: "Merges" },
-  { id: "vocabulary", label: "Vocabulary" },
-  { id: "rules", label: "Rules" },
-  { id: "scenarios", label: "What if" },
-  { id: "drops", label: "Thrown out" },
-  { id: "activity", label: "Recent changes" },
+  { id: "explore", get label() { return t("Explore"); } },
+  { id: "proposals", get label() { return t("Proposals"); }, queue: "suggestions" },
+  { id: "duplicates", get label() { return t("Duplicates"); }, queue: "duplicates" },
+  { id: "links", get label() { return t("Links"); }, queue: "links" },
+  { id: "conflicts", get label() { return t("Conflicts"); }, queue: "contradictions" },
+  { id: "doubtful", get label() { return t("Low confidence"); }, queue: "doubtful" },
+  { id: "readings", get label() { return t("Failed readings"); }, queue: "failed_readings" },
+  { id: "merges", get label() { return t("Merges"); } },
+  { id: "vocabulary", get label() { return t("Vocabulary"); } },
+  { id: "rules", get label() { return t("Rules"); } },
+  { id: "scenarios", get label() { return t("What if"); } },
+  { id: "drops", get label() { return t("Thrown out"); } },
+  { id: "activity", get label() { return t("Recent changes"); } },
 ];
 
 export interface WorldViewProps {
@@ -214,21 +215,21 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
     exploreMain = (
       <EmptyState
         icon={<Network aria-hidden />}
-        title="No entities yet"
-        description="Facts arrive through ingest, agents and the world_propose MCP tool. Proposed facts land in the Proposals tab for a person to decide."
+        title={t("No entities yet")}
+        description={t("Facts arrive through ingest, agents and the world_propose MCP tool. Proposed facts land in the Proposals tab for a person to decide.")}
       />
     );
   } else if (!focusedId) {
     exploreMain = (
       <div className="rounded-lg border border-dashed border-border bg-card/40 px-6 py-12 text-center">
         <p className="text-sm text-muted-foreground">
-          Select an entity to explore its neighbourhood.
+          {t("Select an entity to explore its neighbourhood.")}
         </p>
       </div>
     );
   } else if (profileQuery.isLoading) {
     exploreMain = (
-      <Loading label="Loading entity…">
+      <Loading label={t("Loading entity…")}>
         <div className="flex flex-col gap-3">
           <Skeleton className="h-64 w-full" />
           <Skeleton className="h-4 w-1/3" />
@@ -240,7 +241,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   } else if (profileQuery.isError) {
     exploreMain = (
       <ErrorState
-        title="Entity didn't load"
+        title={t("Entity didn't load")}
         description={errorDetail(profileQuery.error)}
         onRetry={() => void profileQuery.refetch()}
       />
@@ -248,9 +249,9 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
   } else if (profile) {
     exploreMain = (
       <div className="flex min-w-0 flex-col gap-6">
-        <section aria-label="Neighbourhood" className="flex flex-col gap-2">
+        <section aria-label={t("Neighbourhood")} className="flex flex-col gap-2">
           <h2 className="text-sm font-semibold text-foreground">
-            Neighbourhood
+            {t("Neighbourhood")}
           </h2>
           <WorldGraph
             nodes={drawn.nodes.map((node) => {
@@ -307,17 +308,16 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          Knowledge graph
+          {t("Knowledge graph")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          SCF&apos;s world model: entities, facts and their evidence, on two
-          clocks. Machines propose; people decide.
+          {t("SCF's world model: entities, facts and their evidence, on two clocks. Machines propose; people decide, except on easy suggestions an admin lets SCF accept.")}
         </p>
         {isAdmin ? <ExportMenu client={client} time={time} /> : null}
       </div>
 
       <section
-        aria-label="Time travel"
+        aria-label={t("Time travel")}
         className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3"
       >
         <div className="flex flex-wrap items-end gap-3">
@@ -326,7 +326,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
               htmlFor="world-at"
               className="text-sm font-medium text-foreground"
             >
-              World time (at)
+              {t("World time (at)")}
             </label>
             <input
               id="world-at"
@@ -341,7 +341,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
               htmlFor="world-as-of"
               className="text-sm font-medium text-foreground"
             >
-              Known as of (as_of)
+              {t("Known as of (as_of)")}
             </label>
             <input
               id="world-as-of"
@@ -352,18 +352,17 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
             />
           </div>
           <Button type="button" variant="outline" onClick={clearTime}>
-            Now
+            {t("Now")}
           </Button>
         </div>
         <p className="text-sm text-muted-foreground">
-          World time is when something was true; known-as-of is what SCF had
-          recorded by then. Leave both empty for now.
+          {t("World time is when something was true; known-as-of is what SCF had recorded by then. Leave both empty for now.")}
         </p>
       </section>
 
       <div
         role="tablist"
-        aria-label="Knowledge graph views"
+        aria-label={t("Knowledge graph views")}
         className="flex flex-wrap gap-1 border-b border-border"
       >
         {TABS.map((item) => (
@@ -403,18 +402,18 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
               htmlFor="world-search"
               className="text-sm font-medium text-foreground"
             >
-              Search entities
+              {t("Search entities")}
             </label>
             <input
               id="world-search"
               type="search"
               value={searchText}
               onChange={(event) => setSearchText(event.target.value)}
-              placeholder="Search entities…"
+              placeholder={t("Search entities…")}
               className="rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             {entitiesQuery.isLoading ? (
-              <Loading label="Searching entities…">
+              <Loading label={t("Searching entities…")}>
                 <div className="flex flex-col gap-2">
                   <Skeleton className="h-9 w-full" />
                   <Skeleton className="h-9 w-full" />
@@ -423,15 +422,15 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
               </Loading>
             ) : entitiesQuery.isError ? (
               <ErrorState
-                title="Search didn't load"
+                title={t("Search didn't load")}
                 description={errorDetail(entitiesQuery.error)}
                 onRetry={() => void entitiesQuery.refetch()}
               />
             ) : entities.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {debouncedSearch.trim() === ""
-                  ? "No entities yet."
-                  : "No entities match your search."}
+                  ? t("No entities yet.")
+                  : t("No entities match your search.")}
               </p>
             ) : (
               <ul className="flex flex-col gap-1">
@@ -492,7 +491,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           aria-labelledby="world-tab-proposals"
         >
           <ProposalQueue
-            name="Proposals"
+            name="proposals"
             kinds={["fact", "withdraw"]}
             client={client}
           />
@@ -505,7 +504,7 @@ export function WorldView({ client = apiClient }: WorldViewProps) {
           id="world-panel-duplicates"
           aria-labelledby="world-tab-duplicates"
         >
-          <ProposalQueue name="Duplicates" kinds={["merge"]} client={client} />
+          <ProposalQueue name="duplicates" kinds={["merge"]} client={client} />
         </div>
       ) : null}
 

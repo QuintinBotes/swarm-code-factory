@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import type { Priority, TaskDTO } from "@/lib/api/types";
 import { PRIORITIES, PRIORITY_LABELS } from "@/lib/board/status";
+import { t } from "@/lib/i18n";
 
 export interface NewTaskInput {
   title: string;
@@ -50,22 +51,22 @@ export function NewTaskDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Create task</DialogTitle>
-          <DialogDescription>Add a new task to the board.</DialogDescription>
+          <DialogTitle>{t("Create task")}</DialogTitle>
+          <DialogDescription>{t("Add a new task to the board.")}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">Title</span>
+            <span className="font-medium">{t("Title")}</span>
             <input
               autoFocus
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              placeholder="What needs to be done?"
+              placeholder={t("What needs to be done?")}
               className="rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </label>
           <label className="flex flex-col gap-1 text-sm">
-            <span className="font-medium">Priority</span>
+            <span className="font-medium">{t("Priority")}</span>
             <select
               value={priority}
               onChange={(event) => setPriority(event.target.value as Priority)}
@@ -84,10 +85,10 @@ export function NewTaskDialog({
               variant="ghost"
               onClick={() => onOpenChange(false)}
             >
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button type="submit" disabled={pending || !title.trim()}>
-              {pending ? "Creating…" : "Create task"}
+              {pending ? t("Creating…") : t("Create task")}
             </Button>
           </div>
         </form>

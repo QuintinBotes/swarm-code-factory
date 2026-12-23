@@ -1,8 +1,9 @@
 """A second opinion on each suggestion, and how often people decide the same (#766).
 
 A model looks at one suggestion at a time, so that no text in one can sway another. It isn't
-told who suggested it. What it says is kept in ``world_opinion`` and goes through the gate,
-and nothing is accepted or rejected because of it. A person sees it after they decided.
+told who suggested it. What it says is kept in ``world_opinion`` and goes through the gate.
+Nothing is accepted because of it unless an admin switched that on for the kind
+(``scf_world.auto_accept``). A person sees it after they decided.
 What it is shown is data: the model gets no tools (ADR-0014).
 
 The functions that touch the ledger take the service and work in its transaction.
@@ -24,7 +25,15 @@ from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import WorldOpinion, WorldProposal, WorldRemoval
 from scf_world import duplicates, linking
 from scf_world.extraction import strip_fences
-from scf_world.governance import Verdict, gate
+from scf_world.governance import (
+    MIN_BOUND,
+    MIN_DECISIONS,
+    POLICY,
+    Verdict,
+    agreement_lower_bound,
+    by_policy,
+    gate,
+)
 from scf_world.ledger import (
     KNOWN_AS_KEY,
     FactData,
@@ -316,7 +325,7 @@ def _past(
     decided = [
         past
         for past in world.repository.list_decided_proposals(workspace_id)
-        if past.kind == proposal.kind
+        if past.kind == proposal.kind and not by_policy(past.decided_by)
     ]
     words = _in_words(world, workspace_id, decided)
     asked = set(normalise_phrase(said).split())
@@ -327,12 +336,12 @@ def _past(
         reverse=True,
     )
     return [
-        PastDecision(words[past.id], _as_suggested(past), past.decision_reason or "")
+        PastDecision(words[past.id], as_suggested(past), past.decision_reason or "")
         for past in likest[:_PAST_SHOWN]
     ]
 
 
-def _as_suggested(proposal: ProposalData) -> bool:
+def as_suggested(proposal: ProposalData) -> bool:
     """Whether a person accepted it, and not as something else."""
     return (
         proposal.status is ProposalStatus.ACCEPTED and proposal.payload.get("accepted_as") is None
@@ -349,8 +358,8 @@ def record_opinion(
     opinion: Opinion,
     *,
     model: str,
-) -> None:
-    """Keep an opinion, once.
+) -> bool:
+    """Keep an opinion, once; whether this is the one that is kept.
 
     One that comes after the decision is kept as none. So is one that comes after a removal:
     the model may have been shown what was removed, and repeat it.
@@ -365,7 +374,7 @@ def record_opinion(
         .execution_options(populate_existing=True)
     ).one()
     if opinions_on(world, workspace_id, [proposal_id]):
-        return
+        return False
     if _removals(world, workspace_id) != question.removals:
         opinion = NO_OPINION
     if row.status != ProposalStatus.PROPOSED.value:
@@ -391,6 +400,7 @@ def record_opinion(
         )
     )
     world.session.flush()
+    return True
 
 
 def opinions_on(
@@ -420,15 +430,35 @@ class Agreement:
     rejects: int
     rejects_agreed: int
 
+    @property
+    def bound(self) -> float | None:
+        """People accept at least this share of them, with 95% certainty; none without any."""
+        return agreement_lower_bound(self.accepts_agreed, self.accepts) if self.accepts else None
 
-def agreement(world: WorldModelService, workspace_id: uuid.UUID) -> list[Agreement]:
-    """How often people decided as the gate would have, over the latest :data:`MEASURED`."""
+    @property
+    def meets_bar(self) -> bool:
+        return self.accepts >= MIN_DECISIONS and (self.bound or 0.0) >= MIN_BOUND
+
+
+def agreement(
+    world: WorldModelService,
+    workspace_id: uuid.UUID,
+    *,
+    kinds: Sequence[str] = ("fact", "link", "merge", "vocabulary", "withdraw"),
+) -> list[Agreement]:
+    """How often people decided as the gate would have, over the latest :data:`MEASURED`.
+
+    What SCF decided itself, or closed because a word it was about went, doesn't count.
+    """
     rows = world.session.execute(
         select(WorldProposal, WorldOpinion.verdict)
         .join(WorldOpinion, WorldOpinion.proposal_id == WorldProposal.id)
         .where(
             WorldProposal.workspace_id == workspace_id,
+            WorldProposal.kind.in_(kinds),
             WorldProposal.decided_at.is_not(None),
+            WorldProposal.decided_by != linking.LINK_ACTOR,
+            WorldProposal.decided_by.not_like(f"{POLICY}%"),
             # A removal rejects what waits, and blanks the rest: that is no decision on it.
             WorldProposal.id.not_in(_removed_proposals(workspace_id)),
             WorldOpinion.verdict.in_(["accept", "reject"]),
@@ -438,10 +468,10 @@ def agreement(world: WorldModelService, workspace_id: uuid.UUID) -> list[Agreeme
     counted: dict[tuple[str, str], list[bool]] = {}
     for row, verdict in rows:
         if row.gate.get("decision") == "auto":
-            agreed = _as_suggested(_proposal_data(row)) == (verdict == "accept")
+            agreed = as_suggested(_proposal_data(row)) == (verdict == "accept")
             counted.setdefault((row.kind, verdict), []).append(agreed)
     out = []
-    for kind in ("fact", "link", "merge", "vocabulary", "withdraw"):
+    for kind in kinds:
         accepts, rejects = (
             counted.get((kind, verdict), [])[:MEASURED] for verdict in ("accept", "reject")
         )
@@ -457,6 +487,7 @@ __all__ = [
     "PastDecision",
     "Question",
     "agreement",
+    "as_suggested",
     "build_opinion_request",
     "next_question",
     "opinions_on",

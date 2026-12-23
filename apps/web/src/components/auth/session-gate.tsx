@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useApiSession } from "@/lib/api/use-api-session";
+import { rich, t } from "@/lib/i18n";
 
 /**
  * Top-bar session control: who is signed in, and the way out. Signed out, it
@@ -26,9 +27,9 @@ export function SessionMenu({ client = apiClient }: { client?: ScfApiClient } = 
         <ShieldCheck aria-hidden className="h-3.5 w-3.5" />
         {principal.email ?? principal.role}
       </span>
-      <Button size="sm" variant="ghost" onClick={() => void signOut()} aria-label="Sign out">
+      <Button size="sm" variant="ghost" onClick={() => void signOut()} aria-label={t("Sign out")}>
         <LogOut aria-hidden />
-        <span className="hidden sm:inline">Sign out</span>
+        <span className="hidden sm:inline">{t("Sign out")}</span>
       </Button>
     </div>
   );
@@ -63,11 +64,13 @@ export function SessionGate({
       <EmptyState
         data-testid="session-unreachable"
         icon={<CloudOff aria-hidden />}
-        title="Cannot reach the SCF API"
+        title={t("Cannot reach the SCF API")}
         description={
           <>
-            Reaching the API at <code className="font-mono">{client.baseUrl}</code>.
-            Check that the stack is up, then reload.
+            {rich(
+              "Reaching the API at {baseUrl}. Check that the stack is up, then reload.",
+              { baseUrl: <code className="font-mono">{client.baseUrl}</code> },
+            )}
           </>
         }
       />

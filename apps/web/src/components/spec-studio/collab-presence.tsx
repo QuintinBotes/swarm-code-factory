@@ -1,5 +1,6 @@
 "use client";
 
+import { t } from "@/lib/i18n";
 import type { CollabPeer } from "@/lib/realtime/use-spec-collab";
 import { cn } from "@/lib/utils";
 
@@ -29,10 +30,10 @@ export function CollabPresence({ peers, connected, synced }: CollabPresenceProps
         )}
       />
       <span data-testid="collab-status">
-        {connected ? (synced ? "Live" : "Syncing…") : "Offline"}
+        {connected ? (synced ? t("Live") : t("Syncing…")) : t("Offline")}
       </span>
       {peers.length > 0 ? (
-        <ul className="flex items-center gap-1.5" aria-label="Editors in this spec">
+        <ul className="flex items-center gap-1.5" aria-label={t("Editors in this spec")}>
           {peers.map((peer) => (
             <li
               key={peer.clientId}
@@ -45,8 +46,7 @@ export function CollabPresence({ peers, connected, synced }: CollabPresenceProps
                 style={{ backgroundColor: peer.colorVar }}
               />
               <span className={peer.isSelf ? "text-foreground" : undefined}>
-                {peer.name}
-                {peer.isSelf ? " (you)" : ""}
+                {peer.isSelf ? t("{name} (you)", { name: peer.name }) : `${peer.name}`}
               </span>
             </li>
           ))}

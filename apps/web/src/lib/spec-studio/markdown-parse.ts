@@ -18,6 +18,7 @@
 import { parse as parseYaml } from "yaml";
 
 import type { ADR, AcceptanceCriterion, OpenQuestion, Requirement, SpecManifest, SpecStatus } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export type MarkdownIssueSeverity = "error" | "warning";
 
@@ -70,7 +71,7 @@ function splitFrontmatter(
   if (idx >= n || lines[idx].trim() !== "---") {
     issues.push({
       line: idx + 1,
-      message: "spec.md must begin with a '---' YAML frontmatter block",
+      message: t("spec.md must begin with a '---' YAML frontmatter block"),
       severity: "error",
     });
     return { data: {}, bodyStart: n };
@@ -83,21 +84,24 @@ function splitFrontmatter(
     idx += 1;
   }
   if (idx >= n) {
-    issues.push({ line: openLine, message: "unterminated frontmatter: missing closing '---'", severity: "error" });
+    issues.push({ line: openLine, message: t("unterminated frontmatter: missing closing '---'"), severity: "error" });
     return { data: {}, bodyStart: n };
   }
   try {
     const parsed = parseYaml(fmBody.join("\n"));
     if (parsed == null) return { data: {}, bodyStart: idx + 1 };
     if (typeof parsed !== "object" || Array.isArray(parsed)) {
-      issues.push({ line: openLine + 1, message: "frontmatter must be a YAML mapping", severity: "error" });
+      issues.push({ line: openLine + 1, message: t("frontmatter must be a YAML mapping"), severity: "error" });
       return { data: {}, bodyStart: idx + 1 };
     }
     return { data: parsed as Record<string, unknown>, bodyStart: idx + 1 };
   } catch (error) {
     issues.push({
       line: openLine + 1,
-      message: `invalid YAML frontmatter: ${error instanceof Error ? error.message : String(error)}`,
+      message: t(
+        "invalid YAML frontmatter: {message}",
+        { message: error instanceof Error ? error.message : String(error) },
+      ),
       severity: "error",
     });
     return { data: {}, bodyStart: idx + 1 };
@@ -117,7 +121,7 @@ function collectSections(lines: string[], start: number, issues: MarkdownIssue[]
     }
     if (current === null) {
       if (raw.trim() === "") continue;
-      issues.push({ line: lineNo, message: "unexpected content before first '##' section", severity: "error" });
+      issues.push({ line: lineNo, message: t("unexpected content before first '##' section"), severity: "error" });
       continue;
     }
     current.lines.push([lineNo, raw]);
@@ -131,7 +135,7 @@ function parseGoal(section: Section, issues: MarkdownIssue[]): string {
     .join("\n")
     .trim();
   if (!body) {
-    issues.push({ line: section.headerLine, message: "## Goal section is empty", severity: "error" });
+    issues.push({ line: section.headerLine, message: t("## Goal section is empty"), severity: "error" });
   }
   return body;
 }
@@ -141,7 +145,7 @@ function parseRequirements(section: Section, issues: MarkdownIssue[]): Requireme
   for (const [lineNo, text] of nonBlank(section)) {
     const match = BOLD_BULLET.exec(text);
     if (!match) {
-      issues.push({ line: lineNo, message: "requirement must be '- **ID**: text'", severity: "error" });
+      issues.push({ line: lineNo, message: t("requirement must be '- **ID**: text'"), severity: "error" });
       continue;
     }
     out.push({ id: match[1].trim(), text: match[2].trim() });
@@ -184,7 +188,7 @@ function parseAcceptance(section: Section, issues: MarkdownIssue[]): AcceptanceC
       // 2-space continuation line — folds into the preceding criterion's text
       // (e.g. a multi-line checklist criterion's `- [ ] item` entries).
       if (out.length === 0) {
-        issues.push({ line: lineNo, message: "acceptance continuation line before any criterion", severity: "error" });
+        issues.push({ line: lineNo, message: t("acceptance continuation line before any criterion"), severity: "error" });
         continue;
       }
       const prev = out[out.length - 1];
@@ -195,7 +199,7 @@ function parseAcceptance(section: Section, issues: MarkdownIssue[]): AcceptanceC
     if (!match) {
       issues.push({
         line: lineNo,
-        message: "acceptance criterion must be '- **ID** (refs): text'",
+        message: t("acceptance criterion must be '- **ID** (refs): text'"),
         severity: "error",
       });
       continue;
@@ -205,7 +209,10 @@ function parseAcceptance(section: Section, issues: MarkdownIssue[]): AcceptanceC
     if (named && !kind) {
       issues.push({
         line: lineNo,
-        message: `criterion kind must be one of ${CRITERION_KINDS.join(", ")}`,
+        message: t(
+          "criterion kind must be one of {kinds}",
+          { kinds: CRITERION_KINDS.join(", ") },
+        ),
         severity: "error",
       });
     }
@@ -224,7 +231,7 @@ function parseConstraints(section: Section, issues: MarkdownIssue[]): string[] {
   const out: string[] = [];
   for (const [lineNo, text] of nonBlank(section)) {
     if (!text.startsWith("- ")) {
-      issues.push({ line: lineNo, message: "constraint must be a '- ' bullet", severity: "error" });
+      issues.push({ line: lineNo, message: t("constraint must be a '- ' bullet"), severity: "error" });
       continue;
     }
     out.push(text.slice(2).trim());
@@ -238,7 +245,7 @@ function parseOpenQuestions(section: Section, issues: MarkdownIssue[]): OpenQues
     const resolution = RESOLUTION.exec(text);
     if (resolution) {
       if (out.length === 0) {
-        issues.push({ line: lineNo, message: "resolution has no preceding open question", severity: "error" });
+        issues.push({ line: lineNo, message: t("resolution has no preceding open question"), severity: "error" });
         continue;
       }
       out[out.length - 1] = { ...out[out.length - 1], resolution: resolution[1].trim() };
@@ -246,7 +253,7 @@ function parseOpenQuestions(section: Section, issues: MarkdownIssue[]): OpenQues
     }
     const match = BOLD_BULLET.exec(text);
     if (!match) {
-      issues.push({ line: lineNo, message: "open question must be '- **ID**: text'", severity: "error" });
+      issues.push({ line: lineNo, message: t("open question must be '- **ID**: text'"), severity: "error" });
       continue;
     }
     out.push({ id: match[1].trim(), text: match[2].trim() });
@@ -271,7 +278,7 @@ function parseDecisions(section: Section, issues: MarkdownIssue[]): ADR[] {
       flush();
       const body = text.slice(H3.length);
       if (!body.includes(ADR_SEP)) {
-        issues.push({ line: lineNo, message: "decision heading must be '### ID — Title'", severity: "error" });
+        issues.push({ line: lineNo, message: t("decision heading must be '### ID — Title'"), severity: "error" });
         continue;
       }
       const sepIdx = body.indexOf(ADR_SEP);
@@ -282,13 +289,13 @@ function parseDecisions(section: Section, issues: MarkdownIssue[]): ADR[] {
     if (!field) {
       issues.push({
         line: lineNo,
-        message: "decision field must be '- Status|Context|Decision|Consequences: text'",
+        message: t("decision field must be '- Status|Context|Decision|Consequences: text'"),
         severity: "error",
       });
       continue;
     }
     if (header === null) {
-      issues.push({ line: lineNo, message: "decision field before any '### ID — Title'", severity: "error" });
+      issues.push({ line: lineNo, message: t("decision field before any '### ID — Title'"), severity: "error" });
       continue;
     }
     fields[ADR_FIELD_ATTR[field[1]]] = field[2].trim();
@@ -312,7 +319,7 @@ export function parseSpecMarkdown(text: string): ParsedSpecMarkdown {
 
   const id = typeof data.id === "string" ? data.id : "";
   if (!("id" in data)) {
-    issues.push({ line: 1, message: "frontmatter is missing required key 'id'", severity: "error" });
+    issues.push({ line: 1, message: t("frontmatter is missing required key 'id'"), severity: "error" });
   }
 
   let name: string | null = null;
@@ -345,14 +352,14 @@ export function parseSpecMarkdown(text: string): ParsedSpecMarkdown {
       default:
         issues.push({
           line: section.headerLine,
-          message: `unknown section '## ${section.title}'`,
+          message: t("unknown section '## {title}'", { title: section.title }),
           severity: "warning",
         });
     }
   }
 
   if (name === null) {
-    issues.push({ line: 1, message: "spec.md is missing a '## Goal' section (the spec name)", severity: "error" });
+    issues.push({ line: 1, message: t("spec.md is missing a '## Goal' section (the spec name)"), severity: "error" });
   }
 
   const manifest: SpecManifest = {

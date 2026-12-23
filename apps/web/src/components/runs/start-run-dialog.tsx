@@ -13,19 +13,22 @@ import {
 import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useStartRun } from "@/lib/api/hooks";
 import { usePmConnections } from "@/lib/api/pm";
+import { t } from "@/lib/i18n";
 
 /** What each refusal of `POST /agent/runs` means to the person starting the run. */
 const REFUSALS: Record<number, string> = {
-  403: "You do not have permission to start runs in this workspace.",
-  404: "No issue was found for that reference in the chosen tracker.",
-  422: "That issue's repository is not connected to this workspace.",
-  503: "The run queue is unavailable, so the run was not started. Try again shortly.",
+  get 403() { return t("You do not have permission to start runs in this workspace."); },
+  get 404() { return t("No issue was found for that reference in the chosen tracker."); },
+  get 422() { return t("That issue's repository is not connected to this workspace."); },
+  get 503() {
+    return t("The run queue is unavailable, so the run was not started. Try again shortly.");
+  },
 };
 
 export function refusalMessage(error: unknown): string {
   return (
     (error instanceof ApiError && REFUSALS[error.status]) ||
-    "The run could not be started. Try again."
+    t("The run could not be started. Try again.")
   );
 }
 
@@ -65,20 +68,19 @@ export function StartRunDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Start run</DialogTitle>
+          <DialogTitle>{t("Start run")}</DialogTitle>
           <DialogDescription>
-            Start an agent run for an issue in a connected tracker.
+            {t("Start an agent run for an issue in a connected tracker.")}
           </DialogDescription>
         </DialogHeader>
         {connections.isSuccess && list.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            No tracker is connected to this workspace. Connect one in
-            integrations, then start a run from its issues.
+            {t("No tracker is connected to this workspace. Connect one in integrations, then start a run from its issues.")}
           </p>
         ) : (
           <form onSubmit={submit} className="flex flex-col gap-4">
             <label className="flex flex-col gap-1 text-sm">
-              <span className="font-medium">Tracker</span>
+              <span className="font-medium">{t("Tracker")}</span>
               <select
                 value={chosen?.id ?? ""}
                 onChange={(event) => setConnectionId(event.target.value)}
@@ -92,13 +94,13 @@ export function StartRunDialog({
               </select>
             </label>
             <label className="flex flex-col gap-1 text-sm">
-              <span className="font-medium">Issue</span>
+              <span className="font-medium">{t("Issue")}</span>
               <input
                 autoFocus
                 value={issue}
                 onChange={(event) => setIssue(event.target.value)}
                 placeholder={
-                  chosen?.provider === "github_issues" ? "owner/repo#42" : "Issue key, e.g. ENG-42"
+                  chosen?.provider === "github_issues" ? t("owner/repo#42") : t("Issue key, e.g. ENG-42")
                 }
                 className="rounded-md border border-input bg-background px-3 py-2 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
@@ -110,10 +112,10 @@ export function StartRunDialog({
             ) : null}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
-                Cancel
+                {t("Cancel")}
               </Button>
               <Button type="submit" disabled={start.isPending || !chosen || !issue.trim()}>
-                {start.isPending ? "Starting…" : "Start run"}
+                {start.isPending ? t("Starting…") : t("Start run")}
               </Button>
             </div>
           </form>

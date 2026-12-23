@@ -1,6 +1,8 @@
 import { ShieldAlert, ShieldCheck, Wrench } from "lucide-react";
 
 import type { RemediationPlanView } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import { BlastRadiusBadge } from "./incident-badges";
@@ -34,14 +36,14 @@ export function RemediationPanel({
         role="alert"
         className="flex flex-col items-start gap-2 rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
       >
-        Couldn&apos;t load the remediation plan.
+        {t("Couldn't load the remediation plan.")}
         {onRetry ? (
           <button
             type="button"
             onClick={onRetry}
             className="rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Retry
+            {t("Retry")}
           </button>
         ) : null}
       </div>
@@ -55,11 +57,10 @@ export function RemediationPanel({
       >
         <Wrench className="h-7 w-7 text-muted-foreground" />
         <p className="text-sm font-medium text-foreground">
-          No remediation proposed yet
+          {t("No remediation proposed yet")}
         </p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          Once responders (or an agent) propose a runbook, its ordered steps and
-          per-step blast radius appear here for review before approval.
+          {t("Once responders (or an agent) propose a runbook, its ordered steps and per-step blast radius appear here for review before approval.")}
         </p>
       </div>
     );
@@ -71,7 +72,7 @@ export function RemediationPanel({
     <div data-testid="remediation-plan" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm font-medium text-foreground">
-          Attempt {plan.attempt}
+          {t("Attempt {attempt}", { attempt: plan.attempt })}
         </span>
         <span className="text-xs text-muted-foreground">·</span>
         <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium capitalize text-muted-foreground">
@@ -96,8 +97,14 @@ export function RemediationPanel({
         )}
         <span>
           {blocked
-            ? `${plan.offending_step_ids.length} step${plan.offending_step_ids.length === 1 ? "" : "s"} exceed the incident's blast-radius policy — approval is blocked until scoped down.`
-            : "All steps are within the incident's blast-radius policy."}
+            ? plan.offending_step_ids.length === 1 ? t(
+              "{count} step exceed the incident's blast-radius policy — approval is blocked until scoped down.",
+              { count: plan.offending_step_ids.length },
+            ) : t(
+              "{count} steps exceed the incident's blast-radius policy — approval is blocked until scoped down.",
+              { count: plan.offending_step_ids.length },
+            )
+            : t("All steps are within the incident's blast-radius policy.")}
         </span>
       </div>
 
@@ -126,7 +133,7 @@ export function RemediationPanel({
                         stepStatusClass(step.status),
                       )}
                     >
-                      {step.status}
+                      {codeWords(step.status)}
                     </span>
                     <BlastRadiusBadge radius={step.blast_radius} />
                   </div>
@@ -141,7 +148,7 @@ export function RemediationPanel({
                 ) : null}
                 {step.blocked ? (
                   <p className="mt-1 text-[11px] font-medium text-danger">
-                    Outside blast-radius policy
+                    {t("Outside blast-radius policy")}
                   </p>
                 ) : null}
               </div>

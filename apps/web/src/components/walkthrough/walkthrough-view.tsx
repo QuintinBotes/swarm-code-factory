@@ -42,6 +42,7 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useOnboardingProgress } from "@/lib/api/onboarding";
 import { useCurrentProject } from "@/lib/api/projects";
 import type { OnboardingProgress, OnboardingStepKey } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -71,48 +72,52 @@ const STOPS: readonly StopMeta[] = [
     target: "stop-spec",
     index: 1,
     icon: FileText,
-    title: "Create a spec",
-    blurb:
-      "Capture intent as a spec — requirements, acceptance criteria, open questions. It's the contract every agent builds against.",
+    get title() { return t("Create a spec"); },
+    get blurb() {
+      return t("Capture intent as a spec — requirements, acceptance criteria, open questions. It's the contract every agent builds against.");
+    },
     href: "/specs",
-    cta: "Open Specs",
-    noun: ["spec", "specs"],
+    get cta() { return t("Open Specs"); },
+    get noun(): [string, string] { return [t("spec||counted"), t("specs||counted")]; },
   },
   {
     key: "run",
     target: "stop-run",
     index: 2,
     icon: Bot,
-    title: "Run an agent",
-    blurb:
-      "Dispatch an agent against the approved spec. It plans, writes code and opens a PR — every step a replayable run trace.",
+    get title() { return t("Run an agent"); },
+    get blurb() {
+      return t("Dispatch an agent against the approved spec. It plans, writes code and opens a PR — every step a replayable run trace.");
+    },
     href: "/runs",
-    cta: "Open Runs",
-    noun: ["spec in flight", "specs in flight"],
+    get cta() { return t("Open Runs"); },
+    get noun(): [string, string] { return [t("spec in flight"), t("specs in flight")]; },
   },
   {
     key: "review",
     target: "stop-review",
     index: 3,
     icon: GitPullRequest,
-    title: "Review the PR",
-    blurb:
-      "The agent's pull request lands as an approval gate. Review the diff and checks, then approve or request changes.",
+    get title() { return t("Review the PR"); },
+    get blurb() {
+      return t("The agent's pull request lands as an approval gate. Review the diff and checks, then approve or request changes.");
+    },
     href: "/approvals",
-    cta: "Open Approvals",
-    noun: ["PR gate", "PR gates"],
+    get cta() { return t("Open Approvals"); },
+    get noun(): [string, string] { return [t("PR gate"), t("PR gates")]; },
   },
   {
     key: "merge",
     target: "stop-merge",
     index: 4,
     icon: GitMerge,
-    title: "Merge & ship",
-    blurb:
-      "Approve to merge and promote the change through the pipeline. That closes the loop — ready for the next spec.",
+    get title() { return t("Merge & ship"); },
+    get blurb() {
+      return t("Approve to merge and promote the change through the pipeline. That closes the loop — ready for the next spec.");
+    },
     href: "/deployments",
-    cta: "Open Deployments",
-    noun: ["deployment", "deployments"],
+    get cta() { return t("Open Deployments"); },
+    get noun(): [string, string] { return [t("deployment||counted"), t("deployments||counted")]; },
   },
 ];
 
@@ -160,15 +165,15 @@ function WalkthroughInner({ client }: { client: ScfApiClient }) {
     () => [
       {
         id: "walkthrough-start",
-        label: "Start product walkthrough",
-        group: "Help",
+        label: t("Start product walkthrough"),
+        group: t("Help"),
         icon: <Play />,
         run: () => startRef.current(),
       },
       {
         id: "walkthrough-restart",
-        label: "Restart walkthrough from the beginning",
-        group: "Help",
+        label: t("Restart walkthrough from the beginning"),
+        group: t("Help"),
         icon: <RotateCcw />,
         run: () => restartRef.current(),
       },
@@ -181,7 +186,7 @@ function WalkthroughInner({ client }: { client: ScfApiClient }) {
     <div
       data-testid="walkthrough"
       role="region"
-      aria-label="Guided walkthrough"
+      aria-label={t("Guided walkthrough")}
       className="mx-auto flex w-full max-w-5xl flex-col gap-8"
     >
       <Hero tour={tour} progress={progress} loading={progressQuery.isLoading} />
@@ -190,7 +195,7 @@ function WalkthroughInner({ client }: { client: ScfApiClient }) {
 
       <section
         data-tour="loop"
-        aria-label="The SCF build loop"
+        aria-label={t("The SCF build loop")}
         className={cn(
           "relative rounded-2xl border border-border bg-card/40 p-5 transition-all",
           loopActive && "z-50 ring-2 ring-primary shadow-lg",
@@ -223,10 +228,10 @@ function Hero({
   const canResume = tour.status === "dismissed" && tour.stepIndex > 0;
   const isComplete = tour.status === "completed";
   const primaryLabel = isComplete
-    ? "Replay walkthrough"
+    ? t("Replay walkthrough")
     : canResume
-      ? "Resume walkthrough"
-      : "Start walkthrough";
+      ? t("Resume walkthrough")
+      : t("Start walkthrough");
   const onPrimary = () => (isComplete ? tour.restart() : tour.start());
 
   return (
@@ -238,11 +243,10 @@ function Hero({
           </span>
           <div className="flex flex-col gap-1">
             <h1 className="font-display text-2xl font-semibold tracking-tight">
-              Get started with SCF
+              {t("Get started with SCF")}
             </h1>
             <p className="max-w-xl text-sm text-muted-foreground">
-              A two-minute tour of the loop every change travels through — from a
-              spec, to an agent, to a reviewed pull request, to a merge.
+              {t("A two-minute tour of the loop every change travels through — from a spec, to an agent, to a reviewed pull request, to a merge.")}
             </p>
           </div>
         </div>
@@ -275,7 +279,7 @@ function ProgressBar({ progress }: { progress: OnboardingProgress }) {
         aria-valuemin={0}
         aria-valuemax={progress.totalCount}
         aria-valuenow={progress.completedCount}
-        aria-label="Loop stages completed"
+        aria-label={t("Loop stages completed")}
       >
         <div
           className="h-full rounded-full bg-primary transition-all"
@@ -283,7 +287,10 @@ function ProgressBar({ progress }: { progress: OnboardingProgress }) {
         />
       </div>
       <span className="shrink-0 text-xs font-medium text-muted-foreground">
-        {progress.completedCount} of {progress.totalCount} stages
+        {t(
+          "{completedCount} of {totalCount} stages",
+          { completedCount: progress.completedCount, totalCount: progress.totalCount },
+        )}
       </span>
     </div>
   );
@@ -322,12 +329,12 @@ function HelpMenu({ tour }: { tour: ReturnType<typeof useTour> }) {
         data-testid="help-menu-trigger"
       >
         <LifeBuoy className="h-4 w-4" aria-hidden />
-        Help
+        {t("Help")}
       </Button>
       {open ? (
         <div
           role="menu"
-          aria-label="Walkthrough help"
+          aria-label={t("Walkthrough help")}
           data-testid="help-menu"
           className="absolute right-0 z-50 mt-2 flex w-60 flex-col gap-0.5 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-xl"
         >
@@ -339,7 +346,7 @@ function HelpMenu({ tour }: { tour: ReturnType<typeof useTour> }) {
             }}
             testId="help-start"
           >
-            {canResume ? "Resume walkthrough" : "Start walkthrough"}
+            {canResume ? t("Resume walkthrough") : t("Start walkthrough")}
           </MenuItem>
           <MenuItem
             icon={<RotateCcw className="h-4 w-4" aria-hidden />}
@@ -349,7 +356,7 @@ function HelpMenu({ tour }: { tour: ReturnType<typeof useTour> }) {
             }}
             testId="help-restart"
           >
-            Restart from the beginning
+            {t("Restart from the beginning")}
           </MenuItem>
           <div className="my-1 h-px bg-border" role="separator" />
           <Link
@@ -359,7 +366,7 @@ function HelpMenu({ tour }: { tour: ReturnType<typeof useTour> }) {
             className="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Sparkles className="h-4 w-4" aria-hidden />
-            Skip to Specs
+            {t("Skip to Specs")}
           </Link>
         </div>
       ) : null}
@@ -418,8 +425,7 @@ function ProgressPanel({
         className="flex items-center gap-3 rounded-xl border border-dashed border-border bg-card px-4 py-3 text-sm text-muted-foreground"
       >
         <LifeBuoy className="h-4 w-4 shrink-0" aria-hidden />
-        We couldn&apos;t load your progress just now — the tour still works, and
-        your progress will appear once the workspace is reachable.
+        {t("We couldn't load your progress just now — the tour still works, and your progress will appear once the workspace is reachable.")}
       </div>
     );
   }
@@ -431,8 +437,7 @@ function ProgressPanel({
         className="flex items-center gap-3 rounded-xl border border-success/40 bg-success/10 px-4 py-3 text-sm text-foreground"
       >
         <Check className="h-4 w-4 shrink-0 text-success" aria-hidden />
-        You&apos;ve shipped a change end to end — the whole loop is complete.
-        Draft your next spec to keep the flywheel turning.
+        {t("You've shipped a change end to end — the whole loop is complete. Draft your next spec to keep the flywheel turning.")}
       </div>
     );
   }
@@ -443,8 +448,7 @@ function ProgressPanel({
         className="flex items-center gap-3 rounded-xl border border-dashed border-border bg-card px-4 py-3 text-sm text-muted-foreground"
       >
         <Sparkles className="h-4 w-4 shrink-0 text-primary" aria-hidden />
-        You haven&apos;t started the loop yet. Take the tour, then create your
-        first spec to kick things off.
+        {t("You haven't started the loop yet. Take the tour, then create your first spec to kick things off.")}
       </div>
     );
   }
@@ -454,8 +458,10 @@ function ProgressPanel({
       className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3 text-sm text-muted-foreground"
     >
       <Compass className="h-4 w-4 shrink-0 text-primary" aria-hidden />
-      You&apos;re on your way — {progress.completedCount} of{" "}
-      {progress.totalCount} stages done. Pick up the tour any time.
+      {t(
+        "You're on your way — {completedCount} of {totalCount} stages done. Pick up the tour any time.",
+        { completedCount: progress.completedCount, totalCount: progress.totalCount },
+      )}
     </div>
   );
 }
@@ -502,7 +508,7 @@ function StopCard({
 
       <div className="flex flex-col gap-1">
         <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-          Step {stop.index}
+          {t("Step {index}", { index: stop.index })}
         </span>
         <h3 className="font-display text-base font-semibold leading-tight tracking-tight">
           {stop.title}
@@ -568,7 +574,7 @@ function StatusChip({
       data-testid={`chip-todo-${stop.key}`}
       className="rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
     >
-      Not started
+      {t("Not started")}
     </span>
   );
 }

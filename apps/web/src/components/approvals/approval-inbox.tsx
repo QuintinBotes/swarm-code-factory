@@ -22,6 +22,7 @@ import {
   useDecideApproval,
 } from "@/lib/api/approvals";
 import type { ApprovalAction, ApprovalSummary } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { useBoardRealtime } from "@/lib/realtime/use-board-realtime";
 import { cn } from "@/lib/utils";
 
@@ -68,13 +69,13 @@ export function decisionErrorMessage(error: unknown): string {
       const detail = (error.body as { detail?: unknown } | null)?.detail;
       return typeof detail === "string" && detail
         ? cannotDecideMessage(detail)
-        : "You don't have permission to decide this gate.";
+        : t("You don't have permission to decide this gate.");
     }
     if (undecidedScenarios(error))
-      return "Its held-out scenarios need a decision first, on the Approvals page.";
-    if (error.status === 409) return `Couldn't record the decision: ${errorDetail(error)}.`;
+      return t("Its held-out scenarios need a decision first, on the Approvals page.");
+    if (error.status === 409) return t("Couldn't record the decision: {error}.", { error: errorDetail(error) });
   }
-  return "Couldn't record the decision. Please try again.";
+  return t("Couldn't record the decision. Please try again.");
 }
 
 export interface ApprovalInboxProps {
@@ -298,16 +299,16 @@ export function ApprovalInbox({
     () => [
       {
         id: "approve-current",
-        label: "Approve current gate",
-        group: "Approvals",
+        label: t("Approve current gate"),
+        group: t("Approvals"),
         icon: <ShieldCheck />,
         shortcut: "A",
         run: () => triggerRef.current("approve"),
       },
       {
         id: "reject-current",
-        label: "Reject current gate",
-        group: "Approvals",
+        label: t("Reject current gate"),
+        group: t("Approvals"),
         shortcut: "X",
         run: () => triggerRef.current("reject"),
       },
@@ -323,7 +324,7 @@ export function ApprovalInbox({
     <div
       data-testid="approval-inbox"
       role="application"
-      aria-label="Approval inbox"
+      aria-label={t("Approval inbox")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full flex-col gap-4 outline-none"
@@ -331,30 +332,30 @@ export function ApprovalInbox({
       <header className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Approvals
+            {t("Approvals")}
           </h1>
           <span
             data-testid="pending-count"
             className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
           >
-            {pendingCount} pending
+            {t("{pendingCount} pending", { pendingCount })}
           </span>
         </div>
         <div role="status" data-testid="run-goes-on" className="text-sm text-muted-foreground">
           {decided ? (
             <>
-              {decided.goesOn ? "Approved: the run goes on." : "Decision recorded."}{" "}
+              {decided.goesOn ? t("Approved: the run goes on.") : t("Decision recorded.")}{" "}
               {!nextOfRun ? (
-                "If the run needs another approval, it appears here."
+                t("If the run needs another approval, it appears here.")
               ) : nextOfRun.id === effectiveSelectedId ? (
-                `Its next approval is open: ${gateMeta(nextOfRun.gate_type).label}.`
+                t("Its next approval is open: {label}.", { label: gateMeta(nextOfRun.gate_type).label })
               ) : (
                 <button
                   type="button"
                   onClick={() => selectGate(nextOfRun.id)}
                   className="rounded text-foreground underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  Open its next approval: {gateMeta(nextOfRun.gate_type).label}
+                  {t("Open its next approval: {label}", { label: gateMeta(nextOfRun.gate_type).label })}
                 </button>
               )}
             </>
@@ -376,7 +377,7 @@ export function ApprovalInbox({
           )}
         >
           <User className="h-4 w-4" />
-          Assigned to me
+          {t("Assigned to me")}
         </button>
       </header>
 
@@ -399,7 +400,7 @@ export function ApprovalInbox({
               role="status"
               className="mt-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground"
             >
-              Live approvals are unavailable — showing an empty queue.
+              {t("Live approvals are unavailable — showing an empty queue.")}
             </p>
           ) : null}
         </div>
@@ -442,9 +443,9 @@ export function ApprovalInbox({
                 errorMessage={
                   undecided ? (
                     <>
-                      Its held-out scenarios need a decision first.{" "}
+                      {t("Its held-out scenarios need a decision first.")}{" "}
                       <a href={`#${HELD_OUT_SECTION_ID}`} className="underline">
-                        Decide them
+                        {t("Decide them")}
                       </a>
                     </>
                   ) : (
@@ -494,8 +495,14 @@ function DetailHeader({
               {selected.title || meta.label}
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {meta.label} · requested by {actorLabel(selected.requested_actor)} ·{" "}
-              {relativeTime(selected.requested_at)}
+              {t(
+                "{label} · requested by {requested_actor} · {requested_at}",
+                {
+                  label: meta.label,
+                  requested_actor: actorLabel(selected.requested_actor),
+                  requested_at: relativeTime(selected.requested_at),
+                },
+              )}
             </p>
           </div>
         </div>
@@ -522,7 +529,7 @@ function DetailHeader({
       </div>
       {decisionCount > 0 ? (
         <p className="text-xs text-muted-foreground">
-          {decisionCount} prior decision{decisionCount === 1 ? "" : "s"} recorded
+          {decisionCount === 1 ? t("{decisionCount} prior decision recorded", { decisionCount }) : t("{decisionCount} prior decisions recorded", { decisionCount })}
         </p>
       ) : null}
     </div>
@@ -536,11 +543,11 @@ function EmptyQueue({ mine }: { mine: boolean }) {
     <EmptyState
       data-testid="empty-queue"
       icon={<ShieldCheck />}
-      title={mine ? "Nothing waiting on you" : "The queue is clear"}
+      title={mine ? t("Nothing waiting on you") : t("The queue is clear")}
       description={
         mine
-          ? "No gates are currently assigned to you."
-          : "New gates from spec, plan, PR, deploy, incident and policy reviews land here."
+          ? t("No gates are currently assigned to you.")
+          : t("New gates from spec, plan, PR, deploy, incident and policy reviews land here.")
       }
       className="flex-1 border-none bg-transparent"
     />
@@ -553,8 +560,8 @@ function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean })
       <EmptyState
         data-testid="link-gone"
         icon={<Inbox />}
-        title="That approval is not in this queue"
-        description="It was probably decided or expired."
+        title={t("That approval is not in this queue")}
+        description={t("It was probably decided or expired.")}
         className="h-full border-none bg-transparent"
       />
     );
@@ -562,11 +569,11 @@ function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean })
   return (
     <EmptyState
       icon={<Inbox />}
-      title={empty ? "No pending approvals" : "Select an approval to review"}
+      title={empty ? t("No pending approvals") : t("Select an approval to review")}
       description={
         empty
-          ? "You're all caught up — new gates will appear in the queue on the left."
-          : "See its goal, diff, checks and risks before you decide."
+          ? t("You're all caught up — new gates will appear in the queue on the left.")
+          : t("See its goal, diff, checks and risks before you decide.")
       }
       className="h-full border-none bg-transparent"
     />
@@ -577,7 +584,7 @@ function NoSelection({ empty, linkGone }: { empty: boolean; linkGone: boolean })
 
 function QueueSkeleton() {
   return (
-    <Loading label="Loading approvals…" data-testid="queue-skeleton" className="flex flex-col gap-1">
+    <Loading label={t("Loading approvals…")} data-testid="queue-skeleton" className="flex flex-col gap-1">
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="flex items-start gap-3 rounded-md px-4 py-2.5">
           <Skeleton className="mt-0.5 h-4 w-4 shrink-0 rounded-full" />

@@ -19,13 +19,14 @@ import { errorDetail } from "@/components/world/world-format";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { ChatConversationDetail, ChatMessage, ChatSource } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { ChatAnswer, FIELD, type Moment } from "./chat-answer";
 import { ChatSourcePanel } from "./chat-source";
 import { chatKeys, useAnswer, type AnswerShown, type Live } from "./use-answer";
 
-const UNTITLED = "New conversation";
+const untitled = () => t("New conversation");
 
 /** A question with every answer it was given. */
 interface Turn {
@@ -116,8 +117,8 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
     if (isNew) setQuestion("");
     const answer = await ask({ conversationId: id, ...asked }, open);
     if (answer) {
-      const unfinished = answer.status === "stopped" ? "Stopped." : (answer.error ?? "");
-      setAnnounced(`Answer: ${answer.text} ${unfinished}`.trim());
+      const unfinished = answer.status === "stopped" ? t("Stopped.") : (answer.error ?? "");
+      setAnnounced(t("Answer: {text} {unfinished}", { text: answer.text, unfinished }).trim());
     } else if (isNew) {
       setQuestion(asked.question);
     }
@@ -126,10 +127,9 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground">Chat</h1>
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-foreground">{t("Chat")}</h1>
         <p className="text-sm text-muted-foreground">
-          Ask what SCF knows. Each claim has a number that opens its source. Only you see your
-          conversations.
+          {t("Ask what SCF knows. Each claim has a number that opens its source. Only you see your conversations.")}
         </p>
       </div>
       <div
@@ -143,7 +143,7 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
           {isAdmin ? <DailyNumber client={client} /> : null}
         </div>
 
-        <section aria-label="Conversation" className="flex min-w-0 flex-col gap-4">
+        <section aria-label={t("Conversation")} className="flex min-w-0 flex-col gap-4">
           {conversation.data ? (
             <Title
               key={conversation.data.id + conversation.data.title}
@@ -154,21 +154,21 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
           ) : null}
           {conversation.isError ? (
             <ErrorState
-              title="The conversation didn't load"
+              title={t("The conversation didn't load")}
               description={errorDetail(conversation.error)}
               onRetry={() => void conversation.refetch()}
             />
           ) : null}
           {id !== null && conversation.isPending && !mine ? (
-            <Loading label="Loading conversation…">
+            <Loading label={t("Loading conversation…")}>
               <Skeleton className="h-24 w-full" />
             </Loading>
           ) : null}
           {id === null && !mine ? (
             <EmptyState
               icon={<MessagesSquare aria-hidden className="h-5 w-5" />}
-              title="Ask a question"
-              description="The answer comes from the facts and documents of this workspace."
+              title={t("Ask a question")}
+              description={t("The answer comes from the facts and documents of this workspace.")}
             />
           ) : null}
           {turns.map((turn) => (
@@ -200,7 +200,7 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
             }}
           >
             <label htmlFor={boxId} className="text-sm font-medium text-foreground">
-              Your question
+              {t("Your question")}
             </label>
             <textarea
               id={boxId}
@@ -219,7 +219,7 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
             />
             <div className="flex gap-2">
               <Button type="submit" disabled={busy || question.trim() === ""}>
-                Ask
+                {t("Ask")}
               </Button>
               {busy ? (
                 <Button
@@ -230,7 +230,7 @@ export function ChatView({ client = apiClient }: { client?: ScfApiClient }) {
                     box.current?.focus();
                   }}
                 >
-                  Stop
+                  {t("Stop")}
                 </Button>
               ) : null}
             </div>
@@ -278,7 +278,7 @@ function TurnView({
         {turn.question}
       </p>
       {count > 1 ? (
-        <div role="group" aria-label="Answers" className="flex gap-1">
+        <div role="group" aria-label={t("Answers")} className="flex gap-1">
           {turn.answers.map((one, number) => (
             <Button
               key={one.id ?? "live"}
@@ -288,7 +288,7 @@ function TurnView({
               aria-pressed={number === index}
               onClick={() => setPick({ index: number, of: count })}
             >
-              Answer {number + 1}
+              {t("Answer {number}", { number: number + 1 })}
             </Button>
           ))}
         </div>
@@ -325,9 +325,9 @@ function Conversations({
     queryFn: () => client.listConversations(),
   });
   return (
-    <nav aria-label="Conversations" className="flex flex-col gap-2">
+    <nav aria-label={t("Conversations")} className="flex flex-col gap-2">
       <Button type="button" variant="outline" size="sm" onClick={() => onOpen(null)}>
-        {UNTITLED}
+        {untitled()}
       </Button>
       {list.isError ? (
         <p role="alert" className="text-sm text-danger">
@@ -346,14 +346,17 @@ function Conversations({
                 id === current ? "bg-secondary text-secondary-foreground" : "text-foreground",
               )}
             >
-              {title || UNTITLED}
+              {title || untitled()}
             </button>
           </li>
         ))}
       </ul>
       {list.data && list.data.total > list.data.items.length ? (
         <p className="text-xs text-muted-foreground">
-          The last {list.data.items.length} of {list.data.total} are listed.
+          {t(
+            "The last {count} of {total} are listed.",
+            { count: list.data.items.length, total: list.data.total },
+          )}
         </p>
       ) : null}
     </nav>
@@ -387,7 +390,7 @@ function Title({
       return queryClient.invalidateQueries({ queryKey: chatKeys.conversations() });
     },
   });
-  const title = conversation.title || UNTITLED;
+  const title = conversation.title || untitled();
   const error = rename.error ?? remove.error;
   return (
     <div className="flex flex-col gap-1">
@@ -403,7 +406,7 @@ function Title({
             }}
           >
             <input
-              aria-label="Title"
+              aria-label={t("Title")}
               autoFocus
               required
               maxLength={200}
@@ -412,20 +415,20 @@ function Title({
               className={cn(FIELD, "flex-1")}
             />
             <Button type="submit" size="sm" disabled={typed.trim() === "" || rename.isPending}>
-              Save
+              {t("Save")}
             </Button>
             <Button type="button" size="sm" variant="ghost" onClick={() => setTyped(null)}>
-              Cancel
+              {t("Cancel")}
             </Button>
           </form>
         )}
         {typed === null ? (
           <span className="flex gap-1">
             <Button type="button" variant="ghost" size="sm" onClick={() => setTyped(title)}>
-              Rename
+              {t("Rename")}
             </Button>
             <ConfirmButton
-              label="Delete"
+              label={t("Delete")}
               name={title}
               pending={remove.isPending}
               onConfirm={() => remove.mutate()}
@@ -467,7 +470,7 @@ function DailyNumber({ client }: { client: ScfApiClient }) {
         if (typed !== null) save.mutate(Number(typed));
       }}
     >
-      <label htmlFor={id}>Questions a day for the workspace (0 is off)</label>
+      <label htmlFor={id}>{t("Questions a day for the workspace (0 is off)")}</label>
       <div className="flex gap-2">
         <input
           id={id}
@@ -481,7 +484,7 @@ function DailyNumber({ client }: { client: ScfApiClient }) {
         />
         {typed !== null ? (
           <Button type="submit" size="sm" variant="outline" disabled={save.isPending}>
-            Save
+            {t("Save")}
           </Button>
         ) : null}
       </div>

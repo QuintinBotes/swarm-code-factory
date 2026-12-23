@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 
+import { LANGUAGE_COOKIE, requestLanguage, t } from "@/lib/i18n";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 
 import { Providers } from "./providers";
@@ -10,7 +11,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Swarm Code Factory",
-  description: "Swarm Code Factory — From specification to shipped software.",
+  description: t("Swarm Code Factory — From specification to shipped software."),
 };
 
 export default async function RootLayout({
@@ -19,9 +20,14 @@ export default async function RootLayout({
   children: ReactNode;
 }) {
   // The middleware's per-request CSP nonce; without it the theme script is blocked.
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const request = await headers();
+  const nonce = request.get("x-nonce") ?? undefined;
+  const language = requestLanguage(
+    (await cookies()).get(LANGUAGE_COOKIE)?.value,
+    request.get("accept-language"),
+  );
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang={language} suppressHydrationWarning>
       <head>
         <script
           nonce={nonce}
@@ -30,7 +36,7 @@ export default async function RootLayout({
         />
       </head>
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
-        <Providers>{children}</Providers>
+        <Providers language={language}>{children}</Providers>
       </body>
     </html>
   );

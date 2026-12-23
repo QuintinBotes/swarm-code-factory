@@ -14,6 +14,8 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ProposalOut } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
 import { SelectOne, type Selection } from "./decide-many";
 import {
   errorDetail,
@@ -37,13 +39,13 @@ export interface ProposalsPanelProps {
 /** Two things that may be one, side by side; the first is the one that stays. */
 function SameThing({ proposal }: { proposal: ProposalOut }) {
   const things = proposal.things ?? [];
-  const names = things.map((thing) => `“${thing.label}”`).join(" and ");
+  const names = things.map((thing) => `“${thing.label}”`).join(t(" and "));
   return (
     <div className="flex flex-col gap-3 text-sm text-foreground">
       <p>
         {things.length === 2
-          ? `Are ${names} the same thing?`
-          : "These are one thing by now."}
+          ? t("Are {names} the same thing?", { names })
+          : t("These are one thing by now.")}
       </p>
       {proposal.quotes?.map((quote) => (
         <Quote key={quote}>{quote}</Quote>
@@ -66,7 +68,7 @@ function SameThing({ proposal }: { proposal: ProposalOut }) {
             </h3>
             {thing.names.length > 0 ? (
               <p className="text-muted-foreground">
-                Also {thing.names.join(", ")}
+                {t("Also {names}", { names: thing.names.join(", ") })}
               </p>
             ) : null}
             {thing.facts.length > 0 ? (
@@ -81,14 +83,14 @@ function SameThing({ proposal }: { proposal: ProposalOut }) {
                 ))}
               </ul>
             ) : (
-              <p className="text-muted-foreground">No facts yet.</p>
+              <p className="text-muted-foreground">{t("No facts yet.")}</p>
             )}
           </section>
         ))}
       </div>
       {proposal.payload.embedded === false ? (
         <p className="text-muted-foreground">
-          Compared by name only: no embedder could be used.
+          {t("Compared by name only: no embedder could be used.")}
         </p>
       ) : null}
     </div>
@@ -142,8 +144,10 @@ export function ProposalsPanel({
             {proposal.kind === "withdraw" ? (
               <div className="flex flex-col gap-2 text-sm text-foreground">
                 <p>
-                  Withdraw “{proposal.about?.text ?? "a fact that is gone"}”?
-                  Its quotes:
+                  {t(
+                    "Withdraw “{text}”? Its quotes:",
+                    { text: proposal.about?.text ?? t("a fact that is gone") },
+                  )}
                 </p>
                 {proposal.quotes?.map((quote) => (
                   <Quote key={quote}>{quote}</Quote>
@@ -164,14 +168,16 @@ export function ProposalsPanel({
               </dl>
             ) : (
               <p className="text-sm text-muted-foreground">
-                No statement details in this proposal&apos;s payload.
+                {t("No statement details in this proposal's payload.")}
               </p>
             )}
 
             <div className="flex flex-col gap-1 text-sm text-muted-foreground">
               <p>
-                Proposed by {proposedBy(proposal)} ·{" "}
-                {formatTimestamp(proposal.created_at)}
+                {t(
+                  "Proposed by {proposal} · {created_at}",
+                  { proposal: proposedBy(proposal), created_at: formatTimestamp(proposal.created_at) },
+                )}
               </p>
               {proposal.rationale ? <p>{proposal.rationale}</p> : null}
             </div>
@@ -184,8 +190,8 @@ export function ProposalsPanel({
                     className="text-sm font-medium text-foreground"
                   >
                     {isMerge
-                      ? "Reason (required if they differ)"
-                      : "Reason (required to reject)"}
+                      ? t("Reason (required if they differ)")
+                      : t("Reason (required to reject)")}
                   </label>
                   <input
                     id={`proposal-reason-${proposal.id}`}
@@ -212,8 +218,8 @@ export function ProposalsPanel({
                       className="text-sm text-destructive"
                     >
                       {isMerge
-                        ? "Say why they are different."
-                        : "Say why you reject it."}
+                        ? t("Say why they are different.")
+                        : t("Say why you reject it.")}
                     </p>
                   ) : null}
                 </div>
@@ -231,7 +237,7 @@ export function ProposalsPanel({
                     disabled={isDeciding}
                     onClick={() => onDecide(proposal.id, true, reason)}
                   >
-                    {isMerge ? "Same" : "Accept"}
+                    {isMerge ? t("Same") : t("Accept")}
                   </Button>
                   <Button
                     type="button"
@@ -249,7 +255,7 @@ export function ProposalsPanel({
                       }
                     }}
                   >
-                    {isMerge ? "Different" : "Reject"}
+                    {isMerge ? t("Different") : t("Reject")}
                   </Button>
                 </div>
               </>

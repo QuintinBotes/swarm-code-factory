@@ -17,6 +17,7 @@ import type {
   EntityProfileOut,
   FactOut,
   ProposalOut,
+  WorldAutoAcceptOut,
   WorldClassOut,
   WorldMergeOut,
   WorldRelationOut,
@@ -2619,10 +2620,25 @@ describe("Links tab", () => {
   });
   const relation = (key: string, label: string) => ({ key, label });
 
+  const auto = (part: Partial<WorldAutoAcceptOut>): WorldAutoAcceptOut => ({
+    kind: "link",
+    enabled: false,
+    n: 73,
+    agreed: 73,
+    bound: 0.95001,
+    meets_bar: true,
+    reversed: 0,
+    stopped_at: null,
+    stopped_why: null,
+    ...part,
+  });
+
   function linksClient(role = "member", more: MockClient = {}): ScfApiClient {
     return makeClient({
       me: vi.fn(() => Promise.resolve({ user_id: "u", workspace_id: "w", role })),
-      listWorldProposals: vi.fn(() => Promise.resolve({ items: [sitsIn, weighs] })),
+      listWorldProposals: vi.fn((query) =>
+        Promise.resolve({ items: query?.automatic ? [] : [sitsIn, weighs] }),
+      ),
       listWorldLinks: vi.fn(() =>
         Promise.resolve({
           items: [
@@ -2650,6 +2666,8 @@ describe("Links tab", () => {
       undoWorldLink: vi.fn(() => Promise.resolve({})),
       getWorldUpkeep: vi.fn(() => Promise.resolve({ calls_per_day: 0 })),
       setWorldUpkeep: vi.fn(() => Promise.resolve({})),
+      getWorldAutoAccept: vi.fn(() => Promise.resolve({ items: [auto({})] })),
+      setWorldAutoAccept: vi.fn(() => Promise.resolve({})),
       getWorldAgreement: vi.fn(() =>
         Promise.resolve({
           items: [
@@ -2794,7 +2812,8 @@ describe("Links tab", () => {
     const sorts = () =>
       vi
         .mocked(client.listWorldProposals)
-        .mock.calls.map(([query]) => query?.sort);
+        .mock.calls.filter(([query]) => !query?.automatic)
+        .map(([query]) => query?.sort);
     expect(sorts()).toEqual(["uses"]);
     fireEvent.change(await screen.findByLabelText("Order"), {
       target: { value: "oldest" },
@@ -2834,14 +2853,81 @@ describe("Links tab", () => {
     });
     await openLinks(client);
     expect(
-      await screen.findByRole("row", { name: "Links 73 of 73 95.0% Yes 3 of 4" }),
+      await screen.findByRole("row", { name: /^Links 73 of 73 95.0% Yes 3 of 4/ }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("row", { name: "Merges 0 of 0 Nothing yet Not yet 0 of 0" }),
+      screen.getByRole("row", { name: "Merges 0 of 0 Nothing yet Not yet 0 of 0 A person decides" }),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Accept “sits in”" }));
     expect(await screen.findByText(/SCF wasn't sure/)).toHaveTextContent(
       "Accepted. SCF wasn't sure about it (40% sure).",
+    );
+  });
+
+  const itself = { name: "SCF accepts easy links by itself" };
+
+  it("lets an admin have SCF accept easy links by itself, and says why not", async () => {
+    const client = linksClient("admin", {
+      setWorldAutoAccept: vi.fn(() => Promise.reject(new Error("Not often enough"))),
+    });
+    await openLinks(client);
+    const box = await screen.findByRole("checkbox", itself);
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    await waitFor(() =>
+      expect(client.setWorldAutoAccept).toHaveBeenCalledWith("link", true),
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not often enough");
+  });
+
+  it("can't be switched on below the bar, and says why it stopped", async () => {
+    const stopped = auto({
+      meets_bar: false,
+      stopped_at: "2026-01-03T00:00:00Z",
+      stopped_why: "people reversed 2 of its decisions within 7 days",
+    });
+    await openLinks(
+      linksClient("admin", {
+        getWorldAutoAccept: vi.fn(() => Promise.resolve({ items: [stopped] })),
+      }),
+    );
+    expect(await screen.findByRole("checkbox", itself)).toBeDisabled();
+    expect(screen.getByText(/Stopped .*: people reversed 2/)).toBeInTheDocument();
+  });
+
+  it("lists what SCF accepted by itself, to take back", async () => {
+    const accepted = words({
+      kind: "fact",
+      status: "accepted",
+      automatic: true,
+      decided_by: "policy:world-auto@1",
+      decided_at: "2026-01-03T00:00:00Z",
+    });
+    const statement = { subject_name: "Acme", phrase: "is in" };
+    const facts = [
+      { id: "a1", value: "Berlin", fact_id: "f1", reversed_at: null },
+      { id: "a2", value: "Oslo", fact_id: "f2", reversed_at: "2026-01-04T00:00:00Z" },
+    ].map(({ value, ...part }) => ({
+      ...accepted,
+      ...part,
+      payload: { statement: { ...statement, value } },
+    }));
+    const client = linksClient("member", {
+      listWorldProposals: vi.fn((query) =>
+        Promise.resolve({ items: query?.automatic ? facts : [] }),
+      ),
+      withdrawWorldFact: vi.fn(() => Promise.resolve({})),
+    });
+    await openLinks(client);
+    expect(
+      await screen.findByRole("heading", { name: "Accepted by SCF itself" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Taken back/)).toBeInTheDocument();
+    const buttons = screen.getAllByRole("button", { name: /Withdraw/ });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    await waitFor(() =>
+      expect(client.withdrawWorldFact).toHaveBeenCalledWith("f1", { reason: "not_true" }),
     );
   });
 

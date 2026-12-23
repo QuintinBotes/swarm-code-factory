@@ -15,6 +15,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 interface SettingsSection {
@@ -25,14 +26,14 @@ interface SettingsSection {
 
 /** Every settings screen, in the order they appear in the shared section nav. */
 export const SETTINGS_SECTIONS: SettingsSection[] = [
-  { label: "Models & effort", href: "/settings/models", icon: Cpu },
-  { label: "Access", href: "/settings/rbac", icon: Users },
-  { label: "SSO", href: "/settings/sso", icon: KeyRound },
-  { label: "Integrations", href: "/settings/integrations", icon: Cable },
-  { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
-  { label: "Databases", href: "/settings/databases", icon: Database },
-  { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
-  { label: "Workspace data", href: "/settings/workspace", icon: Archive },
+  { get label() { return t("Models & effort"); }, href: "/settings/models", icon: Cpu },
+  { get label() { return t("Access"); }, href: "/settings/rbac", icon: Users },
+  { get label() { return t("SSO"); }, href: "/settings/sso", icon: KeyRound },
+  { get label() { return t("Integrations"); }, href: "/settings/integrations", icon: Cable },
+  { get label() { return t("Repositories"); }, href: "/settings/repositories", icon: GitBranch },
+  { get label() { return t("Databases"); }, href: "/settings/databases", icon: Database },
+  { get label() { return t("Failed tasks"); }, href: "/settings/failed-tasks", icon: RotateCcw },
+  { get label() { return t("Workspace data"); }, href: "/settings/workspace", icon: Archive },
 ];
 
 function isActive(pathname: string | null, href: string): boolean {
@@ -51,7 +52,7 @@ export default function SettingsLayout({ children }: { children: ReactNode }) {
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <nav
-        aria-label="Settings sections"
+        aria-label={t("Settings sections")}
         className="flex flex-wrap gap-1 rounded-lg border border-border bg-muted/40 p-1"
       >
         {SETTINGS_SECTIONS.map((section) => {

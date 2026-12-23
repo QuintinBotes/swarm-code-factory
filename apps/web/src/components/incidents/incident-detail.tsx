@@ -9,6 +9,8 @@ import type {
   PostmortemView,
   RemediationPlanView,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import { BlastRadiusBadge, LifecycleBadge, SeverityBadge } from "./incident-badges";
@@ -90,7 +92,7 @@ export function IncidentDetail({
         <div className="flex h-full flex-col items-center justify-center gap-2 p-10 text-center">
           <AlertTriangle className="h-7 w-7 text-danger" />
           <p className="text-sm text-muted-foreground">
-            Couldn&apos;t load this incident.
+            {t("Couldn't load this incident.")}
           </p>
           {onRetry ? (
             <button
@@ -98,7 +100,7 @@ export function IncidentDetail({
               onClick={onRetry}
               className="rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Retry
+              {t("Retry")}
             </button>
           ) : null}
         </div>
@@ -134,21 +136,21 @@ export function IncidentDetail({
 
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
           <span>
-            Source <span className="text-foreground">{detail.source}</span>
+            {t("Source")}{" "}<span className="text-foreground">{codeWords(detail.source)}</span>
           </span>
           <span className="inline-flex items-center gap-1">
             <User className="h-3 w-3" />
             {detail.commander_id
-              ? `Commander ${actorLabel(`user:${detail.commander_id}`)}`
-              : "No commander assigned"}
+              ? t("Commander {actor}", { actor: actorLabel(`user:${detail.commander_id}`) })
+              : t("No commander assigned")}
           </span>
-          <span>Declared {relativeTime(detail.created_at)}</span>
+          <span>{t("Declared {created_at}", { created_at: relativeTime(detail.created_at) })}</span>
           {detail.acknowledged_at ? (
-            <span>Ack&apos;d {relativeTime(detail.acknowledged_at)}</span>
+            <span>{t("Ack'd {acknowledged_at}", { acknowledged_at: relativeTime(detail.acknowledged_at) })}</span>
           ) : null}
           {detail.resolved_at ? (
             <span className="text-success">
-              Resolved {relativeTime(detail.resolved_at)}
+              {t("Resolved {resolved_at}", { resolved_at: relativeTime(detail.resolved_at) })}
             </span>
           ) : null}
         </div>
@@ -163,17 +165,17 @@ export function IncidentDetail({
       </div>
 
       {/* Tabs */}
-      <div role="tablist" aria-label="Incident detail" className="flex gap-1 border-b border-border px-4">
+      <div role="tablist" aria-label={t("Incident detail")} className="flex gap-1 border-b border-border px-4">
         <TabButton active={tab === "timeline"} onClick={() => setTab("timeline")}>
-          Timeline
+          {t("Timeline")}
           {detail.event_count > 0 ? <TabCount>{detail.event_count}</TabCount> : null}
         </TabButton>
         <TabButton active={tab === "remediation"} onClick={() => setTab("remediation")}>
-          Remediation
+          {t("Remediation")}
           {stepCount > 0 ? <TabCount>{stepCount}</TabCount> : null}
         </TabButton>
         <TabButton active={tab === "postmortem"} onClick={() => setTab("postmortem")}>
-          Postmortem
+          {t("Postmortem")}
           {hasPostmortem ? (
             <span
               aria-hidden
@@ -232,7 +234,7 @@ function ActionBar({
   if (allowedEvents.length === 0 && !error) {
     return (
       <p className="text-xs text-muted-foreground">
-        No further actions — this incident has reached a terminal state.
+        {t("No further actions — this incident has reached a terminal state.")}
       </p>
     );
   }

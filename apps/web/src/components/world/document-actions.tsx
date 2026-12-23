@@ -10,6 +10,8 @@ import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { WorldDocumentOut } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
 import { documentName, errorDetail, formatTimestamp } from "./world-format";
 
 export function DocumentActions({
@@ -44,8 +46,10 @@ export function DocumentActions({
     <div className="flex flex-col items-start gap-1 text-xs">
       {document.deleted_at ? (
         <span className="text-muted-foreground">
-          {document.can_restore ? "Deleted" : "Deleted or gone from its source"} on{" "}
-          {formatTimestamp(document.deleted_at)}
+          {document.can_restore ? t("Deleted on {deleted_at}", { deleted_at: formatTimestamp(document.deleted_at) }) : t(
+            "Deleted or gone from its source on {deleted_at}",
+            { deleted_at: formatTimestamp(document.deleted_at) },
+          )}
         </span>
       ) : null}
       {mayChange && unread ? (
@@ -56,12 +60,12 @@ export function DocumentActions({
           disabled={retry.isPending}
           onClick={() => retry.mutate()}
         >
-          Read it again
+          {t("Read it again")}
         </Button>
       ) : null}
       {!mayChange ? null : !deleted ? (
         <ConfirmButton
-          label="Delete"
+          label={t("Delete")}
           name={name}
           pending={change.isPending}
           onConfirm={() => change.mutate()}
@@ -74,7 +78,7 @@ export function DocumentActions({
           disabled={change.isPending}
           onClick={() => change.mutate()}
         >
-          Undo <span className="sr-only">deleting {name}</span>
+          {t("Undo")}{" "}<span className="sr-only">{t("deleting {name}", { name })}</span>
         </Button>
       ) : null}
       <div aria-live="polite">

@@ -1,6 +1,7 @@
 import { Landmark, ShieldCheck } from "lucide-react";
 
 import type { Constitution } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export interface ConstitutionPanelProps {
   constitution: Constitution | null | undefined;
@@ -47,10 +48,9 @@ export function ConstitutionPanel({ constitution }: ConstitutionPanelProps) {
         className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border bg-card/40 p-10 text-center"
       >
         <Landmark className="h-7 w-7 text-muted-foreground" aria-hidden />
-        <p className="text-sm font-medium text-foreground">No constitution set</p>
+        <p className="text-sm font-medium text-foreground">{t("No constitution set")}</p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          Define the project&apos;s engineering principles and architecture
-          guardrails to gate every spec against a shared standard.
+          {t("Define the project's engineering principles and architecture guardrails to gate every spec against a shared standard.")}
         </p>
       </div>
     );
@@ -62,7 +62,7 @@ export function ConstitutionPanel({ constitution }: ConstitutionPanelProps) {
         <section className="flex flex-col gap-3">
           <h3 className="flex items-center gap-2 font-display text-sm font-semibold tracking-tight text-foreground">
             <Landmark className="h-4 w-4 text-primary" aria-hidden />
-            Principles
+            {t("Principles")}
           </h3>
           <ol className="flex flex-col gap-2">
             {principles.map((principle, index) => (
@@ -84,7 +84,7 @@ export function ConstitutionPanel({ constitution }: ConstitutionPanelProps) {
         <section className="flex flex-col gap-3">
           <h3 className="flex items-center gap-2 font-display text-sm font-semibold tracking-tight text-foreground">
             <ShieldCheck className="h-4 w-4 text-primary" aria-hidden />
-            Architecture guardrails
+            {t("Architecture guardrails")}
           </h3>
           <ul className="flex flex-col gap-1.5">
             {guardrails.map((rail) => (
@@ -106,7 +106,7 @@ export function ConstitutionPanel({ constitution }: ConstitutionPanelProps) {
       {constitution?.content ? (
         <section className="flex flex-col gap-2">
           <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">
-            Notes
+            {t("Notes")}
           </h3>
           <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
             {constitution.content}

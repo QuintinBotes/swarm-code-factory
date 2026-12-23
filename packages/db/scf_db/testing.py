@@ -43,6 +43,7 @@ _VALUES: dict[str, Any] = {
     "mcp_indexed_resource.deleted_at": None,
     "workflow_station_visit.kind": "agent",
     "workflow_station_visit.status": "succeeded",
+    "world_auto_accept.kind": "fact",
     "world_check.kind": "pair",
     "world_fact.invalidated_at": None,
     "world_fact.invalidated_reason": None,

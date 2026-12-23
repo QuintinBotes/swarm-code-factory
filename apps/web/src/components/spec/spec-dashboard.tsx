@@ -33,6 +33,7 @@ import { toast } from "@/components/ui/toast";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useApproveSpec, useSpecOverview } from "@/lib/api/spec";
 import type { SpecOverview } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { ConstitutionPanel } from "./constitution-panel";
@@ -51,10 +52,10 @@ import { TraceabilityMatrix } from "./traceability-matrix";
 type TabId = "traceability" | "manifest" | "constitution" | "studio";
 
 const TABS: { id: TabId; label: string; icon: typeof Route }[] = [
-  { id: "traceability", label: "Traceability", icon: Route },
-  { id: "manifest", label: "Manifest", icon: FileText },
-  { id: "constitution", label: "Constitution", icon: Landmark },
-  { id: "studio", label: "Studio", icon: Pencil },
+  { id: "traceability", get label() { return t("Traceability"); }, icon: Route },
+  { id: "manifest", get label() { return t("Manifest"); }, icon: FileText },
+  { id: "constitution", get label() { return t("Constitution"); }, icon: Landmark },
+  { id: "studio", get label() { return t("Studio"); }, icon: Pencil },
 ];
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -113,7 +114,7 @@ export function SpecDashboard({
     if (!selected || !isApprovable(selected.status) || approve.isPending) return;
     approve.mutate(
       { specId: selected.id },
-      { onSuccess: () => toast.success("Spec approved") },
+      { onSuccess: () => toast.success(t("Spec approved")) },
     );
   }, [approve, selected]);
 
@@ -140,8 +141,8 @@ export function SpecDashboard({
     () => [
       {
         id: "approve-spec",
-        label: "Approve spec",
-        group: "Specs",
+        label: t("Approve spec"),
+        group: t("Specs"),
         icon: <Stamp />,
         shortcut: "⇧A",
         run: () => approveRef.current(),
@@ -158,7 +159,7 @@ export function SpecDashboard({
     <div
       data-testid="spec-dashboard"
       role="application"
-      aria-label="Spec validation dashboard"
+      aria-label={t("Spec validation dashboard")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full flex-col gap-4 outline-none"
@@ -166,17 +167,17 @@ export function SpecDashboard({
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Spec validation
+            {t("Spec validation")}
           </h1>
           <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-            {specs.length} {specs.length === 1 ? "spec" : "specs"}
+            {specs.length === 1 ? t("{count} spec", { count: specs.length }) : t("{count} specs", { count: specs.length })}
           </span>
         </div>
         <div className="flex items-center gap-3">
           <Button asChild size="sm" variant="outline" data-testid="new-spec-link">
             <Link href="/specs/new">
               <Plus className="h-4 w-4" aria-hidden />
-              New spec
+              {t("New spec")}
             </Link>
           </Button>
           {selected ? (
@@ -198,7 +199,7 @@ export function SpecDashboard({
                 data-testid="approve-spec"
               >
                 <Stamp className="h-4 w-4" aria-hidden />
-                {approve.isPending ? "Approving…" : "Approve spec"}
+                {approve.isPending ? t("Approving…") : t("Approve spec")}
               </Button>
             ) : null}
           </div>
@@ -223,8 +224,8 @@ export function SpecDashboard({
           {overviewQuery.isError ? (
             <ErrorState
               data-testid="specs-error"
-              title="Live specs are unavailable"
-              description="The SDD engine may be offline. Check your connection and try again."
+              title={t("Live specs are unavailable")}
+              description={t("The SDD engine may be offline. Check your connection and try again.")}
               onRetry={() => overviewQuery.refetch()}
               className="mt-2 border-none bg-transparent p-3 text-left"
             />
@@ -283,7 +284,7 @@ function SpecList({
   onSelect: (id: string) => void;
 }) {
   return (
-    <ul className="flex flex-col gap-1" aria-label="Specs">
+    <ul className="flex flex-col gap-1" aria-label={t("Specs")}>
       {specs.map((spec) => {
         const gate = gateSummary(spec);
         const active = spec.id === selectedId;
@@ -322,7 +323,7 @@ function SpecList({
                   aria-valuenow={Math.round(pct)}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label="Requirements sealed"
+                  aria-label={t("Requirements sealed")}
                 >
                   <div
                     className={cn("h-full rounded-full", pct >= 100 ? "bg-success" : "bg-primary")}
@@ -350,7 +351,7 @@ function GateTiles({ gate }: { gate: GateSummary }) {
       className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5"
     >
       <StatTile
-        label="Validation"
+        label={t("Validation")}
         icon={
           gate.passed === false ? (
             <XCircle className="h-4 w-4 text-danger" aria-hidden />
@@ -373,11 +374,11 @@ function GateTiles({ gate }: { gate: GateSummary }) {
             gate.passed === false && "text-danger",
           )}
         >
-          {gate.passed == null ? "Not run" : gate.passed ? "Passing" : "Failing"}
+          {gate.passed == null ? t("Not run") : gate.passed ? t("Passing") : t("Failing||checks")}
         </span>
       </StatTile>
 
-      <StatTile label="Coverage">
+      <StatTile label={t("Coverage")}>
         <div className="flex flex-col gap-1.5">
           <span className="font-mono text-lg font-semibold text-foreground">
             {formatCoverage(gate.coverage)}
@@ -395,7 +396,7 @@ function GateTiles({ gate }: { gate: GateSummary }) {
       </StatTile>
 
       <StatTile
-        label="Checks"
+        label={t("Checks")}
         icon={<ListChecks className="h-4 w-4 text-muted-foreground" aria-hidden />}
       >
         <span className="font-mono text-lg font-semibold text-foreground">
@@ -405,7 +406,7 @@ function GateTiles({ gate }: { gate: GateSummary }) {
       </StatTile>
 
       <StatTile
-        label="Requirements"
+        label={t("Requirements")}
         icon={<Stamp className="h-4 w-4 text-muted-foreground" aria-hidden />}
       >
         <span className="font-mono text-lg font-semibold text-foreground">
@@ -415,7 +416,7 @@ function GateTiles({ gate }: { gate: GateSummary }) {
       </StatTile>
 
       <StatTile
-        label="Open questions"
+        label={t("Open questions")}
         icon={
           <CircleDot
             className={cn(
@@ -475,7 +476,7 @@ function TabBar({ active, onChange }: { active: TabId; onChange: (id: TabId) => 
   return (
     <div
       role="tablist"
-      aria-label="Spec detail views"
+      aria-label={t("Spec detail views")}
       onKeyDown={onKeyDown}
       className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
     >
@@ -514,13 +515,13 @@ function EmptyList() {
     <EmptyState
       data-testid="empty-specs"
       icon={<ListChecks />}
-      title="No specs yet"
-      description="Create a spec from an epic to start the SDD lifecycle — draft, clarify, approve, then validate."
+      title={t("No specs yet")}
+      description={t("Create a spec from an epic to start the SDD lifecycle — draft, clarify, approve, then validate.")}
       action={
         <Button asChild size="sm" variant="outline" data-testid="empty-new-spec-link">
           <Link href="/specs/new">
             <Plus className="h-4 w-4" aria-hidden />
-            New spec
+            {t("New spec")}
           </Link>
         </Button>
       }
@@ -533,9 +534,9 @@ function NoSelection({ loading }: { loading: boolean }) {
   return (
     <EmptyState
       icon={<Route />}
-      title={loading ? "Loading specs…" : "Select a spec"}
+      title={loading ? t("Loading specs…") : t("Select a spec")}
       description={
-        loading ? undefined : "Trace its requirements, tasks and tests, or open Spec Studio to edit it."
+        loading ? undefined : t("Trace its requirements, tasks and tests, or open Spec Studio to edit it.")
       }
       className="h-full border-none bg-transparent"
     />
@@ -544,7 +545,7 @@ function NoSelection({ loading }: { loading: boolean }) {
 
 function ListSkeleton() {
   return (
-    <Loading data-testid="list-skeleton" label="Loading specs…" className="flex flex-col gap-1">
+    <Loading data-testid="list-skeleton" label={t("Loading specs…")} className="flex flex-col gap-1">
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="flex flex-col gap-2 rounded-md px-3 py-2.5">
           <Skeleton className="h-3.5 w-3/4" />

@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 
 import type { BlastRadius, IncidentSeverity } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 
 // --- Severity ------------------------------------------------------------- //
 
@@ -44,28 +46,28 @@ export interface SeverityMeta {
 
 const SEVERITY_META: Record<IncidentSeverity, SeverityMeta> = {
   critical: {
-    label: "Critical",
+    get label() { return t("Critical"); },
     dotClass: "bg-danger",
     stripeClass: "border-l-danger",
     badgeClass: "border-transparent bg-danger text-danger-foreground",
     weight: 4,
   },
   high: {
-    label: "High",
+    get label() { return t("High"); },
     dotClass: "bg-danger/70",
     stripeClass: "border-l-danger/70",
     badgeClass: "border-danger/40 bg-danger/10 text-danger",
     weight: 3,
   },
   medium: {
-    label: "Medium",
+    get label() { return t("Medium"); },
     dotClass: "bg-warning",
     stripeClass: "border-l-warning",
     badgeClass: "border-warning/40 bg-warning/10 text-warning",
     weight: 2,
   },
   low: {
-    label: "Low",
+    get label() { return t("Low"); },
     dotClass: "bg-muted-foreground/50",
     stripeClass: "border-l-muted-foreground/50",
     badgeClass: "border-border bg-muted text-muted-foreground",
@@ -106,28 +108,28 @@ export interface LifecycleMeta {
 }
 
 const LIFECYCLE: Record<string, { label: string; tone: Tone; icon: LucideIcon }> = {
-  alert_received: { label: "Alert received", tone: "open", icon: Siren },
-  incident_created: { label: "Declared", tone: "open", icon: Siren },
-  context_gathering: { label: "Gathering context", tone: "active", icon: Search },
-  impact_assessed: { label: "Impact assessed", tone: "active", icon: Activity },
+  alert_received: { get label() { return t("Alert received"); }, tone: "open", icon: Siren },
+  incident_created: { get label() { return t("Declared"); }, tone: "open", icon: Siren },
+  context_gathering: { get label() { return t("Gathering context"); }, tone: "active", icon: Search },
+  impact_assessed: { get label() { return t("Impact assessed"); }, tone: "active", icon: Activity },
   remediation_proposed: {
-    label: "Remediation proposed",
+    get label() { return t("Remediation proposed"); },
     tone: "action",
     icon: Wrench,
   },
-  awaiting_approval: { label: "Awaiting approval", tone: "action", icon: Wrench },
-  executing_runbook: { label: "Executing runbook", tone: "active", icon: Activity },
-  monitoring: { label: "Monitoring", tone: "active", icon: Activity },
-  resolved: { label: "Resolved", tone: "resolved", icon: CheckCircle2 },
-  postmortem_created: { label: "Postmortem", tone: "resolved", icon: ClipboardList },
-  closed: { label: "Closed", tone: "muted", icon: CircleDot },
+  awaiting_approval: { get label() { return t("Awaiting approval"); }, tone: "action", icon: Wrench },
+  executing_runbook: { get label() { return t("Executing runbook"); }, tone: "active", icon: Activity },
+  monitoring: { get label() { return t("Monitoring"); }, tone: "active", icon: Activity },
+  resolved: { get label() { return t("Resolved"); }, tone: "resolved", icon: CheckCircle2 },
+  postmortem_created: { get label() { return t("Postmortem"); }, tone: "resolved", icon: ClipboardList },
+  closed: { get label() { return t("Closed"); }, tone: "muted", icon: CircleDot },
   needs_human_input: {
-    label: "Needs human input",
+    get label() { return t("Needs human input"); },
     tone: "paused",
     icon: PauseCircle,
   },
-  failed: { label: "Failed", tone: "danger", icon: XCircle },
-  cancelled: { label: "Cancelled", tone: "muted", icon: CircleDot },
+  failed: { get label() { return t("Failed"); }, tone: "danger", icon: XCircle },
+  cancelled: { get label() { return t("Cancelled"); }, tone: "muted", icon: CircleDot },
 };
 
 export function lifecycleMeta(state: string): LifecycleMeta {
@@ -152,15 +154,15 @@ export function isResolvedState(state: string): boolean {
 
 const BLAST_META: Record<BlastRadius, { label: string; badgeClass: string }> = {
   high: {
-    label: "High blast radius",
+    get label() { return t("High blast radius"); },
     badgeClass: "border-danger/40 bg-danger/10 text-danger",
   },
   medium: {
-    label: "Medium blast radius",
+    get label() { return t("Medium blast radius"); },
     badgeClass: "border-warning/40 bg-warning/10 text-warning",
   },
   low: {
-    label: "Low blast radius",
+    get label() { return t("Low blast radius"); },
     badgeClass: "border-success/40 bg-success/10 text-success",
   },
 };
@@ -170,11 +172,11 @@ export function blastMeta(radius: string | null | undefined): {
   badgeClass: string;
 } {
   if (!radius) {
-    return { label: "Blast radius unknown", badgeClass: TONE_BADGE.muted };
+    return { label: t("Blast radius unknown"), badgeClass: TONE_BADGE.muted };
   }
   return (
     BLAST_META[radius as BlastRadius] ?? {
-      label: `${humanize(radius)} blast radius`,
+      label: t("{radius} blast radius", { radius: humanize(radius) }),
       badgeClass: TONE_BADGE.muted,
     }
   );
@@ -208,26 +210,26 @@ export interface EventMeta {
 }
 
 const EVENT_META: Record<string, EventMeta> = {
-  alert_ingested: { label: "Ingest alert", intent: "advance" },
-  incident_acknowledged: { label: "Acknowledge", intent: "advance" },
-  context_gathered: { label: "Mark context gathered", intent: "advance" },
-  impact_assessed: { label: "Record impact", intent: "advance" },
-  remediation_proposed: { label: "Mark remediation proposed", intent: "advance" },
-  remediation_approved: { label: "Approve remediation", intent: "approve" },
-  remediation_rejected: { label: "Reject remediation", intent: "danger" },
+  alert_ingested: { get label() { return t("Ingest alert"); }, intent: "advance" },
+  incident_acknowledged: { get label() { return t("Acknowledge"); }, intent: "advance" },
+  context_gathered: { get label() { return t("Mark context gathered"); }, intent: "advance" },
+  impact_assessed: { get label() { return t("Record impact"); }, intent: "advance" },
+  remediation_proposed: { get label() { return t("Mark remediation proposed"); }, intent: "advance" },
+  remediation_approved: { get label() { return t("Approve remediation"); }, intent: "approve" },
+  remediation_rejected: { get label() { return t("Reject remediation"); }, intent: "danger" },
   remediation_blast_radius_exceeded: {
-    label: "Flag blast-radius exceeded",
+    get label() { return t("Flag blast-radius exceeded"); },
     intent: "danger",
   },
-  runbook_completed: { label: "Mark runbook complete", intent: "advance" },
-  runbook_step_failed: { label: "Report step failure", intent: "danger" },
-  recovery_confirmed: { label: "Confirm recovery", intent: "approve" },
-  recovery_failed: { label: "Report recovery failed", intent: "danger" },
-  postmortem_requested: { label: "Request postmortem", intent: "advance" },
-  close: { label: "Close incident", intent: "advance" },
-  resume: { label: "Resume", intent: "advance" },
-  cancel: { label: "Cancel incident", intent: "danger" },
-  fail: { label: "Mark failed", intent: "danger" },
+  runbook_completed: { get label() { return t("Mark runbook complete"); }, intent: "advance" },
+  runbook_step_failed: { get label() { return t("Report step failure"); }, intent: "danger" },
+  recovery_confirmed: { get label() { return t("Confirm recovery"); }, intent: "approve" },
+  recovery_failed: { get label() { return t("Report recovery failed"); }, intent: "danger" },
+  postmortem_requested: { get label() { return t("Request postmortem"); }, intent: "advance" },
+  close: { get label() { return t("Close incident"); }, intent: "advance" },
+  resume: { get label() { return t("Resume"); }, intent: "advance" },
+  cancel: { get label() { return t("Cancel incident"); }, intent: "danger" },
+  fail: { get label() { return t("Mark failed"); }, intent: "danger" },
 };
 
 export function eventMeta(event: string): EventMeta {
@@ -250,44 +252,45 @@ export function relativeTime(
   }
   const seconds = Math.round((now - then) / 1000);
   if (seconds < 45) {
-    return "just now";
+    return t("just now");
   }
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) {
-    return `${minutes}m ago`;
+    return t("{count}m ago", { count: minutes });
   }
   const hours = Math.round(minutes / 60);
   if (hours < 24) {
-    return `${hours}h ago`;
+    return t("{count}h ago", { count: hours });
   }
   const days = Math.round(hours / 24);
   if (days < 30) {
-    return `${days}d ago`;
+    return t("{count}d ago", { count: days });
   }
   const months = Math.round(days / 30);
   if (months < 12) {
-    return `${months}mo ago`;
+    return t("{count}mo ago", { count: months });
   }
-  return `${Math.round(months / 12)}y ago`;
+  return t("{count}y ago", { count: Math.round(months / 12) });
 }
 
 /** Turn a `kind:uuid` actor ref into a short, readable label. */
 export function actorLabel(actor: string | null | undefined): string {
   if (!actor || actor === "system") {
-    return "System";
+    return t("System");
   }
   const [kind, id] = actor.split(":");
   if (!id) {
     return actor;
   }
   const short = id.length > 8 ? id.slice(0, 8) : id;
-  const nicer = kind.charAt(0).toUpperCase() + kind.slice(1);
+  const words = codeWords(kind);
+  const nicer = words.charAt(0).toUpperCase() + words.slice(1);
   return `${nicer} ${short}`;
 }
 
 /** Title-case a snake/kebab token ("runbook_completed" → "Runbook completed"). */
 export function humanize(token: string): string {
-  const spaced = token.replace(/[_-]+/g, " ").trim();
+  const spaced = codeWords(token.replace(/[_-]+/g, " ").trim());
   if (!spaced) {
     return token;
   }

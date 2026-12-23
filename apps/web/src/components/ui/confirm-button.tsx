@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
 
 /** A destructive action asks once more before it runs. */
 export function ConfirmButton({
@@ -27,10 +28,10 @@ export function ConfirmButton({
   return (
     <span className="inline-flex gap-1">
       <Button type="button" variant="destructive" size="sm" disabled={pending} onClick={onConfirm}>
-        Confirm {label.toLowerCase()} <span className="sr-only">{name}</span>
+        {t("Confirm {label}", { label: label.toLowerCase() })} <span className="sr-only">{name}</span>
       </Button>
       <Button type="button" variant="ghost" size="sm" onClick={() => setConfirming(false)}>
-        Cancel
+        {t("Cancel")}
       </Button>
     </span>
   );

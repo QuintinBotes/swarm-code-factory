@@ -20,7 +20,7 @@ from scf_api.schemas.world import QueueOut, WorldJobOut
 from scf_contracts.exception_reasons import ExceptionReason
 from scf_db.models import KnowledgeSource, KnowledgeSyncRun, Workspace
 from scf_db.models.enums import RunStatus
-from scf_db.models.world import WorldDocument, WorldJob, WorldProposal
+from scf_db.models.world import WorldAutoAccept, WorldDocument, WorldJob, WorldProposal
 from scf_world import ProposalStatus, SourceKind, WorldModelService
 from scf_world.documents import (
     CANCELLED,
@@ -135,7 +135,8 @@ def review_items(
 
 
 def alert_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
-    """What a daily limit stopped, and a source that keeps failing to sync; each once."""
+    """What a daily limit stopped, a source that keeps failing to sync, and a kind of suggestion
+    that SCF stopped accepting by itself (#767); each once."""
     sources = {
         source.id: source
         for source in session.scalars(
@@ -174,6 +175,7 @@ def alert_items(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
             )
         )
     items += _stopped_upkeep(session, workspace_id)
+    items += _stopped_accepting(session, workspace_id)
     for source_id, first in _failing(session, workspace_id).items():
         items.append(
             InboxItem(
@@ -215,6 +217,28 @@ def _stopped_upkeep(session: Session, workspace_id: uuid.UUID) -> list[InboxItem
             waiting_since=min(_utc(row.updated_at) for row in rows),
             link="/knowledge/jobs",
         )
+    ]
+
+
+def _stopped_accepting(session: Session, workspace_id: uuid.UUID) -> list[InboxItem]:
+    """Each until an admin sets the switch again, or whoever sees it hides it."""
+    return [
+        InboxItem(
+            id=f"world_alert:auto:{row.kind}:{_utc(row.stopped_at).isoformat()}",
+            kind="world_alert",
+            exception=ExceptionReason.WORLD_ALERT,
+            title=f"SCF stopped accepting {row.kind}s by itself",
+            reason=(row.stopped_why or "").capitalize(),
+            urgency="normal",
+            waiting_since=_utc(row.stopped_at),
+            link="/world?tab=links",
+        )
+        for row in session.scalars(
+            select(WorldAutoAccept)
+            .where(WorldAutoAccept.workspace_id == workspace_id)
+            .order_by(WorldAutoAccept.kind)
+        )
+        if row.stopped_at is not None
     ]
 
 

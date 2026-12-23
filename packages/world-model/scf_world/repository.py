@@ -59,6 +59,7 @@ from scf_db.models.world import (
 )
 from scf_knowledge.removed import RemovalKey, Removals
 from scf_world.checking import DOUBTFUL
+from scf_world.governance import POLICY
 from scf_world.jobs import note_change
 from scf_world.ledger import (
     KNOWN_AS_KEY,
@@ -320,6 +321,7 @@ def _proposal_data(row: WorldProposal) -> ProposalData:
         decision_reason=row.decision_reason,
         fact_id=row.fact_id,
         created_at=ensure_utc(row.created_at),
+        reversed_at=ensure_utc(row.reversed_at) if row.reversed_at else None,
     )
 
 
@@ -1785,11 +1787,14 @@ class WorldRepository:
         *,
         status: ProposalStatus | None = None,
         kinds: Sequence[str] = (),
+        automatic: bool = False,
         oldest_first: bool = False,
         limit: int | None = 100,
         offset: int = 0,
     ) -> list[ProposalData]:
         stmt = select(WorldProposal).where(WorldProposal.workspace_id == workspace_id)
+        if automatic:
+            stmt = stmt.where(WorldProposal.decided_by.startswith(POLICY))
         if kinds:
             stmt = stmt.where(WorldProposal.kind.in_(kinds))
         if status is not None:

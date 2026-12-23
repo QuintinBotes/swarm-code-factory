@@ -12,6 +12,8 @@ import type { ScfApiClient } from "@/lib/api/client";
 import type { ProposalOut } from "@/lib/api/types";
 import { useDecideWorldProposals } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
 import { CheckField, TextField } from "./world-form";
 import { errorDetail, proposalName } from "./world-format";
 
@@ -34,7 +36,7 @@ export function SelectOne({
   return (
     <div className="flex flex-col gap-1 text-sm">
       <CheckField
-        label={`Select “${proposalName(proposal)}”`}
+        label={t("Select “{proposal}”", { proposal: proposalName(proposal) })}
         checked={selection.ids.has(proposal.id)}
         onChange={() => selection.toggle(proposal.id)}
       />
@@ -84,11 +86,11 @@ export function useDecideMany(client: ScfApiClient, shown: ProposalOut[]) {
 
   const bar = (
     <section
-      aria-label="Decide several"
+      aria-label={t("Decide several")}
       className="flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-sm"
     >
       <CheckField
-        label="Select all shown"
+        label={t("Select all shown")}
         checked={shown.length > 0 && ids.length === shown.length}
         onChange={(all) =>
           setPicked(new Set(all ? shown.map((one) => one.id) : []))
@@ -97,13 +99,13 @@ export function useDecideMany(client: ScfApiClient, shown: ProposalOut[]) {
       {ids.length > 0 ? (
         <>
           <TextField
-            label="Reason for all of them (required to reject)"
+            label={t("Reason for all of them (required to reject)")}
             value={reason}
             onChange={setReason}
           />
           {unexplained && !reason.trim() ? (
             <p role="alert" className="text-destructive">
-              Say why you reject them.
+              {t("Say why you reject them.")}
             </p>
           ) : null}
           <div className="flex flex-wrap gap-2">
@@ -113,7 +115,7 @@ export function useDecideMany(client: ScfApiClient, shown: ProposalOut[]) {
               disabled={decide.isPending}
               onClick={() => send(true)}
             >
-              Accept {ids.length} selected
+              {t("Accept {count} selected", { count: ids.length })}
             </Button>
             <Button
               type="button"
@@ -122,7 +124,7 @@ export function useDecideMany(client: ScfApiClient, shown: ProposalOut[]) {
               disabled={decide.isPending}
               onClick={() => send(false)}
             >
-              Reject {ids.length} selected
+              {t("Reject {count} selected", { count: ids.length })}
             </Button>
           </div>
         </>
@@ -134,7 +136,10 @@ export function useDecideMany(client: ScfApiClient, shown: ProposalOut[]) {
       ) : null}
       <p role="status" className="text-muted-foreground">
         {decide.isSuccess
-          ? `${decide.variables.ids.length - failures} decided${failures ? `, ${failures} not: see why below` : ""}.`
+          ? failures ? t(
+            "{count} decided, {failures} not: see why below.",
+            { count: decide.variables.ids.length - failures, failures },
+          ) : t("{count} decided.", { count: decide.variables.ids.length - failures })
           : null}
       </p>
     </section>

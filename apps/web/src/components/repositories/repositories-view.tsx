@@ -26,6 +26,8 @@ import type {
   RouteMatch,
   RouteTarget,
 } from "@/lib/api/types";
+import { rich, t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 
 const REPOS_KEY = ["integration", "repositories"] as const;
 const MAP_KEY = ["integration", "route-map"] as const;
@@ -46,29 +48,28 @@ export function RepositoriesView({ client = apiClient }: RepositoriesViewProps) 
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          Repositories and routes
+          {t("Repositories and routes")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          The repositories SCF works on, which of them each board&apos;s items go to,
-          and a dry run that shows where one item would go.
+          {t("The repositories SCF works on, which of them each board's items go to, and a dry run that shows where one item would go.")}
         </p>
       </div>
 
-      <Section id="repositories-heading" title="Repositories">
-        <QueryBody query={repos} what="Repositories">
+      <Section id="repositories-heading" title={t("Repositories")}>
+        <QueryBody query={repos} what={t("Repositories")}>
           {(rows) => <RepositoriesTable repos={rows} isAdmin={isAdmin} client={client} />}
         </QueryBody>
         {isAdmin ? <RegisterForm client={client} /> : null}
       </Section>
 
-      <Section id="route-map-heading" title="Route map">
-        <QueryBody query={map} what="The route map">
+      <Section id="route-map-heading" title={t("Route map")}>
+        <QueryBody query={map} what={t("The route map")}>
           {(boards) =>
             boards.length === 0 ? (
               <EmptyState
                 icon={<GitBranch aria-hidden />}
-                title="No boards yet"
-                description="Connect a tracker or create a project; its routes appear here."
+                title={t("No boards yet")}
+                description={t("Connect a tracker or create a project; its routes appear here.")}
               />
             ) : (
               <div className="flex flex-col gap-4">
@@ -87,7 +88,7 @@ export function RepositoriesView({ client = apiClient }: RepositoriesViewProps) 
         </QueryBody>
       </Section>
 
-      <Section id="dry-run-heading" title="Dry run">
+      <Section id="dry-run-heading" title={t("Dry run")}>
         <DryRun client={client} />
       </Section>
     </div>
@@ -116,7 +117,7 @@ function QueryBody<T>({
 }) {
   if (query.isLoading) {
     return (
-      <Loading label={`Loading ${what.toLowerCase()}…`}>
+      <Loading label={t("Loading {what}…", { what: what.toLowerCase() })}>
         <Skeleton className="h-12 w-full" />
       </Loading>
     );
@@ -124,7 +125,7 @@ function QueryBody<T>({
   if (query.isError || query.data === undefined) {
     return (
       <ErrorState
-        title={`${what} didn't load`}
+        title={t("{what} didn't load", { what })}
         description={errorDetail(query.error)}
         onRetry={() => void query.refetch()}
       />
@@ -157,8 +158,8 @@ function RepositoriesTable({
     return (
       <EmptyState
         icon={<GitBranch aria-hidden />}
-        title="No repositories yet"
-        description="An admin registers one by its owner/name path."
+        title={t("No repositories yet")}
+        description={t("An admin registers one by its owner/name path.")}
       />
     );
   }
@@ -167,12 +168,12 @@ function RepositoriesTable({
       <table className="w-full text-left text-sm">
         <thead className="border-b border-border text-xs text-muted-foreground">
           <tr>
-            <th scope="col" className="px-3 py-2 font-medium">Repository</th>
-            <th scope="col" className="px-3 py-2 font-medium">Default branch</th>
-            <th scope="col" className="px-3 py-2 font-medium">Status</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Repository")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Default branch")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Status")}</th>
             {isAdmin ? (
               <th scope="col" className="px-3 py-2 font-medium">
-                <span className="sr-only">Actions</span>
+                <span className="sr-only">{t("Actions")}</span>
               </th>
             ) : null}
           </tr>
@@ -208,12 +209,12 @@ function RepositoryRow({
         {name}
       </th>
       <td className="px-3 py-2 font-mono text-xs">{repo.default_branch}</td>
-      <td className="px-3 py-2 text-xs">{repo.is_active ? "Active" : "Inactive"}</td>
+      <td className="px-3 py-2 text-xs">{repo.is_active ? t("Active") : t("Inactive")}</td>
       {isAdmin ? (
         <td className="px-3 py-2">
           {repo.is_active ? (
             <ConfirmButton
-              label="Deactivate"
+              label={t("Deactivate")}
               name={name}
               pending={deactivate.isPending}
               onConfirm={() => deactivate.mutate()}
@@ -248,26 +249,26 @@ function RegisterForm({ client }: { client: ScfApiClient }) {
   };
   return (
     <form
-      aria-label="Register a repository"
+      aria-label={t("Register a repository")}
       onSubmit={submit}
       className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-card p-3"
     >
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Path
+        {t("Path")}
         <input
           required
           value={path}
           onChange={(e) => setPath(e.target.value)}
-          placeholder="owner/name"
+          placeholder={t("owner/name")}
           className={FIELD}
         />
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Default branch (optional)
+        {t("Default branch (optional)")}
         <input value={branch} onChange={(e) => setBranch(e.target.value)} className={FIELD} />
       </label>
       <Button type="submit" disabled={register.isPending}>
-        {register.isPending ? "Registering…" : "Register"}
+        {register.isPending ? t("Registering…") : t("Register")}
       </Button>
       <div className="basis-full">
         <Refusal error={register.error} />
@@ -281,16 +282,19 @@ function RegisterForm({ client }: { client: ScfApiClient }) {
 /** A route's match in words; no key set is the board's default route. */
 function describeMatch(match: RouteMatch): string {
   const parts = [
-    match.labels?.length ? `label ${match.labels.join(" or ")}` : null,
-    match.jira_component ? `Jira component ${match.jira_component}` : null,
-    match.linear_team ? `Linear team ${match.linear_team}` : null,
-    match.linear_project ? `Linear project ${match.linear_project}` : null,
+    match.labels?.length ? t("label {labels}", { labels: match.labels.join(t(" or ")) }) : null,
+    match.jira_component ? t("Jira component {jira_component}", { jira_component: match.jira_component }) : null,
+    match.linear_team ? t("Linear team {linear_team}", { linear_team: match.linear_team }) : null,
+    match.linear_project ? t("Linear project {linear_project}", { linear_project: match.linear_project }) : null,
     match.project_field
-      ? `project field ${match.project_field.field} = ${match.project_field.value}`
+      ? t(
+        "project field {field} = {value}",
+        { field: match.project_field.field, value: match.project_field.value },
+      )
       : null,
-    match.repository ? `issue repository ${match.repository}` : null,
+    match.repository ? t("issue repository {repository}", { repository: match.repository }) : null,
   ].filter(Boolean);
-  return parts.length ? parts.join(" and ") : "Default route (every item)";
+  return parts.length ? parts.join(t(" and ")) : t("Default route (every item)");
 }
 
 function BoardCard({
@@ -307,7 +311,7 @@ function BoardCard({
   const [adding, setAdding] = useState(false);
   return (
     <article
-      aria-label={`Board ${board.name}`}
+      aria-label={t("Board {name}", { name: board.name })}
       className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3"
     >
       <header className="flex flex-wrap items-baseline gap-2">
@@ -317,7 +321,7 @@ function BoardCard({
         </span>
       </header>
       {board.routes.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No routes: items on this board go nowhere.</p>
+        <p className="text-xs text-muted-foreground">{t("No routes: items on this board go nowhere.")}</p>
       ) : (
         <ol className="flex flex-col gap-2">
           {board.routes.map((route) => (
@@ -342,7 +346,7 @@ function BoardCard({
         ) : (
           <div>
             <Button type="button" variant="outline" size="sm" onClick={() => setAdding(true)}>
-              Add route <span className="sr-only">to {board.name}</span>
+              {t("Add route")}{" "}<span className="sr-only">{t("to {name}", { name: board.name })}</span>
             </Button>
           </div>
         )
@@ -368,7 +372,7 @@ function RouteItem({
     mutationFn: () => client.deleteRoute(route.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: MAP_KEY }),
   });
-  const label = `priority ${route.priority} route`;
+  const label = t("priority {priority} route", { priority: route.priority });
   return (
     <li className="flex flex-col gap-1 rounded-md border border-border/60 px-3 py-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -381,7 +385,7 @@ function RouteItem({
               {t.repository ?? t.repository_connection_id}
               <span className="text-muted-foreground">
                 {" "}
-                ({t.role}
+                ({codeWords(t.role)}
                 {t.base_branch ? `, ${t.base_branch}` : ""})
               </span>
             </li>
@@ -390,10 +394,10 @@ function RouteItem({
         {isAdmin && !editing ? (
           <span className="ml-auto inline-flex gap-1">
             <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(true)}>
-              Edit <span className="sr-only">{label}</span>
+              {t("Edit")}{" "}<span className="sr-only">{label}</span>
             </Button>
             <ConfirmButton
-              label="Remove"
+              label={t("Remove")}
               name={label}
               pending={remove.isPending}
               onConfirm={() => remove.mutate()}
@@ -470,12 +474,12 @@ function RouteForm({
   };
   return (
     <form
-      aria-label={route ? `Edit priority ${route.priority} route` : `Add a route to ${board?.name}`}
+      aria-label={route ? t("Edit priority {priority} route", { priority: route.priority }) : t("Add a route to {name}", { name: String(board?.name) })}
       onSubmit={submit}
       className="flex flex-wrap items-end gap-2"
     >
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Priority
+        {t("Priority")}
         <input
           type="number"
           required
@@ -487,11 +491,11 @@ function RouteForm({
         />
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Labels (comma-separated, empty for every item)
+        {t("Labels (comma-separated, empty for every item)")}
         <input value={labels} onChange={(e) => setLabels(e.target.value)} className={FIELD} />
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Repository
+        {t("Repository")}
         <select
           required
           value={repoId}
@@ -506,14 +510,14 @@ function RouteForm({
         </select>
       </label>
       <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-        Base branch (optional)
+        {t("Base branch (optional)")}
         <input value={branch} onChange={(e) => setBranch(e.target.value)} className={FIELD} />
       </label>
       <Button type="submit" size="sm" disabled={save.isPending}>
-        {save.isPending ? "Saving…" : "Save route"}
+        {save.isPending ? t("Saving…") : t("Save route")}
       </Button>
       <Button type="button" variant="ghost" size="sm" onClick={onDone}>
-        Cancel
+        {t("Cancel")}
       </Button>
       <div className="basis-full">
         <Refusal error={save.error} />
@@ -535,20 +539,20 @@ function DryRun({ client }: { client: ScfApiClient }) {
   const chosen = result?.route?.targets.find((t) => t.role === "primary");
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
-      <form aria-label="Dry run" onSubmit={submit} className="flex flex-wrap items-end gap-2">
+      <form aria-label={t("Dry run")} onSubmit={submit} className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-          Tracker item (provider:key)
+          {t("Tracker item (provider:key)")}
           <input
             required
             minLength={3}
             value={ref}
             onChange={(e) => setRef(e.target.value)}
-            placeholder="jira:PROJ-12"
+            placeholder={t("jira:PROJ-12")}
             className={FIELD}
           />
         </label>
         <Button type="submit" variant="outline" disabled={resolve.isPending}>
-          {resolve.isPending ? "Resolving…" : "Resolve"}
+          {resolve.isPending ? t("Resolving…") : t("Resolve")}
         </Button>
       </form>
       <Refusal error={resolve.error} />
@@ -556,16 +560,19 @@ function DryRun({ client }: { client: ScfApiClient }) {
         <p role="status" className="text-sm text-foreground">
           {result.decision.outcome === "routed" ? (
             <>
-              Goes to{" "}
-              <span className="font-mono">
+              {rich(
+                "Goes to {repository} by the priority {priority} route.",
+                {
+                  repository: <span className="font-mono">
                 {chosen?.repository ?? chosen?.repository_connection_id ?? "—"}
-              </span>{" "}
-              by the priority {result.route?.priority} route.
+              </span>,
+                  priority: result.route?.priority,
+                },
+              )}
             </>
           ) : (
             <>
-              {result.decision.outcome === "ambiguous" ? "Ambiguous" : "Unroutable"}:{" "}
-              {result.decision.reason ?? "no route matched"}
+              {result.decision.outcome === "ambiguous" ? t("Ambiguous: {reason}", { reason: result.decision.reason ?? t("no route matched") }) : t("Unroutable: {reason}", { reason: result.decision.reason ?? t("no route matched") })}
             </>
           )}
         </p>

@@ -3,6 +3,7 @@
 import { Lock, Plus, Workflow } from "lucide-react";
 
 import type { WorkflowDefinitionSummary } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface DefinitionRailProps {
@@ -27,7 +28,7 @@ export function DefinitionRail({
     <div className="flex min-h-0 flex-col gap-2">
       <div className="flex items-center justify-between">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Workflows
+          {t("Workflows")}
         </h2>
         <button
           type="button"
@@ -36,7 +37,7 @@ export function DefinitionRail({
           className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden />
-          New
+          {t("New")}
         </button>
       </div>
 
@@ -82,13 +83,13 @@ export function DefinitionRail({
                       <OriginBadge origin={def.origin} />
                       {def.has_draft ? (
                         <Badge className="border-warning/40 bg-warning/10 text-warning">
-                          Draft
+                          {t("Draft")}
                         </Badge>
                       ) : null}
                       {def.published_revision != null &&
                       def.published_revision > 0 ? (
                         <Badge className="border-border bg-muted text-muted-foreground">
-                          v{def.published_revision}
+                          {t("v{published_revision}", { published_revision: def.published_revision })}
                         </Badge>
                       ) : null}
                     </div>
@@ -112,7 +113,7 @@ function OriginBadge({
     return (
       <Badge className="border-border bg-muted text-muted-foreground">
         <Lock className="h-2.5 w-2.5" aria-hidden />
-        Bundled
+        {t("Bundled")}
       </Badge>
     );
   }
@@ -120,17 +121,17 @@ function OriginBadge({
     return (
       <Badge className="border-border bg-muted text-muted-foreground">
         <Lock className="h-2.5 w-2.5" aria-hidden />
-        Marketplace
+        {t("Marketplace")}
       </Badge>
     );
   }
   if (origin === "bundled_fork") {
     return (
-      <Badge className="border-border bg-muted text-muted-foreground">Fork</Badge>
+      <Badge className="border-border bg-muted text-muted-foreground">{t("Fork")}</Badge>
     );
   }
   return (
-    <Badge className="border-primary/30 bg-primary/10 text-primary">Custom</Badge>
+    <Badge className="border-primary/30 bg-primary/10 text-primary">{t("Custom")}</Badge>
   );
 }
 
@@ -165,8 +166,8 @@ function EmptyRail({
       <Workflow className="h-6 w-6 text-muted-foreground" aria-hidden />
       <p className="text-xs text-muted-foreground">
         {isError
-          ? "Couldn't load workflows. Retry shortly."
-          : "No workflows yet."}
+          ? t("Couldn't load workflows. Retry shortly.")
+          : t("No workflows yet.")}
       </p>
       {!isError ? (
         <button
@@ -175,7 +176,7 @@ function EmptyRail({
           className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Plus className="h-3.5 w-3.5" aria-hidden />
-          New workflow
+          {t("New workflow")}
         </button>
       ) : null}
     </div>

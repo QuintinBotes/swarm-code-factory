@@ -8,26 +8,27 @@
 
 import type { Priority, TaskDTO, TaskStatus } from "@/lib/api/types";
 import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** Kanban columns, in workflow order (matches the contract enum order). */
 export const STATUS_COLUMNS: readonly TaskStatus[] = TASK_STATUSES;
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
-  backlog: "Backlog",
-  ready: "Ready",
-  ready_for_agent: "Ready for agent",
-  in_progress: "In progress",
-  in_review: "In review",
-  blocked: "Blocked",
-  done: "Done",
-  cancelled: "Cancelled",
+  get backlog() { return t("Backlog"); },
+  get ready() { return t("Ready"); },
+  get ready_for_agent() { return t("Ready for agent"); },
+  get in_progress() { return t("In progress"); },
+  get in_review() { return t("In review"); },
+  get blocked() { return t("Blocked"); },
+  get done() { return t("Done"); },
+  get cancelled() { return t("Cancelled"); },
 };
 
 export const PRIORITY_LABELS: Record<Priority, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  urgent: "Urgent",
+  get low() { return t("Low"); },
+  get medium() { return t("Medium"); },
+  get high() { return t("High"); },
+  get urgent() { return t("Urgent"); },
 };
 
 /** Status a task moves to when advanced one step forward, or null at the end. */

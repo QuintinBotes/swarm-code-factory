@@ -10,6 +10,9 @@ import { useId } from "react";
 
 import type { WorldClassOut, WorldRelationOut } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
+
 import { radialLayout, type GraphPoint } from "./graph-layout";
 import { truncate } from "./world-graph";
 
@@ -41,7 +44,7 @@ function linksOf(
       kind.parent_keys.map((parent) => ({
         from: kind.key,
         to: parent,
-        label: "a kind of",
+        label: t("a kind of"),
         isParent: true,
       })),
     ),
@@ -133,7 +136,7 @@ export function VocabularyMap({ classes, relations }: VocabularyMapProps) {
   const labels = new Map(classes.map((kind) => [kind.key, kind.label]));
   const labelOf = (key: string) =>
     labels.get(key) ??
-    (key === ANYTHING ? "Anything" : key === VALUE ? "A value" : key);
+    (key === ANYTHING ? t("Anything") : key === VALUE ? t("A value") : key);
 
   // The ring grows with the number of kinds, so their boxes never touch.
   const height = Math.max(400, 44 * nodes.length + 200);
@@ -145,7 +148,7 @@ export function VocabularyMap({ classes, relations }: VocabularyMapProps) {
     <div className="flex flex-col gap-3">
       <div
         role="region"
-        aria-label="Map of kinds and relations"
+        aria-label={t("Map of kinds and relations")}
         // Focusable, so that a map wider than its place scrolls by keyboard.
         tabIndex={0}
         className="max-h-[560px] overflow-auto rounded-lg border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -156,7 +159,7 @@ export function VocabularyMap({ classes, relations }: VocabularyMapProps) {
           height={height}
           className="mx-auto"
           role="img"
-          aria-label="The kinds of things and the relations between them, as listed below"
+          aria-label={t("The kinds of things and the relations between them, as listed below")}
         >
           <defs>
             {[RELATION_COLOR, PARENT_COLOR].map((color, index) => (
@@ -234,7 +237,7 @@ export function VocabularyMap({ classes, relations }: VocabularyMapProps) {
         </svg>
       </div>
       <ul
-        aria-label="The map as a list"
+        aria-label={t("The map as a list")}
         className="flex flex-col gap-1 text-sm text-foreground"
       >
         {links.map((link, index) => (

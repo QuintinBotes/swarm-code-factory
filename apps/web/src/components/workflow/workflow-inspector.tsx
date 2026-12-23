@@ -10,6 +10,7 @@ import type {
   WorkflowTransitionEdge,
   WorkflowValidationIssue,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { IssueRow } from "./validation-panel";
@@ -26,7 +27,6 @@ import {
 const FIELD =
   "w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60";
 
-const NONE = "— none —";
 
 export interface WorkflowInspectorProps {
   graph: WorkflowGraph;
@@ -54,10 +54,9 @@ export function WorkflowInspector(props: WorkflowInspectorProps) {
           className="h-7 w-7 text-muted-foreground"
           aria-hidden
         />
-        <p className="text-sm font-medium text-foreground">Nothing selected</p>
+        <p className="text-sm font-medium text-foreground">{t("Nothing selected")}</p>
         <p className="max-w-[16rem] text-xs text-muted-foreground">
-          Pick a state or a transition on the canvas to inspect and edit it.
-          Press Enter on a focused node to select it.
+          {t("Pick a state or a transition on the canvas to inspect and edit it. Press Enter on a focused node to select it.")}
         </p>
       </div>
     );
@@ -122,14 +121,14 @@ function NodeInspector({
         </span>
       </header>
 
-      <Section title="Display label">
+      <Section title={t("Display label")}>
         <input
           id={labelId}
           className={FIELD}
           value={node.label ?? ""}
           placeholder={node.id}
           disabled={!editable}
-          aria-label="State display label"
+          aria-label={t("State display label")}
           onChange={(e) =>
             onUpdateNode(node.id, { label: e.target.value || null })
           }
@@ -137,8 +136,8 @@ function NodeInspector({
       </Section>
 
       <div className="grid grid-cols-2 gap-2">
-        <Stat label="Outgoing" value={outgoing} />
-        <Stat label="Incoming" value={incoming} />
+        <Stat label={t("Outgoing")} value={outgoing} />
+        <Stat label={t("Incoming")} value={incoming} />
       </div>
 
       {editable ? (
@@ -148,12 +147,12 @@ function NodeInspector({
           onClick={() => onAddTransitionFrom(node.id)}
           className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Add transition from here
+          {t("Add transition from here")}
         </button>
       ) : null}
 
       {nodeIssues.length > 0 ? (
-        <Section title={`Issues (${nodeIssues.length})`}>
+        <Section title={t("Issues ({count})", { count: nodeIssues.length })}>
           <ul className="flex flex-col gap-1.5">
             {nodeIssues.map((issue, i) => (
               <IssueRow key={i} issue={issue} />
@@ -214,13 +213,13 @@ function EdgeInspector({
       </header>
 
       <div className="grid grid-cols-2 gap-2">
-        <Section title="From">
+        <Section title={t("From")}>
           <select
             id={fromId}
             className={FIELD}
             value={edge.from_state}
             disabled={!editable}
-            aria-label="Transition from state"
+            aria-label={t("Transition from state")}
             onChange={(e) => onUpdateEdge(edge.id, { from_state: e.target.value })}
           >
             {stateOptions.map((id) => (
@@ -230,13 +229,13 @@ function EdgeInspector({
             ))}
           </select>
         </Section>
-        <Section title="To">
+        <Section title={t("To")}>
           <select
             id={toId}
             className={FIELD}
             value={edge.to_state}
             disabled={!editable}
-            aria-label="Transition to state"
+            aria-label={t("Transition to state")}
             onChange={(e) => onUpdateEdge(edge.id, { to_state: e.target.value })}
           >
             {stateOptions.map((id) => (
@@ -248,18 +247,18 @@ function EdgeInspector({
         </Section>
       </div>
 
-      <Section title="Effect (action)">
+      <Section title={t("Effect (action)")}>
         <select
           id={actionId}
           className={FIELD}
           value={edge.action ?? ""}
           disabled={!editable}
-          aria-label="Transition effect"
+          aria-label={t("Transition effect")}
           onChange={(e) =>
             onUpdateEdge(edge.id, { action: e.target.value || null })
           }
         >
-          <option value="">{NONE}</option>
+          <option value="">{t("— none —")}</option>
           {effects.map((effect) => (
             <option key={effect.name} value={effect.name}>
               {effect.name}
@@ -268,15 +267,15 @@ function EdgeInspector({
         </select>
       </Section>
 
-      <Section title="On (event / signal)">
+      <Section title={t("On (event / signal)")}>
         <input
           id={whenId}
           className={cn(FIELD, "font-mono text-xs")}
           value={whenToText(edge.when)}
           list={eventsListId}
-          placeholder="e.g. ci_status_green, review_approved_by_human"
+          placeholder={t("e.g. ci_status_green, review_approved_by_human")}
           disabled={!editable}
-          aria-label="Transition events"
+          aria-label={t("Transition events")}
           onChange={(e) =>
             onUpdateEdge(edge.id, { when: parseWhenInput(e.target.value) })
           }
@@ -288,18 +287,18 @@ function EdgeInspector({
         </datalist>
       </Section>
 
-      <Section title="Guard (condition)">
+      <Section title={t("Guard (condition)")}>
         <select
           id={conditionId}
           className={FIELD}
           value={edge.condition ?? ""}
           disabled={!editable}
-          aria-label="Transition guard"
+          aria-label={t("Transition guard")}
           onChange={(e) =>
             onUpdateEdge(edge.id, { condition: e.target.value || null })
           }
         >
-          <option value="">{NONE}</option>
+          <option value="">{t("— none —")}</option>
           {guards.map((guard) => (
             <option key={guard.name} value={guard.name}>
               {guard.name}
@@ -309,7 +308,7 @@ function EdgeInspector({
       </Section>
 
       {preconditions.length > 0 ? (
-        <Section title="Preconditions">
+        <Section title={t("Preconditions")}>
           <div className="flex flex-col gap-1.5">
             {preconditions.map((pre) => {
               const checked = edge.preconditions.includes(pre.name);
@@ -336,18 +335,18 @@ function EdgeInspector({
       ) : null}
 
       {skills.length > 0 ? (
-        <Section title="Skill">
+        <Section title={t("Skill")}>
           <select
             id={skillId}
             className={FIELD}
             value={edge.skill ?? ""}
             disabled={!editable}
-            aria-label="Transition skill"
+            aria-label={t("Transition skill")}
             onChange={(e) =>
               onUpdateEdge(edge.id, { skill: e.target.value || null })
             }
           >
-            <option value="">{NONE}</option>
+            <option value="">{t("— none —")}</option>
             {skills.map((skill) => (
               <option key={skill} value={skill}>
                 {skill}
@@ -358,7 +357,7 @@ function EdgeInspector({
       ) : null}
 
       {edgeIssues.length > 0 ? (
-        <Section title={`Issues (${edgeIssues.length})`}>
+        <Section title={t("Issues ({count})", { count: edgeIssues.length })}>
           <ul className="flex flex-col gap-1.5">
             {edgeIssues.map((issue, i) => (
               <IssueRow key={i} issue={issue} />
@@ -375,7 +374,7 @@ function EdgeInspector({
           className="mt-auto inline-flex h-9 items-center justify-center gap-2 rounded-md border border-danger/40 px-3 text-sm font-medium text-danger transition-colors hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <Trash2 className="h-4 w-4" aria-hidden />
-          Remove transition
+          {t("Remove transition")}
         </button>
       ) : null}
     </div>

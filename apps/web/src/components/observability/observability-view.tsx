@@ -32,6 +32,7 @@ import {
   useObservabilityMetrics,
 } from "@/lib/api/observability";
 import type { CostGroupBy } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -57,17 +58,17 @@ import {
 } from "./observability-metrics";
 
 const GROUP_OPTIONS: { id: CostGroupBy; label: string }[] = [
-  { id: "provider", label: "Provider" },
-  { id: "phase", label: "Phase" },
-  { id: "model", label: "Model" },
-  { id: "tier", label: "Tier" },
-  { id: "strategy", label: "Strategy" },
+  { id: "provider", get label() { return t("Provider"); } },
+  { id: "phase", get label() { return t("Phase"); } },
+  { id: "model", get label() { return t("Model"); } },
+  { id: "tier", get label() { return t("Tier"); } },
+  { id: "strategy", get label() { return t("Strategy"); } },
 ];
 
 const WINDOW_OPTIONS: { id: number; label: string }[] = [
-  { id: 7, label: "7d" },
-  { id: 30, label: "30d" },
-  { id: 90, label: "90d" },
+  { id: 7, get label() { return t("7d"); } },
+  { id: 30, get label() { return t("30d"); } },
+  { id: 90, get label() { return t("90d"); } },
 ];
 
 export interface ObservabilityViewProps {
@@ -168,7 +169,7 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
       // Download is best-effort; the status line is the confirmation.
     }
     const count = buckets_.length;
-    const message = `Exported ${count} ${count === 1 ? "row" : "rows"} to CSV.`;
+    const message = count === 1 ? t("Exported {count} row to CSV.", { count }) : t("Exported {count} rows to CSV.", { count });
     setStatus(message);
     toast.success(message);
   }, [summary, groupBy]);
@@ -187,15 +188,15 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
   const [commands] = useState<CommandAction[]>(() => [
     {
       id: "obs-export",
-      label: "Export cost report (CSV)",
-      group: "Observability",
+      label: t("Export cost report (CSV)"),
+      group: t("Observability"),
       icon: <Download />,
       run: () => exportRef.current(),
     },
     ...GROUP_OPTIONS.map((opt) => ({
       id: `obs-group-${opt.id}`,
-      label: `Group cost by ${opt.label.toLowerCase()}`,
-      group: "Observability",
+      label: t("Group cost by {label}", { label: opt.label.toLowerCase() }),
+      group: t("Observability"),
       icon: <Coins />,
       run: () => setGroupByRef.current(opt.id),
     })),
@@ -203,14 +204,14 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
   useRegisterCommands("observability", commands);
 
   const dimensionLabel =
-    GROUP_OPTIONS.find((o) => o.id === groupBy)?.label ?? "Provider";
+    GROUP_OPTIONS.find((o) => o.id === groupBy)?.label ?? t("Provider");
   const hasRows = rows.length > 0;
 
   return (
     <div
       data-testid="observability"
       role="region"
-      aria-label="Observability and cost"
+      aria-label={t("Observability and cost")}
       className="flex h-full flex-col gap-5"
     >
       <header className="flex flex-wrap items-start justify-between gap-4">
@@ -220,17 +221,17 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
           </span>
           <div>
             <h1 className="font-display text-xl font-semibold tracking-tight">
-              Observability &amp; cost
+              {t("Observability & cost")}
             </h1>
             <p className="text-sm text-muted-foreground">
-              Token spend, retrieval quality and latency across the workspace.
+              {t("Token spend, retrieval quality and latency across the workspace.")}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
           <Segmented
-            ariaLabel="Time window"
+            ariaLabel={t("Time window")}
             options={WINDOW_OPTIONS.map((w) => ({ id: String(w.id), label: w.label }))}
             value={String(windowDays)}
             onChange={(v) => setWindowDays(Number(v))}
@@ -241,7 +242,7 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
             data-testid="export-csv"
           >
             <Download className="h-4 w-4" aria-hidden />
-            Export
+            {t("Export")}
           </Button>
         </div>
       </header>
@@ -260,16 +261,26 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
             <StatTile
               testId="kpi-spend"
-              label={`Total spend · ${windowDays}d`}
+              label={t("Total spend · {windowDays}d", { windowDays })}
               value={formatCost(totalCost, unpricedCalls)}
               accent
               icon={<Coins className="h-3.5 w-3.5" aria-hidden />}
               spark={spark}
-              sub={`${compactNumber(rows.length)} ${dimensionLabel.toLowerCase()}${rows.length === 1 ? "" : "s"} active${unpricedNote(unpricedCalls)}`}
+              sub={
+                (rows.length === 1
+                  ? t("{count} {dimension} active", {
+                      count: 1,
+                      dimension: dimensionLabel.toLowerCase(),
+                    })
+                  : t("{count} {dimension}s active", {
+                      count: compactNumber(rows.length),
+                      dimension: dimensionLabel.toLowerCase(),
+                    })) + unpricedNote(unpricedCalls)
+              }
             />
             <StatTile
               testId="kpi-tokens"
-              label="Tokens"
+              label={t("Tokens")}
               value={formatTokens(totalTokens)}
               icon={<LineChart className="h-3.5 w-3.5" aria-hidden />}
               sub={
@@ -278,19 +289,25 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
             />
             <MetricTile
               testId="kpi-recall"
-              label="Recall@k (hit rate)"
+              label={t("Recall@k (hit rate)")}
               icon={<Target className="h-3.5 w-3.5" aria-hidden />}
               query={metricsQuery}
               value={rq ? formatPct(rq.hitRate) : "—"}
               sub={
                 rq && rq.hitRate !== null
-                  ? `${compactNumber(rq.hitCount)} hits · ${compactNumber(rq.hitCount + rq.missCount)} queries`
-                  : "no retrievals in window"
+                  ? t(
+                    "{hitCount} hits · {queries} queries",
+                    {
+                      hitCount: compactNumber(rq.hitCount),
+                      queries: compactNumber(rq.hitCount + rq.missCount),
+                    },
+                  )
+                  : t("no retrievals in window")
               }
             />
             <MetricTile
               testId="kpi-reranker"
-              label="Reranker uplift"
+              label={t("Reranker uplift")}
               icon={<Sparkles className="h-3.5 w-3.5" aria-hidden />}
               query={metricsQuery}
               value={
@@ -300,8 +317,11 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
               }
               sub={
                 rq && rq.rerankerDeltaMean !== null
-                  ? `mean Δ · ${compactNumber(rq.rerankerSamples)} reranked`
-                  : "no reranks in window"
+                  ? t(
+                    "mean Δ · {rerankerSamples} reranked",
+                    { rerankerSamples: compactNumber(rq.rerankerSamples) },
+                  )
+                  : t("no reranks in window")
               }
             />
           </div>
@@ -309,11 +329,11 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
           {/* Cost breakdown + trend */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel
-              title={`Cost by ${dimensionLabel.toLowerCase()}`}
+              title={t("Cost by {dimension}", { dimension: dimensionLabel.toLowerCase() })}
               icon={<Coins className="h-4 w-4" aria-hidden />}
               action={
                 <Segmented
-                  ariaLabel="Breakdown dimension"
+                  ariaLabel={t("Breakdown dimension")}
                   options={GROUP_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
                   value={groupBy}
                   onChange={(v) => setGroupBy(v as CostGroupBy)}
@@ -324,13 +344,22 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
               {hasRows ? (
                 <BarBreakdown
                   testId="cost-breakdown"
-                  ariaLabel={`Cost by ${dimensionLabel.toLowerCase()}`}
+                  ariaLabel={t("Cost by {dimension}", { dimension: dimensionLabel.toLowerCase() })}
                   bars={rows.map((r) => ({
                     key: r.key,
                     label: r.label,
                     value: r.costUsd,
                     valueText: formatCost(r.costUsd, r.unpricedCalls),
-                    secondary: `${compactNumber(r.requestCount)} call${r.requestCount === 1 ? "" : "s"} · ${formatTokens(r.tokens)} tok${unpricedNote(r.unpricedCalls)}`,
+                    secondary:
+                      (r.requestCount === 1
+                        ? t("{calls} call · {tokens} tok", {
+                            calls: 1,
+                            tokens: formatTokens(r.tokens),
+                          })
+                        : t("{calls} calls · {tokens} tok", {
+                            calls: compactNumber(r.requestCount),
+                            tokens: formatTokens(r.tokens),
+                          })) + unpricedNote(r.unpricedCalls),
                   }))}
                   formatValue={(n) => formatUsd(n)}
                 />
@@ -338,24 +367,27 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
                 <EmptyState
                   testId="empty-breakdown"
                   icon={<Coins className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                  title="No spend recorded yet"
-                  body={`Once agents run priced model calls in the last ${windowDays} days, spend by ${dimensionLabel.toLowerCase()} lands here.`}
+                  title={t("No spend recorded yet")}
+                  body={t(
+                    "Once agents run priced model calls in the last {windowDays} days, spend by {dimension} lands here.",
+                    { windowDays, dimension: dimensionLabel.toLowerCase() },
+                  )}
                 />
               )}
             </Panel>
 
             <Panel
-              title="Spend over time"
+              title={t("Spend over time")}
               icon={<LineChart className="h-4 w-4" aria-hidden />}
               action={
                 <span className="text-xs text-muted-foreground">
-                  per {bucket}
+                  {t("per {bucket}", { bucket })}
                 </span>
               }
             >
               {trendQuery.isError ? (
                 <PanelNote testId="trend-error">
-                  Spend timeseries is unavailable right now.
+                  {t("Spend timeseries is unavailable right now.")}
                 </PanelNote>
               ) : series.length > 0 && buckets.length > 0 ? (
                 <TrendChart
@@ -368,8 +400,8 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
                 <EmptyState
                   testId="empty-trend"
                   icon={<LineChart className="h-7 w-7 text-muted-foreground" aria-hidden />}
-                  title="No trend yet"
-                  body="Spend needs at least one recorded bucket to chart over time."
+                  title={t("No trend yet")}
+                  body={t("Spend needs at least one recorded bucket to chart over time.")}
                 />
               )}
             </Panel>
@@ -378,20 +410,20 @@ export function ObservabilityView({ client = apiClient }: ObservabilityViewProps
           {/* Retrieval quality + latency */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Panel
-              title="Retrieval latency by stage"
+              title={t("Retrieval latency by stage")}
               icon={<Timer className="h-4 w-4" aria-hidden />}
               action={
-                <span className="text-xs text-muted-foreground">mean over window</span>
+                <span className="text-xs text-muted-foreground">{t("mean over window")}</span>
               }
             >
               <RetrievalLatency query={metricsQuery} />
             </Panel>
 
             <Panel
-              title="Index freshness"
+              title={t("Index freshness")}
               icon={<Clock className="h-4 w-4" aria-hidden />}
               action={
-                <span className="text-xs text-muted-foreground">lag per connection</span>
+                <span className="text-xs text-muted-foreground">{t("lag per connection")}</span>
               }
             >
               <Freshness query={metricsQuery} />
@@ -410,13 +442,13 @@ type MetricsQuery = ReturnType<typeof useObservabilityMetrics>;
 function RetrievalLatency({ query }: { query: MetricsQuery }) {
   if (query.isLoading) return <BarsSkeleton testId="latency-skeleton" rows={4} />;
   if (query.isError) {
-    return <PanelNote testId="latency-error">Latency metrics are unavailable.</PanelNote>;
+    return <PanelNote testId="latency-error">{t("Latency metrics are unavailable.")}</PanelNote>;
   }
   const rq = query.data;
   if (!rq || rq.stages.length === 0) {
     return (
       <MetricsOff testId="latency-off">
-        No retrieval latency recorded in this window.
+        {t("No retrieval latency recorded in this window.")}
       </MetricsOff>
     );
   }
@@ -428,8 +460,7 @@ function RetrievalLatency({ query }: { query: MetricsQuery }) {
         formatValue={formatLatency}
       />
       <p className="text-[11px] leading-relaxed text-muted-foreground/80">
-        Mean + throughput from the live scrape. True p50/p95/p99 percentiles need
-        the histogram-bucket exposition (a documented F38 follow-up).
+        {t("Mean + throughput from the live scrape. True p50/p95/p99 percentiles need the histogram-bucket exposition (a documented F38 follow-up).")}
       </p>
     </div>
   );
@@ -438,19 +469,19 @@ function RetrievalLatency({ query }: { query: MetricsQuery }) {
 function Freshness({ query }: { query: MetricsQuery }) {
   if (query.isLoading) return <BarsSkeleton testId="freshness-skeleton" rows={3} />;
   if (query.isError) {
-    return <PanelNote testId="freshness-error">Freshness metrics are unavailable.</PanelNote>;
+    return <PanelNote testId="freshness-error">{t("Freshness metrics are unavailable.")}</PanelNote>;
   }
   const rq = query.data;
   if (!rq || rq.freshness.length === 0) {
     return (
       <MetricsOff testId="freshness-off">
-        No connected MCP indexes are reporting freshness lag.
+        {t("No connected MCP indexes are reporting freshness lag.")}
       </MetricsOff>
     );
   }
   const max = Math.max(...rq.freshness.map((f) => f.seconds), 1);
   return (
-    <ul data-testid="freshness-list" aria-label="Freshness lag by connection" className="flex flex-col gap-3">
+    <ul data-testid="freshness-list" aria-label={t("Freshness lag by connection")} className="flex flex-col gap-3">
       {rq.freshness.map((f) => (
         <li key={f.connection}>
           <Meter
@@ -479,13 +510,19 @@ function TokenSplit({ prompt, completion }: { prompt: number; completion: number
       <div
         className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted"
         role="img"
-        aria-label={`Prompt ${formatTokens(prompt)} tokens, completion ${formatTokens(completion)} tokens`}
+        aria-label={t(
+          "Prompt {prompt} tokens, completion {completion} tokens",
+          { prompt: formatTokens(prompt), completion: formatTokens(completion) },
+        )}
       >
         <span style={{ width: `${promptPct}%`, backgroundColor: "hsl(var(--chart-2))" }} />
         <span style={{ width: `${100 - promptPct}%`, backgroundColor: "hsl(var(--chart-4))" }} />
       </div>
       <span className="text-[11px] text-muted-foreground">
-        {formatTokens(prompt)} prompt · {formatTokens(completion)} completion
+        {t(
+          "{prompt} prompt · {completion} completion",
+          { prompt: formatTokens(prompt), completion: formatTokens(completion) },
+        )}
       </span>
     </div>
   );
@@ -555,9 +592,9 @@ function MetricTile({
       value={value}
       sub={
         query.isError
-          ? "metrics unavailable"
+          ? t("metrics unavailable")
           : off
-            ? "observability metrics off"
+            ? t("observability metrics off")
             : sub
       }
     />
@@ -703,10 +740,9 @@ function CostError() {
       className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border px-6 py-16 text-center"
     >
       <Gauge className="h-8 w-8 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">Cost metrics unavailable</p>
+      <p className="text-sm font-medium text-foreground">{t("Cost metrics unavailable")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        The cost service is unreachable — spend and token rollups will return
-        once it is back.
+        {t("The cost service is unreachable — spend and token rollups will return once it is back.")}
       </p>
     </div>
   );

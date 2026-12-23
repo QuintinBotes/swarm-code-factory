@@ -11,6 +11,7 @@ import type { KeyboardEvent, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { ApprovalAction } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { ACTION_META, ACTION_ORDER } from "./approval-meta";
@@ -25,16 +26,16 @@ const ACTION_ICON: Record<ApprovalAction, LucideIcon> = {
 /** An action composed before it is sent: its prompt and the button that sends it. */
 export type ComposedAction = Exclude<ApprovalAction, "escalate">;
 
-const APPROVE_UNSEEN = "Approve without details";
+const approveUnseen = () => t("Approve without details");
 const NOTE_PROMPT: Record<ComposedAction, string> = {
-  approve: "There is not enough here to decide on. Approve it anyway?",
-  reject: "Reason for rejecting",
-  request_changes: "What needs to change?",
+  get approve() { return t("There is not enough here to decide on. Approve it anyway?"); },
+  get reject() { return t("Reason for rejecting"); },
+  get request_changes() { return t("What needs to change?"); },
 };
 const CONFIRM_LABEL: Record<ComposedAction, string> = {
-  approve: APPROVE_UNSEEN,
-  reject: "Confirm reject",
-  request_changes: "Send request",
+  get approve() { return approveUnseen(); },
+  get reject() { return t("Confirm reject"); },
+  get request_changes() { return t("Send request"); },
 };
 
 export interface DecisionBarProps {
@@ -61,7 +62,7 @@ export interface DecisionBarProps {
 }
 
 /** The API's reason a person may not decide a gate, as a sentence. */
-export const cannotDecideMessage = (reason: string) => `You can't decide this gate: ${reason}.`;
+export const cannotDecideMessage = (reason: string) => t("You can't decide this gate: {reason}.", { reason });
 
 /**
  * The decision surface (must-show item 9). Approve is the single ember primary.
@@ -129,12 +130,12 @@ export function DecisionBar({
             value={note}
             onChange={(e) => onNoteChange(e.target.value)}
             onKeyDown={onComposerKeyDown}
-            placeholder="Add a note for the requester…"
+            placeholder={t("Add a note for the requester…")}
             className="w-full resize-none rounded-md border border-input bg-background px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
           <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={onCancel} disabled={pending}>
-              Cancel
+              {t("Cancel")}
             </Button>
             <Button
               size="sm"
@@ -157,14 +158,14 @@ export function DecisionBar({
           {offerReason ? (
             <>
               <label htmlFor="decision-reason" className="sr-only">
-                Reason (optional)
+                {t("Reason (optional)")}
               </label>
               <input
                 id="decision-reason"
                 type="text"
                 value={note}
                 onChange={(e) => onNoteChange(e.target.value)}
-                placeholder="Reason (optional)"
+                placeholder={t("Reason (optional)")}
                 disabled={blocked}
                 data-testid="decision-reason"
                 className="h-8 min-w-0 flex-1 basis-48 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -194,7 +195,7 @@ export function DecisionBar({
                 )}
               >
                 <Icon aria-hidden />
-                {isUnseen ? APPROVE_UNSEEN : meta.label}
+                {isUnseen ? approveUnseen() : meta.label}
                 <kbd className="ml-1 rounded border border-current/30 px-1 font-mono text-[10px] uppercase opacity-70">
                   {meta.shortcut}
                 </kbd>

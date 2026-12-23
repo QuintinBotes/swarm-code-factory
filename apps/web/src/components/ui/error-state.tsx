@@ -2,6 +2,7 @@ import { AlertTriangle, RotateCcw } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface ErrorStateProps {
@@ -27,10 +28,10 @@ export interface ErrorStateProps {
  * token for the icon (kept separate from the ember brand accent).
  */
 export function ErrorState({
-  title = "This didn’t load",
-  description = "The service is unreachable right now. Check your connection and try again.",
+  title = t("This didn’t load"),
+  description = t("The service is unreachable right now. Check your connection and try again."),
   onRetry,
-  retryLabel = "Try again",
+  retryLabel = t("Try again"),
   action,
   className,
   "data-testid": testId,

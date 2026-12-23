@@ -25,7 +25,7 @@ on:
         type: boolean
         default: true
       version:
-        description: "Version to publish (e.g. 0.2.0-rc.1); empty = the cz version"
+        description: "Pre-release version to publish (e.g. 0.2.0-rc.1); empty only when run on a tag"
         type: string
         default: ""
 
@@ -67,8 +67,19 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 10
+      # As in ci.yml: the worker tests talk to a real Redis and fail without one.
+      redis:
+        image: redis:7.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     env:
       FORGE_TEST_DATABASE_URL: postgresql+psycopg://forge:forge@localhost:5432/forge_test
+      FORGE_REDIS_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,7 +100,15 @@ jobs:
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version }}
-        run: echo "version=${INPUT_VERSION:-$(uv run cz version -p)}" >> "$GITHUB_OUTPUT"
+        run: |
+          current="$(uv run cz version -p)"
+          version="${INPUT_VERSION:-$current}"
+          # Off its tag, this would replace a released version's images and chart.
+          if [ "$GITHUB_REF_TYPE" != tag ] && [ "$version" = "$current" ]; then
+            echo "::error::$version is published from its tag only; give a pre-release version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       # --- Assert the pushed tag matches the single-source-of-truth version --- #
       - name: Assert tag == cz version
@@ -118,9 +137,8 @@ jobs:
         with:
           node-version: 22
       - name: Install pnpm
+        # The version is package.json's "packageManager"; a second one here is an error.
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 10
       - name: Web build + test
         run: |
           pnpm install --frozen-lockfile
@@ -138,13 +156,25 @@ jobs:
       - name: Release readiness (production, blocking)
         run: uv run scf-release-readiness --bar production --check --out RELEASE_READINESS.md
 
+      # Here, so that a release without notes stops before anything is published.
+      - name: Release notes (this version's CHANGELOG section)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          awk -v tag="$GITHUB_REF_NAME" '/^## /{p=($2==tag);next} p' CHANGELOG.md > RELEASE_NOTES.md
+          grep -q '[^[:space:]]' RELEASE_NOTES.md || {
+            echo "::error::CHANGELOG.md has no section '## $GITHUB_REF_NAME'"
+            exit 1
+          }
+
       - name: Keep the gate evidence for the publish job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-evidence
+          overwrite: true   # all jobs run again
           path: |
             release/sbom/forge-source.cdx.json
             RELEASE_READINESS.md
+            RELEASE_NOTES.md
 
   # ------------------------------------------------------------------- #
   # The four first-party images: linux/amd64 + linux/arm64, pushed to    #
@@ -200,6 +230,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ matrix.image }}
+          overwrite: true   # all jobs run again
           path: digests/${{ matrix.image }}
 
   # The sandbox images the worker starts (FORGE_SANDBOX_IMAGE_*), base first.
@@ -273,8 +304,6 @@ jobs:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0   # full history for the changelog
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -307,7 +336,7 @@ jobs:
           pattern: digest-*
           merge-multiple: true
           path: digests
-      - name: Fetch the gate evidence (source SBOM + readiness report)
+      - name: Fetch the gate evidence (source SBOM + readiness report + release notes)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-evidence
@@ -381,11 +410,6 @@ jobs:
         run: |
           uv build --all-packages
           ( cd dist && sha256sum * > SHA256SUMS )
-
-      # --- Extract this version's CHANGELOG section for the release notes --- #
-      - name: Extract changelog section
-        run: uv run cz changelog --dry-run "$VERSION" > RELEASE_NOTES.md || \
-             cp CHANGELOG.md RELEASE_NOTES.md
 
       # --- Publish the GitHub Release (gh CLI, GITHUB_TOKEN) --- #
       # Draft by default: a tag push always creates a draft (the `inputs`

@@ -4,6 +4,7 @@ import { UserPlus, X } from "lucide-react";
 
 import type { TaskStatus } from "@/lib/api/types";
 import { STATUS_COLUMNS, STATUS_LABELS } from "@/lib/board/status";
+import { t } from "@/lib/i18n";
 
 export interface BulkActionBarProps {
   count: number;
@@ -36,17 +37,17 @@ export function BulkActionBar({
   return (
     <div
       role="region"
-      aria-label="Bulk actions"
+      aria-label={t("Bulk actions")}
       className="flex flex-wrap items-center gap-3 rounded-lg border border-primary/30 bg-card px-3 py-2 shadow-sm"
     >
       <span className="text-sm font-medium">
-        <span className="font-mono">{count}</span> selected
+        <span className="font-mono">{count}</span>{" "}{t("selected")}
       </span>
 
       <label className="flex items-center gap-2 text-xs text-muted-foreground">
-        Set status
+        {t("Set status")}
         <select
-          aria-label="Set status for selected"
+          aria-label={t("Set status for selected")}
           defaultValue=""
           disabled={pending}
           onChange={(event) => {
@@ -59,7 +60,7 @@ export function BulkActionBar({
           className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
         >
           <option value="" disabled>
-            Choose…
+            {t("Choose…")}
           </option>
           {STATUS_COLUMNS.map((status) => (
             <option key={status} value={status}>
@@ -76,7 +77,7 @@ export function BulkActionBar({
         className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
       >
         <UserPlus className="h-3.5 w-3.5" />
-        Assign to me
+        {t("Assign to me")}
       </button>
 
       <button
@@ -85,7 +86,7 @@ export function BulkActionBar({
         className="ml-auto inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:text-foreground"
       >
         <X className="h-3.5 w-3.5" />
-        Clear
+        {t("Clear")}
       </button>
     </div>
   );

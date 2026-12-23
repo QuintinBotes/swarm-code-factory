@@ -23,6 +23,9 @@ import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary } from "@/lib/api/types";
 
+import { rich, t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
+
 import { HistoryDays } from "./history-days";
 import { AddDocument, FIELD, Library as DocumentLibrary } from "./library";
 import { KnowledgeSearch } from "./knowledge-search";
@@ -49,14 +52,13 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          Knowledge base
+          {t("Knowledge base")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          What SCF has indexed for retrieval, how fresh it is, and a search
-          that says which retrieval legs ran.
+          {t("What SCF has indexed for retrieval, how fresh it is, and a search that says which retrieval legs ran.")}
         </p>
         <Link href="/knowledge/jobs" className="self-start text-sm underline">
-          Background jobs
+          {t("Background jobs")}
         </Link>
       </div>
 
@@ -65,10 +67,10 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           id="knowledge-sources"
           className="text-sm font-semibold text-foreground"
         >
-          Sources
+          {t("Sources")}
         </h2>
         {sources.isLoading ? (
-          <Loading label="Loading sources…">
+          <Loading label={t("Loading sources…")}>
             <div className="flex flex-col gap-2">
               <Skeleton className="h-12 w-full" />
               <Skeleton className="h-12 w-full" />
@@ -76,15 +78,15 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
           </Loading>
         ) : sources.isError ? (
           <ErrorState
-            title="Sources didn't load"
+            title={t("Sources didn't load")}
             description={errorDetail(sources.error)}
             onRetry={() => void sources.refetch()}
           />
         ) : !sources.data || sources.data.length === 0 ? (
           <EmptyState
             icon={<Library aria-hidden />}
-            title="No knowledge sources yet"
-            description="Connect a repository, tracker or MCP server and sync it; its chunks appear here."
+            title={t("No knowledge sources yet")}
+            description={t("Connect a repository, tracker or MCP server and sync it; its chunks appear here.")}
           />
         ) : (
           <SourcesTable sources={sources.data} client={client} />
@@ -100,7 +102,7 @@ export function KnowledgeView({ client = apiClient }: KnowledgeViewProps) {
 
       <section aria-labelledby="knowledge-library" className="flex flex-col gap-2">
         <h2 id="knowledge-library" className="text-sm font-semibold text-foreground">
-          Library
+          {t("Library")}
         </h2>
         <AddDocument client={client} />
         <DocumentLibrary client={client} sources={sources.data} />
@@ -155,17 +157,17 @@ function SourceForm({ client }: { client: ScfApiClient }) {
     >
       <div className="flex w-full flex-col gap-1">
         <h3 id="knowledge-add-source" className="text-sm font-medium text-foreground">
-          Add a source
+          {t("Add a source")}
         </h3>
         <p className="text-xs text-muted-foreground">
           {content === "issues"
-            ? "The issues and pull requests of a repository connected to this workspace, read through its GitHub connection."
-            : "A directory in this workspace's knowledge sync directory on the server. No repository connection or GitHub App is needed."}
+            ? t("The issues and pull requests of a repository connected to this workspace, read through its GitHub connection.")
+            : t("A directory in this workspace's knowledge sync directory on the server. No repository connection or GitHub App is needed.")}
         </p>
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor="knowledge-content" className="text-sm font-medium text-foreground">
-          What to read
+          {t("What to read")}
         </label>
         <select
           id="knowledge-content"
@@ -176,14 +178,14 @@ function SourceForm({ client }: { client: ScfApiClient }) {
           }}
           className={FIELD}
         >
-          <option value="files">Files</option>
-          <option value="issues">Issues and pull requests</option>
+          <option value="files">{t("Files")}</option>
+          <option value="issues">{t("Issues and pull requests")}</option>
         </select>
       </div>
       {content === "issues" ? (
         <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
           <label htmlFor="knowledge-repository" className="text-sm font-medium text-foreground">
-            Repository
+            {t("Repository")}
           </label>
           <select
             id="knowledge-repository"
@@ -192,7 +194,7 @@ function SourceForm({ client }: { client: ScfApiClient }) {
             required
             className={FIELD}
           >
-            <option value="">Choose a repository</option>
+            <option value="">{t("Choose a repository")}</option>
             {readable.map((repo) => (
               <option key={repo.id} value={repo.id}>
                 {repo.path}
@@ -205,20 +207,20 @@ function SourceForm({ client }: { client: ScfApiClient }) {
             </p>
           ) : repositories.isSuccess && readable.length === 0 ? (
             <p className="text-xs text-muted-foreground">
-              No GitHub repository is connected to this workspace yet.
+              {t("No GitHub repository is connected to this workspace yet.")}
             </p>
           ) : null}
         </div>
       ) : (
         <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
           <label htmlFor="knowledge-root" className="text-sm font-medium text-foreground">
-            Checkout path
+            {t("Checkout path")}
           </label>
           <input
             id="knowledge-root"
             value={root}
             onChange={(event) => setRoot(event.target.value)}
-            placeholder="e.g. example-app"
+            placeholder={t("e.g. example-app")}
             required
             className={FIELD}
           />
@@ -226,7 +228,7 @@ function SourceForm({ client }: { client: ScfApiClient }) {
       )}
       <div className="flex min-w-0 basis-40 flex-col gap-1">
         <label htmlFor="knowledge-root-name" className="text-sm font-medium text-foreground">
-          Name (optional)
+          {t("Name (optional)")}
         </label>
         <input
           id="knowledge-root-name"
@@ -236,7 +238,7 @@ function SourceForm({ client }: { client: ScfApiClient }) {
         />
       </div>
       <Button type="submit" disabled={create.isPending} aria-busy={create.isPending}>
-        {create.isPending ? "Adding…" : "Add source"}
+        {create.isPending ? t("Adding…") : t("Add source")}
       </Button>
       <div aria-live="polite" className="w-full text-xs">
         {create.isError ? (
@@ -245,7 +247,7 @@ function SourceForm({ client }: { client: ScfApiClient }) {
           </span>
         ) : create.isSuccess ? (
           <span className="text-muted-foreground">
-            Added {create.data.name}. Use Sync now on its row to index it.
+            {t("Added {name}. Use Sync now on its row to index it.", { name: create.data.name })}
           </span>
         ) : null}
       </div>
@@ -267,14 +269,14 @@ function SourcesTable({
       <table className="w-full text-left text-sm">
         <thead className="border-b border-border text-xs text-muted-foreground">
           <tr>
-            <th scope="col" className="px-3 py-2 font-medium">Source</th>
-            <th scope="col" className="px-3 py-2 font-medium">Last synced</th>
-            <th scope="col" className="px-3 py-2 font-medium">Newest chunk, next read</th>
-            <th scope="col" className="px-3 py-2 font-medium">Embedded</th>
-            <th scope="col" className="px-3 py-2 font-medium">Facts</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Source")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Last synced")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Newest chunk, next read")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Embedded")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Facts")}</th>
             {isAdmin ? (
               <th scope="col" className="px-3 py-2 font-medium">
-                <span className="sr-only">Actions</span>
+                <span className="sr-only">{t("Actions")}</span>
               </th>
             ) : null}
           </tr>
@@ -331,37 +333,45 @@ function SourceRow({
       <th scope="row" className="px-3 py-2 font-normal">
         <div className="font-medium text-foreground">{source.name}</div>
         <div className="break-all text-xs text-muted-foreground">
-          {source.kind}
-          {source.tracker ? ` · ${source.tracker} tracker` : ""} · {source.uri}
+          {source.tracker ? t(
+            "{kind} · {tracker} tracker · {uri}",
+            { kind: codeWords(source.kind), tracker: source.tracker, uri: source.uri },
+          ) : `${codeWords(source.kind)} · ${source.uri}`}
         </div>
-        <div className="text-xs text-muted-foreground">Sync mode: {source.sync_mode}</div>
+        <div className="text-xs text-muted-foreground">{t("Sync mode: {sync_mode}", { sync_mode: source.sync_mode })}</div>
       </th>
       <td className="px-3 py-2">
         <div className="whitespace-nowrap text-foreground">
-          {source.last_synced_at ? formatTimestamp(source.last_synced_at) : "Never"}
+          {source.last_synced_at ? formatTimestamp(source.last_synced_at) : t("Never")}
         </div>
         {source.last_synced_commit ? (
           <div className="whitespace-nowrap text-xs text-muted-foreground">
-            Commit{" "}
+            {t("Commit")}{" "}
             <code title={source.last_synced_commit}>{source.last_synced_commit.slice(0, 12)}</code>
           </div>
         ) : null}
         {source.stale ? (
           <span className="mt-1 inline-block rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
-            Stale
+            {t("Stale")}
           </span>
         ) : null}
         <div className="text-xs text-muted-foreground">
           {source.freshness_sla_minutes === null
-            ? "No freshness SLA"
-            : `SLA ${source.freshness_sla_minutes} min`}
+            ? t("No freshness SLA")
+            : t(
+              "SLA {freshness_sla_minutes} min",
+              { freshness_sla_minutes: source.freshness_sla_minutes },
+            )}
         </div>
         {source.sync_status === "failed" ? (
           <p className="mt-1 max-w-xs break-words text-xs text-danger">
-            Last sync failed: {source.sync_error ?? "no reason was recorded"}
+            {t(
+              "Last sync failed: {sync_error}",
+              { sync_error: source.sync_error ?? t("no reason was recorded") },
+            )}
           </p>
         ) : isSyncing(source) ? (
-          <p className="mt-1 text-xs text-muted-foreground">Sync {source.sync_status}…</p>
+          <p className="mt-1 text-xs text-muted-foreground">{rich("Sync {sync_status}…", { sync_status: source.sync_status })}</p>
         ) : null}
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-foreground">
@@ -374,13 +384,19 @@ function SourceRow({
           aria-valuenow={pct}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-label={`Embedding coverage for ${source.name}`}
+          aria-label={t("Embedding coverage for {name}", { name: source.name })}
           className="h-2 overflow-hidden rounded-full bg-muted"
         >
           <div className="h-full rounded-full bg-primary" style={{ width: `${pct}%` }} />
         </div>
         <div className="mt-1 text-xs text-muted-foreground">
-          {source.embedded_chunk_count} of {source.chunk_count} embedded
+          {t(
+            "{embedded_chunk_count} of {chunk_count} embedded",
+            {
+              embedded_chunk_count: source.embedded_chunk_count,
+              chunk_count: source.chunk_count,
+            },
+          )}
         </div>
       </td>
       <td className="px-3 py-2">
@@ -399,7 +415,7 @@ function SourceRow({
                 onClick={() => sync.mutate()}
               >
                 <RefreshCw aria-hidden />
-                {sync.isPending ? "Syncing…" : "Sync now"}{" "}
+                {sync.isPending ? t("Syncing…") : t("Sync now")}{" "}
                 <span className="sr-only">{source.name}</span>
               </Button>
               <div aria-live="polite" className="mt-1 text-xs">
@@ -408,7 +424,7 @@ function SourceRow({
                     {errorDetail(sync.error)}
                   </span>
                 ) : sync.isSuccess ? (
-                  <span className="text-muted-foreground">Sync requested</span>
+                  <span className="text-muted-foreground">{t("Sync requested")}</span>
                 ) : null}
               </div>
             </>
@@ -416,7 +432,7 @@ function SourceRow({
           <DriveKey source={source} client={client} />
           {remove.isSuccess ? null : (
             <ConfirmButton
-              label="Delete"
+              label={t("Delete")}
               name={source.name}
               pending={remove.isPending}
               onConfirm={() => remove.mutate()}
@@ -428,7 +444,7 @@ function SourceRow({
                 {errorDetail(remove.error)}
               </span>
             ) : remove.isSuccess ? (
-              <span className="text-muted-foreground">Deleting…</span>
+              <span className="text-muted-foreground">{t("Deleting…")}</span>
             ) : null}
           </div>
         </td>

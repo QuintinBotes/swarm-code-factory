@@ -8,6 +8,7 @@
  */
 
 import type { AcceptanceCriterion, Requirement, SpecManifest } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export type SpecTemplateId = "feature" | "bugfix" | "spike";
 
@@ -23,13 +24,15 @@ export interface SpecTemplateSeed {
 export const SPEC_TEMPLATES: readonly SpecTemplateSeed[] = [
   {
     id: "feature",
-    label: "Feature",
-    description: "A new capability end-to-end, from requirement to acceptance criteria.",
-    requirements: [{ id: "R1", text: "Describe the new capability the user gains." }],
+    get label() { return t("Feature"); },
+    get description() {
+      return t("A new capability end-to-end, from requirement to acceptance criteria.");
+    },
+    requirements: [{ id: "R1", get text() { return t("Describe the new capability the user gains."); } }],
     acceptanceCriteria: [
       {
         id: "AC1",
-        text: "Given <context>, when <action>, then <outcome>.",
+        get text() { return t("Given <context>, when <action>, then <outcome>."); },
         req_refs: ["R1"],
       },
     ],
@@ -37,35 +40,47 @@ export const SPEC_TEMPLATES: readonly SpecTemplateSeed[] = [
   },
   {
     id: "bugfix",
-    label: "Bugfix",
-    description: "Pin down a regression with a reproducing case and the expected behavior.",
+    get label() { return t("Bugfix"); },
+    get description() {
+      return t("Pin down a regression with a reproducing case and the expected behavior.");
+    },
     requirements: [
-      { id: "R1", text: "Describe the incorrect behavior and the behavior expected instead." },
+      { id: "R1", get text() {
+        return t("Describe the incorrect behavior and the behavior expected instead.");
+      } },
     ],
     acceptanceCriteria: [
       {
         id: "AC1",
-        text:
-          "Given the steps that reproduce the bug, when they're applied, then the expected behavior occurs (a regression test is added).",
+        get text() {
+          return t("Given the steps that reproduce the bug, when they're applied, then the expected behavior occurs (a regression test is added).");
+        },
         req_refs: ["R1"],
       },
     ],
-    constraints: ["Scoped to the regression — no unrelated behavior changes."],
+    get constraints() {
+      return [t("Scoped to the regression — no unrelated behavior changes.")];
+    },
   },
   {
     id: "spike",
-    label: "Spike",
-    description: "A time-boxed investigation that answers an open question before committing.",
-    requirements: [{ id: "R1", text: "State the question this spike must answer." }],
+    get label() { return t("Spike"); },
+    get description() {
+      return t("A time-boxed investigation that answers an open question before committing.");
+    },
+    requirements: [{ id: "R1", get text() { return t("State the question this spike must answer."); } }],
     acceptanceCriteria: [
       {
         id: "AC1",
-        text:
-          "Given the investigation is complete, when findings are written up, then a recommended approach and its tradeoffs are documented.",
+        get text() {
+          return t("Given the investigation is complete, when findings are written up, then a recommended approach and its tradeoffs are documented.");
+        },
         req_refs: ["R1"],
       },
     ],
-    constraints: ["Time-boxed — produces a decision/recommendation, not production code."],
+    get constraints() {
+      return [t("Time-boxed — produces a decision/recommendation, not production code.")];
+    },
   },
 ];
 

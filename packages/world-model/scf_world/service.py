@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from scf_contracts import ModelClient, ModelRequest, ModelResponse
 from scf_contracts.redaction import redact_secrets
 from scf_db.models.world import REMOVED_TEXT, WorldDocument, WorldPhraseLink, WorldTableLink
-from scf_world import duplicates, linking, rules, table_links
+from scf_world import auto_accept, duplicates, linking, rules, table_links
 from scf_world.conflicts import Conflict, functional_conflicts, structural_conflicts
 from scf_world.decisions import DriftReport, FactChange, drift, says_otherwise
 from scf_world.documents import (
@@ -39,7 +39,7 @@ from scf_world.documents import (
     prune_versions,
 )
 from scf_world.extraction import DropReason, VerifiedStatement
-from scf_world.governance import Precedent
+from scf_world.governance import Precedent, by_policy
 from scf_world.identity import (
     ancestors,
     classes_disjoint,
@@ -1467,7 +1467,7 @@ class WorldModelService:
         self._repo.invalidate_fact(
             workspace_id, fact_id, reason=InvalidatedReason.SUPERSEDED, now=now
         )
-        linking.withdraw_words_of(
+        words = linking.withdraw_words_of(
             self, workspace_id, fact_id, reason=InvalidatedReason.SUPERSEDED, now=now
         )
         adjusted = self._closed_form(workspace_id, adjusted, relation, now)
@@ -1491,6 +1491,7 @@ class WorldModelService:
         self._close_after(workspace_id, relation, now=now)
         if old_relation is not None and (relation is None or old_relation.key != relation.key):
             self._close_after(workspace_id, old_relation, now=now)
+        self._taken_back(workspace_id, [fact.proposal_id for fact in (old, *words)])
         return AssertResult(
             fact=self._live_version(workspace_id, fact),
             created=created,
@@ -1508,7 +1509,7 @@ class WorldModelService:
         result = self._repo.invalidate_fact(
             workspace_id, fact_id, reason=InvalidatedReason.RETRACTED, now=now
         )
-        linking.withdraw_words_of(
+        words = linking.withdraw_words_of(
             self, workspace_id, fact_id, reason=InvalidatedReason.RETRACTED, now=now
         )
         relation = (
@@ -1517,7 +1518,14 @@ class WorldModelService:
             else None
         )
         self._close_after(workspace_id, relation, now=now)
+        self._taken_back(workspace_id, [fact.proposal_id for fact in (old, *words)])
         return result
+
+    def _taken_back(
+        self, workspace_id: uuid.UUID, proposal_ids: Iterable[uuid.UUID | None]
+    ) -> None:
+        """A person took back what came of these suggestions."""
+        auto_accept.reversed_by_person(self, workspace_id, proposal_ids)
 
     def confirm(self, workspace_id: uuid.UUID, fact_id: uuid.UUID, *, actor: str) -> FactData:
         """A person says a fact is right: it is no longer one to look at, nor checked again."""
@@ -2357,7 +2365,7 @@ class WorldModelService:
             conflict = True
         return conflict, [
             Precedent(
-                human=True,
+                human=not by_policy(past.decided_by),
                 decision="accept" if past.status is ProposalStatus.ACCEPTED else "reject",
             )
             for past in self._repo.list_decided_proposals(workspace_id)
@@ -2370,6 +2378,7 @@ class WorldModelService:
         *,
         status: ProposalStatus | None = None,
         kinds: Sequence[str] = (),
+        automatic: bool = False,
         oldest_first: bool = False,
         limit: int | None = 100,
         offset: int = 0,
@@ -2378,6 +2387,7 @@ class WorldModelService:
             workspace_id,
             status=status,
             kinds=kinds,
+            automatic=automatic,
             oldest_first=oldest_first,
             limit=limit,
             offset=offset,
@@ -2412,7 +2422,7 @@ class WorldModelService:
 
         The decider must not be the proposer, except that a person decides what
         their agent proposed; rejection needs a reason.
-        Nothing here ever auto-applies the shadow gate's verdict.
+        Who is no person decides through :mod:`scf_world.auto_accept` only.
         """
         self._repo.lock_names(workspace_id)
         proposal = self.get_proposal(workspace_id, proposal_id)
@@ -2501,6 +2511,8 @@ class WorldModelService:
             now=now,
             accepted_as=accepted_as,
         )
+        if not by_policy(decider):
+            auto_accept.decided_by_person(self, workspace_id, decided)
         return ProposalDecisionOutcome(proposal=decided, fact=fact, result=assert_result, link=link)
 
     # --- extraction ----------------------------------------------------- #

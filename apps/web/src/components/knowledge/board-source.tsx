@@ -10,6 +10,8 @@ import { Button } from "@/components/ui/button";
 import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 
+import { t } from "@/lib/i18n";
+
 import { FIELD, RefreshOptions, SOURCES_KEY } from "./web-source";
 
 const READABLE = ["gitlab", "jira"];
@@ -51,16 +53,15 @@ export function BoardSourceForm({ client }: { client: ScfApiClient }) {
     >
       <div className="flex w-full flex-col gap-1">
         <h3 id="knowledge-board-source" className="text-sm font-medium text-foreground">
-          Add a board&apos;s issues
+          {t("Add a board's issues")}
         </h3>
         <p className="text-xs text-muted-foreground">
-          The issues and comments of a connected GitLab or Jira board, read with the key it was
-          connected with.
+          {t("The issues and comments of a connected GitLab or Jira board, read with the key it was connected with.")}
         </p>
       </div>
       <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
         <label htmlFor="knowledge-board" className="text-sm font-medium text-foreground">
-          Board
+          {t("Board")}
         </label>
         <select
           id="knowledge-board"
@@ -69,7 +70,7 @@ export function BoardSourceForm({ client }: { client: ScfApiClient }) {
           required
           className={FIELD}
         >
-          <option value="">Choose a board</option>
+          <option value="">{t("Choose a board")}</option>
           {boards.map(({ id, name, external_project_key }) => (
             <option key={id} value={id}>
               {name} ({external_project_key})
@@ -79,7 +80,7 @@ export function BoardSourceForm({ client }: { client: ScfApiClient }) {
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor="knowledge-board-refresh" className="text-sm font-medium text-foreground">
-          Read the board again
+          {t("Read the board again")}
         </label>
         <select
           id="knowledge-board-refresh"
@@ -92,7 +93,7 @@ export function BoardSourceForm({ client }: { client: ScfApiClient }) {
       </div>
       <EveryoneCanRead agreed={agreed} onChange={setAgreed} />
       <Button type="submit" disabled={!agreed || create.isPending} aria-busy={create.isPending}>
-        {create.isPending ? "Adding…" : "Add board"}
+        {create.isPending ? t("Adding…") : t("Add board")}
       </Button>
       <div aria-live="polite" className="w-full text-xs">
         {create.isError ? (
@@ -101,7 +102,7 @@ export function BoardSourceForm({ client }: { client: ScfApiClient }) {
           </span>
         ) : create.isSuccess ? (
           <span className="text-muted-foreground">
-            Added {create.data.name}. Its row shows how the first sync goes.
+            {t("Added {name}. Its row shows how the first sync goes.", { name: create.data.name })}
           </span>
         ) : null}
       </div>
@@ -126,8 +127,7 @@ export function EveryoneCanRead({
         required
         className="mt-1"
       />
-      Everyone in this workspace will be able to read what is synced from here. SCF doesn&apos;t
-      copy this service&apos;s own permissions.
+      {t("Everyone in this workspace will be able to read what is synced from here. SCF doesn't copy this service's own permissions.")}
     </label>
   );
 }

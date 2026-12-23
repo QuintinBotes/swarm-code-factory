@@ -48,6 +48,7 @@ import {
   CommandSeparator,
   CommandShortcut,
 } from "@/components/ui/command";
+import { t } from "@/lib/i18n";
 
 interface CommandPaletteContextValue {
   open: boolean;
@@ -109,166 +110,166 @@ export const DEFAULT_COMMANDS: CommandAction[] = [
   // Work
   {
     id: "go-list",
-    label: "Go to List",
-    group: "Work",
+    get label() { return t("Go to List"); },
+    get group() { return t("Work"); },
     icon: <LayoutList />,
     run: (router) => router.push("/"),
   },
   {
     id: "go-board",
-    label: "Go to Board",
-    group: "Work",
+    get label() { return t("Go to Board"); },
+    get group() { return t("Work"); },
     icon: <KanbanSquare />,
     run: (router) => router.push("/board"),
   },
   {
     id: "go-depth",
-    label: "Go to Board depth",
-    group: "Work",
+    get label() { return t("Go to Board depth"); },
+    get group() { return t("Work"); },
     icon: <Layers />,
     run: (router) => router.push("/depth"),
   },
   {
     id: "go-runs",
-    label: "Go to Runs",
-    group: "Work",
+    get label() { return t("Go to Runs"); },
+    get group() { return t("Work"); },
     icon: <Activity />,
     run: (router) => router.push("/runs"),
   },
   {
     id: "go-approvals",
-    label: "Go to Approvals",
-    group: "Work",
+    get label() { return t("Go to Approvals"); },
+    get group() { return t("Work"); },
     icon: <ShieldCheck />,
     run: (router) => router.push("/approvals"),
   },
   // Plan
   {
     id: "go-specs",
-    label: "Go to Specs",
-    group: "Plan",
+    get label() { return t("Go to Specs"); },
+    get group() { return t("Plan"); },
     icon: <Route />,
     run: (router) => router.push("/specs"),
   },
   {
     id: "go-sprints",
-    label: "Go to Sprints",
-    group: "Plan",
+    get label() { return t("Go to Sprints"); },
+    get group() { return t("Plan"); },
     icon: <TrendingUp />,
     run: (router) => router.push("/sprints"),
   },
   {
     id: "go-workflow",
-    label: "Go to Workflows",
-    group: "Plan",
+    get label() { return t("Go to Workflows"); },
+    get group() { return t("Plan"); },
     icon: <Workflow />,
     run: (router) => router.push("/workflow"),
   },
   // Insight
   {
     id: "go-observability",
-    label: "Go to Observability",
-    group: "Insight",
+    get label() { return t("Go to Observability"); },
+    get group() { return t("Insight"); },
     icon: <Gauge />,
     run: (router) => router.push("/observability"),
   },
   {
     id: "go-incidents",
-    label: "Go to Incidents",
-    group: "Insight",
+    get label() { return t("Go to Incidents"); },
+    get group() { return t("Insight"); },
     icon: <AlertTriangle />,
     run: (router) => router.push("/incidents"),
   },
   {
     id: "go-audit",
-    label: "Go to Audit log",
-    group: "Insight",
+    get label() { return t("Go to Audit log"); },
+    get group() { return t("Insight"); },
     icon: <ScrollText />,
     run: (router) => router.push("/audit"),
   },
   // Admin
   {
     id: "go-deployments",
-    label: "Go to Deployments",
-    group: "Admin",
+    get label() { return t("Go to Deployments"); },
+    get group() { return t("Admin"); },
     icon: <Rocket />,
     run: (router) => router.push("/deployments"),
   },
   {
     id: "go-marketplace",
-    label: "Go to Marketplace",
-    group: "Admin",
+    get label() { return t("Go to Marketplace"); },
+    get group() { return t("Admin"); },
     icon: <Store />,
     run: (router) => router.push("/marketplace"),
   },
   {
     id: "go-ao-settings",
-    label: "Go to Models & Effort settings",
-    group: "Admin",
+    get label() { return t("Go to Models & Effort settings"); },
+    get group() { return t("Admin"); },
     icon: <Cpu />,
     run: (router) => router.push("/settings/models"),
   },
   {
     id: "go-rbac",
-    label: "Go to Access & roles",
-    group: "Admin",
+    get label() { return t("Go to Access & roles"); },
+    get group() { return t("Admin"); },
     icon: <Users />,
     run: (router) => router.push("/settings/rbac"),
   },
   {
     id: "go-sso",
-    label: "Go to SSO settings",
-    group: "Admin",
+    get label() { return t("Go to SSO settings"); },
+    get group() { return t("Admin"); },
     icon: <KeyRound />,
     run: (router) => router.push("/settings/sso"),
   },
   {
     id: "go-integrations",
-    label: "Go to Integrations",
-    group: "Admin",
+    get label() { return t("Go to Integrations"); },
+    get group() { return t("Admin"); },
     icon: <Cable />,
     run: (router) => router.push("/settings/integrations"),
   },
   {
     id: "go-repositories",
-    label: "Go to Repositories and routes",
-    group: "Admin",
+    get label() { return t("Go to Repositories and routes"); },
+    get group() { return t("Admin"); },
     icon: <GitBranch />,
     run: (router) => router.push("/settings/repositories"),
   },
   {
     id: "go-databases",
-    label: "Go to Databases",
-    group: "Admin",
+    get label() { return t("Go to Databases"); },
+    get group() { return t("Admin"); },
     icon: <Database />,
     run: (router) => router.push("/settings/databases"),
   },
   {
     id: "go-failed-tasks",
-    label: "Go to Failed tasks",
-    group: "Admin",
+    get label() { return t("Go to Failed tasks"); },
+    get group() { return t("Admin"); },
     icon: <RotateCcw />,
     run: (router) => router.push("/settings/failed-tasks"),
   },
   {
     id: "go-workspace-data",
-    label: "Go to Workspace data",
-    group: "Admin",
+    get label() { return t("Go to Workspace data"); },
+    get group() { return t("Admin"); },
     icon: <Archive />,
     run: (router) => router.push("/settings/workspace"),
   },
   // Help
   {
     id: "go-help",
-    label: "Search the guides",
-    group: "Help",
+    get label() { return t("Search the guides"); },
+    get group() { return t("Help"); },
     icon: <LifeBuoy />,
     run: (router) => router.push("/help"),
   },
   {
     id: "go-walkthrough",
-    label: "Open guided walkthrough",
-    group: "Help",
+    get label() { return t("Open guided walkthrough"); },
+    get group() { return t("Help"); },
     icon: <Compass />,
     run: (router) => router.push("/walkthrough"),
   },
@@ -287,8 +288,8 @@ export function buildBoardCommands({
   const commands: CommandAction[] = [
     {
       id: "create-task",
-      label: "Create task",
-      group: "Create",
+      label: t("Create task"),
+      group: t("Create"),
       icon: <Plus />,
       shortcut: "C",
       run: () => onCreateTask(),
@@ -297,8 +298,8 @@ export function buildBoardCommands({
   if (onSearch) {
     commands.push({
       id: "search-knowledge",
-      label: "Search knowledge",
-      group: "Create",
+      label: t("Search knowledge"),
+      group: t("Create"),
       icon: <Search />,
       shortcut: "/",
       run: () => onSearch(),
@@ -375,9 +376,9 @@ export function CommandPaletteProvider({
     <CommandPaletteContext.Provider value={value}>
       {children}
       <CommandDialog open={open} onOpenChange={setOpen}>
-        <CommandInput placeholder="Type a command or search…" />
+        <CommandInput placeholder={t("Type a command or search…")} />
         <CommandList>
-          <CommandEmpty>No results found.</CommandEmpty>
+          <CommandEmpty>{t("No results found.")}</CommandEmpty>
           {grouped.map(([group, actions], index) => (
             <div key={group}>
               {index > 0 ? <CommandSeparator /> : null}

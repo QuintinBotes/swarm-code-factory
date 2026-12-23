@@ -37,6 +37,9 @@ from scf_api.schemas.world import (
     RUN_LESSONS_SETTING,
     AgreementListOut,
     AgreementOut,
+    AutoAcceptIn,
+    AutoAcceptListOut,
+    AutoAcceptOut,
     ChangeOut,
     ChangesOut,
     ClassEditIn,
@@ -113,8 +116,6 @@ from scf_api.schemas.world import (
     WhyOut,
 )
 from scf_api.services.audit import SqlAuditWriter
-from scf_api.services.auto_approver import agreement_lower_bound
-from scf_api.services.autonomy import MIN_GATE_BOUND, MIN_GATE_DECISIONS
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -150,9 +151,11 @@ from scf_world import (
     rules,
     show_value,
 )
+from scf_world.auto_accept import auto_accept, set_auto_accept
 from scf_world.documents import content_hash, documents_of, latest_version
 from scf_world.duplicates import describe
 from scf_world.export import Counts, ExportFormat, export_facts, export_vocabulary
+from scf_world.governance import by_policy
 from scf_world.jobs import mark_due, set_upkeep_limit, upkeep_limit
 from scf_world.linking import most_used_first, undo_link, uses_of, words_behind
 from scf_world.opinions import agreement, opinions_on
@@ -560,6 +563,8 @@ def _proposal_out(
         decision_reason=proposal.decision_reason,
         fact_id=proposal.fact_id,
         created_at=proposal.created_at,
+        automatic=by_policy(proposal.decided_by),
+        reversed_at=proposal.reversed_at,
     )
 
 
@@ -1336,18 +1341,23 @@ def list_proposals(
     service: ServiceDep,
     status_filter: Annotated[ProposalStatus | None, Query(alias="status")] = None,
     kind: Annotated[list[str] | None, Query(max_length=8)] = None,
+    automatic: Annotated[bool, Query()] = False,
     sort: Annotated[Literal["newest", "oldest", "uses"], Query()] = "newest",
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=_MAX_OFFSET)] = 0,
 ) -> ProposalListOut:
     """The review queue, newest, oldest or most used words first, optionally filtered by
-    status and by kinds."""
+    status and by kinds; with ``automatic``, only those SCF accepted by itself."""
     workspace_id = principal.workspace_id
     with _world_errors():
         if sort == "uses":
             # shortcut: sorts the whole queue in memory, until it holds many thousands
             waiting = service.list_proposals(
-                workspace_id, status=status_filter, kinds=kind or (), limit=None
+                workspace_id,
+                status=status_filter,
+                kinds=kind or (),
+                automatic=automatic,
+                limit=None,
             )
             proposals = most_used_first(service, workspace_id, waiting)[offset : offset + limit]
         else:
@@ -1355,6 +1365,7 @@ def list_proposals(
                 workspace_id,
                 status=status_filter,
                 kinds=kind or (),
+                automatic=automatic,
                 oldest_first=sort == "oldest",
                 limit=limit,
                 offset=offset,
@@ -1542,23 +1553,63 @@ def _decide(
 @router.get("/agreement", response_model=AgreementListOut)
 def get_agreement(principal: ReaderDep, service: ServiceDep) -> AgreementListOut:
     """How often people decide suggestions as SCF's opinion and gate would have (#766)."""
-    out = []
-    for item in agreement(service, principal.workspace_id):
-        bound = agreement_lower_bound(item.accepts_agreed, item.accepts) if item.accepts else None
-        out.append(
+    return AgreementListOut(
+        items=[
             AgreementOut(
                 kind=item.kind,
                 n=item.accepts,
                 agreed=item.accepts_agreed,
-                bound=bound,
-                meets_bar=item.accepts >= MIN_GATE_DECISIONS
-                and bound is not None
-                and bound >= MIN_GATE_BOUND,
+                bound=item.bound,
+                meets_bar=item.meets_bar,
                 rejects=item.rejects,
                 rejects_agreed=item.rejects_agreed,
             )
+            for item in agreement(service, principal.workspace_id)
+        ]
+    )
+
+
+@router.get("/settings/auto-accept", response_model=AutoAcceptListOut)
+def get_auto_accept(principal: ReaderDep, service: ServiceDep) -> AutoAcceptListOut:
+    """The kinds of suggestion SCF may accept by itself, each with its switch and numbers."""
+    return AutoAcceptListOut(
+        items=[
+            AutoAcceptOut(
+                kind=item.measured.kind,
+                enabled=item.enabled,
+                n=item.measured.accepts,
+                agreed=item.measured.accepts_agreed,
+                bound=item.measured.bound,
+                meets_bar=item.measured.meets_bar,
+                reversed=item.reversed,
+                stopped_at=item.stopped_at,
+                stopped_why=item.stopped_why,
+            )
+            for item in auto_accept(service, principal.workspace_id)
+        ]
+    )
+
+
+@router.put("/settings/auto-accept", response_model=AutoAcceptListOut)
+def put_auto_accept(
+    principal: SignedInAdminDep, service: ServiceDep, body: AutoAcceptIn
+) -> AutoAcceptListOut:
+    """Let SCF accept one kind of easy suggestion by itself, or stop that (an admin signed in
+    on the web, audited). 409 with the numbers while people don't agree with it often enough."""
+    with _world_errors():
+        set_auto_accept(
+            service, principal.workspace_id, body.kind, body.enabled, actor=_actor(principal)
         )
-    return AgreementListOut(items=out)
+    _audit(
+        service,
+        principal,
+        "auto_accept_updated",
+        target_type="workspace",
+        target_id=principal.workspace_id,
+        details=body.model_dump(),
+    )
+    service.session.commit()
+    return get_auto_accept(principal, service)
 
 
 @router.get("/links", response_model=PhraseLinksOut)

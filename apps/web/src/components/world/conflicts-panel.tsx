@@ -17,17 +17,19 @@ import type { ScfApiClient } from "@/lib/api/client";
 import type { ConflictOut } from "@/lib/api/types";
 import { useWorldEdit } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
 import { errorDetail, shortId } from "./world-format";
 
 const KINDS: Record<string, string> = {
-  functional_overlap: "Two values at once",
-  inverse_functional_overlap: "Two things at once",
-  unordered_succession: "No order between two values",
-  reasoning_violation: "Stated against worked out",
-  both_ways: "Both ways at once",
-  self: "Related to itself",
-  wrong_kind: "The wrong kind of thing",
-  exclusive_kinds: "Two kinds that exclude each other",
+  get functional_overlap() { return t("Two values at once"); },
+  get inverse_functional_overlap() { return t("Two things at once"); },
+  get unordered_succession() { return t("No order between two values"); },
+  get reasoning_violation() { return t("Stated against worked out"); },
+  get both_ways() { return t("Both ways at once"); },
+  get self() { return t("Related to itself"); },
+  get wrong_kind() { return t("The wrong kind of thing"); },
+  get exclusive_kinds() { return t("Two kinds that exclude each other"); },
 };
 
 export interface ConflictsPanelProps {
@@ -56,7 +58,7 @@ export function ConflictsPanel({
 }: ConflictsPanelProps) {
   if (isLoading) {
     return (
-      <Loading label="Loading conflicts…">
+      <Loading label={t("Loading conflicts…")}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
@@ -67,7 +69,7 @@ export function ConflictsPanel({
   if (error) {
     return (
       <ErrorState
-        title="Conflicts didn't load"
+        title={t("Conflicts didn't load")}
         description={errorDetail(error)}
         onRetry={onRetry}
       />
@@ -77,8 +79,8 @@ export function ConflictsPanel({
     return (
       <EmptyState
         icon={<AlertTriangle aria-hidden />}
-        title="No conflicts"
-        description="Nothing in the graph contradicts itself at this world time."
+        title={t("No conflicts")}
+        description={t("Nothing in the graph contradicts itself at this world time.")}
       />
     );
   }
@@ -102,8 +104,7 @@ export function ConflictsPanel({
                 </span>
               ) : null}
               <span className="text-muted-foreground">
-                {conflict.fact_ids.length}{" "}
-                {conflict.fact_ids.length === 1 ? "fact" : "facts"}
+                {conflict.fact_ids.length === 1 ? t("{count} fact", { count: conflict.fact_ids.length }) : t("{count} facts", { count: conflict.fact_ids.length })}
               </span>
             </div>
             <p className="text-sm text-muted-foreground">{conflict.detail}</p>
@@ -119,9 +120,9 @@ export function ConflictsPanel({
                   variant="outline"
                   size="sm"
                   onClick={() => onFocusEntity(subjectId)}
-                  aria-label={`Focus subject ${subjectLabel ?? shortId(subjectId)}`}
+                  aria-label={t("Focus subject {subjectLabel}", { subjectLabel: subjectLabel ?? shortId(subjectId) })}
                 >
-                  Focus subject: {subjectLabel ?? shortId(subjectId)}
+                  {t("Focus subject: {subjectLabel}", { subjectLabel: subjectLabel ?? shortId(subjectId) })}
                 </Button>
               ) : null}
               {editor ? (
@@ -152,7 +153,7 @@ function Dismiss({
         variant="outline"
         size="sm"
         disabled={dismiss.isPending}
-        aria-label={`Dismiss: ${conflict.facts.map((fact) => fact.text).join("; ")}`}
+        aria-label={t("Dismiss: {facts}", { facts: conflict.facts.map((fact) => fact.text).join("; ") })}
         onClick={() =>
           dismiss.mutate((api) => api.dismissWorldConflict(conflict.key, { at }), {
             // Its card goes with the button that has the focus.
@@ -161,7 +162,7 @@ function Dismiss({
           })
         }
       >
-        Dismiss
+        {t("Dismiss")}
       </Button>
       {dismiss.isError ? (
         <p role="alert" className="text-sm text-destructive">

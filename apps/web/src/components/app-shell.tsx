@@ -39,9 +39,11 @@ import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { SessionMenu } from "@/components/auth/session-gate";
 import { useCommandPaletteOptional } from "@/components/command-palette";
 import { InboxCountBadge } from "@/components/inbox/inbox-count-badge";
+import { LanguageSelect } from "@/components/language";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button } from "@/components/ui/button";
 import { DevBanner } from "@/components/ui/dev-banner";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface NavItem {
@@ -70,57 +72,57 @@ export interface NavSection {
  */
 export const NAV_SECTIONS: NavSection[] = [
   {
-    label: "Work",
+    get label() { return t("Work"); },
     items: [
-      { label: "Inbox", href: "/inbox", icon: Inbox, badge: InboxCountBadge },
-      { label: "List", href: "/", icon: LayoutList },
-      { label: "Board", href: "/board", icon: KanbanSquare },
-      { label: "Board depth", href: "/depth", icon: Layers },
-      { label: "Runs", href: "/runs", icon: Activity },
-      { label: "Approvals", href: "/approvals", icon: ShieldCheck },
+      { get label() { return t("Inbox"); }, href: "/inbox", icon: Inbox, badge: InboxCountBadge },
+      { get label() { return t("List"); }, href: "/", icon: LayoutList },
+      { get label() { return t("Board"); }, href: "/board", icon: KanbanSquare },
+      { get label() { return t("Board depth"); }, href: "/depth", icon: Layers },
+      { get label() { return t("Runs"); }, href: "/runs", icon: Activity },
+      { get label() { return t("Approvals"); }, href: "/approvals", icon: ShieldCheck },
     ],
   },
   {
-    label: "Plan",
+    get label() { return t("Plan"); },
     items: [
-      { label: "Specs", href: "/specs", icon: Route },
-      { label: "Sprints", href: "/sprints", icon: TrendingUp },
-      { label: "Workflows", href: "/workflow", icon: Workflow },
+      { get label() { return t("Specs"); }, href: "/specs", icon: Route },
+      { get label() { return t("Sprints"); }, href: "/sprints", icon: TrendingUp },
+      { get label() { return t("Workflows"); }, href: "/workflow", icon: Workflow },
     ],
   },
   {
-    label: "Insight",
+    get label() { return t("Insight"); },
     items: [
-      { label: "Observability", href: "/observability", icon: Gauge },
-      { label: "Incidents", href: "/incidents", icon: AlertTriangle },
-      { label: "Leaderboard", href: "/leaderboard", icon: Trophy },
-      { label: "Audit", href: "/audit", icon: ScrollText },
-      { label: "Knowledge graph", href: "/world", icon: Network },
-      { label: "Chat", href: "/chat", icon: MessagesSquare },
-      { label: "Knowledge base", href: "/knowledge", icon: Library },
+      { get label() { return t("Observability"); }, href: "/observability", icon: Gauge },
+      { get label() { return t("Incidents"); }, href: "/incidents", icon: AlertTriangle },
+      { get label() { return t("Leaderboard"); }, href: "/leaderboard", icon: Trophy },
+      { get label() { return t("Audit"); }, href: "/audit", icon: ScrollText },
+      { get label() { return t("Knowledge graph"); }, href: "/world", icon: Network },
+      { get label() { return t("Chat"); }, href: "/chat", icon: MessagesSquare },
+      { get label() { return t("Knowledge base"); }, href: "/knowledge", icon: Library },
     ],
   },
   {
-    label: "Admin",
+    get label() { return t("Admin"); },
     items: [
-      { label: "Deployments", href: "/deployments", icon: Rocket },
-      { label: "Marketplace", href: "/marketplace", icon: Store },
-      { label: "Models & Effort", href: "/settings/models", icon: Cpu },
-      { label: "Access", href: "/settings/rbac", icon: Users },
-      { label: "SSO", href: "/settings/sso", icon: KeyRound },
-      { label: "Integrations", href: "/settings/integrations", icon: Cable },
-      { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
-      { label: "Databases", href: "/settings/databases", icon: Database },
-      { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
-      { label: "Workspace data", href: "/settings/workspace", icon: Archive },
+      { get label() { return t("Deployments"); }, href: "/deployments", icon: Rocket },
+      { get label() { return t("Marketplace"); }, href: "/marketplace", icon: Store },
+      { get label() { return t("Models & Effort"); }, href: "/settings/models", icon: Cpu },
+      { get label() { return t("Access"); }, href: "/settings/rbac", icon: Users },
+      { get label() { return t("SSO"); }, href: "/settings/sso", icon: KeyRound },
+      { get label() { return t("Integrations"); }, href: "/settings/integrations", icon: Cable },
+      { get label() { return t("Repositories"); }, href: "/settings/repositories", icon: GitBranch },
+      { get label() { return t("Databases"); }, href: "/settings/databases", icon: Database },
+      { get label() { return t("Failed tasks"); }, href: "/settings/failed-tasks", icon: RotateCcw },
+      { get label() { return t("Workspace data"); }, href: "/settings/workspace", icon: Archive },
     ],
   },
 ];
 
 /** Standalone footer links (help / onboarding), kept out of the main sections. */
 export const NAV_FOOTER: NavItem[] = [
-  { label: "Help", href: "/help", icon: LifeBuoy },
-  { label: "Walkthrough", href: "/walkthrough", icon: Compass },
+  { get label() { return t("Help"); }, href: "/help", icon: LifeBuoy },
+  { get label() { return t("Walkthrough"); }, href: "/walkthrough", icon: Compass },
 ];
 
 /** Flat list of every navigable route (sections + footer), for convenience. */
@@ -211,7 +213,7 @@ function SidebarContent({
         </span>
         Swarm Code Factory
       </div>
-      <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col">
+      <nav aria-label={t("Primary")} className="flex min-h-0 flex-1 flex-col">
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-3">
           {sections.map((section) => (
             <div key={section.label} className="flex flex-col gap-1">
@@ -250,8 +252,8 @@ function CommandPaletteHint() {
   const palette = useCommandPaletteOptional();
   const content = (
     <>
-      <span className="hidden sm:inline">Search or jump to…</span>
-      <span className="sm:hidden">Search</span>
+      <span className="hidden sm:inline">{t("Search or jump to…")}</span>
+      <span className="sm:hidden">{t("Search")}</span>
       <kbd
         aria-hidden
         className="rounded border border-border bg-muted px-1 font-mono text-[11px] text-muted-foreground"
@@ -316,7 +318,7 @@ export function AppShell({
         href="#main-content"
         className="sr-only left-4 top-4 z-50 rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground focus:not-sr-only focus:absolute focus:outline-none focus:ring-2 focus:ring-ring"
       >
-        Skip to content
+        {t("Skip to content")}
       </a>
 
       <DevBanner />
@@ -332,12 +334,12 @@ export function AppShell({
           <div className="fixed inset-0 z-40 md:hidden">
             <button
               type="button"
-              aria-label="Close navigation"
+              aria-label={t("Close navigation")}
               onClick={() => setMobileOpen(false)}
               className="absolute inset-0 bg-background/70 backdrop-blur-sm"
             />
             <aside
-              aria-label="Primary navigation"
+              aria-label={t("Primary navigation")}
               className="absolute inset-y-0 left-0 flex w-64 max-w-[80%] flex-col border-r border-border bg-card shadow-xl"
             >
               <SidebarContent
@@ -357,17 +359,18 @@ export function AppShell({
                 variant="ghost"
                 size="icon"
                 className="md:hidden"
-                aria-label="Open navigation"
+                aria-label={t("Open navigation")}
                 aria-expanded={mobileOpen}
                 onClick={() => setMobileOpen(true)}
               >
                 <Menu aria-hidden className="h-5 w-5" />
               </Button>
-              <span className="text-sm text-muted-foreground">Workspace</span>
+              <span className="text-sm text-muted-foreground">{t("Workspace")}</span>
             </div>
             <div className="flex items-center gap-3">
               {actions}
               <CommandPaletteHint />
+              <LanguageSelect />
               <ThemeToggle />
               <SessionMenu />
             </div>

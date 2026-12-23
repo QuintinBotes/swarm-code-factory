@@ -6,6 +6,7 @@
  */
 
 import type { AcceptanceCriterion, ADR, Requirement, SpecManifest } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /**
  * The next sequential id for a prefix (`"R"` / `"AC"` / `"ADR"`) given the ids
@@ -151,15 +152,15 @@ export function computeNudges(manifest: SpecManifest): Nudge[] {
   const criteria = manifest.acceptance_criteria ?? [];
 
   if (!manifest.name.trim()) {
-    nudges.push({ id: "no-goal", message: "The goal is empty — describe what this spec achieves." });
+    nudges.push({ id: "no-goal", message: t("The goal is empty — describe what this spec achieves.") });
   }
   if (requirements.length === 0) {
-    nudges.push({ id: "no-requirements", message: "Add at least one requirement." });
+    nudges.push({ id: "no-requirements", message: t("Add at least one requirement.") });
   }
   if (requirements.length > 0 && criteria.length === 0) {
     nudges.push({
       id: "no-criteria",
-      message: "Add acceptance criteria so requirements can be verified.",
+      message: t("Add acceptance criteria so requirements can be verified."),
     });
   }
   for (const req of requirements) {
@@ -167,18 +168,18 @@ export function computeNudges(manifest: SpecManifest): Nudge[] {
     if (!linked) {
       nudges.push({
         id: `uncovered-${req.id}`,
-        message: `${req.id} has no linked acceptance criterion.`,
+        message: t("{id} has no linked acceptance criterion.", { id: req.id }),
       });
     }
   }
   for (const req of requirements) {
     if (!req.text.trim()) {
-      nudges.push({ id: `empty-req-${req.id}`, message: `${req.id} has no description yet.` });
+      nudges.push({ id: `empty-req-${req.id}`, message: t("{id} has no description yet.", { id: req.id }) });
     }
   }
   for (const ac of criteria) {
     if ((ac.req_refs ?? []).length === 0) {
-      nudges.push({ id: `unlinked-${ac.id}`, message: `${ac.id} isn't linked to a requirement.` });
+      nudges.push({ id: `unlinked-${ac.id}`, message: t("{id} isn't linked to a requirement.", { id: ac.id }) });
     }
   }
   const openQuestions = manifest.open_questions ?? [];
@@ -186,7 +187,7 @@ export function computeNudges(manifest: SpecManifest): Nudge[] {
   if (unresolved.length > 0) {
     nudges.push({
       id: "open-questions",
-      message: `${unresolved.length} open question${unresolved.length === 1 ? "" : "s"} still unresolved.`,
+      message: unresolved.length === 1 ? t("{count} open question still unresolved.", { count: unresolved.length }) : t("{count} open questions still unresolved.", { count: unresolved.length }),
     });
   }
   return nudges;
@@ -223,16 +224,16 @@ export function computeChecklist(manifest: SpecManifest): ChecklistItem[] {
   const criteria = manifest.acceptance_criteria ?? [];
   const coverage = computeCoverage(manifest);
   return [
-    { id: "goal", label: "Goal is filled in", done: manifest.name.trim().length > 0 },
-    { id: "requirements", label: "At least one requirement", done: requirements.length > 0 },
+    { id: "goal", label: t("Goal is filled in"), done: manifest.name.trim().length > 0 },
+    { id: "requirements", label: t("At least one requirement"), done: requirements.length > 0 },
     {
       id: "criteria",
-      label: "At least one acceptance criterion",
+      label: t("At least one acceptance criterion"),
       done: criteria.length > 0,
     },
     {
       id: "coverage",
-      label: "Every requirement has a linked acceptance criterion",
+      label: t("Every requirement has a linked acceptance criterion"),
       done: requirements.length > 0 && coverage.satisfied === coverage.total,
     },
   ];

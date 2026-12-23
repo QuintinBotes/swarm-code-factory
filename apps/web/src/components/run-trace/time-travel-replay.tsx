@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useReplayRun } from "@/lib/api/observability";
 import type { ReplayRunResult } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface TimeTravelReplayProps {
@@ -52,7 +53,7 @@ export function TimeTravelReplay({ runId, client = apiClient }: TimeTravelReplay
         onClick={() => setOpen((value) => !value)}
       >
         <GitCompareArrows aria-hidden className="h-4 w-4" />
-        Time-travel replay
+        {t("Time-travel replay")}
       </Button>
 
       {open ? (
@@ -64,14 +65,14 @@ export function TimeTravelReplay({ runId, client = apiClient }: TimeTravelReplay
             htmlFor="replay-objective"
             className="mb-1.5 block text-xs font-medium text-muted-foreground"
           >
-            Objective that produced this run
+            {t("Objective that produced this run")}
           </label>
           <div className="flex gap-2">
             <input
               id="replay-objective"
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
-              placeholder="e.g. Fix the flaky retry test"
+              placeholder={t("e.g. Fix the flaky retry test")}
               className="h-9 flex-1 rounded-md border border-input bg-background px-2.5 text-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <Button
@@ -80,14 +81,14 @@ export function TimeTravelReplay({ runId, client = apiClient }: TimeTravelReplay
               onClick={onRun}
               disabled={!objective.trim() || replay.isPending}
             >
-              {replay.isPending ? "Replaying…" : "Run"}
+              {replay.isPending ? t("Replaying…") : t("Run")}
             </Button>
           </div>
 
           {replay.data ? <ReplayResultBanner result={replay.data} /> : null}
           {replay.isError ? (
             <p role="alert" className="mt-2 text-xs text-danger">
-              Couldn&apos;t replay this run — please try again.
+              {t("Couldn't replay this run — please try again.")}
             </p>
           ) : null}
         </div>
@@ -109,13 +110,18 @@ function ReplayResultBanner({ result }: { result: ReplayRunResult }) {
       )}
     >
       <p className="font-medium">
-        {result.diverged ? "Diverged from the recorded run" : "Reproduced the recorded run"}
+        {result.diverged ? t("Diverged from the recorded run") : t("Reproduced the recorded run")}
       </p>
       <p className="mt-0.5 text-muted-foreground">
-        {matched}/{result.steps.length} calls matched
-        {result.divergence
-          ? ` — first drift at ${result.divergence.boundary} call #${result.divergence.index}`
-          : ""}
+        {result.divergence ? t(
+          "{matched}/{count} calls matched — first drift at {boundary} call #{index}",
+          {
+            matched,
+            count: result.steps.length,
+            boundary: result.divergence.boundary,
+            index: result.divergence.index,
+          },
+        ) : t("{matched}/{count} calls matched", { matched, count: result.steps.length })}
       </p>
     </div>
   );

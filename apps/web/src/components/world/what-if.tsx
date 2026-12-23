@@ -13,6 +13,9 @@ import type {
 } from "@/lib/api/types";
 import { useWorldScenarios } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
 import { useCorrection } from "./entity-edits";
 import {
   EditDialog,
@@ -50,8 +53,8 @@ export function WhatIf({
   const text = `${factPhrase(fact)} ${object}`;
   return (
     <EditDialog
-      button="What if"
-      ariaLabel={`What if: ${text}`}
+      button={t("What if")}
+      ariaLabel={t("What if: {text}", { text })}
       client={more.client}
     >
       {(form) => (
@@ -93,9 +96,9 @@ function WhatIfForm({
       error={
         form.error ?? (scenarios.isError ? errorDetail(scenarios.error) : null)
       }
-      title="What if"
-      description={`Try "${text}" another way. The fact itself stays as it is.`}
-      submitLabel="See what follows"
+      title={t("What if")}
+      description={t("Try \"{text}\" another way. The fact itself stays as it is.", { text })}
+      submitLabel={t("See what follows")}
       onSubmit={() =>
         onSubmit(async (api) => {
           const scenario = scenarioId
@@ -119,20 +122,20 @@ function WhatIfForm({
       }
     >
       <SelectField
-        label="What if"
+        label={t("What if")}
         value={action}
         options={[
-          ["withdraw", "this weren't so"],
-          ["change", "it said something else"],
+          ["withdraw", t("this weren't so")],
+          ["change", t("it said something else")],
         ]}
         onChange={setAction}
       />
       {action === "change" ? fields : null}
       <SelectField
-        label="In which scenario"
+        label={t("In which scenario")}
         value={scenarioId}
         options={[
-          ["", "a new one"],
+          ["", t("a new one")],
           ...(scenarios.data?.items ?? [])
             .filter(({ can_edit }) => can_edit)
             .map((one): [string, string] => [one.id, one.name]),
@@ -141,7 +144,7 @@ function WhatIfForm({
       />
       {scenarioId ? null : (
         <TextField
-          label="Its name"
+          label={t("Its name")}
           value={name}
           onChange={setName}
           required

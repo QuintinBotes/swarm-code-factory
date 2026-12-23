@@ -12,6 +12,7 @@ import type {
   WorkflowTransitionEdge,
   WorkflowValidationIssue,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** Rendered node box size (SVG user units). */
 export const NODE_W = 180;
@@ -155,49 +156,49 @@ export interface NodeKindMeta {
 
 const NODE_KIND_META: Record<WorkflowNodeKind, NodeKindMeta> = {
   initial: {
-    label: "Initial",
+    get label() { return t("Initial"); },
     stroke: "stroke-spark",
     fill: "fill-spark",
     accent: "text-spark",
     dot: "bg-spark",
   },
   human_gate: {
-    label: "Human gate",
+    get label() { return t("Human gate"); },
     stroke: "stroke-warning",
     fill: "fill-warning",
     accent: "text-warning",
     dot: "bg-warning",
   },
   terminal: {
-    label: "Terminal",
+    get label() { return t("Terminal"); },
     stroke: "stroke-muted-foreground",
     fill: "fill-muted-foreground",
     accent: "text-muted-foreground",
     dot: "bg-muted-foreground",
   },
   normal: {
-    label: "State",
+    get label() { return t("State"); },
     stroke: "stroke-border",
     fill: "fill-primary",
     accent: "text-foreground",
     dot: "bg-primary",
   },
   agent: {
-    label: "Agent",
+    get label() { return t("Agent"); },
     stroke: "stroke-primary",
     fill: "fill-primary",
     accent: "text-primary",
     dot: "bg-primary",
   },
   service: {
-    label: "Service",
+    get label() { return t("Service"); },
     stroke: "stroke-border",
     fill: "fill-muted-foreground",
     accent: "text-foreground",
     dot: "bg-muted-foreground",
   },
   human: {
-    label: "Human gate",
+    get label() { return t("Human gate"); },
     stroke: "stroke-warning",
     fill: "fill-warning",
     accent: "text-warning",

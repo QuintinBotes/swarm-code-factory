@@ -11,6 +11,8 @@ import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { DriveKind, KnowledgeSourceSummary } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+
 import { EveryoneCanRead } from "./board-source";
 import { FIELD, RefreshOptions, SOURCES_KEY } from "./web-source";
 
@@ -25,37 +27,43 @@ interface DriveField {
 
 const DRIVES: Record<DriveKind, { label: string; hint: string; fields: DriveField[] }> = {
   webdav: {
-    label: "Nextcloud or another WebDAV server",
-    hint: "One folder and the folders in it.",
+    get label() { return t("Nextcloud or another WebDAV server"); },
+    get hint() { return t("One folder and the folders in it."); },
     fields: [
-      { name: "url", label: "Address of the folder", hint: "https://" },
-      { name: "user", label: "User name", key: "name" },
-      { name: "password", label: "App password", key: "secret" },
+      { name: "url", get label() { return t("Address of the folder"); }, get hint() { return t("https://"); } },
+      { name: "user", get label() { return t("User name"); }, key: "name" },
+      { name: "password", get label() { return t("App password"); }, key: "secret" },
     ],
   },
   s3: {
-    label: "Amazon S3 or another S3 service",
-    hint: "One bucket, or what begins with a prefix in it. Use a key that can only read it.",
+    get label() { return t("Amazon S3 or another S3 service"); },
+    get hint() {
+      return t("One bucket, or what begins with a prefix in it. Use a key that can only read it.");
+    },
     fields: [
-      { name: "url", label: "Address of the service", hint: "https://s3.eu-west-1.amazonaws.com" },
-      { name: "region", label: "Region", hint: "eu-west-1", optional: true },
-      { name: "bucket", label: "Bucket" },
-      { name: "prefix", label: "Prefix", hint: "docs/", optional: true },
-      { name: "access_key", label: "Access key", key: "name" },
-      { name: "secret_key", label: "Secret key", key: "secret" },
+      { name: "url", get label() { return t("Address of the service"); }, get hint() { return t("https://s3.eu-west-1.amazonaws.com"); } },
+      { name: "region", get label() { return t("Region"); }, get hint() { return t("eu-west-1"); }, optional: true },
+      { name: "bucket", get label() { return t("Bucket"); } },
+      { name: "prefix", get label() { return t("Prefix"); }, get hint() { return t("docs/"); }, optional: true },
+      { name: "access_key", get label() { return t("Access key"); }, key: "name" },
+      { name: "secret_key", get label() { return t("Secret key"); }, key: "secret" },
     ],
   },
   notion: {
-    label: "Notion",
-    hint: "The pages that were shared with an internal integration of yours.",
-    fields: [{ name: "token", label: "Integration secret", key: "secret" }],
+    get label() { return t("Notion"); },
+    get hint() {
+      return t("The pages that were shared with an internal integration of yours.");
+    },
+    fields: [{ name: "token", get label() { return t("Integration secret"); }, key: "secret" }],
   },
   gdrive: {
-    label: "Google Drive",
-    hint: "One folder that was shared with a service account, and the folders in it.",
+    get label() { return t("Google Drive"); },
+    get hint() {
+      return t("One folder that was shared with a service account, and the folders in it.");
+    },
     fields: [
-      { name: "folder", label: "Id of the folder", hint: "What follows /folders/ in its address" },
-      { name: "key", label: "Key file of the service account (JSON)", key: "file" },
+      { name: "folder", get label() { return t("Id of the folder"); }, get hint() { return t("What follows /folders/ in its address"); } },
+      { name: "key", get label() { return t("Key file of the service account (JSON)"); }, key: "file" },
     ],
   },
 };
@@ -76,7 +84,7 @@ function Fields({
     <div key={name} className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
       <label htmlFor={`${id}-${name}`} className="text-sm font-medium text-foreground">
         {label}
-        {optional ? <span className="font-normal text-muted-foreground"> (optional)</span> : null}
+        {optional ? <span className="font-normal text-muted-foreground">{" "}{t("(optional)")}</span> : null}
       </label>
       {key === "file" ? (
         <input
@@ -152,16 +160,20 @@ export function DriveSourceForm({ client }: { client: ScfApiClient }) {
     >
       <div className="flex w-full flex-col gap-1">
         <h3 id="knowledge-drive-source" className="text-sm font-medium text-foreground">
-          Add a shared drive or cloud storage
+          {t("Add a shared drive or cloud storage")}
         </h3>
         <p className="text-xs text-muted-foreground">
-          {kind ? DRIVES[kind].hint : "The documents in a folder, a bucket or a Notion workspace."}{" "}
-          SCF only reads.
+          {t(
+            "{hint} SCF only reads.",
+            {
+              hint: kind ? DRIVES[kind].hint : t("The documents in a folder, a bucket or a Notion workspace."),
+            },
+          )}
         </p>
       </div>
       <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
         <label htmlFor="knowledge-drive-kind" className="text-sm font-medium text-foreground">
-          Service
+          {t("Service")}
         </label>
         <select
           id="knowledge-drive-kind"
@@ -176,7 +188,7 @@ export function DriveSourceForm({ client }: { client: ScfApiClient }) {
           required
           className={FIELD}
         >
-          <option value="">Choose a service</option>
+          <option value="">{t("Choose a service")}</option>
           {KINDS.map((value) => (
             <option key={value} value={value}>
               {DRIVES[value].label}
@@ -201,7 +213,7 @@ export function DriveSourceForm({ client }: { client: ScfApiClient }) {
               htmlFor="knowledge-drive-refresh"
               className="text-sm font-medium text-foreground"
             >
-              Read the drive again
+              {t("Read the drive again")}
             </label>
             <select
               id="knowledge-drive-refresh"
@@ -220,14 +232,14 @@ export function DriveSourceForm({ client }: { client: ScfApiClient }) {
             aria-busy={check.isPending}
             onClick={() => check.mutate()}
           >
-            {check.isPending ? "Checking…" : "Check"}
+            {check.isPending ? t("Checking…") : t("Check")}
           </Button>
           <Button
             type="submit"
             disabled={!complete || !agreed || create.isPending}
             aria-busy={create.isPending}
           >
-            {create.isPending ? "Adding…" : "Add drive"}
+            {create.isPending ? t("Adding…") : t("Add drive")}
           </Button>
         </>
       ) : null}
@@ -239,10 +251,10 @@ export function DriveSourceForm({ client }: { client: ScfApiClient }) {
         ) : check.data ? (
           <div className="text-muted-foreground">
             {check.data.names.length === 0 ? (
-              "SCF can get in, and found no document it can read."
+              t("SCF can get in, and found no document it can read.")
             ) : (
               <>
-                SCF can get in. The first documents:
+                {t("SCF can get in. The first documents:")}
                 <ul className="list-disc pl-5">
                   {check.data.names.map((name, index) => (
                     <li key={index} className="break-all">
@@ -255,7 +267,7 @@ export function DriveSourceForm({ client }: { client: ScfApiClient }) {
           </div>
         ) : create.data ? (
           <span className="text-muted-foreground">
-            Added {create.data.name}. Its row shows how the first sync goes.
+            {t("Added {name}. Its row shows how the first sync goes.", { name: create.data.name })}
           </span>
         ) : null}
       </div>
@@ -294,18 +306,18 @@ export function DriveKey({
         variant="ghost"
         size="sm"
         aria-expanded={open}
-        aria-label={`Change the key of ${source.name}`}
+        aria-label={t("Change the key of {name}", { name: source.name })}
         onClick={() => {
           setOpen(!open);
           setValues({});
           change.reset();
         }}
       >
-        Change key
+        {t("Change key")}
       </Button>
       {open ? (
         <form
-          aria-label={`New key of ${source.name}`}
+          aria-label={t("New key of {name}", { name: source.name })}
           onSubmit={save}
           className="mt-1 flex min-w-56 flex-col gap-2"
         >
@@ -316,7 +328,7 @@ export function DriveKey({
             onChange={(name, value) => setValues((before) => ({ ...before, [name]: value }))}
           />
           <Button type="submit" size="sm" disabled={change.isPending}>
-            {change.isPending ? "Saving…" : "Save key"}
+            {change.isPending ? t("Saving…") : t("Save key")}
           </Button>
         </form>
       ) : null}
@@ -326,7 +338,7 @@ export function DriveKey({
             {errorDetail(change.error)}
           </span>
         ) : change.isSuccess ? (
-          <span className="text-muted-foreground">Saved. The next sync uses it.</span>
+          <span className="text-muted-foreground">{t("Saved. The next sync uses it.")}</span>
         ) : null}
       </div>
     </div>

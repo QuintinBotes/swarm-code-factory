@@ -2,6 +2,7 @@ import { CheckSquare, FileText, ListChecks } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
 import type { PostmortemView } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { humanize } from "./incident-meta";
@@ -112,14 +113,14 @@ export function PostmortemPanel({
         role="alert"
         className="flex flex-col items-start gap-2 rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
       >
-        Couldn&apos;t load the postmortem.
+        {t("Couldn't load the postmortem.")}
         {onRetry ? (
           <button
             type="button"
             onClick={onRetry}
             className="rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Retry
+            {t("Retry")}
           </button>
         ) : null}
       </div>
@@ -132,10 +133,9 @@ export function PostmortemPanel({
         className="flex flex-col items-center gap-2 rounded-md border border-dashed border-border p-8 text-center"
       >
         <FileText className="h-7 w-7 text-muted-foreground" />
-        <p className="text-sm font-medium text-foreground">No postmortem yet</p>
+        <p className="text-sm font-medium text-foreground">{t("No postmortem yet")}</p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          A postmortem — root cause, timeline recap and action items — is
-          generated once the incident is resolved.
+          {t("A postmortem — root cause, timeline recap and action items — is generated once the incident is resolved.")}
         </p>
       </div>
     );
@@ -157,7 +157,7 @@ export function PostmortemPanel({
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
           >
             <CheckSquare className="h-3.5 w-3.5" />
-            {publishing ? "Publishing…" : "Publish postmortem"}
+            {publishing ? t("Publishing…") : t("Publish postmortem")}
           </button>
         ) : null}
       </div>
@@ -165,21 +165,21 @@ export function PostmortemPanel({
       {postmortem.root_cause ? (
         <div className="rounded-md border border-border bg-card p-3">
           <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Root cause
+            {t("Root cause")}
           </p>
           <p className="mt-1 text-sm text-foreground">{postmortem.root_cause}</p>
         </div>
       ) : null}
 
-      <section aria-label="Postmortem writeup" className="rounded-md border border-border bg-card p-4">
+      <section aria-label={t("Postmortem writeup")} className="rounded-md border border-border bg-card p-4">
         {renderMarkdown(postmortem.content_md)}
       </section>
 
-      <section aria-label="Action items">
+      <section aria-label={t("Action items")}>
         <div className="flex items-center gap-2">
           <ListChecks className="h-4 w-4 text-muted-foreground" />
           <h3 className="text-sm font-semibold text-foreground">
-            Action items
+            {t("Action items")}
             <span className="ml-1.5 font-normal text-muted-foreground">
               ({actionItems.length})
             </span>
@@ -190,7 +190,7 @@ export function PostmortemPanel({
             data-testid="action-items-empty"
             className="mt-2 text-xs text-muted-foreground"
           >
-            No follow-up tasks were filed from this incident.
+            {t("No follow-up tasks were filed from this incident.")}
           </p>
         ) : (
           <ul className="mt-2 flex flex-wrap gap-2">

@@ -1,5 +1,6 @@
 import type { HTMLAttributes, ReactNode } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 /**
@@ -38,7 +39,7 @@ export interface LoadingProps {
  */
 export function Loading({
   children,
-  label = "Loading…",
+  label = t("Loading…"),
   className,
   "data-testid": testId,
 }: LoadingProps) {

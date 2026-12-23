@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorDetail } from "@/components/world/world-format";
 import { ApiError, type ScfApiClient } from "@/lib/api/client";
 import type { ChatEvent, ChatMessage } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export const chatKeys = {
   conversations: () => ["chat", "conversations"] as const,
@@ -36,7 +37,7 @@ export interface Asked {
   asOf?: string;
 }
 
-const LOST = "The connection was lost. This answer isn't complete.";
+const lost = () => t("The connection was lost. This answer isn't complete.");
 
 function applied(live: Live, event: ChatEvent): Live {
   const { answer } = live;
@@ -123,10 +124,10 @@ export function useAnswer(client: ScfApiClient) {
         if (shown.live) show(applied(shown.live, event));
       }
       if (shown.live?.answer.status !== "running") return shown.live?.answer ?? null;
-      return end("lost", LOST);
+      return end("lost", lost());
     } catch (error) {
       if (stop.signal.aborted) return end("stopped", null);
-      if (shown.live && !(error instanceof ApiError)) return end("lost", LOST);
+      if (shown.live && !(error instanceof ApiError)) return end("lost", lost());
       setLive(null);
       setRefused(errorDetail(error));
       return null;

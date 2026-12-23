@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import scf_db.models  # noqa: F401  (registers all models)
 from scf_contracts import ModelRequest, ModelResponse, ModelStreamEvent
 from scf_db.models import Workspace
+from scf_db.models.world import WorldOpinion, WorldProposal
 from scf_world import (
     FactData,
     InvalidatedReason,
@@ -118,6 +119,37 @@ def make_fact(
         known_on=known_on,
         known_on_precision=Precision.DAY if known_on is not None else Precision.UNKNOWN,
     )
+
+
+def people_decided(
+    session: Session, workspace_id: uuid.UUID, *accepted: bool, kind: str = "fact", at: datetime
+) -> None:
+    """What people decided on suggestions that SCF would have accepted."""
+    for accept in accepted:
+        row = WorldProposal(
+            workspace_id=workspace_id,
+            kind=kind,
+            payload={"identity": uuid.uuid4().hex},
+            status="accepted" if accept else "rejected",
+            proposer_kind="agent",
+            proposer="agent-7",
+            gate={"decision": "auto", "threshold": 0.85, "reasons": []},
+            decided_by="user:a",
+            decided_at=at,
+            decision_reason="Because.",
+        )
+        session.add(row)
+        session.flush()
+        session.add(
+            WorldOpinion(
+                workspace_id=workspace_id,
+                proposal_id=row.id,
+                verdict="accept",
+                confidence=0.9,
+                model="m",
+            )
+        )
+    session.commit()
 
 
 @pytest.fixture

@@ -35,6 +35,7 @@ import {
   type AuditEntry,
 } from "@/lib/api/types";
 import { downloadBlob } from "@/lib/download";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { OutcomeBadge, SeverityBadge } from "./audit-badges";
@@ -190,11 +191,11 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
       const ndjson = await client.exportAuditNdjson({ from: query.from, to: query.to });
       const count = ndjson.trim() ? ndjson.trim().split("\n").length : 0;
       downloadBlob(new Blob([ndjson], { type: "application/x-ndjson" }), "audit-export.ndjson");
-      const message = `Exported ${count} ${count === 1 ? "entry" : "entries"} as NDJSON.`;
+      const message = count === 1 ? t("Exported {count} entry as NDJSON.", { count }) : t("Exported {count} entries as NDJSON.", { count });
       setStatus(message);
       toast.success(message);
     } catch {
-      const message = "Export failed — please try again.";
+      const message = t("Export failed — please try again.");
       setStatus(message);
       toast.error(message);
     } finally {
@@ -208,14 +209,20 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
     verify.mutate(undefined, {
       onSuccess: (result) => {
         const message = result.ok
-          ? `Chain verified — ${result.entries_checked} entries intact.`
-          : `Chain integrity broken at entry #${result.broken_at_seq}.`;
+          ? t(
+            "Chain verified — {entries_checked} entries intact.",
+            { entries_checked: result.entries_checked },
+          )
+          : t(
+            "Chain integrity broken at entry #{broken_at_seq}.",
+            { broken_at_seq: String(result.broken_at_seq) },
+          );
         setStatus(message);
         if (result.ok) toast.success(message);
         else toast.error(message);
       },
       onError: () => {
-        const message = "Couldn't verify the chain right now.";
+        const message = t("Couldn't verify the chain right now.");
         setStatus(message);
         toast.error(message);
       },
@@ -271,16 +278,16 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
     () => [
       {
         id: "audit-export",
-        label: "Export audit log (NDJSON)",
-        group: "Audit",
+        label: t("Export audit log (NDJSON)"),
+        group: t("Audit"),
         icon: <Download />,
         shortcut: "E",
         run: () => void exportRef.current(),
       },
       {
         id: "audit-verify",
-        label: "Verify audit chain",
-        group: "Audit",
+        label: t("Verify audit chain"),
+        group: t("Audit"),
         icon: <ShieldCheck />,
         shortcut: "V",
         run: () => verifyRef.current(),
@@ -299,7 +306,7 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
     <div
       data-testid="audit-view"
       role="region"
-      aria-label="Audit log"
+      aria-label={t("Audit log")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full flex-col gap-4 outline-none"
@@ -310,18 +317,17 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
           <div className="flex items-center gap-3">
             <h1 className="flex items-center gap-2 font-display text-xl font-semibold tracking-tight">
               <ScrollText aria-hidden className="h-5 w-5 text-primary" />
-              Audit log
+              {t("Audit log")}
             </h1>
             <span
               data-testid="audit-count"
               className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
             >
-              {countLabel} shown
+              {t("{countLabel} shown", { countLabel })}
             </span>
           </div>
           <p className="text-sm text-muted-foreground">
-            Immutable, hash-chained record of every action. Read-only and
-            secret-redacted.
+            {t("Immutable, hash-chained record of every action. Read-only and secret-redacted.")}
           </p>
         </div>
 
@@ -338,13 +344,13 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
             >
               <ShieldCheck aria-hidden className="h-3.5 w-3.5" />
               {verdict.ok
-                ? `Chain intact (${verdict.entries_checked})`
-                : `Broken at #${verdict.broken_at_seq}`}
+                ? t("Chain intact ({entries_checked})", { entries_checked: verdict.entries_checked })
+                : t("Broken at #{broken_at_seq}", { broken_at_seq: String(verdict.broken_at_seq) })}
             </span>
           ) : null}
           <Button variant="outline" onClick={onVerify} disabled={verify.isPending}>
             <ShieldCheck aria-hidden className="h-4 w-4" />
-            {verify.isPending ? "Verifying…" : "Verify chain"}
+            {verify.isPending ? t("Verifying…") : t("Verify chain")}
           </Button>
           <Button
             data-testid="export-ndjson"
@@ -352,7 +358,7 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
             disabled={exporting}
           >
             <Download aria-hidden className="h-4 w-4" />
-            {exporting ? "Exporting…" : "Export"}
+            {exporting ? t("Exporting…") : t("Export")}
           </Button>
         </div>
       </header>
@@ -375,8 +381,8 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
                   setCommittedSearch(searchDraft.trim());
                 }
               }}
-              aria-label="Search audit log"
-              placeholder="Search actor, reason, details…"
+              aria-label={t("Search audit log")}
+              placeholder={t("Search actor, reason, details…")}
               className="h-9 w-full rounded-md border border-border bg-background pl-8 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
@@ -390,7 +396,7 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
               className="text-muted-foreground"
             >
               <X aria-hidden className="h-3.5 w-3.5" />
-              Clear
+              {t("Clear")}
             </Button>
           ) : null}
         </div>
@@ -398,45 +404,45 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <ListFilter aria-hidden className="h-3.5 w-3.5" />
-            Filters
+            {t("Filters")}
           </span>
           <FilterSelect
-            label="Action"
+            label={t("Action")}
             value={selects.action}
             options={actionOptions}
             format={actionLabel}
             onChange={(value) => setSelect("action", value)}
           />
           <FilterSelect
-            label="Actor type"
+            label={t("Actor type")}
             value={selects.actor_type}
             options={actorTypeOptions}
             format={(v) => actorTypeMeta(v).label}
             onChange={(value) => setSelect("actor_type", value)}
           />
           <FilterSelect
-            label="Resource"
+            label={t("Resource")}
             value={selects.target_type}
             options={resourceOptions}
             format={humanize}
             onChange={(value) => setSelect("target_type", value)}
           />
           <FilterSelect
-            label="Outcome"
+            label={t("Outcome")}
             value={selects.outcome}
             options={outcomeOptions}
             format={humanize}
             onChange={(value) => setSelect("outcome", value)}
           />
           <FilterSelect
-            label="Severity"
+            label={t("Severity")}
             value={selects.severity}
             options={severityOptions}
             format={humanize}
             onChange={(value) => setSelect("severity", value)}
           />
           <FilterSelect
-            label="Time"
+            label={t("Time")}
             value={timeRange}
             options={TIME_PRESETS.map((p) => p.value)}
             format={(v) => TIME_PRESETS.find((p) => p.value === v)?.label ?? v}
@@ -471,12 +477,12 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
             <table className="w-full min-w-[52rem] border-collapse text-sm">
               <thead className="sticky top-0 z-10 bg-card">
                 <tr className="border-b border-border text-left text-xs uppercase tracking-wide text-muted-foreground">
-                  <Th>Time</Th>
-                  <Th>Actor</Th>
-                  <Th>Action</Th>
-                  <Th>Resource</Th>
-                  <Th>Outcome</Th>
-                  <Th>Severity</Th>
+                  <Th>{t("Time")}</Th>
+                  <Th>{t("Actor")}</Th>
+                  <Th>{t("Action")}</Th>
+                  <Th>{t("Resource")}</Th>
+                  <Th>{t("Outcome")}</Th>
+                  <Th>{t("Severity")}</Th>
                 </tr>
               </thead>
               <tbody>
@@ -499,7 +505,7 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
                   onClick={() => void listQuery.fetchNextPage()}
                   disabled={listQuery.isFetchingNextPage}
                 >
-                  {listQuery.isFetchingNextPage ? "Loading…" : "Load more"}
+                  {listQuery.isFetchingNextPage ? t("Loading…") : t("Load more")}
                 </Button>
               </div>
             ) : null}
@@ -620,7 +626,7 @@ function FilterSelect({
             : "border-border",
         )}
       >
-        {includeAll ? <option value="">{label}: all</option> : null}
+        {includeAll ? <option value="">{t("{label}: all", { label })}</option> : null}
         {options.map((option) => (
           <option key={option} value={option}>
             {includeAll ? `${label}: ` : ""}
@@ -662,15 +668,15 @@ function ErrorState({ onRetry }: { onRetry: () => void }) {
       <ScrollText aria-hidden className="h-8 w-8 text-muted-foreground" />
       <div className="flex flex-col gap-1">
         <p className="text-sm font-medium text-foreground">
-          The audit log is unavailable
+          {t("The audit log is unavailable")}
         </p>
         <p className="text-xs text-muted-foreground">
-          We couldn&apos;t load audit entries just now.
+          {t("We couldn't load audit entries just now.")}
         </p>
       </div>
       <Button variant="outline" size="sm" onClick={onRetry}>
         <RotateCw aria-hidden className="h-3.5 w-3.5" />
-        Retry
+        {t("Retry")}
       </Button>
     </div>
   );
@@ -684,14 +690,14 @@ function EmptyFiltered({ onClear }: { onClear: () => void }) {
     >
       <ListFilter aria-hidden className="h-8 w-8 text-muted-foreground" />
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">No matching entries</p>
+        <p className="text-sm font-medium text-foreground">{t("No matching entries")}</p>
         <p className="text-xs text-muted-foreground">
-          No audit activity matches these filters.
+          {t("No audit activity matches these filters.")}
         </p>
       </div>
       <Button variant="outline" size="sm" onClick={onClear}>
         <X aria-hidden className="h-3.5 w-3.5" />
-        Clear filters
+        {t("Clear filters")}
       </Button>
     </div>
   );
@@ -705,10 +711,9 @@ function EmptyAudit() {
     >
       <ScrollText aria-hidden className="h-8 w-8 text-muted-foreground" />
       <div className="flex flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">No audit activity yet</p>
+        <p className="text-sm font-medium text-foreground">{t("No audit activity yet")}</p>
         <p className="text-xs text-muted-foreground">
-          Actions across the workspace — agent runs, approvals, secret access —
-          will appear here as they happen.
+          {t("Actions across the workspace — agent runs, approvals, secret access — will appear here as they happen.")}
         </p>
       </div>
     </div>

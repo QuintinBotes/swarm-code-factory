@@ -14,6 +14,7 @@ import { documentName, errorDetail, formatTimestamp } from "@/components/world/w
 import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary, WorldDocumentOut } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export const FIELD =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -25,13 +26,13 @@ const INDEXING_POLL_MS = 3000;
 
 /** What a document's state means, in words. */
 const STATES: Record<string, string> = {
-  pending: "Waiting to be read",
-  waiting: "Waiting for tomorrow's limit",
-  running: "Being read",
-  done: "Read for facts",
-  failed: "Could not be read",
-  cancelled: "Replaced before it was read",
-  unread: "Reading is off",
+  get pending() { return t("Waiting to be read"); },
+  get waiting() { return t("Waiting for tomorrow's limit"); },
+  get running() { return t("Being read"); },
+  get done() { return t("Read for facts"); },
+  get failed() { return t("Could not be read"); },
+  get cancelled() { return t("Replaced before it was read"); },
+  get unread() { return t("Reading is off"); },
 };
 
 /** Members and admins: a file, or pasted text. */
@@ -68,16 +69,15 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
     >
       <div className="flex flex-col gap-1">
         <h3 id="knowledge-add" className={LABEL}>
-          Add a document
+          {t("Add a document")}
         </h3>
         <p className="text-xs text-muted-foreground">
-          A text, Markdown, HTML, CSV, PDF, Word, PowerPoint or Excel file, or pasted text. Everyone
-          in this workspace can find it. Only the text of a file is kept.
+          {t("A text, Markdown, HTML, CSV, PDF, Word, PowerPoint or Excel file, or pasted text. Everyone in this workspace can find it. Only the text of a file is kept.")}
         </p>
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor="knowledge-add-file" className={LABEL}>
-          File
+          {t("File")}
         </label>
         <input
           key={added}
@@ -92,7 +92,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
         <>
           <div className="flex flex-col gap-1">
             <label htmlFor="knowledge-add-text" className={LABEL}>
-              Or text
+              {t("Or text")}
             </label>
             <textarea
               id="knowledge-add-text"
@@ -104,7 +104,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           </div>
           <div className="flex flex-col gap-1">
             <label htmlFor="knowledge-add-title" className={LABEL}>
-              Title (optional)
+              {t("Title (optional)")}
             </label>
             <input
               id="knowledge-add-title"
@@ -122,7 +122,7 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
         disabled={!ready || add.isPending}
         aria-busy={add.isPending}
       >
-        {add.isPending ? "Adding…" : "Add document"}
+        {add.isPending ? t("Adding…") : t("Add document")}
       </Button>
       <div aria-live="polite" className="text-xs">
         {add.isError ? (
@@ -131,8 +131,10 @@ export function AddDocument({ client }: { client: ScfApiClient }) {
           </span>
         ) : add.isSuccess ? (
           <span className="text-muted-foreground">
-            {documentName(add.data.document)}{" "}
-            {add.data.created ? "is added. Search finds it in a moment." : "is here already."}
+            {add.data.created ? t(
+              "{document} is added. Search finds it in a moment.",
+              { document: documentName(add.data.document) },
+            ) : t("{document} is here already.", { document: documentName(add.data.document) })}
           </span>
         ) : null}
       </div>
@@ -175,25 +177,25 @@ export function Library({
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap gap-3">
         <Choice
-          label="Source"
+          label={t("Source")}
           value={filters.source}
           options={sources.map((source) => [source.id, source.name])}
           onChange={(value) => change("source", value)}
         />
         <Choice
-          label="Kind"
+          label={t("Kind")}
           value={filters.kind}
           options={kinds.map((kind) => [kind, kind])}
           onChange={(value) => change("kind", value)}
         />
         <Choice
-          label="State"
+          label={t("State")}
           value={filters.status}
           options={Object.entries(STATES)}
           onChange={(value) => change("status", value)}
         />
         <label className={`flex flex-col gap-1 ${LABEL}`}>
-          Name
+          {t("Name")}
           <input
             type="search"
             value={filters.q}
@@ -203,15 +205,14 @@ export function Library({
         </label>
       </div>
       <p className="text-xs text-muted-foreground">
-        Files of a source are listed once reading it for facts is switched on. Search finds them
-        either way.
+        {t("Files of a source are listed once reading it for facts is switched on. Search finds them either way.")}
       </p>
       {documents.isError ? (
         <p role="alert" className="text-sm text-danger">
           {errorDetail(documents.error)}
         </p>
       ) : documents.isSuccess && items.length === 0 ? (
-        <p className="text-sm text-muted-foreground">No documents here.</p>
+        <p className="text-sm text-muted-foreground">{t("No documents here.")}</p>
       ) : (
         <ul className="flex flex-col rounded-lg border border-border bg-card">
           {items.map((document) => (
@@ -228,7 +229,7 @@ export function Library({
             disabled={offset === 0}
             onClick={() => setOffset(Math.max(0, offset - PAGE))}
           >
-            Newer
+            {t("Newer")}
           </Button>
           <Button
             type="button"
@@ -237,7 +238,7 @@ export function Library({
             disabled={next === null}
             onClick={() => setOffset(next ?? 0)}
           >
-            Older
+            {t("Older")}
           </Button>
         </div>
       ) : null}
@@ -260,7 +261,7 @@ function Choice({
     <label className={`flex flex-col gap-1 ${LABEL}`}>
       {label}
       <select value={value} onChange={(event) => onChange(event.target.value)} className={FIELD}>
-        <option value="">All</option>
+        <option value="">{t("All")}</option>
         {options.map(([key, name]) => (
           <option key={key} value={key}>
             {name}
@@ -273,9 +274,9 @@ function Choice({
 
 function Row({ document }: { document: WorldDocumentOut }) {
   const state = document.deleted_at
-    ? "Deleted"
+    ? t("Deleted")
     : document.index_state === "failed"
-      ? `Could not be read: ${document.index_error}`
+      ? t("Could not be read: {index_error}", { index_error: String(document.index_error) })
       : (STATES[document.status] ?? document.status);
   return (
     <li className="flex flex-wrap items-baseline justify-between gap-x-4 border-b border-border px-3 py-2 text-sm last:border-0">
@@ -288,8 +289,11 @@ function Row({ document }: { document: WorldDocumentOut }) {
       <span className="text-xs text-muted-foreground">
         {document.index_state === "pending" && !document.deleted_at
           ? document.index_error
-            ? `Not in search yet (${document.index_error}), tried again soon · `
-            : "Not in search yet · "
+            ? t(
+              "Not in search yet ({index_error}), tried again soon · ",
+              { index_error: document.index_error },
+            )
+            : t("Not in search yet · ")
           : null}
         {state} · {formatTimestamp(document.created_at)}
       </span>

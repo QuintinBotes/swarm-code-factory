@@ -15,7 +15,7 @@
 # The previous release is the newest v* tag before UPGRADE_TO. Until the first
 # release exists it prints "UPGRADE SKIP: ..." and exits 0; set UPGRADE_FROM to
 # any git ref to test from a commit instead. Images are built from each ref's
-# checkout (no release has published images yet, #370).
+# checkout, not pulled: this tests the code, not a release's published images.
 #
 # Env knobs: UPGRADE_FROM, UPGRADE_TO (HEAD), UPGRADE_PROJECT (forge-upgrade),
 # CADDY_HTTP_PORT (18080), CADDY_HTTPS_PORT (18443), UPGRADE_KEEP=1 to leave the

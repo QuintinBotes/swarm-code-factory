@@ -14,6 +14,7 @@ import type {
   SprintDTO,
   TaskDTO,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 /** Sentinel column/lane ids for work that isn't scheduled / grouped. */
 export const NO_SPRINT_ID = "__no_sprint__";
@@ -111,7 +112,7 @@ export function buildRoadmap({
   }));
   columns.push({
     id: NO_SPRINT_ID,
-    label: "No sprint",
+    label: t("No sprint"),
     startsAt: null,
     endsAt: null,
     unscheduled: true,
@@ -123,7 +124,7 @@ export function buildRoadmap({
     .sort((a, b) => a.title.localeCompare(b.title))
     .map((epic) => ({ id: epic.id as string, label: epic.title }));
   if (hasUnepiced || lanes.length === 0) {
-    lanes.push({ id: NO_EPIC_ID, label: "No epic" });
+    lanes.push({ id: NO_EPIC_ID, label: t("No epic") });
   }
 
   const laneIds = new Set(lanes.map((l) => l.id));

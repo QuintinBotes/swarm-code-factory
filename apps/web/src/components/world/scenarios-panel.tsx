@@ -30,6 +30,10 @@ import {
   useWorldVocabulary,
 } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
+
 import { ValueField } from "./entity-edits";
 import { whyOf } from "./entity-profile";
 import { changesToSend, MAX_NAME } from "./what-if";
@@ -81,10 +85,10 @@ export function ScenariosPanel({
           tabIndex={-1}
           className="text-sm font-semibold text-foreground focus:outline-none"
         >
-          What if
+          {t("What if")}
         </h2>
         {canEdit ? (
-          <EditDialog button="Start a scenario" client={client}>
+          <EditDialog button={t("Start a scenario")} client={client}>
             {(form) => (
               <ScenarioForm {...form} scenario={null} time={time} onShow={onShow} />
             )}
@@ -92,31 +96,31 @@ export function ScenariosPanel({
         ) : null}
       </div>
       {scenarios.isLoading ? (
-        <Loading label="Loading scenarios…">
+        <Loading label={t("Loading scenarios…")}>
           <Skeleton className="h-24 w-full" />
         </Loading>
       ) : !items ? (
         <ErrorState
-          title="Scenarios didn't load"
+          title={t("Scenarios didn't load")}
           description={errorDetail(scenarios.error)}
           onRetry={() => void scenarios.refetch()}
         />
       ) : items.length === 0 ? (
         <EmptyState
           icon={<FlaskConical aria-hidden />}
-          title="No scenarios yet"
-          description="A scenario tries changes on the facts, and shows what the rules would add or take away. The facts themselves stay as they are."
+          title={t("No scenarios yet")}
+          description={t("A scenario tries changes on the facts, and shows what the rules would add or take away. The facts themselves stay as they are.")}
         />
       ) : (
         <>
           <SelectField
-            label="Scenario"
+            label={t("Scenario")}
             value={shownId ?? ""}
             options={[
-              ["", "choose one"],
+              ["", t("choose one")],
               ...items.map((one): [string, string] => [
                 one.id,
-                one.owner_name ? `${one.name}, by ${one.owner_name}` : one.name,
+                one.owner_name ? t("{name}, by {owner_name}", { name: one.name, owner_name: one.owner_name }) : one.name,
               ]),
             ]}
             onChange={(id) => onShow(id || null)}
@@ -166,9 +170,9 @@ function ScenarioForm({
   return (
     <EntryForm
       {...form}
-      title={scenario ? "Change the scenario" : "Start a scenario"}
-      description="It starts from the facts as SCF knew them at one moment, and shows what would be so from a moment on."
-      submitLabel={scenario ? "Save" : "Start"}
+      title={scenario ? t("Change the scenario") : t("Start a scenario")}
+      description={t("It starts from the facts as SCF knew them at one moment, and shows what would be so from a moment on.")}
+      submitLabel={scenario ? t("Save") : t("Start")}
       onSubmit={() =>
         onSubmit(async (api) => {
           if (scenario) {
@@ -180,20 +184,20 @@ function ScenarioForm({
       }
     >
       <TextField
-        label="Name"
+        label={t("Name")}
         value={name}
         onChange={setName}
         required
         maxLength={MAX_NAME}
       />
       <TextField
-        label={`Show what is so from (empty: ${scenario ? "as it is" : "now"})`}
+        label={scenario ? t("Show what is so from (empty: as it is)") : t("Show what is so from (empty: now)")}
         type="datetime-local"
         value={at}
         onChange={setAt}
       />
       <TextField
-        label={`Start from what SCF knew at (empty: ${scenario ? "as it is" : "now"})`}
+        label={scenario ? t("Start from what SCF knew at (empty: as it is)") : t("Start from what SCF knew at (empty: now)")}
         type="datetime-local"
         value={asOf}
         onChange={setAsOf}
@@ -229,7 +233,7 @@ function Scenario({
   const [suggested, setSuggested] = useState<number | null>(null);
   if (query.isLoading) {
     return (
-      <Loading label="Loading the scenario…">
+      <Loading label={t("Loading the scenario…")}>
         <Skeleton className="h-40 w-full" />
       </Loading>
     );
@@ -237,7 +241,7 @@ function Scenario({
   if (!query.data) {
     return (
       <ErrorState
-        title="The scenario didn't load"
+        title={t("The scenario didn't load")}
         description={errorDetail(query.error)}
         onRetry={() => void query.refetch()}
       />
@@ -247,29 +251,31 @@ function Scenario({
   return (
     <div className="flex flex-col gap-4">
       <p className="rounded-md border border-warning/40 bg-warning/10 px-4 py-2 text-sm font-medium text-foreground">
-        Scenario: nothing here is real
+        {t("Scenario: nothing here is real")}
       </p>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted-foreground">
-          What is so from {formatTimestamp(scenario.at)} on, as SCF knew it at{" "}
-          {formatTimestamp(scenario.as_of)}
+          {t(
+            "What is so from {at} on, as SCF knew it at {as_of}",
+            { at: formatTimestamp(scenario.at), as_of: formatTimestamp(scenario.as_of) },
+          )}
         </p>
         <div className="flex flex-wrap gap-2">
           {scenario.can_edit ? (
-            <EditDialog button="Rename or change its moments" client={client}>
+            <EditDialog button={t("Rename or change its moments")} client={client}>
               {(form) => (
                 <ScenarioForm {...form} scenario={scenario} onShow={onShow} />
               )}
             </EditDialog>
           ) : null}
           {canSuggest && scenario.changes.length > 0 ? (
-            <EditDialog button="Turn into suggestions" client={client}>
+            <EditDialog button={t("Turn into suggestions")} client={client}>
               {({ onSubmit, ...form }) => (
                 <EntryForm
                   {...form}
-                  title="Turn into suggestions"
-                  description="Each change becomes a suggestion in your name on the Proposals tab. Somebody else decides on each, and nothing changes before that."
-                  submitLabel="Suggest"
+                  title={t("Turn into suggestions")}
+                  description={t("Each change becomes a suggestion in your name on the Proposals tab. Somebody else decides on each, and nothing changes before that.")}
+                  submitLabel={t("Suggest")}
                   onSubmit={() =>
                     onSubmit(async (api) => {
                       const made = await api.suggestWorldScenario(id);
@@ -283,13 +289,13 @@ function Scenario({
             </EditDialog>
           ) : null}
           {scenario.can_edit ? (
-            <EditDialog button="Throw away" client={client}>
+            <EditDialog button={t("Throw away")} client={client}>
               {({ onSubmit, ...form }) => (
                 <EntryForm
                   {...form}
-                  title={`Throw away ${scenario.name}`}
-                  description="It goes for good. The facts are as they were."
-                  submitLabel="Throw away"
+                  title={t("Throw away {name}", { name: scenario.name })}
+                  description={t("It goes for good. The facts are as they were.")}
+                  submitLabel={t("Throw away")}
                   onSubmit={() =>
                     onSubmit(async (api) => {
                       await api.deleteWorldScenario(id);
@@ -307,7 +313,7 @@ function Scenario({
       <p role="status" className="text-sm text-foreground">
         {suggested === null
           ? null
-          : `${suggested} ${suggested === 1 ? "suggestion waits" : "suggestions wait"} on the Proposals tab.`}
+          : suggested === 1 ? t("{suggested} suggestion waits on the Proposals tab.", { suggested }) : t("{suggested} suggestions wait on the Proposals tab.", { suggested })}
       </p>
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <Changes scenario={scenario} client={client} />
@@ -317,11 +323,11 @@ function Scenario({
   );
 }
 
-const ACTIONS = { add: "Add", change: "Change", withdraw: "Take away" };
+const ACTIONS = { get add() { return t("Add"); }, get change() { return t("Change"); }, get withdraw() { return t("Take away"); } };
 
 /** What a change supposes, in words. */
 function supposes({ action, fact, text }: WorldScenarioChangeOut): string {
-  const gone = "words that were removed for good";
+  const gone = t("words that were removed for good");
   if (action === "withdraw") {
     return fact ?? gone;
   }
@@ -350,10 +356,10 @@ function Changes({
           tabIndex={-1}
           className="font-semibold text-foreground focus:outline-none"
         >
-          Changes
+          {t("Changes")}
         </h3>
         {canEdit ? (
-          <EditDialog button="Add a fact" client={client}>
+          <EditDialog button={t("Add a fact")} client={client}>
             {(form) => (
               <AddForm {...form} scenario={scenario} client={client} />
             )}
@@ -362,8 +368,7 @@ function Changes({
       </div>
       {changes.length === 0 ? (
         <p className="text-muted-foreground">
-          No changes yet. To change a fact or take one away, choose “What if”
-          next to it on the Explore tab.
+          {t("No changes yet. To change a fact or take one away, choose “What if” next to it on the Explore tab.")}
         </p>
       ) : (
         <ul className="flex flex-col gap-2">
@@ -396,7 +401,7 @@ function Changes({
                     )
                   }
                 >
-                  Undo
+                  {t("Undo")}
                   <span className="sr-only">: {supposes(change)}</span>
                 </Button>
               ) : null}
@@ -434,9 +439,9 @@ function AddForm({
   return (
     <EntryForm
       {...form}
-      title="Add a fact"
-      description="Only in this scenario. A name that SCF doesn't know is a new thing there."
-      submitLabel="Add"
+      title={t("Add a fact")}
+      description={t("Only in this scenario. A name that SCF doesn't know is a new thing there.")}
+      submitLabel={t("Add")}
       onSubmit={() =>
         onSubmit((api) =>
           api.setWorldScenarioChanges(scenario.id, [
@@ -458,17 +463,17 @@ function AddForm({
       }
     >
       <TextField
-        label="Thing"
+        label={t("Thing")}
         value={subject}
         onChange={setSubject}
         required
         maxLength={512}
       />
       <SelectField
-        label="Relation"
+        label={t("Relation")}
         value={key}
         options={[
-          ["", "in other words"],
+          ["", t("in other words")],
           ...relations.map((one): [string, string] => [one.key, one.label]),
         ]}
         onChange={(next) => {
@@ -479,18 +484,18 @@ function AddForm({
       {relation ? null : (
         <>
           <TextField
-            label="Which words"
+            label={t("Which words")}
             value={words}
             onChange={setWords}
             required
             maxLength={512}
           />
           <SelectField
-            label="It gives"
+            label={t("It gives")}
             value={gives}
             options={[
-              ["thing", "another thing"],
-              ["value", "a value"],
+              ["thing", t("another thing")],
+              ["value", t("a value")],
             ]}
             onChange={setGives}
           />
@@ -500,7 +505,7 @@ function AddForm({
         <ValueField relation={relation} value={value} onChange={setValue} />
       ) : (
         <TextField
-          label="Other thing"
+          label={t("Other thing")}
           value={value}
           onChange={setValue}
           required
@@ -508,12 +513,12 @@ function AddForm({
         />
       )}
       <TextField
-        label="From (year, year-month or year-month-day)"
+        label={t("From (year, year-month or year-month-day)")}
         value={from}
         onChange={setFrom}
       />
       <TextField
-        label="Until (the last year, month or day)"
+        label={t("Until (the last year, month or day)")}
         value={to}
         onChange={setTo}
       />
@@ -538,15 +543,15 @@ function Consequences({
       className="flex flex-col gap-4 rounded-lg border border-border bg-card px-4 py-3 text-sm"
     >
       <h3 id="scenario-result" className="font-semibold text-foreground">
-        What would follow
+        {t("What would follow")}
       </h3>
       {query.isLoading ? (
-        <Loading label="Working out what follows…">
+        <Loading label={t("Working out what follows…")}>
           <Skeleton className="h-24 w-full" />
         </Loading>
       ) : !result ? (
         <ErrorState
-          title="What follows didn't load"
+          title={t("What follows didn't load")}
           description={errorDetail(query.error)}
           onRetry={() => void query.refetch()}
         />
@@ -554,12 +559,12 @@ function Consequences({
         <>
           {result.refused ? (
             <p role="alert" className="text-destructive">
-              SCF can&apos;t work this out. {result.refused}
+              {t("SCF can't work this out. {refused}", { refused: result.refused })}
             </p>
           ) : (
             <>
               {result.problems.length > 0 ? (
-                <Part title="Not worked out">
+                <Part title={t("Not worked out")}>
                   {result.problems.map((problem) => (
                     <li key={problem} className="text-destructive">
                       {problem}
@@ -567,24 +572,24 @@ function Consequences({
                   ))}
                 </Part>
               ) : null}
-              <Facts title="Would be so" facts={result.added} />
-              <Facts title="Would no longer be so" facts={result.gone} />
-              <Part title="New contradictions">
+              <Facts title={t("Would be so")} facts={result.added} />
+              <Facts title={t("Would no longer be so")} facts={result.gone} />
+              <Part title={t("New contradictions")}>
                 {result.conflicts.map(({ kind, detail, facts }, index) => (
                   <li key={`${kind}-${index}`}>
-                    {facts.join(" and ")}
+                    {facts.join(t(" and "))}
                     <span className="block text-muted-foreground">
                       {detail}
                     </span>
                   </li>
                 ))}
               </Part>
-              <Part title="Approved specs that rest on a changed fact">
+              <Part title={t("Approved specs that rest on a changed fact")}>
                 {result.specs.map((spec) => (
                   <li key={`${spec.spec_key}-${spec.version}`}>
                     {spec.name}{" "}
                     <span className="text-muted-foreground">
-                      {spec.spec_key}, version {spec.version}
+                      {t("{spec_key}, version {version}", { spec_key: spec.spec_key, version: spec.version })}
                     </span>
                   </li>
                 ))}
@@ -604,7 +609,7 @@ function Part({ title, children }: { title: string; children: ReactNode[] }) {
     <div className="flex flex-col gap-1">
       <h4 className="font-medium text-foreground">{title}</h4>
       {children.length === 0 ? (
-        <p className="text-muted-foreground">Nothing.</p>
+        <p className="text-muted-foreground">{t("Nothing.")}</p>
       ) : (
         <ul className="flex flex-col gap-1 break-words">{children}</ul>
       )}
@@ -629,8 +634,8 @@ function Facts({
           </span>
           {fact.rule ? (
             <span className="block text-muted-foreground">
-              Because {whyOf(fact.rule)}
-              {fact.because.length > 0 ? `, from: ${fact.because.join("; ")}` : null}
+              {t("Because {rule}", { rule: whyOf(fact.rule) })}
+              {fact.because.length > 0 ? t(", from: {because}", { because: fact.because.join("; ") }) : null}
             </span>
           ) : null}
         </li>
@@ -650,13 +655,16 @@ function Changed({
   return (
     <div className="border-t border-border pt-3">
       <Part
-        title={`What really changed since it started, ${formatTimestamp(startedAt)}`}
+        title={t(
+          "What really changed since it started, {startedAt}",
+          { startedAt: formatTimestamp(startedAt) },
+        )}
       >
         {changed.items.map((change) => (
           <li key={`${change.fact_id}-${change.kind}-${change.occurred_at}`}>
             {changed.things?.[change.fact.subject_id]?.label}{" "}
             {factPhrase(change.fact)}:{" "}
-            {[change.old_value ?? "nothing", change.new_value ?? "nothing"].join(
+            {[change.old_value ?? t("nothing"), change.new_value ?? t("nothing")].join(
               " → ",
             )}{" "}
             <span className="text-muted-foreground">
@@ -666,7 +674,7 @@ function Changed({
         ))}
       </Part>
       {changed.next_cursor ? (
-        <p className="text-muted-foreground">Only the newest are shown.</p>
+        <p className="text-muted-foreground">{t("Only the newest are shown.")}</p>
       ) : null}
     </div>
   );

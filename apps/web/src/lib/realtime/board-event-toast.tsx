@@ -2,6 +2,8 @@
 
 import { useCallback, useRef, useState } from "react";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import type { BoardRealtimeEvent } from "./use-board-realtime";
@@ -21,12 +23,8 @@ const MAX_TOASTS = 3;
  * message, e.g. `task.updated` → "Task updated".
  */
 export function describeBoardEvent(event: BoardRealtimeEvent): string {
-  const label = event.type
-    .split(".")
-    .join(" ")
-    .replace(/_/g, " ")
-    .trim();
-  return label ? label.charAt(0).toUpperCase() + label.slice(1) : "Board update";
+  const label = codeWords(event.type.split(".").join(" ").replace(/_/g, " ").trim());
+  return label ? label.charAt(0).toUpperCase() + label.slice(1) : t("Board update");
 }
 
 export interface UseBoardEventToastsOptions {
@@ -114,7 +112,7 @@ export function BoardEventToastViewport({
             type="button"
             onClick={() => onDismiss(toast.id)}
             className="text-muted-foreground hover:text-foreground"
-            aria-label="Dismiss notification"
+            aria-label={t("Dismiss notification")}
           >
             ×
           </button>

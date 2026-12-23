@@ -13,6 +13,8 @@ import type { ScfApiClient } from "@/lib/api/client";
 import type { FactOut } from "@/lib/api/types";
 import { useCanEditWorld, useWorldDoubtful, useWorldEdit } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
 import { Paged } from "./paged";
 import {
   errorDetail,
@@ -33,10 +35,10 @@ export function DoubtfulPanel({
   return (
     <Paged
       query={facts}
-      name="Low-confidence facts"
+      name={t("Low-confidence facts")}
       icon={<CircleHelp aria-hidden />}
-      emptyTitle="No low-confidence facts"
-      emptyText="Facts recorded with a confidence under 60% show here, to confirm, correct or withdraw."
+      emptyTitle={t("No low-confidence facts")}
+      emptyText={t("Facts recorded with a confidence under 60% show here, to confirm, correct or withdraw.")}
     >
       {(items: FactOut[], pages) => {
         const label = (id: string) =>
@@ -67,7 +69,7 @@ export function DoubtfulPanel({
                   ))}
                   <div className="flex flex-wrap items-center gap-3">
                     <span className="text-muted-foreground">
-                      {formatConfidence(fact.confidence)} sure
+                      {t("{confidence} sure", { confidence: formatConfidence(fact.confidence) })}
                     </span>
                     <Button
                       type="button"
@@ -75,7 +77,7 @@ export function DoubtfulPanel({
                       size="sm"
                       onClick={() => onFocusEntity(fact.subject_id)}
                     >
-                      Open {subject}
+                      {t("Open {subject}", { subject })}
                     </Button>
                     {canEdit ? (
                       <Confirm id={fact.id} said={said} client={client} />
@@ -106,7 +108,7 @@ function Confirm({
       <Button
         type="button"
         size="sm"
-        aria-label={`This is right: ${said}`}
+        aria-label={t("This is right: {said}", { said })}
         disabled={confirm.isPending}
         onClick={() =>
           confirm.mutate((api) => api.confirmWorldFact(id), {
@@ -116,7 +118,7 @@ function Confirm({
           })
         }
       >
-        This is right
+        {t("This is right")}
       </Button>
       {confirm.isError ? (
         <p role="alert" className="text-destructive">

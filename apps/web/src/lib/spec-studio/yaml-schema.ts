@@ -14,6 +14,7 @@
 import { isMap, isPair, isScalar, isSeq, parseDocument, type Document, type ParsedNode } from "yaml";
 
 import { SPEC_STATUSES, type SpecStatus } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export type YamlIssueSeverity = "error" | "warning";
 
@@ -84,13 +85,13 @@ function checkStringList(
   const node = resolveNode(doc, [key]);
   if (node == null) return;
   if (!isSeq(node)) {
-    pushIssue(issues, text, node, `'${key}' must be a list of strings`);
+    pushIssue(issues, text, node, t("'{key}' must be a list of strings", { key }));
     return;
   }
   node.items.forEach((item, index) => {
     const itemNode = item as ParsedNode;
     if (!isScalar(itemNode) || typeof itemNode.value !== "string") {
-      pushIssue(issues, text, itemNode, `${key}[${index}] must be a string`);
+      pushIssue(issues, text, itemNode, t("{key}[{index}] must be a string", { key, index }));
     }
   });
 }
@@ -112,7 +113,7 @@ function checkConstraintList(
   const node = resolveNode(doc, ["constraints"]);
   if (node == null) return;
   if (!isSeq(node)) {
-    pushIssue(issues, text, node, "'constraints' must be a list");
+    pushIssue(issues, text, node, t("'constraints' must be a list"));
     return;
   }
   node.items.forEach((item, index) => {
@@ -126,7 +127,7 @@ function checkConstraintList(
             issues,
             text,
             field ?? itemNode,
-            `constraints[${index}].${key} must be a string`,
+            t("constraints[{index}].{key} must be a string", { index, key }),
           );
         }
       }
@@ -136,7 +137,7 @@ function checkConstraintList(
       issues,
       text,
       itemNode,
-      `constraints[${index}] must be a string or {id, text}`,
+      t("constraints[{index}] must be a string or {id, text}", { index }),
     );
   });
 }
@@ -159,32 +160,32 @@ function checkItemList(
   const node = resolveNode(doc, [key]);
   if (node == null) return;
   if (!isSeq(node)) {
-    pushIssue(issues, text, node, `'${key}' must be a list`);
+    pushIssue(issues, text, node, t("'{key}' must be a list", { key }));
     return;
   }
   node.items.forEach((item, index) => {
     const itemNode = item as ParsedNode;
     if (!isMap(itemNode)) {
-      pushIssue(issues, text, itemNode, `${key}[${index}] must be a mapping`);
+      pushIssue(issues, text, itemNode, t("{key}[{index}] must be a mapping", { key, index }));
       return;
     }
     for (const field of fields) {
       const fieldNode = resolveNode(doc, [key, index, field.key]);
       if (fieldNode == null) {
         if (field.required) {
-          pushIssue(issues, text, itemNode, `${key}[${index}] is missing required field '${field.key}'`);
+          pushIssue(issues, text, itemNode, t("{key}[{index}] is missing required field '{key2}'", { key, index, key2: field.key }));
         }
         continue;
       }
       if (field.kind === "string") {
         if (!isScalar(fieldNode) || typeof fieldNode.value !== "string" || fieldNode.value === "") {
-          pushIssue(issues, text, fieldNode, `${key}[${index}].${field.key} must be a non-empty string`);
+          pushIssue(issues, text, fieldNode, t("{key}[{index}].{key2} must be a non-empty string", { key, index, key2: field.key }));
         } else if (field.key === "id" && collectIds) {
           collectIds.add(String(fieldNode.value));
         }
       } else if (field.kind === "string-array") {
         if (!isSeq(fieldNode)) {
-          pushIssue(issues, text, fieldNode, `${key}[${index}].${field.key} must be a list of strings`);
+          pushIssue(issues, text, fieldNode, t("{key}[{index}].{key2} must be a list of strings", { key, index, key2: field.key }));
         } else if (knownIds) {
           fieldNode.items.forEach((refItem) => {
             const refNode = refItem as ParsedNode;
@@ -193,7 +194,10 @@ function checkItemList(
                 issues,
                 text,
                 refNode,
-                `${key}[${index}].${field.key} references unknown requirement '${refNode.value}'`,
+                t(
+                  "{key}[{index}].{key2} references unknown requirement '{value}'",
+                  { key, index, key2: field.key, value: refNode.value },
+                ),
                 "warning",
               );
             }
@@ -214,7 +218,7 @@ function checkItemList(
 export function validateManifestYaml(text: string): YamlIssue[] {
   const issues: YamlIssue[] = [];
   if (text.trim() === "") {
-    return [{ line: 1, message: "Manifest is empty", severity: "error" }];
+    return [{ line: 1, message: t("Manifest is empty"), severity: "error" }];
   }
 
   const doc = parseDocument(text);
@@ -243,18 +247,18 @@ export function validateManifestYaml(text: string): YamlIssue[] {
 
   const root = doc.contents;
   if (root == null || !isMap(root)) {
-    issues.push({ line: 1, message: "Manifest must be a YAML mapping (object)", severity: "error" });
+    issues.push({ line: 1, message: t("Manifest must be a YAML mapping (object)"), severity: "error" });
     return issues;
   }
 
   const idNode = resolveNode(doc, ["id"]);
   if (idNode == null || !isScalar(idNode) || typeof idNode.value !== "string" || idNode.value === "") {
-    pushIssue(issues, text, idNode ?? root, "'id' is required and must be a non-empty string");
+    pushIssue(issues, text, idNode ?? root, t("'id' is required and must be a non-empty string"));
   }
 
   const nameNode = resolveNode(doc, ["name"]);
   if (nameNode == null || !isScalar(nameNode) || typeof nameNode.value !== "string" || nameNode.value === "") {
-    pushIssue(issues, text, nameNode ?? root, "'name' is required and must be a non-empty string");
+    pushIssue(issues, text, nameNode ?? root, t("'name' is required and must be a non-empty string"));
   }
 
   const statusNode = resolveNode(doc, ["status"]);
@@ -265,7 +269,7 @@ export function validateManifestYaml(text: string): YamlIssue[] {
         issues,
         text,
         statusNode,
-        `'status' must be one of: ${SPEC_STATUSES.join(", ")}`,
+        t("'status' must be one of: {statuses}", { statuses: SPEC_STATUSES.join(", ") }),
       );
     }
   }
@@ -278,7 +282,10 @@ export function validateManifestYaml(text: string): YamlIssue[] {
         issues,
         text,
         executionModeNode,
-        `'execution_mode' must be one of: ${EXECUTION_MODES.join(", ")}`,
+        t(
+          "'execution_mode' must be one of: {modes}",
+          { modes: EXECUTION_MODES.join(", ") },
+        ),
       );
     }
   }
@@ -286,7 +293,7 @@ export function validateManifestYaml(text: string): YamlIssue[] {
   for (const field of NULLABLE_STRING_FIELDS) {
     const node = resolveNode(doc, [field]);
     if (node != null && (!isScalar(node) || (node.value !== null && typeof node.value !== "string"))) {
-      pushIssue(issues, text, node, `'${field}' must be a string or null`);
+      pushIssue(issues, text, node, t("'{field}' must be a string or null", { field }));
     }
   }
 

@@ -32,29 +32,32 @@ import type {
 } from "@/lib/api/types";
 import { worldKeys } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
+
 import { REMOVAL_REASONS, errorDetail } from "./world-format";
 
 const FIELD =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** What else changes, by the table that the API counts. */
-const COUNTED: Record<string, [one: string, many: string]> = {
-  world_evidence: ["quote", "quotes"],
-  world_extraction_drop: ["discarded statement", "discarded statements"],
-  world_proposal: ["suggestion", "suggestions"],
-  world_opinion: ["opinion on a suggestion", "opinions on suggestions"],
-  world_decision: ["decision", "decisions"],
-  world_entity_merge: ["merge reason", "merge reasons"],
-  world_entity: ["name", "names"],
-  world_rule: ["rule", "rules"],
-  world_document: ["stored document", "stored documents"],
-  retrieval_chunk: ["search passage", "search passages"],
-  world_message: ["chat message", "chat messages"],
-  world_conversation: ["chat title", "chat titles"],
-  world_scenario: ["scenario name", "scenario names"],
-  world_scenario_change: ["scenario change", "scenario changes"],
-  world_database_question: ["question to a database", "questions to a database"],
-  retrieval_chunk_past: ["earlier search passage", "earlier search passages"],
+const COUNTED: Record<string, () => [one: string, many: string]> = {
+  world_evidence: () => [t("quote"), t("quotes")],
+  world_extraction_drop: () => [t("discarded statement"), t("discarded statements")],
+  world_proposal: () => [t("suggestion"), t("suggestions")],
+  world_opinion: () => [t("opinion on a suggestion"), t("opinions on suggestions")],
+  world_decision: () => [t("decision"), t("decisions")],
+  world_entity_merge: () => [t("merge reason"), t("merge reasons")],
+  world_entity: () => [t("name||counted"), t("names||counted")],
+  world_rule: () => [t("rule"), t("rules")],
+  world_document: () => [t("stored document"), t("stored documents")],
+  retrieval_chunk: () => [t("search passage"), t("search passages")],
+  world_message: () => [t("chat message"), t("chat messages")],
+  world_conversation: () => [t("chat title"), t("chat titles")],
+  world_scenario: () => [t("scenario name"), t("scenario names")],
+  world_scenario_change: () => [t("scenario change"), t("scenario changes")],
+  world_database_question: () => [t("question to a database"), t("questions to a database")],
+  retrieval_chunk_past: () => [t("earlier search passage"), t("earlier search passages")],
 };
 
 function says(fact: WorldRemovalFactOut): string {
@@ -118,20 +121,19 @@ export function RemoveFactDialog({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Remove this fact for good?</DialogTitle>
+          <DialogTitle>{t("Remove this fact for good?")}</DialogTitle>
           <DialogDescription>
-            Its words are erased and can&apos;t be brought back. A record stays
-            of who removed it, when, and the kind of reason.
+            {t("Its words are erased and can't be brought back. A record stays of who removed it, when, and the kind of reason.")}
           </DialogDescription>
         </DialogHeader>
         {preview.isError ? (
           <ErrorState
-            title="What would be removed didn't load"
+            title={t("What would be removed didn't load")}
             description={errorDetail(preview.error)}
             onRetry={() => void preview.refetch()}
           />
         ) : !preview.data ? (
-          <Loading label="Finding what would be removed…">
+          <Loading label={t("Finding what would be removed…")}>
             <Skeleton className="h-24 w-full" />
           </Loading>
         ) : (
@@ -156,23 +158,20 @@ export function RemoveFactDialog({
             />
             <section className="flex flex-col gap-1">
               <h3 className="font-semibold">
-                This can&apos;t be undone, and it doesn&apos;t reach
+                {t("This can't be undone, and it doesn't reach")}
               </h3>
               <ul className="list-disc pl-5 text-muted-foreground">
                 <li>
-                  older backups, which still hold the words: restoring one
-                  brings them back
+                  {t("older backups, which still hold the words: restoring one brings them back")}
                 </li>
-                <li>the original document, which its owner has to change</li>
+                <li>{t("the original document, which its owner has to change")}</li>
                 <li>
-                  records of past agent work that used the fact (run
-                  transcripts, pull requests and logs), and what the model
-                  provider keeps
+                  {t("records of past agent work that used the fact (run transcripts, pull requests and logs), and what the model provider keeps")}
                 </li>
               </ul>
             </section>
             <label className="flex flex-col gap-1 font-medium">
-              Reason
+              {t("Reason")}
               <select
                 required
                 value={reason}
@@ -181,7 +180,7 @@ export function RemoveFactDialog({
                 }
                 className={FIELD}
               >
-                <option value="">Choose a reason</option>
+                <option value="">{t("Choose a reason")}</option>
                 {Object.entries(REMOVAL_REASONS).map(([kind, label]) => (
                   <option key={kind} value={kind}>
                     {label}
@@ -190,7 +189,7 @@ export function RemoveFactDialog({
               </select>
             </label>
             <label className="flex flex-col gap-1 font-medium">
-              Type “remove” to confirm
+              {t("Type “remove” to confirm")}
               <input
                 type="text"
                 autoComplete="off"
@@ -203,15 +202,15 @@ export function RemoveFactDialog({
             {remove.isError ? (
               <p role="alert" className="text-danger">
                 {errorDetail(remove.error)}
-                {newPreview(remove.error) ? ". Check the list again." : null}
+                {newPreview(remove.error) ? t(". Check the list again.") : null}
               </p>
             ) : null}
             <div className="flex justify-end gap-2">
               <Button type="button" variant="outline" onClick={onClose}>
-                Cancel
+                {t("Cancel")}
               </Button>
               <Button type="submit" variant="destructive" disabled={!ready}>
-                Remove for good
+                {t("Remove for good")}
               </Button>
             </div>
           </form>
@@ -240,14 +239,15 @@ function WhatGoes({
   ].sort((a, b) => a.id.localeCompare(b.id));
   const others = Object.entries(COUNTED)
     .filter(([table]) => preview.counts[table])
-    .map(([table, [one, many]]) => {
+    .map(([table, names]) => {
+      const [one, many] = names();
       const count = preview.counts[table];
       return `${count} ${count === 1 ? one : many}`;
     });
   return (
     <>
       <section className="flex flex-col gap-1">
-        <h3 className="font-semibold">What goes</h3>
+        <h3 className="font-semibold">{t("What goes")}</h3>
         <ul className="max-h-40 list-disc overflow-y-auto pl-5">
           {goes.map((fact) => (
             <li key={fact.id} className="break-words">
@@ -257,20 +257,19 @@ function WhatGoes({
         </ul>
         {others.length > 0 ? (
           <p className="text-muted-foreground">
-            And its words in {others.join(", ")}.
+            {t("And its words in {others}.", { others: others.join(", ") })}
           </p>
         ) : null}
         {preview.counts.world_message || preview.counts.world_conversation ? (
           <p className="text-muted-foreground">
-            Chats are private, so these can include other people&apos;s messages
-            and titles that you can&apos;t see. They lose their whole text.
+            {t("Chats are private, so these can include other people's messages and titles that you can't see. They lose their whole text.")}
           </p>
         ) : null}
       </section>
       {optional.length > 0 ? (
         <fieldset className="flex flex-col gap-1">
           <legend className="font-semibold">
-            Other facts with the same value or quote. Tick those to remove too.
+            {t("Other facts with the same value or quote. Tick those to remove too.")}
           </legend>
           {optional.map((fact) => (
             <label key={fact.id} className="flex items-start gap-2">

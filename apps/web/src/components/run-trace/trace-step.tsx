@@ -4,6 +4,8 @@ import { ChevronRight, Clock, Coins, Hash } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 
 import type { TraceStep } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import {
@@ -116,7 +118,7 @@ export function TraceStepRow({
             </span>
             {role ? (
               <span className="rounded-full border border-border bg-muted px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-                {role}
+                {codeWords(role)}
               </span>
             ) : null}
           </span>
@@ -135,19 +137,19 @@ export function TraceStepRow({
 
             <span className="flex shrink-0 items-center gap-3 pt-0.5 text-[11px] tabular-nums text-muted-foreground">
               {step.duration_ms != null ? (
-                <span className="inline-flex items-center gap-1" title="Duration">
+                <span className="inline-flex items-center gap-1" title={t("Duration")}>
                   <Clock aria-hidden className="h-3 w-3" />
                   {formatDuration(step.duration_ms)}
                 </span>
               ) : null}
               {usage.totalTokens != null ? (
-                <span className="inline-flex items-center gap-1" title="Tokens">
+                <span className="inline-flex items-center gap-1" title={t("Tokens")}>
                   <Hash aria-hidden className="h-3 w-3" />
                   {formatTokens(usage.totalTokens)}
                 </span>
               ) : null}
               {usage.costUsd != null ? (
-                <span className="inline-flex items-center gap-1" title="Cost">
+                <span className="inline-flex items-center gap-1" title={t("Cost")}>
                   <Coins aria-hidden className="h-3 w-3" />
                   {formatCost(usage.costUsd)}
                 </span>
@@ -234,13 +236,13 @@ function StepDetail({ step }: { step: TraceStep }) {
   return (
     <dl data-testid="step-detail" className="grid gap-4">
       {step.thought ? (
-        <Field label="Reasoning">
+        <Field label={t("Reasoning")}>
           <Prose value={step.thought} />
         </Field>
       ) : null}
 
       {step.tool_call ? (
-        <Field label="Tool call">
+        <Field label={t("Tool call")}>
           <div className="grid gap-2">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
               <span className="font-mono text-foreground">
@@ -248,17 +250,17 @@ function StepDetail({ step }: { step: TraceStep }) {
               </span>
               {step.tool_call.action ? (
                 <span className="text-muted-foreground">
-                  action: <span className="font-mono">{step.tool_call.action}</span>
+                  {t("action:")}{" "}<span className="font-mono">{step.tool_call.action}</span>
                 </span>
               ) : null}
               {step.tool_call.path ? (
                 <span className="text-muted-foreground">
-                  path: <span className="font-mono">{step.tool_call.path}</span>
+                  {t("path:")}{" "}<span className="font-mono">{step.tool_call.path}</span>
                 </span>
               ) : null}
               {step.tool_call.connection_id ? (
                 <span className="text-muted-foreground">
-                  via <span className="font-mono">{step.tool_call.connection_id}</span>
+                  {t("via")}{" "}<span className="font-mono">{step.tool_call.connection_id}</span>
                 </span>
               ) : null}
             </div>
@@ -271,19 +273,19 @@ function StepDetail({ step }: { step: TraceStep }) {
       ) : null}
 
       {step.observation ? (
-        <Field label="Observation">
+        <Field label={t("Observation")}>
           <Prose value={step.observation} />
         </Field>
       ) : null}
 
       {step.output ? (
-        <Field label="Output">
+        <Field label={t("Output")}>
           <Prose value={step.output} />
         </Field>
       ) : null}
 
       {step.decision ? (
-        <Field label="Policy decision">
+        <Field label={t("Policy decision")}>
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <span
@@ -292,23 +294,23 @@ function StepDetail({ step }: { step: TraceStep }) {
                   TONE_BADGE_CLASS[stepTone(step)],
                 )}
               >
-                {step.decision.effect.replace(/_/g, " ")}
+                {codeWords(step.decision.effect.replace(/_/g, " "))}
               </span>
               {step.decision.severity ? (
                 <span className="text-xs text-muted-foreground">
-                  severity: {step.decision.severity}
+                  {t("severity: {severity}", { severity: codeWords(step.decision.severity) })}
                 </span>
               ) : null}
               {step.decision.approval_gate ? (
                 <span className="text-xs text-muted-foreground">
-                  gate: {step.decision.approval_gate}
+                  {t("gate: {approval_gate}", { approval_gate: step.decision.approval_gate })}
                 </span>
               ) : null}
             </div>
             {step.decision.reason ? <Prose value={step.decision.reason} /> : null}
             {step.decision.matched_rule ? (
               <p className="text-xs text-muted-foreground">
-                matched rule:{" "}
+                {t("matched rule:")}{" "}
                 <span className="font-mono">{step.decision.matched_rule}</span>
               </p>
             ) : null}
@@ -317,42 +319,42 @@ function StepDetail({ step }: { step: TraceStep }) {
       ) : null}
 
       {hasUsage ? (
-        <Field label="Usage">
+        <Field label={t("Usage")}>
           <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
             {usage.model ? (
               <span className="text-muted-foreground">
-                model: <span className="font-mono text-foreground">{usage.model}</span>
+                {t("model:")}{" "}<span className="font-mono text-foreground">{usage.model}</span>
               </span>
             ) : null}
             {usage.inputTokens != null ? (
               <span className="text-muted-foreground">
-                in: <span className="tabular-nums text-foreground">{formatTokens(usage.inputTokens)}</span>
+                {t("in:")}{" "}<span className="tabular-nums text-foreground">{formatTokens(usage.inputTokens)}</span>
               </span>
             ) : null}
             {usage.outputTokens != null ? (
               <span className="text-muted-foreground">
-                out: <span className="tabular-nums text-foreground">{formatTokens(usage.outputTokens)}</span>
+                {t("out:")}{" "}<span className="tabular-nums text-foreground">{formatTokens(usage.outputTokens)}</span>
               </span>
             ) : null}
             {usage.totalTokens != null ? (
               <span className="text-muted-foreground">
-                total: <span className="tabular-nums text-foreground">{formatTokens(usage.totalTokens)}</span>
+                {t("total:")}{" "}<span className="tabular-nums text-foreground">{formatTokens(usage.totalTokens)}</span>
               </span>
             ) : null}
             {usage.costUsd != null ? (
               <span className="text-muted-foreground">
-                cost: <span className="tabular-nums text-foreground">{formatCost(usage.costUsd)}</span>
+                {t("cost:")}{" "}<span className="tabular-nums text-foreground">{formatCost(usage.costUsd)}</span>
               </span>
             ) : null}
           </div>
         </Field>
       ) : null}
 
-      <Field label="Timing">
+      <Field label={t("Timing")}>
         <div className="flex flex-wrap gap-x-6 gap-y-1 text-xs text-muted-foreground">
-          <span>duration: {formatDuration(step.duration_ms)}</span>
+          <span>{t("duration: {duration_ms}", { duration_ms: formatDuration(step.duration_ms) })}</span>
           {step.confidence != null ? (
-            <span>confidence: {Math.round(step.confidence * 100)}%</span>
+            <span>{t("confidence: {value}%", { value: Math.round(step.confidence * 100) })}</span>
           ) : null}
           {step.timestamp ? (
             <span className="font-mono">{step.timestamp}</span>
@@ -361,7 +363,7 @@ function StepDetail({ step }: { step: TraceStep }) {
       </Field>
 
       {hasExtraMeta ? (
-        <Field label="Metadata">
+        <Field label={t("Metadata")}>
           <CodeBlock value={JSON.stringify(extraMeta, null, 2)} />
         </Field>
       ) : null}

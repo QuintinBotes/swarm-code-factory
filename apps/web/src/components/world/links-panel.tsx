@@ -2,8 +2,8 @@
 
 /**
  * The Links tab: what the words in documents mean in the vocabulary. First the
- * words that wait for a person, most used or oldest first; then the links there are. A
- * model only suggests, within a daily limit that an admin sets here.
+ * words that wait for a person, most used or oldest first; then what SCF accepted itself,
+ * and the links there are. A model suggests, within a daily limit that an admin sets here.
  */
 
 import { Link2 } from "lucide-react";
@@ -26,7 +26,11 @@ import {
   type WorldVocabulary,
 } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
+
 import { SelectOne, useDecideMany, type Selection } from "./decide-many";
+import { AcceptedByScf } from "./auto-accept";
 import { AgreementTable, OpinionOnDecided } from "./opinion";
 import { LoadMore } from "./paged";
 import { CheckField, SelectField, TextField } from "./world-form";
@@ -36,13 +40,13 @@ import { errorDetail } from "./world-format";
 const SUGGESTED_CALLS = 50;
 
 const WORDS = ["link", "vocabulary"];
-const ORDERS: ["uses" | "oldest", string][] = [
-  ["uses", "Most used first"],
-  ["oldest", "Oldest first"],
+const orders = (): ["uses" | "oldest", string][] => [
+  ["uses", t("Most used first")],
+  ["oldest", t("Oldest first")],
 ];
 
 export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
-  const [order, setOrder] = useState(ORDERS[0][0]);
+  const [order, setOrder] = useState(orders()[0][0]);
   const words = useWorldProposals(WORDS, order, client);
   const links = useWorldLinks(client);
   const vocabulary = useWorldVocabulary(client);
@@ -55,7 +59,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
 
   if (words.isLoading || links.isLoading || vocabulary.isLoading) {
     return (
-      <Loading label="Loading links…">
+      <Loading label={t("Loading links…")}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-24 w-full" />
           <Skeleton className="h-24 w-full" />
@@ -66,7 +70,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
   if (!words.data || !links.data || !vocabulary.data) {
     return (
       <ErrorState
-        title="Links didn't load"
+        title={t("Links didn't load")}
         description={errorDetail(
           words.error ?? links.error ?? vocabulary.error,
         )}
@@ -89,14 +93,14 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
           tabIndex={-1}
           className="text-sm font-semibold text-foreground focus:outline-none"
         >
-          Words to decide
+          {t("Words to decide")}
         </h2>
         <OpinionOnDecided decided={decided} />
         {waiting.length > 0 ? (
           <SelectField
-            label="Order"
+            label={t("Order")}
             value={order}
-            options={ORDERS}
+            options={orders()}
             onChange={(value) =>
               setOrder(value === "oldest" ? "oldest" : "uses")
             }
@@ -106,8 +110,8 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
         {waiting.length === 0 ? (
           <EmptyState
             icon={<Link2 aria-hidden />}
-            title="No words to decide"
-            description="When documents use words that may mean something in the vocabulary, or that come up often and mean nothing in it, they wait here."
+            title={t("No words to decide")}
+            description={t("When documents use words that may mean something in the vocabulary, or that come up often and mean nothing in it, they wait here.")}
           />
         ) : (
           <ul className="flex flex-col gap-3">
@@ -125,6 +129,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
         )}
         <LoadMore query={words} />
       </section>
+      <AcceptedByScf client={client} />
       {links.data.items.length > 0 ? (
         <section aria-labelledby="world-links" className="flex flex-col gap-3">
           <h2
@@ -132,7 +137,7 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
             tabIndex={-1}
             className="text-sm font-semibold text-foreground focus:outline-none"
           >
-            Links in use
+            {t("Links in use")}
           </h2>
           <ul className="flex flex-col divide-y divide-border rounded-lg border border-border bg-card">
             {links.data.items.map((link) => (
@@ -142,16 +147,26 @@ export function LinksPanel({ client = apiClient }: { client?: ScfApiClient }) {
               >
                 <div className="flex min-w-0 flex-col gap-1">
                   <p className="text-foreground">
-                    “{link.phrase}” means{" "}
-                    {names[link.kind].get(link.target_key) ?? link.target_key}
-                    {link.inverse ? ", the other way round" : null}
+                    {t(
+                      "“{phrase}” means {target_key}",
+                      {
+                        phrase: link.phrase,
+                        target_key: names[link.kind].get(link.target_key) ?? link.target_key,
+                      },
+                    )}
+                    {link.inverse ? t(", the other way round") : null}
                   </p>
                   <p className="text-muted-foreground">
                     {link.decided_by === "scf:link"
-                      ? "The vocabulary's own word"
-                      : `Linked by ${link.decided_by_name ?? link.decided_by}`}
+                      ? t("The vocabulary's own word")
+                      : link.decided_by.startsWith("policy:")
+                        ? t("Linked by SCF itself")
+                        : t(
+                          "Linked by {decided_by_name}",
+                          { decided_by_name: link.decided_by_name ?? link.decided_by },
+                        )}
                     {link.state === "stale"
-                      ? " · Changed since: waits above"
+                      ? t(" · Changed since: waits above")
                       : null}
                   </p>
                 </div>
@@ -212,14 +227,20 @@ function WordsCard({
       <div className="flex flex-col gap-1">
         <p className="font-medium text-foreground">
           {isNew
-            ? `“${phrase}” is not in the vocabulary. Add it as a ${kind === "class" ? "kind of thing" : "relation"}?`
-            : `${inDatabase ? `The ${said.kind} ` : ""}“${phrase}”${inDatabase ? ` of the database ${said.database}` : ""} may mean ${target}${said.inverse ? ", the other way round" : ""}`}
+            ? kind === "class" ? t("“{phrase}” is not in the vocabulary. Add it as a kind of thing?", { phrase }) : t("“{phrase}” is not in the vocabulary. Add it as a relation?", { phrase })
+            : inDatabase ? said.inverse ? t(
+              "The {kind} “{phrase}” of the database {database} may mean {target}, the other way round",
+              { kind: codeWords(String(said.kind)), phrase, database: String(said.database), target },
+            ) : t(
+              "The {kind} “{phrase}” of the database {database} may mean {target}",
+              { kind: codeWords(String(said.kind)), phrase, database: String(said.database), target },
+            ) : said.inverse ? t("“{phrase}” may mean {target}, the other way round", { phrase, target }) : t("“{phrase}” may mean {target}", { phrase, target })}
         </p>
         <p className="text-muted-foreground">
           {[
             inDatabase
-              ? "Affects no facts"
-              : `Affects ${uses} ${uses === 1 ? "fact" : "facts"}`,
+              ? t("Affects no facts")
+              : uses === 1 ? t("Affects {uses} fact", { uses }) : t("Affects {uses} facts", { uses }),
             item.rationale,
           ]
             .filter(Boolean)
@@ -284,7 +305,7 @@ function Decision({
     <div className="flex flex-col gap-3">
       {isLink ? (
         <SelectField
-          label="Means"
+          label={t("Means")}
           value={target}
           options={[...names[kind]]}
           onChange={setTarget}
@@ -292,19 +313,19 @@ function Decision({
       ) : null}
       {isLink && kind === "relation" && !inDatabase ? (
         <CheckField
-          label="The other way round"
+          label={t("The other way round")}
           checked={inverse}
           onChange={setInverse}
         />
       ) : null}
       <TextField
-        label="Reason (required to reject)"
+        label={t("Reason (required to reject)")}
         value={reason}
         onChange={setReason}
       />
       {unexplained && !reason.trim() ? (
         <p role="alert" className="text-destructive">
-          Say why you reject it.
+          {t("Say why you reject it.")}
         </p>
       ) : null}
       {decide.isError ? (
@@ -316,21 +337,21 @@ function Decision({
         <Button
           type="button"
           size="sm"
-          aria-label={`${isLink ? "Accept" : "Add"} “${phrase}”`}
+          aria-label={`${isLink ? t("Accept") : t("Add")} “${phrase}”`}
           disabled={decide.isPending}
           onClick={() => send(true)}
         >
-          {isLink ? "Accept" : "Add"}
+          {isLink ? t("Accept") : t("Add")}
         </Button>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          aria-label={`Reject “${phrase}”`}
+          aria-label={t("Reject “{phrase}”", { phrase })}
           disabled={decide.isPending}
           onClick={() => (reason.trim() ? send(false) : setUnexplained(true))}
         >
-          Reject
+          {t("Reject")}
         </Button>
       </div>
     </div>
@@ -358,7 +379,7 @@ function UndoLink({
         type="button"
         size="sm"
         variant="outline"
-        aria-label={`Undo “${phrase}”`}
+        aria-label={t("Undo “{phrase}”", { phrase })}
         disabled={undo.isPending}
         onClick={() =>
           undo.mutate((api) => api.undoWorldLink(id), {
@@ -366,7 +387,7 @@ function UndoLink({
           })
         }
       >
-        Undo
+        {t("Undo")}
       </Button>
     </div>
   );
@@ -393,16 +414,18 @@ function UpkeepLimit({ client }: { client: ScfApiClient }) {
       }}
     >
       <TextField
-        label="Model calls a day for suggestions"
+        label={t("Model calls a day for suggestions")}
         required
         pattern="[0-9]{1,5}"
-        title="A whole number; 0 is off"
+        title={t("A whole number; 0 is off")}
         value={value}
         onChange={setCalls}
       />
       <p className="text-muted-foreground">
-        0 is off. {SUGGESTED_CALLS} is enough for most workspaces. A model only
-        suggests; a person decides. What an agent asks SCF to remember counts too.
+        {t(
+          "0 is off. {count} is enough for most workspaces. A model only suggests; a person decides, but for what you let SCF accept below. What an agent asks SCF to remember counts too.",
+          { count: SUGGESTED_CALLS },
+        )}
       </p>
       {save.isError ? (
         <p role="alert" className="text-destructive">
@@ -411,10 +434,10 @@ function UpkeepLimit({ client }: { client: ScfApiClient }) {
       ) : null}
       <div className="flex items-center gap-3">
         <Button type="submit" size="sm" disabled={save.isPending}>
-          Save
+          {t("Save")}
         </Button>
         <span role="status" className="text-muted-foreground">
-          {save.isSuccess ? "Saved" : null}
+          {save.isSuccess ? t("Saved") : null}
         </span>
       </div>
     </form>

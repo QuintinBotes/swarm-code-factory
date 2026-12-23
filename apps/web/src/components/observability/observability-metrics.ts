@@ -14,6 +14,8 @@
  */
 
 import type { CostBucket, CostSummary, CostTimeseries } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 
 // --- Number coercion + formatting ----------------------------------------- //
 
@@ -30,7 +32,7 @@ export function compactNumber(n: number): string {
   if (abs >= 1e9) return `${trim(n / 1e9)}B`;
   if (abs >= 1e6) return `${trim(n / 1e6)}M`;
   if (abs >= 1e4) return `${trim(n / 1e3)}K`;
-  return Math.round(n).toLocaleString("en-US");
+  return Math.round(n).toLocaleString(locale("en-US"));
 }
 
 function trim(n: number): string {
@@ -44,7 +46,7 @@ export function formatUsd(value: number | string | null | undefined): string {
   const sign = n < 0 ? "-" : "";
   const abs = Math.abs(n);
   if (abs >= 1e4) return `${sign}$${compactNumber(abs)}`;
-  return `${sign}$${abs.toLocaleString("en-US", {
+  return `${sign}$${abs.toLocaleString(locale("en-US"), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -52,13 +54,13 @@ export function formatUsd(value: number | string | null | undefined): string {
 
 /** A cost that leaves out calls without a price: never "$0.00" for those alone. */
 export function formatCost(value: number | string | null | undefined, unpriced: number): string {
-  return toNum(value) === 0 && unpriced > 0 ? "cost unknown" : formatUsd(value);
+  return toNum(value) === 0 && unpriced > 0 ? t("cost unknown") : formatUsd(value);
 }
 
 /** What a cost leaves out: " · 3 calls without a price, not counted", or nothing. */
 export function unpricedNote(calls: number | undefined): string {
   if (!calls) return "";
-  return ` · ${compactNumber(calls)} call${calls === 1 ? "" : "s"} without a price, not counted`;
+  return calls === 1 ? t(" · {calls} call without a price, not counted", { calls: compactNumber(calls) }) : t(" · {calls} calls without a price, not counted", { calls: compactNumber(calls) });
 }
 
 /** Token counts, always compact. */
@@ -72,8 +74,8 @@ export function formatLatency(seconds: number | null | undefined): string {
     return "—";
   }
   const ms = seconds * 1000;
-  if (ms < 1000) return `${ms >= 100 ? Math.round(ms) : Number(ms.toFixed(1))} ms`;
-  return `${(ms / 1000).toFixed(2)} s`;
+  if (ms < 1000) return t("{ms} ms", { ms: ms >= 100 ? Math.round(ms) : Number(ms.toFixed(1)) });
+  return t("{seconds} s", { seconds: (ms / 1000).toFixed(2) });
 }
 
 /** Seconds -> a coarse "age": "42 s" / "12 min" / "3.1 h". */
@@ -81,10 +83,10 @@ export function formatDuration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) {
     return "—";
   }
-  if (seconds < 90) return `${Math.round(seconds)} s`;
+  if (seconds < 90) return t("{seconds} s", { seconds: Math.round(seconds) });
   const mins = seconds / 60;
-  if (mins < 90) return `${Math.round(mins)} min`;
-  return `${(mins / 60).toFixed(1)} h`;
+  if (mins < 90) return t("{minutes} min", { minutes: Math.round(mins) });
+  return t("{hours} h", { hours: (mins / 60).toFixed(1) });
 }
 
 /** Fraction in [0,1] -> "94.2%" (null -> "—"). */
@@ -95,16 +97,11 @@ export function formatPct(fraction: number | null | undefined): string {
   return `${(fraction * 100).toFixed(1)}%`;
 }
 
-const MONTHS = [
-  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/** ISO timestamp -> deterministic short label ("Jun 3"), locale-independent. */
+/** ISO timestamp -> deterministic short label ("Jun 3"), the same in every time zone. */
 export function formatBucketLabel(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  return d.toLocaleDateString(locale("en-US"), { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
 // --- Prometheus text parsing ---------------------------------------------- //
@@ -279,8 +276,8 @@ export interface BreakdownRow {
 
 /** Human labels for the phase/provider group keys (fallback: title-case). */
 export function prettyKey(key: string): string {
-  if (!key) return "Unknown";
-  return key
+  if (!key) return t("Unknown");
+  return codeWords(key)
     .split(/[_\s]+/)
     .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : w))
     .join(" ");
@@ -363,7 +360,7 @@ export function toTrendSeries(
     const otherTotal = rest.reduce((acc, [, v]) => acc + v, 0);
     series.push({
       key: "__other__",
-      label: `Other (${rest.length})`,
+      label: t("Other ({count})", { count: rest.length }),
       slot: -1,
       total: otherTotal,
       points: buckets.map((t) => ({

@@ -9,6 +9,7 @@ import { ApiError, apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useCreateEpic, useEpics } from "@/lib/api/hooks";
 import { useCreateSpec } from "@/lib/api/spec";
 import type { SpecDraft, SpecManifest } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { applySpecTemplate, SPEC_TEMPLATES, type SpecTemplateId } from "@/lib/spec-studio/templates";
 import { cn } from "@/lib/utils";
 
@@ -29,7 +30,7 @@ export interface NewSpecPageProps {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
-  return "Something went wrong";
+  return t("Something went wrong");
 }
 
 /**
@@ -99,7 +100,7 @@ export function NewSpecPage({
       },
       {
         onSuccess: (created) => {
-          toast.success(`Created ${created.name || "spec"}`);
+          toast.success(t("Created {name}", { name: created.name || t("spec") }));
           if (onCreated) onCreated(created.id);
           else router.push(`/specs/${encodeURIComponent(created.id)}`);
         },
@@ -127,23 +128,22 @@ export function NewSpecPage({
     <div className="flex flex-col gap-5" data-testid="new-spec-page">
       <header className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          New spec
+          {t("New spec")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Draft the goal, requirements and acceptance criteria — refine and
-          switch to Markdown or YAML any time after it&rsquo;s created.
+          {t("Draft the goal, requirements and acceptance criteria — refine and switch to Markdown or YAML any time after it’s created.")}
         </p>
       </header>
 
       <div
         role="tablist"
-        aria-label="New spec entry mode"
+        aria-label={t("New spec entry mode")}
         className="inline-flex w-fit items-center gap-1 rounded-lg border border-border bg-muted/50 p-1"
       >
         {(
           [
-            { id: "scratch", label: "Start from scratch" },
-            { id: "ai", label: "Draft with AI" },
+            { id: "scratch", label: t("Start from scratch") },
+            { id: "ai", label: t("Draft with AI") },
           ] as const
         ).map((option) => (
           <button
@@ -177,9 +177,9 @@ export function NewSpecPage({
       {entryMode === "scratch" ? (
         <fieldset className="flex flex-col gap-2">
           <legend className="text-sm font-medium text-foreground">
-            Start from a template
+            {t("Start from a template")}
           </legend>
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Starter templates">
+          <div className="flex flex-wrap gap-2" role="group" aria-label={t("Starter templates")}>
             {SPEC_TEMPLATES.map((template) => (
               <button
                 key={template.id}
@@ -204,7 +204,7 @@ export function NewSpecPage({
       ) : null}
 
       <label className="flex flex-col gap-1.5 text-sm">
-        <span className="font-medium text-foreground">Epic</span>
+        <span className="font-medium text-foreground">{t("Epic")}</span>
         <select
           data-testid="new-spec-epic"
           value={epicId}
@@ -215,25 +215,25 @@ export function NewSpecPage({
             "focus-visible:ring-2 focus-visible:ring-ring",
           )}
         >
-          <option value="">Select an epic…</option>
+          <option value="">{t("Select an epic…")}</option>
           {epics.map((epic) => (
             <option key={epic.id} value={epic.id ?? ""}>
               {epic.title}
             </option>
           ))}
-          <option value={NEW_EPIC_VALUE}>+ Create new epic…</option>
+          <option value={NEW_EPIC_VALUE}>{t("+ Create new epic…")}</option>
         </select>
       </label>
 
       {creatingNewEpic ? (
         <label className="flex flex-col gap-1.5 text-sm">
-          <span className="font-medium text-foreground">New epic title</span>
+          <span className="font-medium text-foreground">{t("New epic title")}</span>
           <input
             type="text"
             data-testid="new-spec-new-epic-title"
             value={newEpicTitle}
             onChange={(event) => setNewEpicTitle(event.target.value)}
-            placeholder="e.g. Billing v3"
+            placeholder={t("e.g. Billing v3")}
             className={cn(
               "rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground outline-none",
               "focus-visible:ring-2 focus-visible:ring-ring",
@@ -263,7 +263,7 @@ export function NewSpecPage({
           disabled={!canCreate}
           data-testid="create-spec"
         >
-          {createSpec.isPending || createEpic.isPending ? "Creating…" : "Create spec"}
+          {createSpec.isPending || createEpic.isPending ? t("Creating…") : t("Create spec")}
         </Button>
       </div>
     </div>

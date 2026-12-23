@@ -10,6 +10,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { ErrorState } from "@/components/ui/error-state";
 import { Loading, Skeleton } from "@/components/ui/skeleton";
 
+import { t } from "@/lib/i18n";
+
 import { errorDetail } from "./world-format";
 
 export function LoadMore({
@@ -28,7 +30,7 @@ export function LoadMore({
       onClick={() => void query.fetchNextPage()}
       disabled={query.isFetchingNextPage}
     >
-      {query.isFetchingNextPage ? "Loading…" : "Load more"}
+      {query.isFetchingNextPage ? t("Loading…") : t("Load more")}
     </Button>
   ) : null;
 }
@@ -51,7 +53,7 @@ export function Paged<P extends { items: unknown[] }>({
 }) {
   if (query.isLoading) {
     return (
-      <Loading label={`Loading ${name.toLowerCase()}…`}>
+      <Loading label={t("Loading {name}…", { name: name.toLowerCase() })}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
@@ -62,7 +64,7 @@ export function Paged<P extends { items: unknown[] }>({
   if (!query.data) {
     return (
       <ErrorState
-        title={`${name} didn't load`}
+        title={t("{name} didn't load", { name })}
         description={errorDetail(query.error)}
         onRetry={() => void query.refetch()}
       />

@@ -11,6 +11,7 @@ import base64
 import importlib.util
 import json
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +27,7 @@ from typing import Any
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from conftest import T0, FakeClock, FakeModelClient
+from conftest import T0, FakeClock, FakeModelClient, people_decided
 from sqlalchemy import (
     JSON,
     Engine,
@@ -51,6 +52,7 @@ from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.base import Base
 from scf_db.models import (
     AgentRun,
+    AuditLog,
     IdempotencyKey,
     KnowledgeSource,
     RetrievalChunk,
@@ -95,6 +97,7 @@ from scf_world import (
     WorldModelService,
     WorldRepository,
     WorldValidationError,
+    auto_accept,
     held_at,
     holds_at,
     rules,
@@ -113,7 +116,7 @@ from scf_world.duplicates import (
     record_answers,
     save_vectors,
 )
-from scf_world.opinions import Opinion, next_question, opinions_on, record_opinion
+from scf_world.opinions import Opinion, Question, next_question, opinions_on, record_opinion
 from scf_world.reading import Reading
 from scf_world.removal import (
     RemovalChangedError,
@@ -2649,6 +2652,88 @@ def test_an_opinion_that_comes_while_a_person_decides_is_none(
     assert (row.verdict, row.confidence, row.reason) == ("none", None, "")
     [decided] = library.world.list_proposals(WS)
     assert (decided.status, decided.gate) == (ProposalStatus.ACCEPTED, {})
+
+
+def test_two_workers_reverse_at_once_and_a_third_accepts_nothing_after(
+    pg_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#767: the fuse goes once, whoever is second, and no acceptance slips past it."""
+    monkeypatch.setattr(auto_accept, "is_sampled", lambda _: False)
+    workspace = _workspace(pg_factory)
+
+    def world(session: Session, at: datetime = T0) -> WorldModelService:
+        return WorldModelService(WorldRepository(session), clock=lambda: at)
+
+    def suggest(session: Session, value: str) -> Question:
+        said = StatementInput(phrase="is in", subject_name="Acme", value=value)
+        proposal = world(session).create_proposal(
+            workspace, said, proposer_kind=SourceKind.AGENT, proposer="agent-7"
+        )
+        question = Question(proposal.id, "", "")
+        said_of_it = Opinion("accept", 0.9)
+        assert record_opinion(world(session), workspace, question, said_of_it, model="m")
+        return question
+
+    with pg_factory() as session:
+        people_decided(session, workspace, *[True] * 80, at=T0)
+        auto_accept.set_auto_accept(world(session), workspace, "fact", True, actor="user:admin")
+        for value in ("Berlin", "Oslo"):
+            question = suggest(session, value)
+            assert auto_accept.accept_if_easy(world(session), workspace, question)
+        waits = suggest(session, "Rome")
+        session.commit()
+        taken_back = [
+            fact.id
+            for fact in world(session).query_facts(workspace)
+            if fact.value in ("Berlin", "Oslo") and fact.phrase == "is in"
+        ]
+    assert len(taken_back) == 2
+
+    ready, later = threading.Barrier(2, timeout=30), T0 + timedelta(minutes=1)
+
+    def reverse(fact_id: uuid.UUID) -> None:
+        with pg_factory() as session:
+            ready.wait()
+            world(session).retract(workspace, fact_id, actor="user:a")
+            time.sleep(0.2)  # the other one gets here before this commits
+            session.commit()
+
+    def accept() -> bool:
+        with pg_factory() as session:
+            accepted = auto_accept.accept_if_easy(world(session, later), workspace, waits)
+            session.commit()
+            return accepted
+
+    with ThreadPoolExecutor(2) as pool:
+        for done in [pool.submit(reverse, fact_id) for fact_id in taken_back]:
+            done.result(timeout=30)
+    with pg_factory() as session:
+        [fact_state, _] = auto_accept.auto_accept(world(session), workspace)
+        assert (fact_state.enabled, fact_state.reversed) == (False, 2)
+        stopped = select(AuditLog).where(
+            AuditLog.workspace_id == workspace, AuditLog.action == "world.auto_accept_stopped"
+        )
+        assert len(session.scalars(stopped).all()) == 1
+    assert not accept()
+
+    # Nor does one that came while it is being switched off: it waits to see that.
+    with pg_factory() as session:
+        again = world(session, later)
+        auto_accept.set_auto_accept(again, workspace, "fact", True, actor="user:admin")
+        session.commit()
+    with pg_factory() as stopping, ThreadPoolExecutor(1) as pool:
+        off = world(stopping, later)
+        auto_accept.set_auto_accept(off, workspace, "fact", False, actor="user:admin")
+        accepting = pool.submit(accept)
+        with pytest.raises(FutureTimeoutError):
+            accepting.result(timeout=0.5)
+        stopping.commit()
+        assert accepting.result(timeout=30) is False
+    with pg_factory() as session:
+        again = world(session, later)
+        auto_accept.set_auto_accept(again, workspace, "fact", True, actor="user:admin")
+        session.commit()
+    assert accept(), "nothing else kept it back"
 
 
 def test_two_approvals_at_once_record_one_decision(pg_factory: sessionmaker[Session]) -> None:

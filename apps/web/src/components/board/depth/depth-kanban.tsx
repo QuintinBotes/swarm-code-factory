@@ -14,6 +14,7 @@ import {
   groupByStatus,
   statusOf,
 } from "@/lib/board/status";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface DepthKanbanProps {
@@ -88,7 +89,7 @@ export function DepthKanban({
     <div
       className="flex h-full gap-3 overflow-x-auto pb-2"
       role="list"
-      aria-label="Board columns"
+      aria-label={t("Board columns")}
     >
       {columns.map((status) => {
         const columnTasks = grouped[status];
@@ -135,7 +136,7 @@ export function DepthKanban({
             <div className="flex flex-1 flex-col gap-2 overflow-y-auto p-2">
               {columnTasks.length === 0 ? (
                 <p className="rounded-md border border-dashed border-border/70 px-2 py-6 text-center text-xs text-muted-foreground">
-                  {legal ? "Drop here" : "Empty"}
+                  {legal ? t("Drop here") : t("Empty")}
                 </p>
               ) : (
                 columnTasks.map((task) => (
@@ -206,7 +207,7 @@ function KanbanCard({
         <input
           type="checkbox"
           checked={selected}
-          aria-label={`Select ${task.title}`}
+          aria-label={t("Select {title}", { title: task.title })}
           onChange={() => taskId != null && onToggleSelect(taskId)}
           className="mt-0.5 h-4 w-4 shrink-0 accent-primary"
         />
@@ -224,7 +225,7 @@ function KanbanCard({
             <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                aria-label="Move back"
+                aria-label={t("Move back")}
                 disabled={!back || !taskId}
                 onClick={() => back && taskId && onStatusChange(taskId, back)}
                 className={cn(
@@ -236,7 +237,7 @@ function KanbanCard({
               </button>
               <button
                 type="button"
-                aria-label="Move forward"
+                aria-label={t("Move forward")}
                 disabled={!forward || !taskId}
                 onClick={() => forward && taskId && onStatusChange(taskId, forward)}
                 className={cn(

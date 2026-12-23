@@ -13,6 +13,7 @@
 
 import { useId, useMemo, type KeyboardEvent } from "react";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -197,7 +198,7 @@ export function WorldGraph({
           className={isWide ? "max-w-none" : "max-h-[480px] w-full"}
           {...(isWide ? { width, height } : {})}
           role="group"
-          aria-label={`Graph of ${focal.label} and its neighbours`}
+          aria-label={t("Graph of {label} and its neighbours", { label: focal.label })}
         >
           <defs>
             {markerColors.map((color, index) => (
@@ -245,7 +246,7 @@ export function WorldGraph({
             return (
               <g
                 key={neighbour.id}
-                {...button(`Focus ${neighbour.label}`, () =>
+                {...button(t("Focus {label}", { label: neighbour.label }), () =>
                   onFocusEntity(neighbour.id),
                 )}
                 className={NODE_BUTTON}
@@ -288,7 +289,7 @@ export function WorldGraph({
               <g
                 key={neighbour.id}
                 {...button(
-                  `Show ${neighbour.more} more from ${neighbour.label}`,
+                  t("Show {more} more from {label}", { more: neighbour.more, label: neighbour.label }),
                   () => onStepOut(neighbour.id),
                 )}
                 className={NODE_BUTTON}
@@ -313,7 +314,7 @@ export function WorldGraph({
             );
           })}
 
-          <g aria-label={`Focused entity: ${focal.label}`}>
+          <g aria-label={t("Focused entity: {label}", { label: focal.label })}>
             <title>{focal.label}</title>
             <circle
               cx={center.x}
@@ -343,7 +344,7 @@ export function WorldGraph({
               fontSize={12}
               fill="hsl(var(--muted-foreground))"
             >
-              No entity connections at this time.
+              {t("No entity connections at this time.")}
             </text>
           ) : null}
         </svg>
@@ -351,16 +352,20 @@ export function WorldGraph({
 
       {notDrawn.length > 0 ? (
         <p className="text-sm text-muted-foreground">
-          Not drawn:{" "}
-          {notDrawn
-            .map((node) => `${node.more} more from ${node.label}`)
-            .join(", ")}
+          {t(
+            "Not drawn: {notDrawn}",
+            {
+              notDrawn: notDrawn
+            .map((node) => t("{more} more from {label}", { more: node.more, label: node.label }))
+            .join(", "),
+            },
+          )}
         </p>
       ) : null}
 
       {colors.size > 0 ? (
         <ul
-          aria-label="Predicate colours"
+          aria-label={t("Predicate colours")}
           className="flex flex-wrap gap-x-4 gap-y-1"
         >
           {[...colors.entries()].map(([predicate, color]) => (
@@ -380,10 +385,10 @@ export function WorldGraph({
       ) : null}
 
       <div>
-        <h3 className="text-sm font-semibold text-foreground">Connections</h3>
+        <h3 className="text-sm font-semibold text-foreground">{t("Connections")}</h3>
         {edges.length === 0 ? (
           <p className="mt-1 text-sm text-muted-foreground">
-            No connections at this time.
+            {t("No connections at this time.")}
           </p>
         ) : (
           <ul className="mt-1 flex flex-col gap-1">
@@ -399,7 +404,7 @@ export function WorldGraph({
                   <button
                     type="button"
                     onClick={() => onFocusEntity(edge.neighbourId)}
-                    aria-label={`${text}. Focus ${neighbourLabel}`}
+                    aria-label={t("{text}. Focus {neighbourLabel}", { text, neighbourLabel })}
                     className="rounded-sm text-left text-sm text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {text}

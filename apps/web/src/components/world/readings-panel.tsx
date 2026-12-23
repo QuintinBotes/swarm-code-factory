@@ -9,6 +9,8 @@ import type { ScfApiClient } from "@/lib/api/client";
 import type { WorldDocumentOut } from "@/lib/api/types";
 import { useWorldFailedReadings } from "@/lib/api/world";
 
+import { rich, t } from "@/lib/i18n";
+
 import { ChangeJob } from "./jobs-view";
 import { Paged } from "./paged";
 import { documentName, formatTimestamp } from "./world-format";
@@ -18,18 +20,21 @@ export function ReadingsPanel({ client }: { client: ScfApiClient }) {
   return (
     <div className="flex flex-col gap-3">
       <p className="text-sm text-muted-foreground">
-        All background work is on the{" "}
-        <Link href="/knowledge/jobs" className="underline">
-          Jobs page
-        </Link>
-        .
+        {rich(
+          "All background work is on the {link}.",
+          {
+            link: <Link href="/knowledge/jobs" className="underline">
+          {t("Jobs page")}
+        </Link>,
+          },
+        )}
       </p>
       <Paged
         query={readings}
-        name="Failed readings"
+        name={t("Failed readings")}
         icon={<FileWarning aria-hidden />}
-        emptyTitle="No failed readings"
-        emptyText="A document that can't be read for facts shows here, with the reason."
+        emptyTitle={t("No failed readings")}
+        emptyText={t("A document that can't be read for facts shows here, with the reason.")}
       >
         {(items: WorldDocumentOut[]) => (
           <ul className="flex flex-col gap-3">
@@ -43,7 +48,7 @@ export function ReadingsPanel({ client }: { client: ScfApiClient }) {
                     {documentName(document)}
                   </p>
                   <p className="text-muted-foreground">
-                    {document.error ?? "No reason was recorded."} ·{" "}
+                    {document.error ?? t("No reason was recorded.")} ·{" "}
                     {formatTimestamp(document.created_at)}
                   </p>
                 </div>

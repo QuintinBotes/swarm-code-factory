@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { AuditEntry } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { OutcomeBadge, SeverityBadge } from "./audit-badges";
@@ -72,7 +73,7 @@ function DrawerBody({ entry }: { entry: AuditEntry }) {
           {actionLabel(entry.action)}
         </DialogTitle>
         <DialogDescription className="sr-only">
-          Audit entry detail. All secret values are redacted.
+          {t("Audit entry detail. All secret values are redacted.")}
         </DialogDescription>
         <div className="flex flex-wrap items-center gap-2">
           <OutcomeBadge result={entry.result} />
@@ -88,7 +89,7 @@ function DrawerBody({ entry }: { entry: AuditEntry }) {
 
       <div className="flex flex-col gap-6 p-5">
         {/* Who + what */}
-        <Section title="Actor">
+        <Section title={t("Actor")}>
           <div className="flex items-center gap-2">
             <ActorIcon aria-hidden className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm font-medium text-foreground">
@@ -99,16 +100,16 @@ function DrawerBody({ entry }: { entry: AuditEntry }) {
             </span>
           </div>
           {entry.actor_id ? (
-            <Field label="Actor ID" mono>
+            <Field label={t("Actor ID")} mono>
               {entry.actor_id}
             </Field>
           ) : null}
         </Section>
 
         {(entry.target_type || entry.scope_type) && (
-          <Section title="Resource">
+          <Section title={t("Resource")}>
             {entry.target_type ? (
-              <Field label="Target">
+              <Field label={t("Target")}>
                 <span className="text-foreground">{humanize(entry.target_type)}</span>
                 {entry.target_id ? (
                   <span className="ml-2 font-mono text-xs text-muted-foreground">
@@ -118,7 +119,7 @@ function DrawerBody({ entry }: { entry: AuditEntry }) {
               </Field>
             ) : null}
             {entry.scope_type ? (
-              <Field label="Scope">
+              <Field label={t("Scope")}>
                 <span className="text-foreground">{humanize(entry.scope_type)}</span>
                 {entry.scope_id ? (
                   <span className="ml-2 font-mono text-xs text-muted-foreground">
@@ -131,66 +132,66 @@ function DrawerBody({ entry }: { entry: AuditEntry }) {
         )}
 
         {entry.reason ? (
-          <Section title="Reason">
+          <Section title={t("Reason")}>
             <p className="text-sm text-foreground">{entry.reason}</p>
           </Section>
         ) : null}
 
         {/* Change diff */}
         {hasChange ? (
-          <Section title="Change">
+          <Section title={t("Change")}>
             <div
               data-testid="audit-change"
               className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto_1fr] sm:items-center"
             >
-              <JsonBlock label="Before" value={entry.before} tone="danger" />
+              <JsonBlock label={t("Before")} value={entry.before} tone="danger" />
               <ArrowRight
                 aria-hidden
                 className="mx-auto hidden h-4 w-4 text-muted-foreground sm:block"
               />
-              <JsonBlock label="After" value={entry.after} tone="success" />
+              <JsonBlock label={t("After")} value={entry.after} tone="success" />
             </div>
           </Section>
         ) : null}
 
         {/* Details */}
         {hasDetails ? (
-          <Section title="Details">
+          <Section title={t("Details")}>
             <JsonBlock value={entry.details} />
           </Section>
         ) : null}
 
         {/* Integrity */}
         <Section
-          title="Integrity"
+          title={t("Integrity")}
           icon={<Fingerprint aria-hidden className="h-3.5 w-3.5" />}
         >
           <p className="mb-2 inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2 py-1 text-[11px] text-muted-foreground">
             <Hash aria-hidden className="h-3 w-3" />
-            Hash-chained · tamper-evident · immutable
+            {t("Hash-chained · tamper-evident · immutable")}
           </p>
           {entry.seq != null ? (
-            <Field label="Sequence" mono>
+            <Field label={t("Sequence")} mono>
               #{entry.seq}
             </Field>
           ) : null}
           {entry.request_id ? (
-            <Field label="Request ID" mono>
+            <Field label={t("Request ID")} mono>
               {entry.request_id}
             </Field>
           ) : null}
           {entry.entry_hash ? (
-            <Field label="Entry hash" mono wrap>
+            <Field label={t("Entry hash")} mono wrap>
               {entry.entry_hash}
             </Field>
           ) : null}
           {entry.prev_hash ? (
-            <Field label="Prev hash" mono wrap>
+            <Field label={t("Prev hash")} mono wrap>
               {entry.prev_hash}
             </Field>
           ) : null}
           {entry.payload_hash ? (
-            <Field label="Payload hash" mono wrap>
+            <Field label={t("Payload hash")} mono wrap>
               {entry.payload_hash}
             </Field>
           ) : null}

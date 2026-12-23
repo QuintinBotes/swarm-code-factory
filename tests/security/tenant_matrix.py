@@ -1352,6 +1352,7 @@ SERVED_UNDER: dict[str, tuple[str, ...]] = {
     # What was decided about a phrase: written with the decision, and listed nowhere.
     "WorldCheck": ("POST /world/proposals/{proposal_id}/decision",),
     "WorldJob": ("PUT /world/settings/upkeep",),
+    "WorldAutoAccept": ("GET /world/settings/auto-accept", "PUT /world/settings/auto-accept"),
     # What a thing is like, to compare it: made and read by the upkeep only, in one workspace
     # (test_postgres.py proves the search stays in it).
     "WorldEntityVector": ("GET /world/proposals",),

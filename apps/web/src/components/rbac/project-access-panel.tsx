@@ -35,6 +35,7 @@ import {
   type AccessLevel,
   type ProjectVisibility,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -59,14 +60,14 @@ const VIS_META: Record<
   { label: string; icon: typeof Globe; blurb: string }
 > = {
   workspace: {
-    label: "Workspace",
+    get label() { return t("Workspace"); },
     icon: Globe,
-    blurb: "Everyone in the workspace can see and open this project.",
+    get blurb() { return t("Everyone in the workspace can see and open this project."); },
   },
   team_restricted: {
-    label: "Team-restricted",
+    get label() { return t("Team-restricted"); },
     icon: Lock,
-    blurb: "Only teams granted access below can see this project.",
+    get blurb() { return t("Only teams granted access below can see this project."); },
   },
 };
 
@@ -97,8 +98,8 @@ export function ProjectAccessPanel({ client }: ProjectAccessPanelProps) {
       <SectionCard
         testid="project-open"
         icon={<ScanSearch className="h-5 w-5" aria-hidden />}
-        title="Open a project"
-        description="Manage visibility and per-team access for a specific project."
+        title={t("Open a project")}
+        description={t("Manage visibility and per-team access for a specific project.")}
       >
         <form
           onSubmit={(e) => {
@@ -109,9 +110,9 @@ export function ProjectAccessPanel({ client }: ProjectAccessPanelProps) {
         >
           <div className="flex-1">
             <Field
-              label="Project ID"
+              label={t("Project ID")}
               htmlFor="project-open-id"
-              hint={openInput && !inputValid ? "Enter a valid UUID" : "UUID"}
+              hint={openInput && !inputValid ? t("Enter a valid UUID") : t("UUID")}
             >
               <input
                 id="project-open-id"
@@ -129,14 +130,14 @@ export function ProjectAccessPanel({ client }: ProjectAccessPanelProps) {
             disabled={!inputValid}
             data-testid="project-open-submit"
           >
-            <ArrowRight aria-hidden /> Open
+            <ArrowRight aria-hidden />{" "}{t("Open")}
           </Button>
         </form>
 
         {recentIds.length > 0 ? (
           <div className="flex flex-col gap-1.5">
             <span className="text-[11px] uppercase tracking-wide text-muted-foreground">
-              Projects with access rules
+              {t("Projects with access rules")}
             </span>
             <ul className="flex flex-wrap gap-2" data-testid="project-recent">
               {recentIds.map((id) => (
@@ -171,15 +172,14 @@ export function ProjectAccessPanel({ client }: ProjectAccessPanelProps) {
       ) : (
         <SectionCard
           icon={<ShieldCheck className="h-5 w-5" aria-hidden />}
-          title="Access controls"
+          title={t("Access controls")}
         >
           <EmptyState
             testid="project-none-open"
             icon={<FolderLock className="h-5 w-5" aria-hidden />}
-            title="Open a project to manage its access"
+            title={t("Open a project to manage its access")}
           >
-            Enter a project ID above, or pick one that already has access rules,
-            to set its visibility and grant teams read, write, or admin access.
+            {t("Enter a project ID above, or pick one that already has access rules, to set its visibility and grant teams read, write, or admin access.")}
           </EmptyState>
         </SectionCard>
       )}
@@ -220,7 +220,7 @@ function ProjectAccessDetail({
       { projectId, body: { visibility, owner_team_id: access.owner_team_id ?? null } },
       {
         onSuccess: () =>
-          toast.success(`Visibility set to ${VIS_META[visibility].label}.`),
+          toast.success(t("Visibility set to {label}.", { label: VIS_META[visibility].label })),
         onError: (e) => setVisError(describeRbacError(e, "change visibility")),
       },
     );
@@ -238,7 +238,7 @@ function ProjectAccessDetail({
           setGranting(false);
           setGrantTeam("");
           setGrantLevel("read");
-          toast.success("Access granted.");
+          toast.success(t("Access granted."));
         },
         onError: (e) => setGrantError(describeRbacError(e, "grant that access")),
       },
@@ -249,7 +249,7 @@ function ProjectAccessDetail({
     return (
       <SectionCard
         icon={<ShieldCheck className="h-5 w-5" aria-hidden />}
-        title="Access controls"
+        title={t("Access controls")}
       >
         <SkeletonRows rows={3} testid="project-access-skeleton" />
       </SectionCard>
@@ -262,26 +262,26 @@ function ProjectAccessDetail({
     return (
       <SectionCard
         icon={<ShieldCheck className="h-5 w-5" aria-hidden />}
-        title="Access controls"
+        title={t("Access controls")}
       >
         <EmptyState
           testid="project-access-error"
           icon={<FolderLock className="h-5 w-5" aria-hidden />}
-          title={notFound ? "Project not found" : "Couldn't load access"}
+          title={notFound ? t("Project not found") : t("Couldn't load access")}
           action={
             <div className="flex gap-2">
               <Button variant="outline" size="sm" onClick={() => accessQuery.refetch()}>
-                Retry
+                {t("Retry")}
               </Button>
               <Button variant="ghost" size="sm" onClick={onClose}>
-                Close
+                {t("Close")}
               </Button>
             </div>
           }
         >
           {notFound
-            ? "No project with that ID is visible to you. Check the ID and try again."
-            : "The access service is unreachable. Try again in a moment."}
+            ? t("No project with that ID is visible to you. Check the ID and try again.")
+            : t("The access service is unreachable. Try again in a moment.")}
         </EmptyState>
       </SectionCard>
     );
@@ -289,11 +289,11 @@ function ProjectAccessDetail({
 
   const grantAction = granting ? (
     <Button variant="outline" size="sm" onClick={() => setGranting(false)}>
-      Cancel
+      {t("Cancel")}
     </Button>
   ) : (
     <Button size="sm" onClick={() => setGranting(true)} data-testid="project-grant">
-      <ShieldCheck aria-hidden /> Grant access
+      <ShieldCheck aria-hidden />{" "}{t("Grant access")}
     </Button>
   );
 
@@ -301,18 +301,18 @@ function ProjectAccessDetail({
     <SectionCard
       testid="project-access-detail"
       icon={<ShieldCheck className="h-5 w-5" aria-hidden />}
-      title="Access controls"
-      description={`Project ${shortId(projectId)}`}
+      title={t("Access controls")}
+      description={t("Project {projectId}", { projectId: shortId(projectId) })}
       actions={grantAction}
     >
       {/* Visibility segmented control */}
       <div className="flex flex-col gap-2">
         <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          Visibility
+          {t("Visibility")}
         </span>
         <div
           role="radiogroup"
-          aria-label="Project visibility"
+          aria-label={t("Project visibility")}
           data-testid="visibility-control"
           className="inline-flex w-full max-w-md rounded-lg border border-border bg-muted/40 p-1"
         >
@@ -359,7 +359,7 @@ function ProjectAccessDetail({
           className="flex flex-col gap-3 rounded-lg border border-border bg-muted/30 p-4 sm:flex-row sm:items-end"
         >
           <div className="flex-1">
-            <Field label="Team" htmlFor="grant-team">
+            <Field label={t("Team")} htmlFor="grant-team">
               {teams.length > 0 ? (
                 <select
                   id="grant-team"
@@ -367,7 +367,7 @@ function ProjectAccessDetail({
                   onChange={(e) => setGrantTeam(e.target.value)}
                   className={FIELD_CLS}
                 >
-                  <option value="">Select a team…</option>
+                  <option value="">{t("Select a team…")}</option>
                   {teams.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.name} ({t.key})
@@ -379,14 +379,14 @@ function ProjectAccessDetail({
                   id="grant-team"
                   value={grantTeam}
                   onChange={(e) => setGrantTeam(e.target.value)}
-                  placeholder="team UUID"
+                  placeholder={t("team UUID")}
                   className={cn(FIELD_CLS, "font-mono text-xs")}
                 />
               )}
             </Field>
           </div>
           <div className="w-full sm:w-36">
-            <Field label="Access" htmlFor="grant-level">
+            <Field label={t("Access")} htmlFor="grant-level">
               <select
                 id="grant-level"
                 value={grantLevel}
@@ -408,7 +408,7 @@ function ProjectAccessDetail({
             data-testid="project-grant-submit"
           >
             <ShieldCheck aria-hidden />
-            {upsert.isPending ? "Granting…" : "Grant"}
+            {upsert.isPending ? t("Granting…") : t("Grant")}
           </Button>
         </form>
       ) : null}
@@ -421,11 +421,11 @@ function ProjectAccessDetail({
         <EmptyState
           testid="project-access-empty"
           icon={<ShieldCheck className="h-5 w-5" aria-hidden />}
-          title="No teams have access"
+          title={t("No teams have access")}
         >
           {access.visibility === "workspace"
-            ? "This project is open workspace-wide. Grant a team explicit access, or restrict visibility first."
-            : "This project is team-restricted but no team can reach it yet. Grant access to a team."}
+            ? t("This project is open workspace-wide. Grant a team explicit access, or restrict visibility first.")
+            : t("This project is team-restricted but no team can reach it yet. Grant access to a team.")}
         </EmptyState>
       ) : (
         <ul className="flex flex-col divide-y divide-border/60" data-testid="project-access-list">
@@ -448,7 +448,7 @@ function ProjectAccessDetail({
                 {ACCESS_LABEL[a.access_level]}
               </Badge>
               <label className="sr-only" htmlFor={`access-${a.team_id}`}>
-                Access level for {teamName(a.team_id)}
+                {t("Access level for {team_id}", { team_id: teamName(a.team_id) })}
               </label>
               <select
                 id={`access-${a.team_id}`}
@@ -467,7 +467,7 @@ function ProjectAccessDetail({
                     {
                       onSuccess: () =>
                         toast.success(
-                          `Access updated to ${ACCESS_LABEL[nextLevel]}.`,
+                          t("Access updated to {access}.", { access: ACCESS_LABEL[nextLevel] }),
                         ),
                       onError: (err) =>
                         setRowError(describeRbacError(err, "change that access")),
@@ -486,7 +486,7 @@ function ProjectAccessDetail({
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label={`Remove ${teamName(a.team_id)} access`}
+                aria-label={t("Remove {team_id} access", { team_id: teamName(a.team_id) })}
                 data-testid="project-access-remove"
                 disabled={removeAccess.isPending}
                 onClick={() => {
@@ -494,7 +494,7 @@ function ProjectAccessDetail({
                   removeAccess.mutate(
                     { projectId, teamId: a.team_id },
                     {
-                      onSuccess: () => toast.success("Access removed."),
+                      onSuccess: () => toast.success(t("Access removed.")),
                       onError: (err) =>
                         setRowError(describeRbacError(err, "remove that access")),
                     },

@@ -1,5 +1,6 @@
 "use client";
 
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface BoardConnectionIndicatorProps {
@@ -29,11 +30,11 @@ export function BoardConnectionIndicator({
 }: BoardConnectionIndicatorProps) {
   const detail = connected
     ? url
-      ? `Live — connected to ${url}`
-      : "Live"
+      ? t("Live — connected to {url}", { url })
+      : t("Live")
     : url
-      ? `Offline — could not reach ${url}`
-      : "Offline";
+      ? t("Offline — could not reach {url}", { url })
+      : t("Offline");
 
   return (
     <div
@@ -52,7 +53,7 @@ export function BoardConnectionIndicator({
         )}
       />
       <span data-testid="board-connection-status">
-        {connected ? "Live" : "Offline"}
+        {connected ? t("Live") : t("Offline")}
       </span>
       <span className="sr-only">{detail}</span>
     </div>

@@ -16,6 +16,7 @@ import {
   useForkWorkflowDefinition,
 } from "@/lib/api/workflow";
 import type { WorkflowDefinitionDetail } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const FIELD =
@@ -32,15 +33,19 @@ export interface NewWorkflowDialogProps {
   client?: ScfApiClient;
 }
 
-function createErrorMessage(error: unknown, verb: string): string {
+function createErrorMessage(error: unknown, forks: boolean): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return `You need admin access to ${verb} a workflow.`;
-    if (error.status === 409) return "A workflow with that name already exists.";
+      return forks
+        ? t("You need admin access to fork a workflow.")
+        : t("You need admin access to create a workflow.");
+    if (error.status === 409) return t("A workflow with that name already exists.");
     if (error.status === 422)
-      return "That name is invalid. Use lower_snake_case.";
+      return t("That name is invalid. Use lower_snake_case.");
   }
-  return `Couldn't ${verb} the workflow. Please try again.`;
+  return forks
+    ? t("Couldn't fork the workflow. Please try again.")
+    : t("Couldn't create the workflow. Please try again.");
 }
 
 /**
@@ -66,7 +71,6 @@ export function NewWorkflowDialog({
   const create = useCreateWorkflowDefinition(client);
   const fork = useForkWorkflowDefinition(client);
   const pending = create.isPending || fork.isPending;
-  const verb = forkFrom ? "fork" : "create";
 
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
@@ -91,7 +95,7 @@ export function NewWorkflowDialog({
         onCreated?.(definition);
         onOpenChange(false);
       },
-      onError: (err: Error) => setError(createErrorMessage(err, verb)),
+      onError: (err: Error) => setError(createErrorMessage(err, Boolean(forkFrom))),
     };
     if (forkFrom) fork.mutate({ source: forkFrom, body }, callbacks);
     else create.mutate(body, callbacks);
@@ -103,42 +107,45 @@ export function NewWorkflowDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 font-display">
             <Workflow aria-hidden className="h-5 w-5 text-primary" />
-            {forkFrom ? "Fork workflow" : "New workflow"}
+            {forkFrom ? t("Fork workflow") : t("New workflow")}
           </DialogTitle>
           <DialogDescription>
             {forkFrom
-              ? `Copies ${forkFrom} to a new, editable workflow. The installed one stays as it is.`
-              : "Creates a custom workflow with a starter draft. You can add states and transitions right after."}
+              ? t(
+                "Copies {forkFrom} to a new, editable workflow. The installed one stays as it is.",
+                { forkFrom },
+              )
+              : t("Creates a custom workflow with a starter draft. You can add states and transitions right after.")}
           </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
             <label htmlFor={nameId} className="text-sm font-medium">
-              Name
+              {t("Name")}
             </label>
             <input
               id={nameId}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="release_review"
+              placeholder={t("release_review")}
               autoFocus
               className={cn(FIELD, "font-mono text-xs")}
             />
             <p className="text-[11px] text-muted-foreground">
-              Lowercase letters, digits and underscores (used as the DSL id).
+              {t("Lowercase letters, digits and underscores (used as the DSL id).")}
             </p>
           </div>
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor={titleId} className="text-sm font-medium">
-              Title
+              {t("Title")}
             </label>
             <input
               id={titleId}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Release review"
+              placeholder={t("Release review")}
               className={FIELD}
             />
           </div>
@@ -155,7 +162,7 @@ export function NewWorkflowDialog({
               onClick={() => onOpenChange(false)}
               className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Cancel
+              {t("Cancel")}
             </button>
             <button
               type="submit"
@@ -164,11 +171,11 @@ export function NewWorkflowDialog({
             >
               {forkFrom
                 ? fork.isPending
-                  ? "Forking…"
-                  : "Fork workflow"
+                  ? t("Forking…")
+                  : t("Fork workflow")
                 : create.isPending
-                  ? "Creating…"
-                  : "Create workflow"}
+                  ? t("Creating…")
+                  : t("Create workflow")}
             </button>
           </div>
         </form>

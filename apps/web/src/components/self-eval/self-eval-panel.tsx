@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useRunSelfEval, useSelfEvalStatus } from "@/lib/api/ao-settings";
 import type { SelfEvalStatusOut } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface SelfEvalPanelProps {
@@ -47,11 +48,10 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
         <ShieldCheck className="h-8 w-8 text-muted-foreground" aria-hidden />
         <div className="flex flex-col gap-1">
           <p className="text-sm font-medium text-foreground">
-            Self-Eval Gate status unavailable
+            {t("Self-Eval Gate status unavailable")}
           </p>
           <p className="max-w-sm text-xs text-muted-foreground">
-            The status read failed — this is a fetch error, not an empty
-            workspace. Try again in a moment.
+            {t("The status read failed — this is a fetch error, not an empty workspace. Try again in a moment.")}
           </p>
         </div>
         <button
@@ -59,7 +59,7 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
           onClick={() => void statusQuery.refetch()}
           className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Retry
+          {t("Retry")}
         </button>
       </section>
     );
@@ -79,11 +79,10 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
         </span>
         <div>
           <h2 className="font-display text-base font-semibold tracking-tight">
-            Self-Eval Gate
+            {t("Self-Eval Gate")}
           </h2>
           <p className="text-sm text-muted-foreground">
-            Blocks a model/router config change that regresses your private
-            per-repo regression suite below its frozen baseline.
+            {t("Blocks a model/router config change that regresses your private per-repo regression suite below its frozen baseline.")}
           </p>
         </div>
       </div>
@@ -107,11 +106,11 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
             className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
           >
             <Play className="h-4 w-4" aria-hidden />
-            {runMutation.isPending ? "Queueing…" : "Run self-eval"}
+            {runMutation.isPending ? t("Queueing…") : t("Run self-eval")}
           </button>
           {!runnable ? (
             <span className="text-xs text-muted-foreground">
-              Requires a published private suite.
+              {t("Requires a published private suite.")}
             </span>
           ) : null}
         </div>
@@ -121,9 +120,7 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
             role="status"
             className="text-sm text-success"
           >
-            Run queued — the <Mono>scf.self_eval.run</Mono> worker task will
-            attempt to score the private suite; if it can score, it records the
-            baseline. Refresh in a few minutes.
+            {t("Run queued — the")}{" "}<Mono>{t("scf.self_eval.run")}</Mono>{" "}{t("worker task will attempt to score the private suite; if it can score, it records the baseline. Refresh in a few minutes.")}
           </p>
         ) : null}
         {runMutation.isError ? (
@@ -132,8 +129,7 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
             role="alert"
             className="text-sm text-danger"
           >
-            Couldn&apos;t queue the self-eval run. It needs a published private
-            suite and admin access — please try again.
+            {t("Couldn't queue the self-eval run. It needs a published private suite and admin access — please try again.")}
           </p>
         ) : null}
       </div>
@@ -143,12 +139,9 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
         data-testid="self-eval-phase-a"
         className="rounded-lg border border-warning/40 bg-warning/10 p-3 text-xs text-muted-foreground"
       >
-        <span className="font-medium text-warning">Phase A limitation:</span>{" "}
-        the API layer does not re-evaluate a proposed config inline. Without a
-        baseline the gate cannot block anything, and even with one, a stock
-        deployment no-ops at config-change time until an eval runner is
-        injected — baselines are recorded only by the worker-owned{" "}
-        <Mono>scf.self_eval.run</Mono> task queued above.
+        <span className="font-medium text-warning">{t("Phase A limitation:")}</span>{" "}
+        {t("the API layer does not re-evaluate a proposed config inline. Without a baseline the gate cannot block anything, and even with one, a stock deployment no-ops at config-change time until an eval runner is injected — baselines are recorded only by the worker-owned")}{" "}
+        <Mono>{t("scf.self_eval.run")}</Mono>{" "}{t("task queued above.")}
       </p>
     </section>
   );
@@ -158,14 +151,17 @@ export function SelfEvalPanel({ client = apiClient }: SelfEvalPanelProps) {
 
 function SuiteBlock({ status }: { status: SelfEvalStatusOut }) {
   return (
-    <FactBlock title="Private suite" testId="self-eval-suite">
+    <FactBlock title={t("Private suite")} testId="self-eval-suite">
       {status.suite ? (
         <div className="flex flex-col gap-1">
           <span className="font-mono text-xs text-foreground">
             {status.suite.slug} @ {status.suite.version}
           </span>
           <span className="text-xs text-muted-foreground">
-            {status.suite.title} · {status.suite.task_count} hidden cases
+            {t(
+              "{title} · {task_count} hidden cases",
+              { title: status.suite.title, task_count: status.suite.task_count },
+            )}
           </span>
           {status.suite.repo_id ? (
             <span className="font-mono text-[11px] text-muted-foreground">
@@ -180,13 +176,13 @@ function SuiteBlock({ status }: { status: SelfEvalStatusOut }) {
                 : "border-warning/40 bg-warning/10 text-warning",
             )}
           >
-            {status.suite.published ? "published" : "unpublished — not runnable"}
+            {status.suite.published ? t("published") : t("unpublished — not runnable")}
           </span>
         </div>
       ) : (
         <p data-testid="self-eval-no-suite" className="text-xs text-muted-foreground">
-          No private suite yet — one is minted from your merged PRs by the{" "}
-          <Mono>scf.self_eval.mint</Mono> worker task.
+          {t("No private suite yet — one is minted from your merged PRs by the")}{" "}
+          <Mono>{t("scf.self_eval.mint")}</Mono>{" "}{t("worker task.")}
         </p>
       )}
     </FactBlock>
@@ -195,17 +191,20 @@ function SuiteBlock({ status }: { status: SelfEvalStatusOut }) {
 
 function BaselineBlock({ status }: { status: SelfEvalStatusOut }) {
   return (
-    <FactBlock title="Baseline" testId="self-eval-baseline">
+    <FactBlock title={t("Baseline")} testId="self-eval-baseline">
       {status.baseline ? (
         <div className="flex flex-col gap-1">
           <span className="font-display text-xl font-semibold text-foreground">
             {formatRate(status.baseline.baseline_rate)}
           </span>
           <span className="text-xs text-muted-foreground">
-            {status.baseline.resolved}/{status.baseline.total} cases resolved
+            {t(
+              "{resolved}/{total} cases resolved",
+              { resolved: status.baseline.resolved, total: status.baseline.total },
+            )}
           </span>
           <span className="text-xs text-muted-foreground">
-            recorded {formatWhen(status.baseline.recorded_at)}
+            {t("recorded {recorded_at}", { recorded_at: formatWhen(status.baseline.recorded_at) })}
           </span>
         </div>
       ) : (
@@ -213,8 +212,7 @@ function BaselineBlock({ status }: { status: SelfEvalStatusOut }) {
           data-testid="self-eval-no-baseline"
           className="text-xs text-muted-foreground"
         >
-          No baseline recorded — the Self-Eval Gate cannot block any config
-          change until a baseline exists.
+          {t("No baseline recorded — the Self-Eval Gate cannot block any config change until a baseline exists.")}
         </p>
       )}
     </FactBlock>
@@ -224,7 +222,7 @@ function BaselineBlock({ status }: { status: SelfEvalStatusOut }) {
 function GateStatusBlock({ status }: { status: SelfEvalStatusOut }) {
   const gate = deriveGate(status);
   return (
-    <FactBlock title="Gate status" testId="self-eval-gate-status">
+    <FactBlock title={t("Gate status")} testId="self-eval-gate-status">
       <div className="flex flex-col gap-1">
         <span
           className={cn(
@@ -246,16 +244,20 @@ function LastRunLine({ status }: { status: SelfEvalStatusOut }) {
       <FlaskConical className="mr-1 inline h-3.5 w-3.5 align-text-bottom" aria-hidden />
       {status.baseline ? (
         <>
-          Last scoring run: {status.baseline.resolved}/{status.baseline.total}{" "}
-          resolved ({formatRate(status.baseline.baseline_rate)}) on{" "}
-          {formatWhen(status.baseline.recorded_at)}.
+          {t(
+            "Last scoring run: {resolved}/{total} resolved ({baseline_rate}) on {recorded_at}.",
+            {
+              resolved: status.baseline.resolved,
+              total: status.baseline.total,
+              baseline_rate: formatRate(status.baseline.baseline_rate),
+              recorded_at: formatWhen(status.baseline.recorded_at),
+            },
+          )}
         </>
       ) : (
-        <>No scored runs recorded.</>
+        <>{t("No scored runs recorded.")}</>
       )}{" "}
-      Phase A keeps no separate run history — a run that scores updates the
-      baseline; a run that cannot score (missing provisioning) leaves no record
-      here.
+      {t("Phase A keeps no separate run history — a run that scores updates the baseline; a run that cannot score (missing provisioning) leaves no record here.")}
     </p>
   );
 }
@@ -269,24 +271,24 @@ function deriveGate(status: SelfEvalStatusOut): {
 } {
   if (!status.enforced) {
     return {
-      label: "Enforcement off",
+      label: t("Enforcement off"),
       description:
-        "self_eval_enforce is disabled — pending config changes are not checked against the baseline.",
+        t("self_eval_enforce is disabled — pending config changes are not checked against the baseline."),
       tone: "border-border bg-muted text-muted-foreground",
     };
   }
   if (!status.baseline) {
     return {
-      label: "Enforcement on — cannot block yet",
+      label: t("Enforcement on — cannot block yet"),
       description:
-        "Enforcement is on, but with no baseline there is nothing to regress against, so every pending config change passes.",
+        t("Enforcement is on, but with no baseline there is nothing to regress against, so every pending config change passes."),
       tone: "border-warning/40 bg-warning/10 text-warning",
     };
   }
   return {
-    label: "Enforcement on — baseline recorded",
+    label: t("Enforcement on — baseline recorded"),
     description:
-      "A pending config change that regresses below the baseline is refused (409) unless forced — once an eval runner is wired (see the Phase A note).",
+      t("A pending config change that regresses below the baseline is refused (409) unless forced — once an eval runner is wired (see the Phase A note)."),
     tone: "border-success/40 bg-success/10 text-success",
   };
 }
@@ -297,7 +299,7 @@ function formatRate(rate: number): string {
 
 function formatWhen(iso: string): string {
   const date = new Date(iso);
-  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString(locale());
 }
 
 function FactBlock({

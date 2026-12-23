@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
 import type { KnowledgeSourceSummary, WebFormat } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 export const SOURCES_KEY = ["knowledge", "sources"] as const;
 
@@ -20,20 +21,20 @@ export const FIELD =
   "rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const FORMATS: { value: WebFormat; label: string }[] = [
-  { value: "page", label: "Web page" },
-  { value: "feed", label: "Feed (RSS or Atom)" },
-  { value: "json_feed", label: "Custom feed (JSON)" },
+  { value: "page", get label() { return t("Web page"); } },
+  { value: "feed", get label() { return t("Feed (RSS or Atom)"); } },
+  { value: "json_feed", get label() { return t("Custom feed (JSON)"); } },
 ];
 
 export function RefreshOptions({ current }: { current: number | null }) {
   const choices = [
-    { minutes: 60, label: "Hourly" },
-    { minutes: 1440, label: "Daily" },
-    { minutes: 10080, label: "Weekly" },
+    { minutes: 60, label: t("Hourly") },
+    { minutes: 1440, label: t("Daily") },
+    { minutes: 10080, label: t("Weekly") },
   ];
   return (
     <>
-      <option value="">By hand</option>
+      <option value="">{t("By hand")}</option>
       {choices.map(({ minutes, label }) => (
         <option key={minutes} value={minutes}>
           {label}
@@ -42,7 +43,7 @@ export function RefreshOptions({ current }: { current: number | null }) {
       {/* What a connected MCP server was set to. */}
       {current !== null && !choices.some(({ minutes }) => minutes === current) ? (
         <option value={current} disabled>
-          Every {current} minutes
+          {t("Every {current} minutes", { current })}
         </option>
       ) : null}
     </>
@@ -77,30 +78,29 @@ export function WebSourceForm({ client }: { client: ScfApiClient }) {
     >
       <div className="flex w-full flex-col gap-1">
         <h3 id="knowledge-web-source" className="text-sm font-medium text-foreground">
-          Add a web page or feed
+          {t("Add a web page or feed")}
         </h3>
         <p className="text-xs text-muted-foreground">
-          One public address. Links on a page are not followed; each entry of a feed becomes a
-          document.
+          {t("One public address. Links on a page are not followed; each entry of a feed becomes a document.")}
         </p>
       </div>
       <div className="flex min-w-0 flex-1 basis-56 flex-col gap-1">
         <label htmlFor="knowledge-web-url" className="text-sm font-medium text-foreground">
-          Web address
+          {t("Web address")}
         </label>
         <input
           id="knowledge-web-url"
           type="url"
           value={url}
           onChange={(event) => setUrl(event.target.value)}
-          placeholder="https://"
+          placeholder={t("https://")}
           required
           className={FIELD}
         />
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor="knowledge-web-format" className="text-sm font-medium text-foreground">
-          What is there
+          {t("What is there")}
         </label>
         <select
           id="knowledge-web-format"
@@ -117,7 +117,7 @@ export function WebSourceForm({ client }: { client: ScfApiClient }) {
       </div>
       <div className="flex flex-col gap-1">
         <label htmlFor="knowledge-web-refresh" className="text-sm font-medium text-foreground">
-          Read again
+          {t("Read again")}
         </label>
         <select
           id="knowledge-web-refresh"
@@ -129,7 +129,7 @@ export function WebSourceForm({ client }: { client: ScfApiClient }) {
         </select>
       </div>
       <Button type="submit" disabled={create.isPending} aria-busy={create.isPending}>
-        {create.isPending ? "Adding…" : "Add address"}
+        {create.isPending ? t("Adding…") : t("Add address")}
       </Button>
       <div aria-live="polite" className="w-full text-xs">
         {create.isError ? (
@@ -138,7 +138,7 @@ export function WebSourceForm({ client }: { client: ScfApiClient }) {
           </span>
         ) : create.isSuccess ? (
           <span className="text-muted-foreground">
-            Added {create.data.name}. Its row shows how the first sync goes.
+            {t("Added {name}. Its row shows how the first sync goes.", { name: create.data.name })}
           </span>
         ) : null}
       </div>
@@ -165,7 +165,7 @@ export function SourceRefresh({
     <div className="mt-1 whitespace-normal text-xs text-muted-foreground">
       {isAdmin && (source.syncable || source.kind === "mcp") ? (
         <label className="flex items-center gap-1">
-          Read again <span className="sr-only">{source.name}</span>
+          {t("Read again")}{" "}<span className="sr-only">{source.name}</span>
           <select
             value={source.refresh_minutes ?? ""}
             disabled={change.isPending}
@@ -180,10 +180,13 @@ export function SourceRefresh({
       ) : null}
       {source.next_refresh_at ? (
         <p>
-          {source.failures > 0
-            ? `Failed ${source.failures === 1 ? "once" : `${source.failures} times in a row`}. Next try`
-            : "Next"}{" "}
-          {formatTimestamp(source.next_refresh_at)}
+          {source.failures > 0 ? t(
+              "Failed {value}. Next try {next_refresh_at}",
+              {
+                value: source.failures === 1 ? t("once") : t("{failures} times in a row", { failures: source.failures }),
+                next_refresh_at: formatTimestamp(source.next_refresh_at),
+              },
+            ) : t("Next {next_refresh_at}", { next_refresh_at: formatTimestamp(source.next_refresh_at) })}
         </p>
       ) : null}
       {change.isError ? (

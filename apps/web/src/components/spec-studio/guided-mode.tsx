@@ -3,6 +3,8 @@
 import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import {
   constraintKey,
   constraintText,
@@ -44,8 +46,8 @@ export interface GuidedModeProps {
 }
 
 const EXECUTION_MODES: { value: ExecutionMode; label: string }[] = [
-  { value: "single_agent", label: "Single agent" },
-  { value: "supervised_multi_agent", label: "Supervised swarm" },
+  { value: "single_agent", get label() { return t("Single agent"); } },
+  { value: "supervised_multi_agent", get label() { return t("Supervised swarm"); } },
 ];
 
 /**
@@ -58,9 +60,9 @@ const EXECUTION_MODES: { value: ExecutionMode; label: string }[] = [
  * checklist and a requirement-coverage meter.
  */
 const CRITERION_STYLES: { value: CriterionStyle; label: string }[] = [
-  { value: "gherkin", label: "Given/When/Then" },
-  { value: "assertion", label: "Plain assertion" },
-  { value: "checklist", label: "Checklist" },
+  { value: "gherkin", get label() { return t("Given/When/Then"); } },
+  { value: "assertion", get label() { return t("Plain assertion"); } },
+  { value: "checklist", get label() { return t("Checklist"); } },
 ];
 
 export function GuidedMode({ value, onChange, onSave, saving = false, dirty = false, saveError }: GuidedModeProps) {
@@ -96,33 +98,32 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
     <div className="flex flex-col gap-5" data-testid="guided-mode">
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs text-muted-foreground">
-          {dirty ? "Unsaved changes" : "Guided"}
+          {dirty ? t("Unsaved changes") : t("Guided")}
         </span>
         <Button size="sm" onClick={onSave} disabled={saving || !dirty} data-testid="guided-save">
-          {saving ? "Saving…" : "Save"}
+          {saving ? t("Saving…") : t("Save")}
         </Button>
       </div>
 
       <label className="flex flex-col gap-1.5 text-sm">
-        <span className="font-medium text-foreground">Goal</span>
+        <span className="font-medium text-foreground">{t("Goal")}</span>
         <input
           data-testid="guided-name"
           value={value.name}
           onChange={(event) => onChange({ ...value, name: event.target.value })}
-          placeholder="What does this spec achieve?"
+          placeholder={t("What does this spec achieve?")}
           className="rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
         />
       </label>
 
       {/* Status is set by the review actions, never by a save (#680). */}
       <div className="flex flex-col gap-1.5 text-sm">
-        <span className="font-medium text-foreground">Status</span>
+        <span className="font-medium text-foreground">{t("Status")}</span>
         <p data-testid="guided-status" className="text-foreground">
-          {value.status ?? "draft"}
+          {value.status ?? t("draft")}
           <span className="text-muted-foreground">
             {" "}
-            · set by Approve, Reject or Request changes; editing an approved spec returns it to
-            draft
+            {t("· set by Approve, Reject or Request changes; editing an approved spec returns it to draft")}
           </span>
         </p>
       </div>
@@ -130,7 +131,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
       {/* --- Requirements ------------------------------------------------- */}
       <section className="flex flex-col gap-2">
         <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">
-          Requirements
+          {t("Requirements")}
         </h3>
         <ul className="flex flex-col gap-2" data-testid="guided-requirements">
           {requirements.map((req, index) => (
@@ -142,7 +143,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                 {req.id}
               </span>
               <input
-                aria-label={`${req.id} text`}
+                aria-label={t("{id} text", { id: req.id })}
                 value={req.text}
                 onChange={(event) => {
                   const next = [...requirements];
@@ -153,7 +154,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
               />
               <button
                 type="button"
-                aria-label={`Remove ${req.id}`}
+                aria-label={t("Remove {id}", { id: req.id })}
                 onClick={() => setRequirements(requirements.filter((_, i) => i !== index))}
                 className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
@@ -171,14 +172,14 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
           onClick={() => setRequirements(addRequirement(requirements))}
         >
           <Plus className="h-4 w-4" aria-hidden />
-          Add requirement
+          {t("Add requirement")}
         </Button>
       </section>
 
       {/* --- Acceptance Criteria ------------------------------------------ */}
       <section className="flex flex-col gap-2">
         <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">
-          Acceptance Criteria
+          {t("Acceptance Criteria")}
         </h3>
         <ul className="flex flex-col gap-3" data-testid="guided-acceptance-criteria">
           {criteria.map((ac, index) => {
@@ -211,7 +212,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                     {ac.id}
                   </span>
                   <select
-                    aria-label={`${ac.id} style`}
+                    aria-label={t("{id} style", { id: ac.id })}
                     data-testid={`ac-style-${index}`}
                     value={style}
                     onChange={(event) => changeStyle(event.target.value as CriterionStyle)}
@@ -225,7 +226,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                   </select>
                   <button
                     type="button"
-                    aria-label={`Remove ${ac.id}`}
+                    aria-label={t("Remove {id}", { id: ac.id })}
                     onClick={() => setCriteria(criteria.filter((_, i) => i !== index))}
                     className="ml-auto rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                   >
@@ -239,12 +240,12 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                   <ChecklistEditor id={ac.id} text={ac.text} onChange={setText} />
                 ) : (
                   <label className="flex flex-col gap-1 text-xs">
-                    <span className="text-muted-foreground">Assertion</span>
+                    <span className="text-muted-foreground">{t("Assertion")}</span>
                     <input
-                      aria-label={`${ac.id} assertion`}
+                      aria-label={t("{id} assertion", { id: ac.id })}
                       value={ac.text}
                       onChange={(event) => setText(event.target.value)}
-                      placeholder="The system does X"
+                      placeholder={t("The system does X")}
                       className="rounded-md border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none"
                     />
                   </label>
@@ -260,7 +261,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                       {refId}
                       <button
                         type="button"
-                        aria-label={`Unlink ${refId} from ${ac.id}`}
+                        aria-label={t("Unlink {refId} from {id}", { refId, id: ac.id })}
                         onClick={() => {
                           const next = [...criteria];
                           next[index] = { ...next[index], req_refs: refs.filter((r) => r !== refId) };
@@ -274,7 +275,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                   ))}
                   {linkable.length > 0 ? (
                     <select
-                      aria-label={`Link a requirement to ${ac.id}`}
+                      aria-label={t("Link a requirement to {id}", { id: ac.id })}
                       data-testid={`ac-link-requirement-${index}`}
                       value=""
                       onChange={(event) => {
@@ -286,10 +287,10 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                       }}
                       className="rounded-md border border-dashed border-border bg-transparent px-2 py-0.5 text-[11px] text-muted-foreground outline-none"
                     >
-                      <option value="">Link requirement…</option>
+                      <option value="">{t("Link requirement…")}</option>
                       {linkable.map((r) => (
                         <option key={r.id} value={r.id}>
-                          {r.id} — {r.text || "untitled"}
+                          {r.id} — {r.text || t("untitled")}
                         </option>
                       ))}
                     </select>
@@ -308,20 +309,20 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
           onClick={() => setCriteria(addAcceptanceCriterion(criteria))}
         >
           <Plus className="h-4 w-4" aria-hidden />
-          Add acceptance criterion
+          {t("Add acceptance criterion")}
         </Button>
       </section>
 
       {/* --- Constraints ---------------------------------------------------- */}
       <section className="flex flex-col gap-2">
         <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">
-          Constraints
+          {t("Constraints")}
         </h3>
         <ul className="flex flex-col gap-2" data-testid="guided-constraints">
           {constraints.map((constraint, index) => (
             <li key={constraintKey(constraint, index)} className="flex items-center gap-2">
               <input
-                aria-label={`Constraint ${index + 1}`}
+                aria-label={t("Constraint {index}", { index: index + 1 })}
                 value={constraintText(constraint)}
                 onChange={(event) => {
                   // Edit the text in place; an identified constraint keeps its
@@ -334,7 +335,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
               />
               <button
                 type="button"
-                aria-label={`Remove constraint ${index + 1}`}
+                aria-label={t("Remove constraint {index}", { index: index + 1 })}
                 onClick={() =>
                   onChange({ ...value, constraints: constraints.filter((_, i) => i !== index) })
                 }
@@ -354,7 +355,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
           onClick={() => onChange({ ...value, constraints: [...constraints, ""] })}
         >
           <Plus className="h-4 w-4" aria-hidden />
-          Add constraint
+          {t("Add constraint")}
         </Button>
       </section>
 
@@ -372,12 +373,12 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
           ) : (
             <ChevronRight className="h-4 w-4" aria-hidden />
           )}
-          Advanced
+          {t("Advanced")}
         </button>
         {advancedOpen ? (
           <div className="flex flex-col gap-4 border-t border-border px-3 py-3" data-testid="guided-advanced-panel">
             <label className="flex flex-col gap-1.5 text-sm">
-              <span className="font-medium text-foreground">Execution mode</span>
+              <span className="font-medium text-foreground">{t("Execution mode")}</span>
               <select
                 data-testid="guided-execution-mode"
                 value={value.execution_mode ?? ""}
@@ -389,7 +390,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                 }
                 className="rounded-md border border-border bg-card px-3 py-2 text-sm text-foreground outline-none"
               >
-                <option value="">Default</option>
+                <option value="">{t("Default")}</option>
                 {EXECUTION_MODES.map((mode) => (
                   <option key={mode.value} value={mode.value}>
                     {mode.label}
@@ -399,7 +400,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
             </label>
 
             <StringListField
-              label="Constitution refs"
+              label={t("Constitution refs")}
               testId="guided-constitution-refs"
               addTestId="guided-add-constitution-ref"
               items={constitutionRefs}
@@ -407,7 +408,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
             />
 
             <StringListField
-              label="Repos"
+              label={t("Repos")}
               testId="guided-repos"
               addTestId="guided-add-repo"
               items={repos}
@@ -415,7 +416,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
             />
 
             <div className="flex flex-col gap-2">
-              <span className="text-sm font-medium text-foreground">Architecture decisions</span>
+              <span className="text-sm font-medium text-foreground">{t("Architecture decisions")}</span>
               <ul className="flex flex-col gap-2" data-testid="guided-decisions">
                 {decisions.map((adr, index) => (
                   <li key={adr.id} className="flex items-center gap-2">
@@ -423,7 +424,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                       {adr.id}
                     </span>
                     <input
-                      aria-label={`${adr.id} title`}
+                      aria-label={t("{id} title", { id: adr.id })}
                       value={adr.title}
                       onChange={(event) => {
                         const next = [...decisions];
@@ -431,11 +432,11 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                         setDecisions(next);
                       }}
                       className="flex-1 rounded-md border border-border bg-card px-3 py-1.5 text-sm text-foreground outline-none"
-                      placeholder="Decision title"
+                      placeholder={t("Decision title")}
                     />
                     <button
                       type="button"
-                      aria-label={`Remove ${adr.id}`}
+                      aria-label={t("Remove {id}", { id: adr.id })}
                       onClick={() => setDecisions(decisions.filter((_, i) => i !== index))}
                       className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
@@ -453,7 +454,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
                 onClick={() => setDecisions(addAdr(decisions))}
               >
                 <Plus className="h-4 w-4" aria-hidden />
-                Add decision
+                {t("Add decision")}
               </Button>
             </div>
           </div>
@@ -462,7 +463,7 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
 
       {/* --- Nudges ---------------------------------------------------------- */}
       {nudges.length > 0 ? (
-        <ul className="flex flex-col gap-1.5" data-testid="guided-nudges" aria-label="Validation nudges">
+        <ul className="flex flex-col gap-1.5" data-testid="guided-nudges" aria-label={t("Validation nudges")}>
           {nudges.map((nudge) => (
             <li
               key={nudge.id}
@@ -482,10 +483,13 @@ export function GuidedMode({ value, onChange, onSave, saving = false, dirty = fa
       >
         <div className="flex items-center justify-between gap-3">
           <h3 className="font-display text-sm font-semibold tracking-tight text-foreground">
-            Ready to create
+            {t("Ready to create")}
           </h3>
           <span className="font-mono text-xs text-muted-foreground" data-testid="guided-coverage-meter">
-            {coverage.satisfied}/{coverage.total} requirements covered ({coverage.pct}%)
+            {t(
+              "{satisfied}/{total} requirements covered ({pct}%)",
+              { satisfied: coverage.satisfied, total: coverage.total, pct: coverage.pct },
+            )}
           </span>
         </div>
         <div className="h-1.5 overflow-hidden rounded-full bg-muted">
@@ -555,7 +559,7 @@ function StringListField({
             />
             <button
               type="button"
-              aria-label={`Remove ${label} ${index + 1}`}
+              aria-label={t("Remove {label} {index}", { label, index: index + 1 })}
               onClick={() => onChange(items.filter((_, i) => i !== index))}
               className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -573,7 +577,7 @@ function StringListField({
         onClick={() => onChange([...items, ""])}
       >
         <Plus className="h-4 w-4" aria-hidden />
-        Add
+        {t("Add")}
       </Button>
     </div>
   );
@@ -587,9 +591,9 @@ function GherkinEditor({ id, text, onChange }: { id: string; text: string; onCha
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
       {(["given", "when", "then"] as const).map((clause) => (
         <label key={clause} className="flex flex-col gap-1 text-xs">
-          <span className="capitalize text-muted-foreground">{clause}</span>
+          <span className="capitalize text-muted-foreground">{codeWords(clause)}</span>
           <input
-            aria-label={`${id} ${clause}`}
+            aria-label={`${id} ${codeWords(clause)}`}
             value={gwt[clause]}
             onChange={(event) => update({ [clause]: event.target.value })}
             className="rounded-md border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none"
@@ -611,7 +615,7 @@ function ChecklistEditor({ id, text, onChange }: { id: string; text: string; onC
           <li key={index} className="flex items-center gap-2">
             <input
               type="checkbox"
-              aria-label={`${id} item ${index + 1} done`}
+              aria-label={t("{id} item {index} done", { id, index: index + 1 })}
               checked={item.checked}
               onChange={(event) =>
                 commit(items.map((it, i) => (i === index ? { ...it, checked: event.target.checked } : it)))
@@ -619,17 +623,17 @@ function ChecklistEditor({ id, text, onChange }: { id: string; text: string; onC
               className="h-4 w-4 shrink-0 accent-primary"
             />
             <input
-              aria-label={`${id} item ${index + 1}`}
+              aria-label={t("{id} item {index}", { id, index: index + 1 })}
               value={item.label}
               onChange={(event) =>
                 commit(items.map((it, i) => (i === index ? { ...it, label: event.target.value } : it)))
               }
-              placeholder="Checklist item"
+              placeholder={t("Checklist item")}
               className="flex-1 rounded-md border border-border bg-card px-2 py-1.5 text-sm text-foreground outline-none"
             />
             <button
               type="button"
-              aria-label={`Remove ${id} item ${index + 1}`}
+              aria-label={t("Remove {id} item {index}", { id, index: index + 1 })}
               onClick={() => commit(items.filter((_, i) => i !== index))}
               className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -647,7 +651,7 @@ function ChecklistEditor({ id, text, onChange }: { id: string; text: string; onC
         onClick={() => commit([...items, { label: "", checked: false }])}
       >
         <Plus className="h-4 w-4" aria-hidden />
-        Add item
+        {t("Add item")}
       </Button>
     </div>
   );

@@ -3500,6 +3500,10 @@ export interface ProposalOut {
   decision_reason: string | null;
   fact_id: string | null;
   created_at: string;
+  /** SCF accepted it by itself. */
+  automatic?: boolean;
+  /** When a person took that back. */
+  reversed_at?: string | null;
   /** For words to link or add: how many facts use them, and quotes that do. */
   uses?: number | null;
   quotes?: string[];
@@ -3525,6 +3529,21 @@ export interface WorldAgreementOut {
   meets_bar: boolean;
   rejects: number;
   rejects_agreed: number;
+}
+
+/** Whether SCF accepts a kind of suggestion by itself, and what that rests on (#767). */
+export interface WorldAutoAcceptOut {
+  kind: string;
+  enabled: boolean;
+  n: number;
+  agreed: number;
+  bound: number | null;
+  meets_bar: boolean;
+  /** How many of its decisions people took back in the last 7 days. */
+  reversed: number;
+  /** When and why it switched itself off, until an admin sets it again. */
+  stopped_at: string | null;
+  stopped_why: string | null;
 }
 
 /** One of two things that may be the same, with its first facts. */
@@ -4047,6 +4066,8 @@ export type WorldVocabularyImportIn = WorldVocabularySource & {
 export interface WorldProposalQuery {
   status?: "proposed" | "accepted" | "rejected";
   kind?: string[];
+  /** Only those SCF accepted by itself. */
+  automatic?: boolean;
   sort?: "newest" | "oldest" | "uses";
   limit?: number;
   offset?: number;

@@ -3,6 +3,7 @@
 import { ArrowUpRight } from "lucide-react";
 
 import type { DeploymentRead } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { StateBadge } from "./deployment-badges";
@@ -51,7 +52,7 @@ export function DeploymentList({
                   <span className="truncate">{d.environment_name}</span>
                   {d.kind === "rollback" ? (
                     <span className="shrink-0 rounded bg-muted px-1 text-[10px] font-medium uppercase text-muted-foreground">
-                      rollback
+                      {t("rollback")}
                     </span>
                   ) : null}
                 </span>
@@ -72,7 +73,7 @@ export function DeploymentList({
                 </span>
               </div>
               <p className="truncate text-[11px] text-muted-foreground">
-                by {actorLabel(d.initiated_by)}
+                {t("by {initiated_by}", { initiated_by: actorLabel(d.initiated_by) })}
               </p>
             </button>
           </li>

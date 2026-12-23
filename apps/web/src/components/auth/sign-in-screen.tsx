@@ -6,6 +6,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
+import { t } from "@/lib/i18n";
 
 export interface SignInScreenProps {
   /** Injectable for tests. */
@@ -27,12 +28,19 @@ function currentPath(): string {
  * sends only these codes, never the identity provider's own text.
  */
 export const CALLBACK_ERROR_MESSAGES: Record<string, string> = {
-  expired: "That sign-in expired or was already used. Start again.",
-  idp_error: "Your identity provider did not complete the sign-in. Try again, or ask your administrator.",
-  invalid_response:
-    "The identity provider's answer could not be verified. Try again, or ask your administrator.",
-  not_allowed: "Your account is not allowed into this workspace. Ask your administrator to add you.",
-  unavailable: "Sign-in through your identity provider is not available right now. Ask your administrator.",
+  get expired() { return t("That sign-in expired or was already used. Start again."); },
+  get idp_error() {
+    return t("Your identity provider did not complete the sign-in. Try again, or ask your administrator.");
+  },
+  get invalid_response() {
+    return t("The identity provider's answer could not be verified. Try again, or ask your administrator.");
+  },
+  get not_allowed() {
+    return t("Your account is not allowed into this workspace. Ask your administrator to add you.");
+  },
+  get unavailable() {
+    return t("Sign-in through your identity provider is not available right now. Ask your administrator.");
+  },
 };
 
 /**
@@ -50,7 +58,7 @@ function callbackError(): string | null {
   if (code === null) return null;
   return Object.hasOwn(CALLBACK_ERROR_MESSAGES, code)
     ? CALLBACK_ERROR_MESSAGES[code]!
-    : "Sign-in did not complete. Try again, or ask your administrator.";
+    : t("Sign-in did not complete. Try again, or ask your administrator.");
 }
 
 /**
@@ -100,12 +108,12 @@ export function SignInScreen({
     <EmptyState
       data-testid="sign-in-screen"
       icon={<LogIn aria-hidden />}
-      title="Sign in to Swarm Code Factory"
-      description="Enter your work email to continue with your workspace's identity provider."
+      title={t("Sign in to Swarm Code Factory")}
+      description={t("Enter your work email to continue with your workspace's identity provider.")}
       action={
         <form onSubmit={submit} className="flex w-full max-w-sm flex-col gap-3 text-left">
           <label htmlFor={fieldId} className="text-sm font-medium">
-            Work email
+            {t("Work email")}
           </label>
           <input
             id={fieldId}
@@ -127,26 +135,22 @@ export function SignInScreen({
               className="flex flex-col gap-2 text-sm text-muted-foreground"
             >
               <p>
-                No identity provider is set up for that address. Until one is, an
-                administrator signs in with a single-use link, which this command
-                prints in the API container:
+                {t("No identity provider is set up for that address. Until one is, an administrator signs in with a single-use link, which this command prints in the API container:")}
               </p>
               <code className="select-all break-words rounded-md border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground">
                 {signInLinkCommand(noProvider)}
               </code>
               <p>
-                The address must be the administrator&apos;s. If the installation has
-                several workspaces, the command asks for one.
+                {t("The address must be the administrator's. If the installation has several workspaces, the command asks for one.")}
               </p>
               <p>
-                Open the link it prints. Once signed in, they can set up an identity
-                provider under Settings, SSO.
+                {t("Open the link it prints. Once signed in, they can set up an identity provider under Settings, SSO.")}
               </p>
             </div>
           ) : null}
           <Button type="submit" disabled={checking}>
             {checking ? <Loader2 aria-hidden className="animate-spin" /> : null}
-            {checking ? "Checking…" : "Continue"}
+            {checking ? t("Checking…") : t("Continue")}
           </Button>
         </form>
       }

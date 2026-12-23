@@ -13,20 +13,26 @@ import {
   useWorldProposals,
 } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
 import { useDecideMany } from "./decide-many";
 import { OpinionOnDecided } from "./opinion";
 import { Paged } from "./paged";
 import { ProposalsPanel } from "./proposals-panel";
 
 const EMPTY = {
-  Proposals: [
-    "No pending proposals",
-    "Proposed facts from ingest, agents and the world_propose MCP tool land here for a person to decide.",
-  ],
-  Duplicates: [
-    "No duplicates to decide",
-    "Two things that may be one land here for a person to decide.",
-  ],
+  get proposals() {
+    return [
+      t("No pending proposals"),
+      t("Proposed facts from ingest, agents and the world_propose MCP tool land here for a person to decide."),
+    ];
+  },
+  get duplicates() {
+    return [
+      t("No duplicates to decide"),
+      t("Two things that may be one land here for a person to decide."),
+    ];
+  },
 };
 
 export function ProposalQueue({
@@ -38,6 +44,7 @@ export function ProposalQueue({
   kinds: string[];
   client: ScfApiClient;
 }) {
+  const title = name === "proposals" ? t("Proposals") : t("Duplicates");
   const queue = useWorldProposals(kinds, "oldest", client);
   const decide = useDecideWorldProposal(client);
   const canEdit = useCanEditWorld(client);
@@ -62,7 +69,7 @@ export function ProposalQueue({
       {canEdit && shown.length > 0 ? many.bar : null}
       <Paged
         query={queue}
-        name={name}
+        name={title}
         icon={<Inbox aria-hidden />}
         emptyTitle={EMPTY[name][0]}
         emptyText={EMPTY[name][1]}

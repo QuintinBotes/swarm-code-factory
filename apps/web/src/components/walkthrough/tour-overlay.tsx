@@ -21,6 +21,7 @@ import {
 } from "react";
 
 import { Button } from "@/components/ui/button";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { useTour } from "./tour-context";
@@ -124,7 +125,7 @@ export function TourOverlay() {
         ref={dialogRef}
         role="dialog"
         aria-modal="false"
-        aria-label={`Walkthrough — ${currentStep.title}`}
+        aria-label={t("Walkthrough — {title}", { title: currentStep.title })}
         data-testid="tour-coachmark"
         tabIndex={-1}
         onKeyDown={onKeyDown}
@@ -144,7 +145,7 @@ export function TourOverlay() {
         <div className="flex items-start justify-between gap-3">
           <div className="flex flex-col gap-1">
             <span className="text-xs font-medium uppercase tracking-wide text-primary">
-              Step {stepIndex + 1} of {stepCount}
+              {t("Step {stepIndex} of {stepCount}", { stepIndex: stepIndex + 1, stepCount })}
             </span>
             <h2 className="font-display text-lg font-semibold leading-tight tracking-tight">
               {currentStep.title}
@@ -153,7 +154,7 @@ export function TourOverlay() {
           <button
             type="button"
             onClick={dismiss}
-            aria-label="Leave walkthrough"
+            aria-label={t("Leave walkthrough")}
             className="-mr-1 -mt-1 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X className="h-4 w-4" aria-hidden />
@@ -180,7 +181,7 @@ export function TourOverlay() {
           aria-valuemin={1}
           aria-valuemax={stepCount}
           aria-valuenow={stepIndex + 1}
-          aria-label="Walkthrough progress"
+          aria-label={t("Walkthrough progress")}
         >
           {Array.from({ length: stepCount }).map((_, i) => (
             <span
@@ -204,7 +205,7 @@ export function TourOverlay() {
             onClick={dismiss}
             className="rounded-md px-1 text-xs font-medium text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Skip tour
+            {t("Skip tour")}
           </button>
           <div className="flex items-center gap-2">
             <Button
@@ -215,17 +216,17 @@ export function TourOverlay() {
               disabled={stepIndex === 0}
             >
               <ArrowLeft className="h-4 w-4" aria-hidden />
-              Back
+              {t("Back")}
             </Button>
             <Button type="button" size="sm" onClick={next} data-testid="tour-next">
               {last ? (
                 <>
                   <Check className="h-4 w-4" aria-hidden />
-                  Finish
+                  {t("Finish")}
                 </>
               ) : (
                 <>
-                  Next
+                  {t("Next")}
                   <ArrowRight className="h-4 w-4" aria-hidden />
                 </>
               )}

@@ -14,6 +14,7 @@ import { toast } from "@/components/ui/toast";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useFactoryStatus, useSetFactoryPause } from "@/lib/api/factory";
 import { useApiSession } from "@/lib/api/use-api-session";
+import { t } from "@/lib/i18n";
 
 /**
  * Whether the factory is running, and an admin's Pause or Resume (#610). Nothing
@@ -32,7 +33,7 @@ export function FactoryStatus({ client = apiClient }: { client?: ScfApiClient })
   // A pause of one repository leaves the factory running; the other two stop it.
   const stop = data.pauses.find((pause) => pause.scope !== "repository");
   const Icon = data.paused ? CirclePause : CircleCheck;
-  const label = stop ? "Paused" : data.paused ? "Partly paused" : "Running";
+  const label = stop ? t("Paused") : data.paused ? t("Partly paused") : t("Running");
 
   const pause = () =>
     change.mutate(
@@ -42,13 +43,13 @@ export function FactoryStatus({ client = apiClient }: { client?: ScfApiClient })
           setAsking(false);
           setReason("");
         },
-        onError: () => toast.error("Could not pause the factory."),
+        onError: () => toast.error(t("Could not pause the factory.")),
       },
     );
   const resume = (everywhere: boolean) =>
     change.mutate(
       { resume: { everywhere } },
-      { onError: () => toast.error("Could not resume the factory.") },
+      { onError: () => toast.error(t("Could not resume the factory.")) },
     );
 
   return (
@@ -58,9 +59,9 @@ export function FactoryStatus({ client = apiClient }: { client?: ScfApiClient })
         className="flex items-center gap-1.5 text-muted-foreground"
       >
         <Icon aria-hidden className="h-4 w-4" />
-        <span className="sr-only">Factory: </span>
+        <span className="sr-only">{t("Factory:")}{" "}</span>
         {label}
-        {data.autonomy_disabled ? ", people approve everything" : null}
+        {data.autonomy_disabled ? t(", people approve everything") : null}
       </span>
       {principal?.role !== "admin" ? null : stop ? (
         <Button
@@ -70,19 +71,19 @@ export function FactoryStatus({ client = apiClient }: { client?: ScfApiClient })
           onClick={() => resume(stop.scope === "every_workspace")}
         >
           <Play aria-hidden />
-          Resume
+          {t("Resume")}
         </Button>
       ) : (
         <Button size="sm" variant="outline" onClick={() => setAsking(true)}>
           <Pause aria-hidden />
-          Pause
+          {t("Pause")}
         </Button>
       )}
       <Dialog open={asking} onOpenChange={setAsking}>
         <DialogContent>
-          <DialogTitle>Pause the factory</DialogTitle>
+          <DialogTitle>{t("Pause the factory")}</DialogTitle>
           <DialogDescription>
-            No new run starts, and runs in flight wait at their next step until you resume.
+            {t("No new run starts, and runs in flight wait at their next step until you resume.")}
           </DialogDescription>
           <form
             className="flex flex-col gap-3"
@@ -92,7 +93,7 @@ export function FactoryStatus({ client = apiClient }: { client?: ScfApiClient })
             }}
           >
             <label htmlFor="pause-reason" className="text-sm font-medium">
-              Reason
+              {t("Reason")}
             </label>
             <input
               id="pause-reason"
@@ -102,7 +103,7 @@ export function FactoryStatus({ client = apiClient }: { client?: ScfApiClient })
               className="h-10 rounded-md border border-input bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
             <Button type="submit" disabled={change.isPending || !reason.trim()}>
-              Pause the factory
+              {t("Pause the factory")}
             </Button>
           </form>
         </DialogContent>

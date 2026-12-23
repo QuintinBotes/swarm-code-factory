@@ -9,6 +9,7 @@ import { errorDetail } from "@/components/world/world-format";
 import { Button } from "@/components/ui/button";
 import type { ScfApiClient } from "@/lib/api/client";
 import { useCurrentUser } from "@/lib/api/hooks";
+import { t } from "@/lib/i18n";
 
 const HISTORY_KEY = ["knowledge", "history"] as const;
 
@@ -38,7 +39,7 @@ export function HistoryDays({ client }: { client: ScfApiClient }) {
       }}
       className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground"
     >
-      <label htmlFor="knowledge-history-days">Days of history kept</label>
+      <label htmlFor="knowledge-history-days">{t("Days of history kept")}</label>
       <input
         id="knowledge-history-days"
         type="number"
@@ -51,10 +52,10 @@ export function HistoryDays({ client }: { client: ScfApiClient }) {
         className="w-24 rounded-md border border-input bg-background px-2 py-1 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       />
       <Button type="submit" size="sm" variant="outline" disabled={!typed || save.isPending}>
-        Save history
+        {t("Save history")}
       </Button>
       <span id="knowledge-history-hint" className="text-xs">
-        Earlier text is deleted the next night and can&apos;t be brought back.
+        {t("Earlier text is deleted the next night and can't be brought back.")}
       </span>
       {save.isError ? (
         <span role="alert" className="text-xs text-danger">

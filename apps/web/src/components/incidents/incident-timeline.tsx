@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 
 import type { IncidentEventView } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { actorLabel, humanize, relativeTime } from "./incident-meta";
@@ -48,14 +49,14 @@ export function IncidentTimeline({
         role="alert"
         className="flex flex-col items-start gap-2 rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
       >
-        Couldn&apos;t load the timeline.
+        {t("Couldn't load the timeline.")}
         {onRetry ? (
           <button
             type="button"
             onClick={onRetry}
             className="rounded-md border border-border px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Retry
+            {t("Retry")}
           </button>
         ) : null}
       </div>
@@ -67,7 +68,7 @@ export function IncidentTimeline({
         data-testid="timeline-empty"
         className="rounded-md border border-dashed border-border p-4 text-sm text-muted-foreground"
       >
-        No events yet — activity will appear here as the incident is driven.
+        {t("No events yet — activity will appear here as the incident is driven.")}
       </p>
     );
   }

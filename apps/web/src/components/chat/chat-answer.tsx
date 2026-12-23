@@ -12,6 +12,8 @@ import { Button } from "@/components/ui/button";
 import { toIso } from "@/components/world/world-format";
 import type { ChatSource } from "@/lib/api/types";
 
+import { locale, t } from "@/lib/i18n";
+
 import type { AnswerShown } from "./use-answer";
 
 export const FIELD =
@@ -23,12 +25,12 @@ export interface Moment {
 }
 
 function day(iso: string): string {
-  return new Date(iso).toLocaleDateString(undefined, { dateStyle: "long" });
+  return new Date(iso).toLocaleDateString(locale(), { dateStyle: "long" });
 }
 
 /** "About 14 March 2026, as known today". */
 export function describeMoment({ at, as_of }: Pick<AnswerShown, "at" | "as_of">): string {
-  return `About ${at ? day(at) : "now"}, as known ${as_of ? `on ${day(as_of)}` : "today"}`;
+  return as_of ? t("About {at}, as known on {as_of}", { at: at ? day(at) : t("now"), as_of: day(as_of) }) : t("About {at}, as known today", { at: at ? day(at) : t("now") });
 }
 
 /** An instant as a `datetime-local` value. */
@@ -66,7 +68,7 @@ export function ChatAnswer({
         <ul className="text-xs text-muted-foreground">
           {steps.map((step, index) => (
             <li key={index}>
-              Looked with {step.tool.replaceAll("_", " ")}
+              {t("Looked with {value}", { value: step.tool.replaceAll("_", " ") })}
               {step.error ? `: ${step.error}` : null}
             </li>
           ))}
@@ -75,17 +77,17 @@ export function ChatAnswer({
       <p className="whitespace-pre-wrap break-words text-sm text-foreground" aria-busy={running}>
         <Numbered answer={answer} onOpen={onOpen} />
         {running && answer.text === "" ? (
-          <span className="text-muted-foreground">Looking for sources…</span>
+          <span className="text-muted-foreground">{t("Looking for sources…")}</span>
         ) : null}
       </p>
       {answer.status === "stopped" ? (
-        <p className="text-sm font-medium text-foreground">Stopped. This answer isn&apos;t complete.</p>
+        <p className="text-sm font-medium text-foreground">{t("Stopped. This answer isn't complete.")}</p>
       ) : null}
       {answer.error ? <p className="text-sm font-medium text-foreground">{answer.error}</p> : null}
       {running ? null : (
         <div>
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onRetry}>
-            Retry
+            {t("Retry")}
           </Button>
         </div>
       )}
@@ -108,7 +110,7 @@ function Numbered({
       <button
         key={index}
         type="button"
-        aria-label={`Source ${source.number}`}
+        aria-label={t("Source {number}", { number: source.number })}
         title={source.source}
         onClick={(event) => onOpen(source, event.currentTarget)}
         className="rounded-sm text-foreground underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -134,7 +136,7 @@ function MomentForm({
   return (
     <details className="text-xs text-muted-foreground">
       <summary className="cursor-pointer">
-        {describeMoment(answer)} <span className="underline">Change</span>
+        {describeMoment(answer)} <span className="underline">{t("Change")}</span>
       </summary>
       <form
         className="mt-2 flex flex-wrap items-end gap-3"
@@ -144,7 +146,7 @@ function MomentForm({
         }}
       >
         <label htmlFor={`${id}-at`} className="flex flex-col gap-1">
-          True on
+          {t("True on")}
           <input
             id={`${id}-at`}
             type="datetime-local"
@@ -154,7 +156,7 @@ function MomentForm({
           />
         </label>
         <label htmlFor={`${id}-as-of`} className="flex flex-col gap-1">
-          Known by
+          {t("Known by")}
           <input
             id={`${id}-as-of`}
             type="datetime-local"
@@ -164,7 +166,7 @@ function MomentForm({
           />
         </label>
         <Button type="submit" variant="outline" size="sm" disabled={busy}>
-          Ask again
+          {t("Ask again")}
         </Button>
       </form>
     </details>

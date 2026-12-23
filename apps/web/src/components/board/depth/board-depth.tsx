@@ -38,6 +38,7 @@ import {
   type BoardView,
 } from "@/lib/board/filters";
 import { STATUS_LABELS, canTransition, statusOf } from "@/lib/board/status";
+import { rich, t } from "@/lib/i18n";
 import { useBoardRealtime } from "@/lib/realtime/use-board-realtime";
 import { cn } from "@/lib/utils";
 
@@ -240,37 +241,37 @@ export function BoardDepth({
     const list: CommandAction[] = [
       {
         id: "depth-create-task",
-        label: "Create task",
-        group: "Create",
+        label: t("Create task"),
+        group: t("Create"),
         icon: <Plus />,
         shortcut: "C",
         run: () => setCreateOpen(true),
       },
       {
         id: "depth-view-board",
-        label: "View: Board",
-        group: "Navigate",
+        label: t("View: Board"),
+        group: t("Navigate"),
         icon: <KanbanSquare />,
         run: () => setView("board"),
       },
       {
         id: "depth-view-roadmap",
-        label: "View: Roadmap",
-        group: "Navigate",
+        label: t("View: Roadmap"),
+        group: t("Navigate"),
         icon: <CalendarRange />,
         run: () => setView("roadmap"),
       },
       {
         id: "depth-view-list",
-        label: "View: List",
-        group: "Navigate",
+        label: t("View: List"),
+        group: t("Navigate"),
         icon: <LayoutList />,
         run: () => setView("list"),
       },
       {
         id: "depth-search",
-        label: "Search tasks",
-        group: "Search",
+        label: t("Search tasks"),
+        group: t("Search"),
         icon: <Search />,
         shortcut: "/",
         run: () => setFocusTick((tick) => tick + 1),
@@ -282,8 +283,8 @@ export function BoardDepth({
       for (const status of PALETTE_STATUS_TARGETS) {
         list.push({
           id: `depth-status-${status}`,
-          label: `Set status: ${STATUS_LABELS[status]}`,
-          group: "Selection",
+          label: t("Set status: {status}", { status: STATUS_LABELS[status] }),
+          group: t("Selection"),
           icon: <CircleDot />,
           run: () => handleBulkStatus(ids, status),
         });
@@ -291,8 +292,8 @@ export function BoardDepth({
       if (currentUserId) {
         list.push({
           id: "depth-assign-me",
-          label: "Assign selected to me",
-          group: "Selection",
+          label: t("Assign selected to me"),
+          group: t("Selection"),
           icon: <UserPlus />,
           run: () => handleAssignToMe(),
         });
@@ -311,27 +312,27 @@ export function BoardDepth({
     <div className="flex h-full flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h1 className="font-display text-xl font-semibold tracking-tight">Board</h1>
+          <h1 className="font-display text-xl font-semibold tracking-tight">{t("Board")}</h1>
           <div
             role="tablist"
-            aria-label="Board view"
+            aria-label={t("Board view")}
             className="inline-flex rounded-md border border-border p-0.5"
           >
             <ViewTab
               active={view === "board"}
-              label="Board"
+              label={t("Board")}
               icon={<KanbanSquare className="h-4 w-4" />}
               onClick={() => setView("board")}
             />
             <ViewTab
               active={view === "roadmap"}
-              label="Roadmap"
+              label={t("Roadmap")}
               icon={<CalendarRange className="h-4 w-4" />}
               onClick={() => setView("roadmap")}
             />
             <ViewTab
               active={view === "list"}
-              label="List"
+              label={t("List")}
               icon={<LayoutList className="h-4 w-4" />}
               onClick={() => setView("list")}
             />
@@ -348,14 +349,14 @@ export function BoardDepth({
               ref={searchRef}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search tasks…"
-              aria-label="Search tasks"
+              placeholder={t("Search tasks…")}
+              aria-label={t("Search tasks")}
               className="h-9 w-56 rounded-md border border-input bg-background pl-8 pr-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-4 w-4" />
-            New task
+            {t("New task")}
           </Button>
         </div>
       </div>
@@ -454,11 +455,11 @@ function LoadingState() {
   return (
     <div
       role="status"
-      aria-label="Loading board"
+      aria-label={t("Loading board")}
       className="flex h-full items-center justify-center gap-2 rounded-lg border border-dashed border-border text-sm text-muted-foreground"
     >
       <Loader2 className="h-4 w-4 animate-spin" />
-      Loading board…
+      {t("Loading board…")}
     </div>
   );
 }
@@ -469,12 +470,12 @@ function ErrorState({ onRetry }: { onRetry: () => void }) {
       role="alert"
       className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-danger/40 bg-danger/5 p-10 text-center"
     >
-      <p className="text-sm font-medium">Couldn’t load the board</p>
+      <p className="text-sm font-medium">{t("Couldn’t load the board")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        The board service didn’t respond. Check your connection and try again.
+        {t("The board service didn’t respond. Check your connection and try again.")}
       </p>
       <Button size="sm" variant="outline" onClick={onRetry}>
-        Retry
+        {t("Retry")}
       </Button>
     </div>
   );
@@ -484,15 +485,18 @@ function EmptyState({ onCreate }: { onCreate: () => void }) {
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-12 text-center">
       <Inbox aria-hidden className="h-6 w-6 text-muted-foreground" />
-      <p className="text-sm font-medium">No tasks yet</p>
+      <p className="text-sm font-medium">{t("No tasks yet")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        Create the first task to start moving work across the board. Press{" "}
-        <kbd className="rounded border border-border px-1 font-mono text-[11px]">⌘K</kbd>{" "}
-        any time.
+        {rich(
+          "Create the first task to start moving work across the board. Press {kbd} any time.",
+          {
+            kbd: <kbd className="rounded border border-border px-1 font-mono text-[11px]">⌘K</kbd>,
+          },
+        )}
       </p>
       <Button size="sm" onClick={onCreate}>
         <Plus className="h-4 w-4" />
-        New task
+        {t("New task")}
       </Button>
     </div>
   );
@@ -505,12 +509,12 @@ function NoMatchState({ onClear }: { onClear: () => void }) {
       className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-12 text-center"
     >
       <Search aria-hidden className="h-6 w-6 text-muted-foreground" />
-      <p className="text-sm font-medium">No tasks match this view</p>
+      <p className="text-sm font-medium">{t("No tasks match this view")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        Adjust the filters or search to see more work.
+        {t("Adjust the filters or search to see more work.")}
       </p>
       <Button size="sm" variant="outline" onClick={onClear}>
-        Clear filters
+        {t("Clear filters")}
       </Button>
     </div>
   );

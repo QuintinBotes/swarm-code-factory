@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useApprovalAttestation } from "@/lib/api/approvals";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { AttestationOut } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export interface AttestationPanelProps {
@@ -54,7 +55,7 @@ export function AttestationPanel({ approvalId, client = apiClient }: Attestation
         className="inline-flex w-fit items-center gap-1.5 rounded-full border border-border bg-muted/40 px-2.5 py-1 text-xs font-medium text-muted-foreground"
       >
         <FileQuestion aria-hidden className="h-3.5 w-3.5" />
-        Not attested — no signed changeset record for this gate yet
+        {t("Not attested — no signed changeset record for this gate yet")}
       </div>
     );
   }
@@ -82,8 +83,8 @@ export function AttestationPanel({ approvalId, client = apiClient }: Attestation
       >
         <Icon aria-hidden className="h-3.5 w-3.5" />
         {failed
-          ? "Attested changeset — signature failed verification"
-          : "Attested changeset — signature verified"}
+          ? t("Attested changeset — signature failed verification")
+          : t("Attested changeset — signature verified")}
       </button>
 
       {expanded ? <AttestationDetails attestation={attestation} /> : null}
@@ -112,18 +113,18 @@ function AttestationDetails({ attestation }: { attestation: AttestationOut }) {
       className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 px-3 py-2 text-xs"
     >
       <dl className="flex flex-col gap-1">
-        <DetailRow label="Changeset" value={attestation.changeset_hash} />
-        <DetailRow label="Signing key" value={attestation.keyid} />
+        <DetailRow label={t("Changeset")} value={attestation.changeset_hash} />
+        <DetailRow label={t("Signing key")} value={attestation.keyid} />
         {provenance.pr_numbers.length > 0 ? (
-          <DetailRow label="PRs" value={provenance.pr_numbers.join(", ")} />
+          <DetailRow label={t("PRs")} value={provenance.pr_numbers.join(", ")} />
         ) : null}
-        {spec ? <DetailRow label="Spec" value={spec} /> : null}
+        {spec ? <DetailRow label={t("Spec")} value={spec} /> : null}
         {provenance.audit_seq != null ? (
-          <DetailRow label="Audit seq" value={String(provenance.audit_seq)} />
+          <DetailRow label={t("Audit seq")} value={String(provenance.audit_seq)} />
         ) : null}
         <DetailRow
-          label="Attested at"
-          value={new Date(attestation.created_at).toLocaleString()}
+          label={t("Attested at")}
+          value={new Date(attestation.created_at).toLocaleString(locale())}
         />
       </dl>
     </div>

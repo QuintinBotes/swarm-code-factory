@@ -55,6 +55,7 @@ import {
   type PmProvider,
   type PmSyncDirection,
 } from "@/lib/api/types";
+import { rich, t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -98,16 +99,16 @@ const TONE_DOT: Record<Tone, string> = {
 function mutationMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to change PM integrations.";
+      return t("You don't have permission to change PM integrations.");
     if (error.status === 409)
-      return "A connection for that project already exists.";
-    if (error.status === 404) return "That connection no longer exists.";
+      return t("A connection for that project already exists.");
+    if (error.status === 404) return t("That connection no longer exists.");
     const detail = (error.body as { detail?: unknown } | null)?.detail;
     if (error.status === 422 && typeof detail === "string") return detail;
     if (error.status === 400)
-      return "Some details look invalid. Check the fields and try again.";
+      return t("Some details look invalid. Check the fields and try again.");
   }
-  return "Something went wrong. Please try again.";
+  return t("Something went wrong. Please try again.");
 }
 
 export interface PmIntegrationsViewProps {
@@ -164,8 +165,8 @@ export function PmIntegrationsView({
     () => [
       {
         id: "pm-new-connection",
-        label: "Connect a PM tool",
-        group: "Integrations",
+        label: t("Connect a PM tool"),
+        group: t("Integrations"),
         icon: <Plus />,
         run: () => openNewRef.current(),
       },
@@ -195,10 +196,10 @@ export function PmIntegrationsView({
           </span>
           <div>
             <h1 className="font-display text-xl font-semibold tracking-tight">
-              PM integrations
+              {t("PM integrations")}
             </h1>
             <p className="text-sm text-muted-foreground">
-              Sync SCF tasks with external project management — Jira and Linear.
+              {t("Sync SCF tasks with external project management — Jira and Linear.")}
             </p>
           </div>
         </div>
@@ -210,7 +211,7 @@ export function PmIntegrationsView({
             className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Plus className="h-4 w-4" aria-hidden />
-            New connection
+            {t("New connection")}
           </button>
         ) : null}
       </header>
@@ -266,7 +267,7 @@ function ConnectionRail({
 }) {
   return (
     <nav
-      aria-label="PM connections"
+      aria-label={t("PM connections")}
       data-testid="pm-rail"
       className="flex flex-col gap-1.5"
     >
@@ -371,7 +372,7 @@ function ConnectionDetail({
     patch.mutate(
       { connectionId, body: { status_map: draftMap } },
       {
-        onSuccess: () => toast.success("Status mapping saved."),
+        onSuccess: () => toast.success(t("Status mapping saved.")),
         onError: (err) => setMapError(mutationMessage(err)),
       },
     );
@@ -393,15 +394,15 @@ function ConnectionDetail({
     () => [
       {
         id: `pm-test-${connectionId}`,
-        label: "Test PM connection",
-        group: "Integrations",
+        label: t("Test PM connection"),
+        group: t("Integrations"),
         icon: <RefreshCw />,
         run: () => testRef.current(),
       },
       {
         id: `pm-save-map-${connectionId}`,
-        label: "Save PM status mapping",
-        group: "Integrations",
+        label: t("Save PM status mapping"),
+        group: t("Integrations"),
         icon: <Save />,
         run: () => saveRef.current(),
       },
@@ -432,11 +433,11 @@ function ConnectionDetail({
       {
         onSuccess: () => {
           if (body.enabled !== undefined) {
-            toast.success(body.enabled ? "Sync enabled." : "Sync paused.");
+            toast.success(body.enabled ? t("Sync enabled.") : t("Sync paused."));
           } else if (body.sync_direction !== undefined) {
-            toast.success("Sync direction updated.");
+            toast.success(t("Sync direction updated."));
           } else if (body.conflict_policy !== undefined) {
-            toast.success("Conflict policy updated.");
+            toast.success(t("Conflict policy updated."));
           }
         },
         onError: (err) => setActionError(mutationMessage(err)),
@@ -483,7 +484,7 @@ function ConnectionDetail({
               checked={enabled}
               disabled={patch.isPending}
               onChange={(next) => onPatch({ enabled: next })}
-              label={enabled ? "Sync enabled" : "Sync paused"}
+              label={enabled ? t("Sync enabled") : t("Sync paused")}
             />
             <button
               type="button"
@@ -497,7 +498,7 @@ function ConnectionDetail({
               ) : (
                 <RefreshCw className="h-4 w-4" aria-hidden />
               )}
-              Test connection
+              {t("Test connection")}
             </button>
             {detail.provider !== "generic" ? (
               <button
@@ -507,7 +508,7 @@ function ConnectionDetail({
                 className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <KeyRound className="h-4 w-4" aria-hidden />
-                New webhook secret
+                {t("New webhook secret")}
               </button>
             ) : null}
             <button
@@ -516,7 +517,7 @@ function ConnectionDetail({
               onClick={() => {
                 setActionError(null);
                 disconnect.mutate(connectionId, {
-                  onSuccess: () => toast.success("Connection disconnected."),
+                  onSuccess: () => toast.success(t("Connection disconnected.")),
                   onError: (err) => setActionError(mutationMessage(err)),
                 });
               }}
@@ -524,7 +525,7 @@ function ConnectionDetail({
               className="inline-flex h-9 items-center gap-2 rounded-md border border-danger/40 px-3 text-sm font-medium text-danger transition-colors hover:bg-danger/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
             >
               <Unplug className="h-4 w-4" aria-hidden />
-              Disconnect
+              {t("Disconnect")}
             </button>
           </div>
         </div>
@@ -536,19 +537,19 @@ function ConnectionDetail({
         ) : null}
 
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-t border-border pt-4 sm:grid-cols-4">
-          <Meta label="Last checked" value={relativeTime(detail.last_health_at)} />
+          <Meta label={t("Last checked")} value={relativeTime(detail.last_health_at)} />
           <Meta
-            label="Last full sync"
+            label={t("Last full sync")}
             value={relativeTime(detail.last_full_sync_at)}
           />
           <Meta
-            label="Credential"
-            value={detail.has_credential ? "Stored" : "Missing"}
+            label={t("Credential")}
+            value={detail.has_credential ? t("Stored") : t("Missing")}
             tone={detail.has_credential ? undefined : "danger"}
           />
           <Meta
-            label="Webhook"
-            value={detail.has_webhook_secret ? "Verified" : "Not set"}
+            label={t("Webhook")}
+            value={detail.has_webhook_secret ? t("Verified") : t("Not set")}
             tone={detail.has_webhook_secret ? undefined : "muted"}
           />
         </dl>
@@ -566,8 +567,8 @@ function ConnectionDetail({
       {/* Sync health */}
       <Card
         icon={<Activity className="h-5 w-5" aria-hidden />}
-        title="Sync health"
-        description="Live link state, direction and conflict policy for this connection."
+        title={t("Sync health")}
+        description={t("Live link state, direction and conflict policy for this connection.")}
       >
         <div
           data-testid="pm-health-strip"
@@ -604,8 +605,20 @@ function ConnectionDetail({
 
         <p className="text-xs text-muted-foreground">
           {rollup.total === 0
-            ? "No tasks linked yet. Links appear as tasks sync with the provider."
-            : `${rollup.synced} of ${rollup.total} linked ${rollup.total === 1 ? "task" : "tasks"} in sync${rollup.conflicts > 0 ? ` · ${rollup.conflicts} awaiting resolution` : ""}.`}
+            ? t("No tasks linked yet. Links appear as tasks sync with the provider.")
+            : rollup.total === 1 ? rollup.conflicts > 0 ? t(
+              "{synced} of {total} linked task in sync · {conflicts} awaiting resolution.",
+              { synced: rollup.synced, total: rollup.total, conflicts: rollup.conflicts },
+            ) : t(
+              "{synced} of {total} linked task in sync.",
+              { synced: rollup.synced, total: rollup.total },
+            ) : rollup.conflicts > 0 ? t(
+              "{synced} of {total} linked tasks in sync · {conflicts} awaiting resolution.",
+              { synced: rollup.synced, total: rollup.total, conflicts: rollup.conflicts },
+            ) : t(
+              "{synced} of {total} linked tasks in sync.",
+              { synced: rollup.synced, total: rollup.total },
+            )}
         </p>
 
         {test.isSuccess && test.data ? (
@@ -616,14 +629,14 @@ function ConnectionDetail({
             data-testid="pm-health-error"
             className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
           >
-            The health probe failed. The provider may be unreachable — try again.
+            {t("The health probe failed. The provider may be unreachable — try again.")}
           </p>
         ) : null}
 
         <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
-          <Field label="Sync direction" hint={syncDirectionHint(detail.sync_direction)}>
+          <Field label={t("Sync direction")} hint={syncDirectionHint(detail.sync_direction)}>
             <select
-              aria-label="Sync direction"
+              aria-label={t("Sync direction")}
               value={detail.sync_direction}
               disabled={patch.isPending}
               onChange={(e) =>
@@ -639,11 +652,11 @@ function ConnectionDetail({
             </select>
           </Field>
           <Field
-            label="Conflict policy"
+            label={t("Conflict policy")}
             hint={conflictPolicyHint(detail.conflict_policy)}
           >
             <select
-              aria-label="Conflict policy"
+              aria-label={t("Conflict policy")}
               value={detail.conflict_policy}
               disabled={patch.isPending}
               onChange={(e) =>
@@ -664,8 +677,8 @@ function ConnectionDetail({
       {/* Status map editor */}
       <Card
         icon={<SlidersHorizontal className="h-5 w-5" aria-hidden />}
-        title="Status mapping"
-        description="Map the provider's workflow states onto SCF's board categories."
+        title={t("Status mapping")}
+        description={t("Map the provider's workflow states onto SCF's board categories.")}
       >
         <div data-testid="pm-statusmap" className="flex flex-col gap-2">
           {rows.length === 0 ? (
@@ -673,9 +686,10 @@ function ConnectionDetail({
               data-testid="pm-statusmap-empty"
               className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-4 text-sm text-muted-foreground"
             >
-              No status mappings yet. Add a row to map a provider state (e.g.{" "}
-              <span className="font-mono text-xs">In Review</span>) onto an SCF
-              category.
+              {rich(
+                "No status mappings yet. Add a row to map a provider state (e.g. {span}) onto an SCF category.",
+                { span: <span className="font-mono text-xs">{t("In Review")}</span> },
+              )}
             </p>
           ) : (
             <ul className="flex flex-col gap-2">
@@ -686,7 +700,7 @@ function ConnectionDetail({
                   className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto] items-center gap-2"
                 >
                   <input
-                    aria-label={`Provider status ${index + 1}`}
+                    aria-label={t("Provider status {index}", { index: index + 1 })}
                     value={row.external}
                     onChange={(e) =>
                       setRows((prev) =>
@@ -695,7 +709,7 @@ function ConnectionDetail({
                         ),
                       )
                     }
-                    placeholder="Provider status"
+                    placeholder={t("Provider status")}
                     className={cn(FIELD, "font-mono text-xs")}
                   />
                   <ArrowRight
@@ -703,7 +717,7 @@ function ConnectionDetail({
                     aria-hidden
                   />
                   <select
-                    aria-label={`SCF category ${index + 1}`}
+                    aria-label={t("SCF category {index}", { index: index + 1 })}
                     value={row.category}
                     onChange={(e) =>
                       setRows((prev) =>
@@ -722,7 +736,7 @@ function ConnectionDetail({
                   </select>
                   <button
                     type="button"
-                    aria-label={`Remove mapping ${index + 1}`}
+                    aria-label={t("Remove mapping {index}", { index: index + 1 })}
                     onClick={() =>
                       setRows((prev) => prev.filter((_, i) => i !== index))
                     }
@@ -745,7 +759,7 @@ function ConnectionDetail({
               className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Plus className="h-4 w-4" aria-hidden />
-              Add mapping
+              {t("Add mapping")}
             </button>
             <div className="flex items-center gap-3">
               <span
@@ -755,10 +769,10 @@ function ConnectionDetail({
                 className="text-xs text-muted-foreground"
               >
                 {patch.isPending
-                  ? "Saving…"
+                  ? t("Saving…")
                   : mapDirty
-                    ? "Unsaved changes"
-                    : "All changes saved"}
+                    ? t("Unsaved changes")
+                    : t("All changes saved")}
               </span>
               <button
                 type="button"
@@ -768,7 +782,7 @@ function ConnectionDetail({
                 className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <Save className="h-4 w-4" aria-hidden />
-                Save mapping
+                {t("Save mapping")}
               </button>
             </div>
           </div>
@@ -809,8 +823,8 @@ function HealthResult({ data }: { data: PmHealthResult }) {
           <ShieldAlert className="h-3.5 w-3.5 text-danger" aria-hidden />
         )}
         {ok
-          ? `Connected in ${Math.round(data.latency_ms)}ms`
-          : "Probe failed"}
+          ? t("Connected in {latency_ms}ms", { latency_ms: Math.round(data.latency_ms) })
+          : t("Probe failed")}
         {data.account ? (
           <span className="text-muted-foreground">· {data.account}</span>
         ) : null}
@@ -844,8 +858,11 @@ function ConflictInbox({
   return (
     <Card
       icon={<GitMerge className="h-5 w-5" aria-hidden />}
-      title="Conflict inbox"
-      description={`Links that changed on both sides. Policy: ${conflictPolicyLabel(conflictPolicy)}.`}
+      title={t("Conflict inbox")}
+      description={t(
+        "Links that changed on both sides. Policy: {conflictPolicy}.",
+        { conflictPolicy: conflictPolicyLabel(conflictPolicy) },
+      )}
     >
       {conflictsQuery.isLoading ? (
         <div
@@ -862,13 +879,13 @@ function ConflictInbox({
           role="status"
           className="flex items-center justify-between gap-3 rounded-md border border-dashed border-border px-3 py-4 text-sm text-muted-foreground"
         >
-          <span>Couldn&apos;t load conflicts.</span>
+          <span>{t("Couldn't load conflicts.")}</span>
           <button
             type="button"
             onClick={() => void conflictsQuery.refetch()}
             className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Retry
+            {t("Retry")}
           </button>
         </div>
       ) : conflicts.length === 0 ? (
@@ -877,11 +894,12 @@ function ConflictInbox({
           className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border px-6 py-10 text-center"
         >
           <Inbox className="h-7 w-7 text-muted-foreground" aria-hidden />
-          <p className="text-sm font-medium text-foreground">Inbox zero</p>
+          <p className="text-sm font-medium text-foreground">{t("Inbox zero")}</p>
           <p className="max-w-sm text-xs text-muted-foreground">
-            No conflicts to resolve. Both-sides edits that clash under the{" "}
-            <span className="font-medium">manual</span> policy land here for a
-            human call.
+            {rich(
+              "No conflicts to resolve. Both-sides edits that clash under the {span} policy land here for a human call.",
+              { span: <span className="font-medium">{t("manual")}</span> },
+            )}
           </p>
         </div>
       ) : (
@@ -900,20 +918,24 @@ function ConflictInbox({
                       {link.external_key}
                     </span>
                     <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-warning">
-                      Conflict
+                      {t("Conflict")}
                     </span>
                   </div>
                   <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                    SCF task{" "}
-                    <span className="font-mono">
+                    {rich(
+                      "SCF task {scf_task_id}{span}detected {last_synced_at}",
+                      {
+                        scf_task_id: <span className="font-mono">
                       {link.scf_task_id.slice(0, 8)}
-                    </span>
-                    <span aria-hidden> · </span>
-                    detected {relativeTime(link.last_synced_at)}
+                    </span>,
+                        span: <span aria-hidden> · </span>,
+                        last_synced_at: relativeTime(link.last_synced_at),
+                      },
+                    )}
                     {fields.length > 0 ? (
                       <>
                         <span aria-hidden> · </span>
-                        {fields.length} field{fields.length === 1 ? "" : "s"}:{" "}
+                        {fields.length === 1 ? t("{count} field:", { count: fields.length }) : t("{count} fields:", { count: fields.length })}{" "}
                         <span className="font-mono">{fields.join(", ")}</span>
                       </>
                     ) : null}
@@ -925,7 +947,7 @@ function ConflictInbox({
                   rel="noreferrer noopener"
                   className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  Open in {providerLabel(link.provider)}
+                  {t("Open in {provider}", { provider: providerLabel(link.provider) })}
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden />
                 </a>
               </li>
@@ -1016,7 +1038,7 @@ function ConnectionForm({
     };
     create.mutate(body, {
       onSuccess: (conn) => {
-        toast.success(`Connected to ${conn.name}.`);
+        toast.success(t("Connected to {name}.", { name: conn.name }));
         onConnected(conn);
       },
       onError: (err) => setError(mutationMessage(err)),
@@ -1026,8 +1048,8 @@ function ConnectionForm({
   return (
     <Card
       icon={<PlugZap className="h-5 w-5" aria-hidden />}
-      title="Connect a PM tool"
-      description="Link a Jira or Linear project so its issues stay in sync with an SCF board."
+      title={t("Connect a PM tool")}
+      description={t("Link a Jira or Linear project so its issues stay in sync with an SCF board.")}
     >
       <form
         data-testid="pm-form"
@@ -1037,7 +1059,7 @@ function ConnectionForm({
         }}
         className="flex flex-col gap-4"
       >
-        <Field label="Provider">
+        <Field label={t("Provider")}>
           <SegmentedProvider
             value={form.provider}
             onChange={(p) => patch("provider", p)}
@@ -1045,21 +1067,21 @@ function ConnectionForm({
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Connection name" required>
+          <Field label={t("Connection name")} required>
             <input
-              aria-label="Connection name"
+              aria-label={t("Connection name")}
               value={form.name}
               onChange={(e) => patch("name", e.target.value)}
-              placeholder="Platform · Jira"
+              placeholder={t("Platform · Jira")}
               className={FIELD}
             />
           </Field>
-          <Field label="External project key" required hint="e.g. ENG">
+          <Field label={t("External project key")} required hint={t("e.g. ENG")}>
             <input
-              aria-label="External project key"
+              aria-label={t("External project key")}
               value={form.externalProjectKey}
               onChange={(e) => patch("externalProjectKey", e.target.value)}
-              placeholder="ENG"
+              placeholder={t("ENG")}
               className={cn(FIELD, "font-mono text-xs")}
             />
           </Field>
@@ -1067,25 +1089,25 @@ function ConnectionForm({
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field
-            label="SCF project"
+            label={t("SCF project")}
             required
-            hint="the board project to sync"
+            hint={t("the board project to sync")}
           >
             <input
-              aria-label="SCF project"
+              aria-label={t("SCF project")}
               value={form.projectId}
               onChange={(e) => patch("projectId", e.target.value)}
-              placeholder="project id"
+              placeholder={t("project id")}
               className={cn(FIELD, "font-mono text-xs")}
             />
           </Field>
           {isJira ? (
-            <Field label="Jira site URL" required>
+            <Field label={t("Jira site URL")} required>
               <input
-                aria-label="Jira site URL"
+                aria-label={t("Jira site URL")}
                 value={form.externalBaseUrl}
                 onChange={(e) => patch("externalBaseUrl", e.target.value)}
-                placeholder="https://acme.atlassian.net"
+                placeholder={t("https://acme.atlassian.net")}
                 className={cn(FIELD, "font-mono text-xs")}
               />
             </Field>
@@ -1094,7 +1116,7 @@ function ConnectionForm({
           )}
         </div>
 
-        <Field label="Authentication">
+        <Field label={t("Authentication")}>
           <SegmentedAuth
             value={form.authType}
             onChange={(a) => patch("authType", a)}
@@ -1103,9 +1125,9 @@ function ConnectionForm({
 
         {usesToken ? (
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="API token" required>
+            <Field label={t("API token")} required>
               <input
-                aria-label="API token"
+                aria-label={t("API token")}
                 type="password"
                 value={form.apiToken}
                 onChange={(e) => patch("apiToken", e.target.value)}
@@ -1114,13 +1136,13 @@ function ConnectionForm({
               />
             </Field>
             {isJira ? (
-              <Field label="Account email" required hint="for Jira basic auth">
+              <Field label={t("Account email")} required hint={t("for Jira basic auth")}>
                 <input
-                  aria-label="Account email"
+                  aria-label={t("Account email")}
                   type="email"
                   value={form.apiTokenEmail}
                   onChange={(e) => patch("apiTokenEmail", e.target.value)}
-                  placeholder="you@acme.com"
+                  placeholder={t("you@acme.com")}
                   className={FIELD}
                 />
               </Field>
@@ -1131,15 +1153,14 @@ function ConnectionForm({
             data-testid="pm-oauth-note"
             className="rounded-md border border-dashed border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
           >
-            OAuth saves a pending connection; you&apos;ll finish authorization
-            with the provider before the first sync runs.
+            {t("OAuth saves a pending connection; you'll finish authorization with the provider before the first sync runs.")}
           </p>
         )}
 
         <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
-          <Field label="Sync direction">
+          <Field label={t("Sync direction")}>
             <select
-              aria-label="Sync direction"
+              aria-label={t("Sync direction")}
               value={form.syncDirection}
               onChange={(e) =>
                 patch("syncDirection", e.target.value as PmSyncDirection)
@@ -1153,9 +1174,9 @@ function ConnectionForm({
               ))}
             </select>
           </Field>
-          <Field label="Conflict policy">
+          <Field label={t("Conflict policy")}>
             <select
-              aria-label="Conflict policy"
+              aria-label={t("Conflict policy")}
               value={form.conflictPolicy}
               onChange={(e) =>
                 patch("conflictPolicy", e.target.value as PmConflictPolicy)
@@ -1185,7 +1206,7 @@ function ConnectionForm({
               onClick={onCancel}
               className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              Cancel
+              {t("Cancel")}
             </button>
           ) : null}
           <button
@@ -1199,7 +1220,7 @@ function ConnectionForm({
             ) : (
               <Plug className="h-4 w-4" aria-hidden />
             )}
-            Connect
+            {t("Connect")}
           </button>
         </div>
       </form>
@@ -1217,7 +1238,7 @@ function SegmentedProvider({
   return (
     <div
       role="radiogroup"
-      aria-label="Provider"
+      aria-label={t("Provider")}
       className="inline-flex items-center gap-1 self-start rounded-md border border-border bg-muted/40 p-0.5"
     >
       {PM_PROVIDERS.map((p) => {
@@ -1253,13 +1274,13 @@ function SegmentedAuth({
   onChange: (a: "oauth" | "api_token") => void;
 }) {
   const options: { value: "oauth" | "api_token"; label: string }[] = [
-    { value: "api_token", label: "API token" },
-    { value: "oauth", label: "OAuth" },
+    { value: "api_token", label: t("API token") },
+    { value: "oauth", label: t("OAuth") },
   ];
   return (
     <div
       role="radiogroup"
-      aria-label="Authentication"
+      aria-label={t("Authentication")}
       className="inline-flex items-center gap-1 self-start rounded-md border border-border bg-muted/40 p-0.5"
     >
       {options.map((o) => {
@@ -1453,11 +1474,10 @@ function EmptyState({ onConnect }: { onConnect: () => void }) {
       </span>
       <div className="flex flex-col gap-1">
         <p className="font-display text-lg font-semibold tracking-tight">
-          No PM tools connected
+          {t("No PM tools connected")}
         </p>
         <p className="max-w-md text-sm text-muted-foreground">
-          Connect Jira or Linear to keep issues in lockstep with your SCF
-          board — two-way sync, status mapping and conflict resolution.
+          {t("Connect Jira or Linear to keep issues in lockstep with your SCF board — two-way sync, status mapping and conflict resolution.")}
         </p>
       </div>
       <button
@@ -1467,7 +1487,7 @@ function EmptyState({ onConnect }: { onConnect: () => void }) {
         className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Plus className="h-4 w-4" aria-hidden />
-        Connect a PM tool
+        {t("Connect a PM tool")}
       </button>
     </div>
   );
@@ -1506,11 +1526,10 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
       <ShieldAlert className="h-8 w-8 text-muted-foreground" aria-hidden />
       <div className="flex flex-col gap-1">
         <p className="text-sm font-medium text-foreground">
-          PM integrations unavailable
+          {t("PM integrations unavailable")}
         </p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          The integrations service is unreachable. Your connections are safe —
-          try again in a moment.
+          {t("The integrations service is unreachable. Your connections are safe — try again in a moment.")}
         </p>
       </div>
       <button
@@ -1518,7 +1537,7 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
         onClick={onRetry}
         className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        Retry
+        {t("Retry")}
       </button>
     </div>
   );
@@ -1546,14 +1565,14 @@ function DetailError({ onRetry }: { onRetry: () => void }) {
     >
       <ShieldAlert className="h-7 w-7 text-muted-foreground" aria-hidden />
       <p className="text-sm font-medium text-foreground">
-        Couldn&apos;t load this connection
+        {t("Couldn't load this connection")}
       </p>
       <button
         type="button"
         onClick={onRetry}
         className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        Retry
+        {t("Retry")}
       </button>
     </div>
   );

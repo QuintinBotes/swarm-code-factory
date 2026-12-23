@@ -27,6 +27,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
+import { t } from "@/lib/i18n";
+
 import { apiClient, type ScfApiClient } from "./client";
 import { useCurrentUser } from "./hooks";
 import type {
@@ -38,6 +40,7 @@ import type {
   ProposalListOut,
   WorldActivityListOut,
   WorldAgreementOut,
+  WorldAutoAcceptOut,
   WorldChangeQuery,
   WorldClassOut,
   WorldDropsOut,
@@ -85,6 +88,7 @@ export const worldKeys = {
   links: () => ["world", "links"] as const,
   upkeep: () => ["world", "upkeep"] as const,
   agreement: () => ["world", "agreement"] as const,
+  autoAccept: () => ["world", "auto-accept"] as const,
   rules: () => ["world", "rules"] as const,
   ruleMatches: (key: string, time?: WorldTimeQuery) =>
     ["world", "rules", key, time ?? {}] as const,
@@ -315,7 +319,7 @@ export function useDecideWorldProposals(
             })),
         );
         for (const one of items) {
-          if (!one.decided) failed[one.proposal_id] = one.error ?? "Not decided";
+          if (!one.decided) failed[one.proposal_id] = one.error ?? t("Not decided");
         }
       }
       return failed;
@@ -404,6 +408,26 @@ export function useWorldAgreement(
     queryKey: worldKeys.agreement(),
     queryFn: () => client.getWorldAgreement(),
   });
+}
+
+/** Whether SCF accepts easy suggestions of each kind by itself. */
+export function useWorldAutoAccept(
+  client: ScfApiClient = apiClient,
+): UseQueryResult<{ items: WorldAutoAcceptOut[] }> {
+  return useQuery({
+    queryKey: worldKeys.autoAccept(),
+    queryFn: () => client.getWorldAutoAccept(),
+  });
+}
+
+/** What SCF accepted by itself, newest first. */
+export function useWorldAutomatic(
+  client: ScfApiClient = apiClient,
+): UseInfiniteQueryResult<InfiniteData<ProposalListOut>> {
+  const query: WorldProposalQuery = { automatic: true };
+  return usePages(worldKeys.proposalList(query), (page) =>
+    client.listWorldProposals({ ...query, ...page }),
+  );
 }
 
 /** The rules people wrote. */

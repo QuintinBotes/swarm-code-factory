@@ -38,6 +38,7 @@ import type {
   WorkflowValidationIssue,
   WorkflowValidationState,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { DefinitionRail } from "./definition-rail";
@@ -293,7 +294,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
           setIssues(revision.validation_issues);
           setValidationState(revision.validation_status);
           setSavedDraftExists(true);
-          toast.success("Draft saved.");
+          toast.success(t("Draft saved."));
         },
         onError: (err) => setActionError(actionMessage(err, "save the draft")),
       },
@@ -332,7 +333,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
         setIssues(revision.validation_issues);
         setValidationState("valid");
         setSavedDraftExists(false);
-        toast.success("Workflow published.");
+        toast.success(t("Workflow published."));
       },
       onError: (err) => setActionError(publishMessage(err)),
     });
@@ -347,7 +348,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
       return;
     }
     fork.mutate(selectedName, {
-      onSuccess: () => toast.success("Forked to an editable copy."),
+      onSuccess: () => toast.success(t("Forked to an editable copy.")),
       onError: (err) => setActionError(actionMessage(err, "fork this workflow")),
     });
   }, [selectedName, fork, detail?.origin]);
@@ -371,30 +372,30 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
     () => [
       {
         id: "new-workflow",
-        label: "New workflow",
-        group: "Workflows",
+        label: t("New workflow"),
+        group: t("Workflows"),
         icon: <Plus />,
         run: () => setNewOpen(true),
       },
       {
         id: "save-workflow-draft",
-        label: "Save workflow draft",
-        group: "Workflows",
+        label: t("Save workflow draft"),
+        group: t("Workflows"),
         icon: <Save />,
         shortcut: "S",
         run: () => handlers.current.onSave(),
       },
       {
         id: "validate-workflow",
-        label: "Validate workflow",
-        group: "Workflows",
+        label: t("Validate workflow"),
+        group: t("Workflows"),
         icon: <ShieldCheck />,
         run: () => handlers.current.onValidate(),
       },
       {
         id: "publish-workflow",
-        label: "Publish workflow",
-        group: "Workflows",
+        label: t("Publish workflow"),
+        group: t("Workflows"),
         icon: <CheckCircle2 />,
         run: () => handlers.current.onPublish(),
       },
@@ -420,7 +421,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
     <div
       data-testid="workflow-editor"
       role="application"
-      aria-label="Workflow visual editor"
+      aria-label={t("Workflow visual editor")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full min-h-0 flex-col gap-4 outline-none"
@@ -458,7 +459,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
           {/* Structural toolbar */}
           <div className="flex flex-wrap items-center gap-2">
             <label className="sr-only" htmlFor="wf-add-state">
-              Add a state
+              {t("Add a state")}
             </label>
             <select
               id="wf-add-state"
@@ -470,7 +471,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
               }}
               className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <option value="">+ Add state…</option>
+              <option value="">{t("+ Add state…")}</option>
               {statesNotPresent.map((state) => (
                 <option key={state} value={state}>
                   {state}
@@ -485,12 +486,12 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Plus className="h-3.5 w-3.5" aria-hidden />
-              Add transition
+              {t("Add transition")}
             </button>
             <span className="ml-auto flex items-center gap-3 text-[11px] text-muted-foreground">
-              <LegendDot className="bg-spark" label="Initial" />
-              <LegendDot className="bg-warning" label="Human gate" />
-              <LegendDot className="bg-muted-foreground" label="Terminal" />
+              <LegendDot className="bg-spark" label={t("Initial")} />
+              <LegendDot className="bg-warning" label={t("Human gate")} />
+              <LegendDot className="bg-muted-foreground" label={t("Terminal")} />
             </span>
           </div>
 
@@ -531,7 +532,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
               />
             ) : (
               <div className="flex h-full items-center justify-center p-6 text-center text-xs text-muted-foreground">
-                Select a workflow to begin.
+                {t("Select a workflow to begin.")}
               </div>
             )}
           </div>
@@ -559,7 +560,7 @@ export function WorkflowEditor({ client = apiClient }: WorkflowEditorProps) {
         onOpenChange={setForkOpen}
         forkFrom={selectedName}
         onCreated={(definition) => {
-          toast.success("Forked to an editable copy.");
+          toast.success(t("Forked to an editable copy."));
           setSelectedName(definition.name);
         }}
         client={client}
@@ -611,9 +612,9 @@ function EditorHeader({
   const canPublish = editable && savedDraftExists && !dirty && errors === 0;
 
   const hint = dirty
-    ? "Unsaved changes — save the draft to validate or publish."
+    ? t("Unsaved changes — save the draft to validate or publish.")
     : errors > 0
-      ? `Fix ${errors} ${errors === 1 ? "error" : "errors"} to publish.`
+      ? errors === 1 ? t("Fix {errors} error to publish.", { errors }) : t("Fix {errors} errors to publish.", { errors })
       : null;
 
   return (
@@ -625,7 +626,7 @@ function EditorHeader({
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="font-display text-xl font-semibold tracking-tight">
-              {detail?.title ?? "Workflow editor"}
+              {detail?.title ?? t("Workflow editor")}
             </h1>
             {detail ? (
               <span className="font-mono text-xs text-muted-foreground">
@@ -637,19 +638,18 @@ function EditorHeader({
                 data-testid="dirty-indicator"
                 className="inline-flex items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning"
               >
-                Unsaved changes
+                {t("Unsaved changes")}
               </span>
             ) : null}
             {!editable && detail ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                Read-only
+                {t("Read-only")}
               </span>
             ) : null}
           </div>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-sm text-muted-foreground">
             <span>
-              Map states and transitions, validate against the registry, and
-              publish a new revision.
+              {t("Map states and transitions, validate against the registry, and publish a new revision.")}
             </span>
           </p>
         </div>
@@ -667,7 +667,7 @@ function EditorHeader({
                 className="inline-flex h-9 items-center gap-2 rounded-md px-3 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <ShieldCheck className="h-4 w-4" aria-hidden />
-                {validatePending ? "Validating…" : "Validate"}
+                {validatePending ? t("Validating…") : t("Validate")}
               </button>
               <button
                 type="button"
@@ -677,7 +677,7 @@ function EditorHeader({
                 className="inline-flex h-9 items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <Save className="h-4 w-4" aria-hidden />
-                {savePending ? "Saving…" : "Save draft"}
+                {savePending ? t("Saving…") : t("Save draft")}
               </button>
               <button
                 type="button"
@@ -687,7 +687,7 @@ function EditorHeader({
                 className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
               >
                 <CheckCircle2 className="h-4 w-4" aria-hidden />
-                {publishPending ? "Publishing…" : "Publish"}
+                {publishPending ? t("Publishing…") : t("Publish")}
               </button>
             </>
           ) : detail ? (
@@ -699,7 +699,7 @@ function EditorHeader({
               className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
             >
               <GitFork className="h-4 w-4" aria-hidden />
-              {forkPending ? "Forking…" : "Fork to edit"}
+              {forkPending ? t("Forking…") : t("Fork to edit")}
             </button>
           ) : null}
         </div>
@@ -714,7 +714,7 @@ function EditorHeader({
           ) : hint ? (
             <span className="text-muted-foreground">{hint}</span>
           ) : validationState === "valid" && editable && savedDraftExists ? (
-            <span className="text-success">Valid — ready to publish.</span>
+            <span className="text-success">{t("Valid — ready to publish.")}</span>
           ) : (
             ""
           )}
@@ -738,13 +738,13 @@ function LegendDot({ className, label }: { className: string; label: string }) {
 function actionMessage(error: unknown, verb: string): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return `You don't have permission to ${verb}.`;
+      return t("You don't have permission to {verb}.", { verb });
     if (error.status === 404)
-      return "This workflow is no longer available.";
+      return t("This workflow is no longer available.");
     if (error.status === 409)
-      return `Couldn't ${verb} — it conflicts with the current state.`;
+      return t("Couldn't {verb} — it conflicts with the current state.", { verb });
   }
-  return `Couldn't ${verb}. Please try again.`;
+  return t("Couldn't {verb}. Please try again.", { verb });
 }
 
 function publishMessage(error: unknown): string {
@@ -757,15 +757,13 @@ function publishMessage(error: unknown): string {
       const errs = (body as { errors?: unknown }).errors;
       const count = Array.isArray(errs) ? errs.length : 0;
       if (count > 0)
-        return `Publish blocked: fix ${count} validation ${
-          count === 1 ? "error" : "errors"
-        } first.`;
+        return count === 1 ? t("Publish blocked: fix {count} validation error first.", { count }) : t("Publish blocked: fix {count} validation errors first.", { count });
     }
-    return "Publish blocked by validation errors.";
+    return t("Publish blocked by validation errors.");
   }
   if (error instanceof ApiError && error.status === 403)
-    return "You need admin access to publish.";
-  return "Couldn't publish. Please try again.";
+    return t("You need admin access to publish.");
+  return t("Couldn't publish. Please try again.");
 }
 
 // --- skeleton / error states ---------------------------------------------- //
@@ -795,16 +793,16 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
       className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border px-6 py-16 text-center"
     >
       <Workflow className="h-8 w-8 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium text-foreground">Workflows unavailable</p>
+      <p className="text-sm font-medium text-foreground">{t("Workflows unavailable")}</p>
       <p className="max-w-sm text-xs text-muted-foreground">
-        The workflow service is unreachable. The editor returns once it is back.
+        {t("The workflow service is unreachable. The editor returns once it is back.")}
       </p>
       <button
         type="button"
         onClick={onRetry}
         className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        Retry
+        {t("Retry")}
       </button>
     </div>
   );
@@ -828,14 +826,14 @@ function CanvasError({ onRetry }: { onRetry: () => void }) {
       className="flex h-full min-h-[24rem] flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border text-center"
     >
       <p className="text-sm font-medium text-foreground">
-        Couldn&apos;t load this workflow
+        {t("Couldn't load this workflow")}
       </p>
       <button
         type="button"
         onClick={onRetry}
         className="inline-flex h-8 items-center rounded-md border border-border px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        Retry
+        {t("Retry")}
       </button>
     </div>
   );

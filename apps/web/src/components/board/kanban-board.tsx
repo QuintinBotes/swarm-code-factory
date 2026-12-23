@@ -13,6 +13,8 @@ import {
   prevStatus,
   statusOf,
 } from "@/lib/board/status";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 import { TaskApprovals } from "./task-approvals";
@@ -66,7 +68,7 @@ export function KanbanBoard({
                   data-testid={`column-empty-${status}`}
                   className="rounded-md border border-dashed border-border px-2 py-4 text-center text-xs text-muted-foreground"
                 >
-                  No tasks
+                  {t("No tasks")}
                 </p>
               ) : (
                 columnTasks.map((task) => (
@@ -111,7 +113,7 @@ function KanbanCard({ task, approvals, onStatusChange }: KanbanCardProps) {
             href={`/runs/${task.last_run.run_id}`}
             className="shrink-0 rounded underline hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            Run {task.last_run.status}
+            {t("Run {status}", { status: codeWords(task.last_run.status) })}
           </Link>
           {task.last_run.branch ? (
             <span className="truncate font-mono" title={task.last_run.branch}>
@@ -128,7 +130,7 @@ function KanbanCard({ task, approvals, onStatusChange }: KanbanCardProps) {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            aria-label="Move back"
+            aria-label={t("Move back")}
             disabled={!back || !taskId}
             onClick={() => back && taskId && onStatusChange?.(taskId, back)}
             className={cn(
@@ -141,7 +143,7 @@ function KanbanCard({ task, approvals, onStatusChange }: KanbanCardProps) {
           </button>
           <button
             type="button"
-            aria-label="Move forward"
+            aria-label={t("Move forward")}
             disabled={!forward || !taskId}
             onClick={() => forward && taskId && onStatusChange?.(taskId, forward)}
             className={cn(

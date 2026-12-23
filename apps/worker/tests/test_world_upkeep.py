@@ -19,6 +19,7 @@ from scf_contracts import EmbeddingClient, ModelRequest, ModelResponse, ModelStr
 from scf_db.models import CostEvent, Workspace
 from scf_db.models.cost import ModelPrice
 from scf_db.models.world import (
+    WorldAutoAccept,
     WorldFact,
     WorldJob,
     WorldOpinion,
@@ -27,7 +28,7 @@ from scf_db.models.world import (
 )
 from scf_knowledge.embeddings import DeterministicEmbeddingClient
 from scf_worker.world_upkeep import run_job, sweep_jobs
-from scf_world import RelationKind, SourceKind, StatementInput, WorldModelService
+from scf_world import RelationKind, SourceKind, StatementInput, WorldModelService, auto_accept
 from scf_world.documents import RETRY_AFTER
 from scf_world.jobs import note_change, set_upkeep_limit
 
@@ -450,6 +451,42 @@ def test_each_suggestion_gets_an_opinion_in_a_call_of_its_own(
     assert _opinions(factory) == ["none", "accept", "reject"]
     _run(factory, client, LATER + timedelta(days=1), opinions=True)
     assert len(client.requests) == 3
+
+
+def test_an_easy_suggestion_is_accepted_once_an_admin_switched_that_on(
+    factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#767: and one that a person checks is not."""
+    checked: set[uuid.UUID] = set()
+    monkeypatch.setattr(auto_accept, "is_sampled", lambda proposal_id: proposal_id in checked)
+    with factory() as s:
+        s.add(WorldAutoAccept(workspace_id=WS, kind="fact", enabled=True, set_by="u", set_at=LATER))
+        for _ in range(73):
+            row = WorldProposal(
+                workspace_id=WS,
+                kind="fact",
+                status="accepted",
+                proposer_kind="agent",
+                proposer="agent",
+                gate={"decision": "auto"},
+                decided_by="u",
+                decided_at=LATER,
+            )
+            s.add(row)
+            s.flush()
+            s.add(WorldOpinion(workspace_id=WS, proposal_id=row.id, verdict="accept", model="m"))
+        s.commit()
+    _limit(factory, 50)
+    _suggest(factory, "Berlin", "Oslo", "Rome")
+    waiting = select(WorldProposal).where(WorldProposal.status == "proposed")
+    with factory() as s:
+        checked |= {p.id for p in s.scalars(waiting) if "Rome" in str(p.payload)}
+    client = ScriptedClient(factory, *[_thinks("accept", "a")] * 3)
+    assert _run(factory, client, opinions=True) == {"opinion": "done"}
+    with factory() as s:
+        assert {p.id for p in s.scalars(waiting)} == checked
+        assert {f.value for f in s.scalars(select(WorldFact))} >= {"Berlin", "Oslo"}
+        assert "Rome" not in {f.value for f in s.scalars(select(WorldFact))}
 
 
 def test_a_suggestion_without_words_does_not_hold_up_the_others(

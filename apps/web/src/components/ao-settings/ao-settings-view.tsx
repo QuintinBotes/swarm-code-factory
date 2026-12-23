@@ -29,6 +29,8 @@ import type {
   RoutingPreviewRequest,
   RoutingPreviewResponse,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
 import { cn } from "@/lib/utils";
 
 const FIELD =
@@ -44,12 +46,12 @@ const ROLES: AgentRole[] = [
 ];
 
 const ROLE_LABELS: Record<AgentRole, string> = {
-  planner: "Planner",
-  coder: "Coder",
-  reviewer: "Reviewer",
-  spec_author: "Spec author",
-  coordinator: "Coordinator",
-  adversary: "Adversary (red team)",
+  get planner() { return t("Planner"); },
+  get coder() { return t("Coder"); },
+  get reviewer() { return t("Reviewer"); },
+  get spec_author() { return t("Spec author"); },
+  get coordinator() { return t("Coordinator"); },
+  get adversary() { return t("Adversary (red team)"); },
 };
 
 const EFFORTS: AoEffort[] = ["low", "medium", "high", "max"];
@@ -58,9 +60,9 @@ const TIERS = ["junior", "medior", "senior"] as const;
 type UiTier = (typeof TIERS)[number];
 
 const TIER_HINTS: Record<UiTier, string> = {
-  junior: "Fast / cheap — small, well-scoped work",
-  medior: "Balanced — the common case",
-  senior: "Frontier — large, high-risk, or underspecified work",
+  get junior() { return t("Fast / cheap — small, well-scoped work"); },
+  get medior() { return t("Balanced — the common case"); },
+  get senior() { return t("Frontier — large, high-risk, or underspecified work"); },
 };
 
 /** Providers the tier-model map editor exposes (mirrors the model router). */
@@ -237,11 +239,11 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
       },
       {
         onSuccess: () =>
-          toast.success(`${ROLE_LABELS[role]} model & effort saved.`),
+          toast.success(t("{role} model & effort saved.", { role: ROLE_LABELS[role] })),
         onError: () =>
           setRoleErrors((prev) => ({
             ...prev,
-            [role]: "Couldn't save this role's config. Please try again.",
+            [role]: t("Couldn't save this role's config. Please try again."),
           })),
       },
     );
@@ -251,7 +253,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
     if (deleteRole.isPending) return;
     deleteRole.mutate(
       { role, projectId },
-      { onSuccess: () => toast.success(`${ROLE_LABELS[role]} reset to default.`) },
+      { onSuccess: () => toast.success(t("{role} reset to default.", { role: ROLE_LABELS[role] })) },
     );
   };
 
@@ -259,7 +261,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
     if (updateSettings.isPending) return;
     setSettingsError(null);
     updateSettings.mutate(buildUpdateBody(settingsForm, settings), {
-      onSuccess: () => toast.success("Workspace settings saved."),
+      onSuccess: () => toast.success(t("Workspace settings saved.")),
       onError: () =>
         setSettingsError("Couldn't save the workspace settings. Please try again."),
     });
@@ -292,10 +294,10 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
           </span>
           <div>
             <h1 className="font-display text-xl font-semibold tracking-tight">
-              Models &amp; effort
+              {t("Models & effort")}
             </h1>
             <p className="text-sm text-muted-foreground">
-              How Adaptive Orchestration sizes work and routes it to a model.
+              {t("How Adaptive Orchestration sizes work and routes it to a model.")}
             </p>
           </div>
         </div>
@@ -304,11 +306,11 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
           onCheckedChange={(next) =>
             setSettingsForm((prev) => ({ ...prev, autoRoute: next }))
           }
-          label={settingsForm.autoRoute ? "Auto-route enabled" : "Auto-route disabled"}
+          label={settingsForm.autoRoute ? t("Auto-route enabled") : t("Auto-route disabled")}
           description={
             settingsForm.autoRoute
-              ? "New work is sized and routed automatically"
-              : "Roles use their pinned model/tier only"
+              ? t("New work is sized and routed automatically")
+              : t("Roles use their pinned model/tier only")
           }
         />
       </header>
@@ -316,8 +318,8 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
       {/* Per-role model + effort */}
       <Card
         icon={<Sparkles className="h-5 w-5" aria-hidden />}
-        title="Per-role model & effort"
-        description="Each agent role runs at its own model (or tier) and effort. To run the reviewer or the adversary on a signed-in Codex CLI through the CLI bridge, set its model to local-cli:codex."
+        title={t("Per-role model & effort")}
+        description={t("Each agent role runs at its own model (or tier) and effort. To run the reviewer or the adversary on a signed-in Codex CLI through the CLI bridge, set its model to local-cli:codex.")}
       >
         <div className="flex flex-col gap-3" data-testid="role-config-list">
           {ROLES.map((role) => {
@@ -341,31 +343,31 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
                     data-testid={`role-source-${role}`}
                     className="w-fit rounded-full border border-border bg-background px-2 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground"
                   >
-                    {server?.source ?? "default"}
+                    {codeWords(server?.source ?? "default")}
                   </span>
                 </div>
                 <label className="flex flex-1 flex-col gap-1">
                   <span className="text-xs font-medium text-muted-foreground">
-                    Model or tier
+                    {t("Model or tier")}
                   </span>
                   <input
-                    aria-label={`${ROLE_LABELS[role]} model or tier`}
+                    aria-label={t("{role} model or tier", { role: ROLE_LABELS[role] })}
                     value={draft.modelOrTier}
                     onChange={(e) => patchRole(role, "modelOrTier", e.target.value)}
                     placeholder={
                       role === "adversary"
-                        ? "a model id of another family than the coder's, or off"
-                        : "junior / medior / senior, or a concrete model id"
+                        ? t("a model id of another family than the coder's, or off")
+                        : t("junior / medior / senior, or a concrete model id")
                     }
                     className={cn(FIELD, "font-mono text-xs")}
                   />
                 </label>
                 <label className="flex w-full flex-col gap-1 sm:w-36">
                   <span className="text-xs font-medium text-muted-foreground">
-                    Effort
+                    {t("Effort")}
                   </span>
                   <select
-                    aria-label={`${ROLE_LABELS[role]} effort`}
+                    aria-label={t("{role} effort", { role: ROLE_LABELS[role] })}
                     value={draft.effort}
                     onChange={(e) =>
                       patchRole(role, "effort", e.target.value as AoEffort)
@@ -374,7 +376,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
                   >
                     {EFFORTS.map((effort) => (
                       <option key={effort} value={effort}>
-                        {effort}
+                        {codeWords(effort)}
                       </option>
                     ))}
                   </select>
@@ -388,7 +390,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
                     className="inline-flex h-9 items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                   >
                     <Save className="h-3.5 w-3.5" aria-hidden />
-                    Save
+                    {t("Save")}
                   </button>
                   {server && server.source !== "default" ? (
                     <button
@@ -399,7 +401,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
                       className="inline-flex h-9 items-center gap-1.5 rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
                     >
                       <RotateCcw className="h-3.5 w-3.5" aria-hidden />
-                      Reset
+                      {t("Reset")}
                     </button>
                   ) : null}
                 </div>
@@ -417,8 +419,8 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
       {/* Tier -> model map + complexity thresholds */}
       <Card
         icon={<Gauge className="h-5 w-5" aria-hidden />}
-        title="Tier -> model map & complexity thresholds"
-        description="Per-provider model for each seniority tier, and the score bands that separate them."
+        title={t("Tier -> model map & complexity thresholds")}
+        description={t("Per-provider model for each seniority tier, and the score bands that separate them.")}
       >
         <div className="flex flex-col gap-5">
           {PROVIDERS.map((provider) => (
@@ -433,7 +435,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
                       {tier}
                     </span>
                     <input
-                      aria-label={`${PROVIDER_LABELS[provider]} ${tier} model`}
+                      aria-label={t("{provider} {tier} model", { provider: PROVIDER_LABELS[provider], tier })}
                       value={settingsForm.tierModels[provider][tier]}
                       onChange={(e) =>
                         setSettingsForm((prev) => ({
@@ -462,15 +464,15 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
           <div className="grid gap-4 border-t border-border pt-4 sm:grid-cols-2">
             <label className="flex flex-col gap-1">
               <span className="flex items-baseline justify-between text-sm font-medium text-foreground">
-                Junior max score
+                {t("Junior max score")}
                 {settings?.junior_max_is_default ? (
                   <span className="text-[11px] font-normal text-muted-foreground">
-                    default
+                    {t("default")}
                   </span>
                 ) : null}
               </span>
               <input
-                aria-label="Junior max score"
+                aria-label={t("Junior max score")}
                 type="number"
                 value={settingsForm.juniorMax}
                 onChange={(e) =>
@@ -481,15 +483,15 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
             </label>
             <label className="flex flex-col gap-1">
               <span className="flex items-baseline justify-between text-sm font-medium text-foreground">
-                Medior max score
+                {t("Medior max score")}
                 {settings?.medior_max_is_default ? (
                   <span className="text-[11px] font-normal text-muted-foreground">
-                    default
+                    {t("default")}
                   </span>
                 ) : null}
               </span>
               <input
-                aria-label="Medior max score"
+                aria-label={t("Medior max score")}
                 type="number"
                 value={settingsForm.mediorMax}
                 onChange={(e) =>
@@ -514,10 +516,10 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
               className="text-xs text-muted-foreground"
             >
               {updateSettings.isPending
-                ? "Saving…"
+                ? t("Saving…")
                 : settingsDirty
-                  ? "Unsaved changes"
-                  : "All changes saved"}
+                  ? t("Unsaved changes")
+                  : t("All changes saved")}
             </span>
             <button
               type="button"
@@ -527,7 +529,7 @@ export function AoSettingsView({ projectId, client = apiClient }: AoSettingsView
               className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
             >
               <Save className="h-4 w-4" aria-hidden />
-              Save settings
+              {t("Save settings")}
             </button>
           </div>
         </div>
@@ -615,15 +617,15 @@ function RoutingPreviewPanel({
   return (
     <Card
       icon={<Route className="h-5 w-5" aria-hidden />}
-      title="Live routing preview"
-      description="See what tier, strategy and model a sample task would get right now."
+      title={t("Live routing preview")}
+      description={t("See what tier, strategy and model a sample task would get right now.")}
     >
       <div className="flex flex-col gap-4">
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-muted-foreground">Kind</span>
+            <span className="text-xs font-medium text-muted-foreground">{t("Kind")}</span>
             <select
-              aria-label="Preview kind"
+              aria-label={t("Preview kind")}
               value={form.kind}
               onChange={(e) => patch("kind", e.target.value)}
               className={FIELD}
@@ -631,51 +633,51 @@ function RoutingPreviewPanel({
               {["doc", "chore", "bug", "spike", "feature", "change_request", "incident"].map(
                 (k) => (
                   <option key={k} value={k}>
-                    {k}
+                    {codeWords(k)}
                   </option>
                 ),
               )}
             </select>
           </label>
           <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-muted-foreground">Priority</span>
+            <span className="text-xs font-medium text-muted-foreground">{t("Priority")}</span>
             <select
-              aria-label="Preview priority"
+              aria-label={t("Preview priority")}
               value={form.priority}
               onChange={(e) => patch("priority", e.target.value)}
               className={FIELD}
             >
               {["low", "medium", "high", "urgent"].map((p) => (
                 <option key={p} value={p}>
-                  {p}
+                  {codeWords(p)}
                 </option>
               ))}
             </select>
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">
-              Blast radius
+              {t("Blast radius")}
             </span>
             <select
-              aria-label="Preview blast radius"
+              aria-label={t("Preview blast radius")}
               value={form.blastRadius}
               onChange={(e) =>
                 patch("blastRadius", e.target.value as PreviewForm["blastRadius"])
               }
               className={FIELD}
             >
-              <option value="">none</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
+              <option value="">{t("none")}</option>
+              <option value="low">{t("low")}</option>
+              <option value="medium">{t("medium")}</option>
+              <option value="high">{t("high")}</option>
             </select>
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">
-              File count
+              {t("File count")}
             </span>
             <input
-              aria-label="Preview file count"
+              aria-label={t("Preview file count")}
               type="number"
               min={0}
               value={form.fileCount}
@@ -685,10 +687,10 @@ function RoutingPreviewPanel({
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">
-              Repo count
+              {t("Repo count")}
             </span>
             <input
-              aria-label="Preview repo count"
+              aria-label={t("Preview repo count")}
               type="number"
               min={1}
               value={form.repoCount}
@@ -698,10 +700,10 @@ function RoutingPreviewPanel({
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">
-              Requirements
+              {t("Requirements")}
             </span>
             <input
-              aria-label="Preview requirement count"
+              aria-label={t("Preview requirement count")}
               type="number"
               min={0}
               value={form.requirementCount}
@@ -711,10 +713,10 @@ function RoutingPreviewPanel({
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">
-              Acceptance criteria
+              {t("Acceptance criteria")}
             </span>
             <input
-              aria-label="Preview acceptance criteria count"
+              aria-label={t("Preview acceptance criteria count")}
               type="number"
               min={0}
               value={form.acceptanceCriteriaCount}
@@ -724,18 +726,18 @@ function RoutingPreviewPanel({
           </label>
           <label className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">
-              Provider
+              {t("Provider")}
             </span>
             <select
-              aria-label="Preview provider"
+              aria-label={t("Preview provider")}
               value={form.provider}
               onChange={(e) =>
                 patch("provider", e.target.value as PreviewForm["provider"])
               }
               className={FIELD}
             >
-              <option value="anthropic">Anthropic</option>
-              <option value="openai">OpenAI</option>
+              <option value="anthropic">{t("Anthropic")}</option>
+              <option value="openai">{t("OpenAI")}</option>
             </select>
           </label>
         </div>
@@ -748,7 +750,7 @@ function RoutingPreviewPanel({
               onChange={(e) => patch("touchesContracts", e.target.checked)}
               className="h-4 w-4 rounded border-input"
             />
-            Touches contracts
+            {t("Touches contracts")}
           </label>
           <label className="flex items-center gap-2 text-sm text-foreground">
             <input
@@ -757,7 +759,7 @@ function RoutingPreviewPanel({
               onChange={(e) => patch("touchesSecurity", e.target.checked)}
               className="h-4 w-4 rounded border-input"
             />
-            Touches security
+            {t("Touches security")}
           </label>
           <label className="flex items-center gap-2 text-sm text-foreground">
             <input
@@ -766,7 +768,7 @@ function RoutingPreviewPanel({
               onChange={(e) => patch("underspecified", e.target.checked)}
               className="h-4 w-4 rounded border-input"
             />
-            Underspecified
+            {t("Underspecified")}
           </label>
         </div>
 
@@ -778,12 +780,12 @@ function RoutingPreviewPanel({
           className="inline-flex h-9 w-fit items-center gap-2 rounded-md border border-border px-4 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
         >
           <Wand2 className="h-4 w-4" aria-hidden />
-          {pending ? "Previewing…" : "Preview routing"}
+          {pending ? t("Previewing…") : t("Preview routing")}
         </button>
 
         {error ? (
           <p role="alert" className="text-sm text-danger">
-            Couldn&apos;t compute a preview. Please try again.
+            {t("Couldn't compute a preview. Please try again.")}
           </p>
         ) : null}
 
@@ -809,11 +811,11 @@ function RoutingPreviewPanel({
                 {result.provider} · {result.model}
               </span>
               <span className="text-xs text-muted-foreground">
-                score {result.score}
+                {t("score {score}", { score: result.score })}
               </span>
               {!result.auto_route_enabled ? (
                 <span className="text-xs text-warning">
-                  auto-route is off — this is informational only
+                  {t("auto-route is off — this is informational only")}
                 </span>
               ) : null}
             </div>
@@ -925,10 +927,10 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
       <Cpu className="h-8 w-8 text-muted-foreground" aria-hidden />
       <div className="flex flex-col gap-1">
         <p className="text-sm font-medium text-foreground">
-          Adaptive Orchestration settings unavailable
+          {t("Adaptive Orchestration settings unavailable")}
         </p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          The settings service is unreachable. Try again in a moment.
+          {t("The settings service is unreachable. Try again in a moment.")}
         </p>
       </div>
       <button
@@ -936,7 +938,7 @@ function ScreenError({ onRetry }: { onRetry: () => void }) {
         onClick={onRetry}
         className="inline-flex h-9 items-center rounded-md border border-border px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        Retry
+        {t("Retry")}
       </button>
     </div>
   );

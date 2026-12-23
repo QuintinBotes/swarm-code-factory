@@ -15,6 +15,9 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { WorldDocumentOut, WorldDocumentPageOut } from "@/lib/api/types";
 
+import { t } from "@/lib/i18n";
+import { codeWords } from "@/lib/i18n/codes";
+
 import { DocumentActions } from "./document-actions";
 import { Speakers } from "./speakers";
 import {
@@ -62,7 +65,7 @@ export function DocumentView({
   if (page.isError) {
     return (
       <ErrorState
-        title="The document didn't load"
+        title={t("The document didn't load")}
         description={errorDetail(page.error)}
         onRetry={() => void page.refetch()}
       />
@@ -70,7 +73,7 @@ export function DocumentView({
   }
   if (!page.data) {
     return (
-      <Loading label="Loading document…">
+      <Loading label={t("Loading document…")}>
         <Skeleton className="h-64 w-full" />
       </Loading>
     );
@@ -90,13 +93,13 @@ export function DocumentView({
       </div>
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <section aria-label="Text" className="flex min-w-0 flex-col gap-2">
+        <section aria-label={t("Text")} className="flex min-w-0 flex-col gap-2">
           <Text document={document} quote={quote} />
         </section>
         <div className="flex flex-col gap-6">
           <Speakers document={document} client={client} />
           <section className="flex flex-col gap-2">
-            <h2 className="text-sm font-semibold text-foreground">Versions</h2>
+            <h2 className="text-sm font-semibold text-foreground">{t("Versions")}</h2>
             {versions.isError ? (
               <p role="alert" className="text-sm text-danger">
                 {errorDetail(versions.error)}
@@ -120,9 +123,9 @@ export function DocumentView({
             </ul>
           </section>
           <section className="flex flex-col gap-2">
-            <h2 className="text-sm font-semibold text-foreground">Facts read from it</h2>
+            <h2 className="text-sm font-semibold text-foreground">{t("Facts read from it")}</h2>
             {document.read_facts.length === 0 ? (
-              <p className="text-sm text-muted-foreground">None.</p>
+              <p className="text-sm text-muted-foreground">{t("None.")}</p>
             ) : (
               <ul className="flex flex-col gap-1 text-sm">
                 {document.read_facts.map((fact) => (
@@ -146,12 +149,27 @@ export function DocumentView({
 }
 
 function describe(document: WorldDocumentOut): string {
-  const status = document.status === "done" ? "read" : document.status;
+  const status = codeWords(document.status === "done" ? "read" : document.status);
   const dated = formatValidBound(
     document.doc_date,
     document.doc_date_precision ?? "unknown",
   );
-  return `Version ${document.version}, ${status}, ${formatTimestamp(document.created_at)}${dated ? `, dated ${dated}` : ""}`;
+  return dated ? t(
+    "Version {version}, {status}, {created_at}, dated {dated}",
+    {
+      version: document.version,
+      status,
+      created_at: formatTimestamp(document.created_at),
+      dated,
+    },
+  ) : t(
+    "Version {version}, {status}, {created_at}",
+    {
+      version: document.version,
+      status,
+      created_at: formatTimestamp(document.created_at),
+    },
+  );
 }
 
 function Text({ document, quote }: { document: WorldDocumentPageOut; quote: string }) {
@@ -162,10 +180,13 @@ function Text({ document, quote }: { document: WorldDocumentPageOut; quote: stri
         {quote ? <blockquote className="text-sm">“{quote}”</blockquote> : null}
         <p className="text-sm text-muted-foreground">
           {document.index_state === "failed"
-            ? `This file could not be read: ${document.index_error}.`
+            ? t(
+              "This file could not be read: {index_error}.",
+              { index_error: String(document.index_error) },
+            )
             : document.index_state === "pending"
-              ? "This file is still to be read."
-              : "The text of this version is not kept."}
+              ? t("This file is still to be read.")
+              : t("The text of this version is not kept.")}
         </p>
       </>
     );
@@ -176,12 +197,12 @@ function Text({ document, quote }: { document: WorldDocumentPageOut; quote: stri
     <>
       {quote && !found ? (
         <p role="status" className="text-sm text-warning">
-          The quote is not in this text any more.
+          {t("The quote is not in this text any more.")}
         </p>
       ) : null}
       {isReadFile(document) ? (
         <p className="text-xs text-muted-foreground">
-          This is the text of the file. SCF doesn&apos;t keep the file itself.
+          {t("This is the text of the file. SCF doesn't keep the file itself.")}
         </p>
       ) : null}
       <pre className="whitespace-pre-wrap break-words rounded-lg border border-border bg-card p-4 font-sans text-sm text-foreground">

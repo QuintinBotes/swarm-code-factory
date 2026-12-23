@@ -28,6 +28,7 @@ import {
 } from "@/lib/api/incidents";
 import type { IncidentSeverity } from "@/lib/api/types";
 import { INCIDENT_SEVERITIES } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { DeclareIncidentDialog } from "./declare-incident-dialog";
@@ -57,19 +58,19 @@ function isEditableTarget(target: EventTarget | null): boolean {
 function eventErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 403)
-      return "You don't have permission to drive this incident.";
+      return t("You don't have permission to drive this incident.");
     if (error.status === 409) {
       const detail =
         error.body && typeof error.body === "object"
           ? (error.body as { detail?: unknown }).detail
           : undefined;
       if (detail && typeof detail === "object" && "error" in detail) {
-        return "Remediation exceeds the blast-radius policy — scope it down first.";
+        return t("Remediation exceeds the blast-radius policy — scope it down first.");
       }
-      return "That transition isn't valid from the current state.";
+      return t("That transition isn't valid from the current state.");
     }
   }
-  return "Couldn't apply that action. Please try again.";
+  return t("Couldn't apply that action. Please try again.");
 }
 
 export interface IncidentsViewProps {
@@ -161,7 +162,7 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
   const onPublish = useCallback(() => {
     if (!selectedIncidentId || publish.isPending) return;
     publish.mutate(selectedIncidentId, {
-      onSuccess: () => toast.success("Postmortem published"),
+      onSuccess: () => toast.success(t("Postmortem published")),
     });
   }, [selectedIncidentId, publish]);
 
@@ -201,8 +202,8 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
     () => [
       {
         id: "declare-incident",
-        label: "Declare incident",
-        group: "Incidents",
+        label: t("Declare incident"),
+        group: t("Incidents"),
         icon: <Siren />,
         shortcut: "C",
         run: () => declareRef.current(),
@@ -232,7 +233,7 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
     <div
       data-testid="incidents-view"
       role="application"
-      aria-label="Incidents"
+      aria-label={t("Incidents")}
       tabIndex={0}
       onKeyDown={onKeyDown}
       className="flex h-full flex-col gap-4 outline-none"
@@ -240,13 +241,13 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
           <h1 className="font-display text-xl font-semibold tracking-tight">
-            Incidents
+            {t("Incidents")}
           </h1>
           <span
             data-testid="open-count"
             className="rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
           >
-            {openCount} open
+            {t("{openCount} open", { openCount })}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -262,7 +263,7 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
                 : "border-border text-muted-foreground hover:text-foreground",
             )}
           >
-            Open only
+            {t("Open only")}
           </button>
           <button
             type="button"
@@ -270,18 +271,18 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
             className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Siren className="h-4 w-4" />
-            Declare incident
+            {t("Declare incident")}
           </button>
         </div>
       </header>
 
       {/* Severity filter chips */}
-      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by severity">
+      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("Filter by severity")}>
         <FilterChip
           active={severityFilter === "all"}
           onClick={() => setSeverityFilter("all")}
         >
-          All severities
+          {t("All severities")}
         </FilterChip>
         {INCIDENT_SEVERITIES.map((s) => (
           <FilterChip
@@ -311,8 +312,8 @@ export function IncidentsView({ client = apiClient }: IncidentsViewProps) {
           {incidentsQuery.isError ? (
             <ErrorState
               data-testid="incidents-error"
-              title="Live incidents are unavailable"
-              description="The incident service may be offline — showing an empty queue."
+              title={t("Live incidents are unavailable")}
+              description={t("The incident service may be offline — showing an empty queue.")}
               onRetry={() => incidentsQuery.refetch()}
               className="mt-2 border-none bg-transparent p-3 text-left"
             />
@@ -414,16 +415,16 @@ function EmptyQueue({
     <EmptyState
       data-testid="empty-queue"
       icon={<Siren />}
-      title={openOnly ? "No open incidents" : "No incidents yet"}
+      title={openOnly ? t("No open incidents") : t("No incidents yet")}
       description={
         openOnly
-          ? "Everything's resolved. Declare one if something's on fire."
-          : "Declare an incident to start a response timeline."
+          ? t("Everything's resolved. Declare one if something's on fire.")
+          : t("Declare an incident to start a response timeline.")
       }
       action={
         <Button size="sm" variant="outline" onClick={onDeclare}>
           <Siren className="h-3.5 w-3.5" aria-hidden />
-          Declare incident
+          {t("Declare incident")}
         </Button>
       }
       className="flex-1 border-none bg-transparent"
@@ -435,8 +436,8 @@ function NoSelection({ empty }: { empty: boolean }) {
   return (
     <EmptyState
       icon={<AlertTriangle />}
-      title={empty ? "No incidents to review" : "Select an incident"}
-      description={empty ? undefined : "See its lifecycle, timeline and remediation."}
+      title={empty ? t("No incidents to review") : t("Select an incident")}
+      description={empty ? undefined : t("See its lifecycle, timeline and remediation.")}
       className="h-full border-none bg-transparent"
     />
   );
@@ -444,7 +445,7 @@ function NoSelection({ empty }: { empty: boolean }) {
 
 function QueueSkeleton() {
   return (
-    <Loading data-testid="queue-skeleton" label="Loading incidents…" className="flex flex-col gap-1">
+    <Loading data-testid="queue-skeleton" label={t("Loading incidents…")} className="flex flex-col gap-1">
       {[0, 1, 2, 3].map((i) => (
         <div key={i} className="flex flex-col gap-2 rounded-md px-3 py-2.5">
           <Skeleton className="h-2.5 w-1/3" />

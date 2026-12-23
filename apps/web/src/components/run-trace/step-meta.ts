@@ -25,6 +25,7 @@ import type {
   StepKind,
   TraceStep,
 } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 // --- kind + tone metadata ------------------------------------------------- //
 
@@ -32,14 +33,14 @@ export type Tone = "muted" | "info" | "success" | "warning" | "danger" | "ember"
 
 export const STEP_KIND_META: Record<StepKind, { label: string; Icon: LucideIcon }> =
   {
-    plan: { label: "Plan", Icon: Target },
-    tool_call: { label: "Tool call", Icon: Wrench },
-    observation: { label: "Observation", Icon: Eye },
-    decision: { label: "Decision", Icon: GitBranch },
-    message: { label: "Message", Icon: MessageSquare },
-    output: { label: "Output", Icon: FileOutput },
-    error: { label: "Error", Icon: AlertTriangle },
-    handoff: { label: "Handoff", Icon: ArrowRightLeft },
+    plan: { get label() { return t("Plan"); }, Icon: Target },
+    tool_call: { get label() { return t("Tool call"); }, Icon: Wrench },
+    observation: { get label() { return t("Observation"); }, Icon: Eye },
+    decision: { get label() { return t("Decision"); }, Icon: GitBranch },
+    message: { get label() { return t("Message"); }, Icon: MessageSquare },
+    output: { get label() { return t("Output"); }, Icon: FileOutput },
+    error: { get label() { return t("Error"); }, Icon: AlertTriangle },
+    handoff: { get label() { return t("Handoff"); }, Icon: ArrowRightLeft },
   };
 
 /** Node/badge classes per tone — all SCF tokens, never raw colour. */
@@ -89,18 +90,18 @@ export function stepTone(step: TraceStep): Tone {
 }
 
 const RUN_STATUS_META: Record<RunStatus, { label: string; tone: Tone }> = {
-  pending: { label: "Pending", tone: "muted" },
-  running: { label: "Running", tone: "ember" },
-  succeeded: { label: "Succeeded", tone: "success" },
-  failed: { label: "Failed", tone: "danger" },
-  escalated: { label: "Escalated", tone: "warning" },
-  cancelled: { label: "Cancelled", tone: "muted" },
+  pending: { get label() { return t("Pending"); }, tone: "muted" },
+  running: { get label() { return t("Running"); }, tone: "ember" },
+  succeeded: { get label() { return t("Succeeded"); }, tone: "success" },
+  failed: { get label() { return t("Failed"); }, tone: "danger" },
+  escalated: { get label() { return t("Escalated"); }, tone: "warning" },
+  cancelled: { get label() { return t("Cancelled"); }, tone: "muted" },
 };
 
 export function runStatusMeta(
   status: RunStatus | null | undefined,
 ): { label: string; tone: Tone } {
-  return status ? RUN_STATUS_META[status] : { label: "Unknown", tone: "muted" };
+  return status ? RUN_STATUS_META[status] : { label: t("Unknown"), tone: "muted" };
 }
 
 /** Badge classes for a tone (border + faint fill + text). */
@@ -110,18 +111,18 @@ export const TONE_BADGE_CLASS: Record<Tone, string> = TONE_NODE_CLASS;
 
 export function formatDuration(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return "—";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 1000) return t("{count}ms", { count: Math.round(ms) });
   const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
+  if (seconds < 60) return t("{count}s", { count: seconds.toFixed(seconds < 10 ? 1 : 0) });
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds % 60);
-  return `${m}m ${s}s`;
+  return t("{m}m {s}s", { m, s });
 }
 
 export function formatTokens(n: number | null | undefined): string {
   if (n == null || !Number.isFinite(n)) return "—";
   if (Math.abs(n) < 1000) return String(Math.round(n));
-  return `${(n / 1000).toFixed(1)}k`;
+  return t("{count}k", { count: (n / 1000).toFixed(1) });
 }
 
 export function formatCost(usd: number | null | undefined): string {
@@ -210,20 +211,20 @@ export function stepTitle(step: TraceStep): string {
         const target = call.action ?? call.path ?? call.resource;
         return target ? `${call.tool} · ${target}` : call.tool;
       }
-      return firstLine(step.thought) ?? "Tool call";
+      return firstLine(step.thought) ?? t("Tool call");
     }
     case "decision": {
       const d = step.decision;
       if (d) {
         const label =
           d.effect === "allow"
-            ? "Allowed"
+            ? t("Allowed")
             : d.effect === "deny"
-              ? "Denied"
-              : "Approval required";
+              ? t("Denied")
+              : t("Approval required");
         return d.reason ? `${label} · ${d.reason}` : label;
       }
-      return "Decision";
+      return t("Decision");
     }
     default:
       return (

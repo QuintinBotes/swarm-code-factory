@@ -34,7 +34,9 @@ from scf_api.main import create_app
 from scf_api.routers import knowledge as knowledge_router
 from scf_api.routers import world_vocabulary, world_work
 from scf_api.routers.knowledge import get_knowledge_service
+from scf_api.routers.observability import get_observability_analytics_service
 from scf_api.routers.world import get_export_session_factory
+from scf_api.services.observability_analytics_service import build_analytics_service
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -53,6 +55,7 @@ from scf_db.models import (
     User,
     Workspace,
     WorldExtractionDrop,
+    WorldOpinion,
 )
 from scf_db.models.enums import RunStatus
 from scf_db.models.world import WorldCheck, WorldDocument, WorldJob, WorldProposal
@@ -62,6 +65,7 @@ from scf_mcp.transports.http import HttpMcpTransport
 from scf_reader.client import READER_URL_ENV
 from scf_reader.server import serve
 from scf_world import SourceKind, StatementInput, WorldModelService, WorldRepository
+from scf_world import auto_accept as auto_accept_module
 from scf_world.checking import Verdict, record_verdicts
 from scf_world.documents import document_ref
 from scf_world.duplicates import Answer, changed_things, pairs_to_ask, record_answers
@@ -158,6 +162,9 @@ def _client(
     app.dependency_overrides[get_db] = _get_db
     app.dependency_overrides[get_world_service] = _service
     app.dependency_overrides[get_export_session_factory] = lambda: factory
+    app.dependency_overrides[get_observability_analytics_service] = lambda: build_analytics_service(
+        factory
+    )
     if principal is not None:  # None: the request's own credential authenticates
         app.dependency_overrides[get_current_principal] = lambda: principal
     if model_client is not None:
@@ -722,6 +729,98 @@ def test_the_report_says_when_people_agree_often_enough(factory, clock) -> None:
     assert facts() == (74, 73, pytest.approx(0.9270, abs=0.001), False)
     item = client.get("/world/agreement").json()["items"][0]
     assert (item["rejects"], item["rejects_agreed"]) == (3, 2)
+
+
+# --- accepting the easy ones (#767) ----------------------------------------------- #
+
+
+def _agreed(session: Session, times: int) -> None:
+    for _ in range(times):
+        row = WorldProposal(
+            workspace_id=WS,
+            kind="fact",
+            status="accepted",
+            proposer_kind="agent",
+            proposer="agent",
+            gate={"decision": "auto"},
+            decided_by=str(MEMBER2),
+            decided_at=T0,
+        )
+        session.add(row)
+        session.flush()
+        session.add(WorldOpinion(workspace_id=WS, proposal_id=row.id, verdict="accept", model="m"))
+    session.commit()
+
+
+def test_an_admin_switches_it_on_above_the_bar_and_two_reversals_stop_it(
+    factory, clock, auth, monkeypatch
+) -> None:
+    monkeypatch.setattr(auto_accept_module, "is_sampled", lambda _: False)
+    client = _client(factory, clock, None)
+    admin, member = _bearer(_jwt(role=UserRole.ADMIN)), _bearer(_jwt())
+    path = "/world/settings/auto-accept"
+    on = {"kind": "fact", "enabled": True}
+
+    def fact_state() -> dict:
+        [fact, link] = client.get(path, headers=member).json()["items"]
+        assert (fact["kind"], link["kind"], link["enabled"]) == ("fact", "link", False)
+        return fact
+
+    assert (fact_state()["enabled"], fact_state()["bound"]) == (False, None)
+    assert client.put(path, json=on, headers=member).status_code == 403
+    key = _bearer(_key(auth, "person-bound", role=UserRole.ADMIN))
+    assert client.put(path, json=on, headers=key).status_code == 403, "nor does a key"
+    with factory() as session:
+        _agreed(session, 72)
+    refused = client.put(path, json=on, headers=admin)
+    assert refused.status_code == 409
+    assert "72 of 72, which is at least 94.9%" in refused.json()["detail"]
+    assert client.put(path, json={**on, "kind": "merge"}, headers=admin).status_code == 422
+    assert fact_state()["enabled"] is False
+    with factory() as session:
+        _agreed(session, 1)
+    assert client.put(path, json=on, headers=admin).status_code == 200
+    assert (fact_state()["enabled"], fact_state()["n"]) == (True, 73)
+
+    for value in ("Berlin", "Oslo"):
+        body = {"subject": "Acme", "phrase": "based in", "value": value}
+        made = client.post("/world/proposals", json=body, headers=_bearer(_jwt(MEMBER2))).json()
+        with factory() as session:
+            world = make_world_service(session, clock=clock)
+            question = Question(uuid.UUID(made["id"]), "", "")
+            record_opinion(world, WS, question, Opinion("accept", 0.9), model="m")
+            assert auto_accept_module.accept_if_easy(world, WS, question)
+            session.commit()
+    done = client.get("/world/proposals?automatic=true", headers=member).json()["items"]
+    assert len(done) == 2
+    for item in done:
+        assert item["automatic"] and item["decided_by"].startswith("policy:world-auto@")
+        assert (item["decided_by_name"], item["reversed_at"]) == (None, None)
+        assert (item["gate"]["automatic"]["n"], item["opinion"]["verdict"]) == (73, "accept")
+
+    def alerts(who: dict = admin) -> list[dict]:
+        items = client.get("/inbox", headers=who).json()["items"]
+        return [item for item in items if item["kind"] == "world_alert"]
+
+    assert alerts() == []
+    for item in done:
+        taken = client.post(
+            f"/world/facts/{item['fact_id']}/retract", json={"reason": "not_true"}, headers=member
+        )
+        assert taken.status_code == 200, taken.text
+    state = fact_state()
+    assert (state["enabled"], state["reversed"]) == (False, 2)
+    [alert] = alerts()
+    assert alerts(member) == [], "for those who can switch it on again"
+    assert alert["title"] == "SCF stopped accepting facts by itself"
+    assert alert["reason"] == "People reversed 2 of its decisions within 7 days"
+    assert alert["id"].startswith("world_alert:auto:fact:2026-01-01T00:00:00")
+    marked = client.get("/world/proposals?automatic=true", headers=member).json()["items"]
+    assert all(item["reversed_at"] for item in marked)
+
+    clock.tick(minutes=1)
+    assert client.put(path, json=on, headers=admin).status_code == 200
+    assert (fact_state()["enabled"], alerts()) == (True, [])
 
 
 # --- what waits for a person, and the background (#771) --------------------------- #

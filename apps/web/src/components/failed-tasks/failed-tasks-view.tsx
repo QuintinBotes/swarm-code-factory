@@ -16,6 +16,7 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { errorDetail } from "@/components/world/world-format";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import type { FailedTask } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 
 const KEY = ["failed-tasks"] as const;
 
@@ -25,25 +26,24 @@ export function FailedTasksView({ client = apiClient }: { client?: ScfApiClient 
     <div className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <h1 className="font-display text-xl font-semibold tracking-tight text-foreground">
-          Failed tasks
+          {t("Failed tasks")}
         </h1>
         <p className="text-sm text-muted-foreground">
-          Background work that failed and is not tried again by itself. A task may have done
-          part of its work before it failed: a retry does that part again.
+          {t("Background work that failed and is not tried again by itself. A task may have done part of its work before it failed: a retry does that part again.")}
         </p>
       </div>
       {tasks.isLoading ? (
-        <Loading label="Loading failed tasks…">
+        <Loading label={t("Loading failed tasks…")}>
           <Skeleton className="h-12 w-full" />
         </Loading>
       ) : tasks.isError || !tasks.data ? (
         <ErrorState
-          title="Failed tasks didn't load"
+          title={t("Failed tasks didn't load")}
           description={errorDetail(tasks.error)}
           onRetry={() => void tasks.refetch()}
         />
       ) : tasks.data.length === 0 ? (
-        <EmptyState icon={<CircleCheck aria-hidden />} title="No failed tasks" />
+        <EmptyState icon={<CircleCheck aria-hidden />} title={t("No failed tasks")} />
       ) : (
         <ul className="flex flex-col gap-3">
           {tasks.data.map((task) => (
@@ -68,14 +68,16 @@ function FailedTaskCard({ task, client }: { task: FailedTask; client: ScfApiClie
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="font-mono text-xs text-foreground">{task.task_name}</h2>
         <span className="text-xs text-muted-foreground">
-          {task.failures > 1 ? `Failed ${task.failures} times, last ` : "Failed "}
-          {relativeTime(task.last_failed_at)}
+          {task.failures > 1 ? t(
+            "Failed {failures} times, last {last_failed_at}",
+            { failures: task.failures, last_failed_at: relativeTime(task.last_failed_at) },
+          ) : t("Failed {last_failed_at}", { last_failed_at: relativeTime(task.last_failed_at) })}
         </span>
       </div>
       <p className="break-words font-mono text-xs text-danger">{task.error}</p>
       {task.arguments ? (
         <details>
-          <summary className="cursor-pointer text-xs text-muted-foreground">Arguments</summary>
+          <summary className="cursor-pointer text-xs text-muted-foreground">{t("Arguments")}</summary>
           <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted/40 p-2 text-xs">
             {JSON.stringify(task.arguments, null, 2)}
           </pre>
@@ -83,17 +85,17 @@ function FailedTaskCard({ task, client }: { task: FailedTask; client: ScfApiClie
       ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {task.retry_refused ? (
-          <p className="text-xs text-muted-foreground">Can&apos;t be retried. {task.retry_refused}</p>
+          <p className="text-xs text-muted-foreground">{t("Can't be retried. {retry_refused}", { retry_refused: task.retry_refused })}</p>
         ) : (
           <ConfirmButton
-            label="Retry"
+            label={t("Retry")}
             name={task.task_name}
             pending={pending}
             onConfirm={() => retry.mutate()}
           />
         )}
         <ConfirmButton
-          label="Discard"
+          label={t("Discard")}
           name={task.task_name}
           pending={pending}
           onConfirm={() => discard.mutate()}

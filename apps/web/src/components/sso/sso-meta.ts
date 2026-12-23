@@ -6,6 +6,7 @@
  */
 
 import type { ScimTokenInfo, SsoConfig } from "@/lib/api/types";
+import { locale, t } from "@/lib/i18n";
 
 // --- Federation trust state (drives the signature header) ----------------- //
 
@@ -66,18 +67,18 @@ export const NAMEID_FORMAT_EMAIL =
   "urn:oasis:names:tc:SAML:1.1:nameid-format:emailAddress";
 
 export const NAMEID_FORMATS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: NAMEID_FORMAT_EMAIL, label: "Email address" },
+  { value: NAMEID_FORMAT_EMAIL, get label() { return t("Email address"); } },
   {
     value: "urn:oasis:names:tc:SAML:2.0:nameid-format:persistent",
-    label: "Persistent",
+    get label() { return t("Persistent"); },
   },
   {
     value: "urn:oasis:names:tc:SAML:2.0:nameid-format:transient",
-    label: "Transient",
+    get label() { return t("Transient"); },
   },
   {
     value: "urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified",
-    label: "Unspecified",
+    get label() { return t("Unspecified"); },
   },
 ];
 
@@ -134,7 +135,7 @@ export function formatDateTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "—";
-  return date.toLocaleString("en-US", {
+  return date.toLocaleString(locale("en-US"), {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -150,18 +151,18 @@ export function formatRelative(
   iso: string | null | undefined,
   now: Date = new Date(),
 ): string {
-  if (!iso) return "Never";
+  if (!iso) return t("Never");
   const then = new Date(iso).getTime();
-  if (Number.isNaN(then)) return "Never";
+  if (Number.isNaN(then)) return t("Never");
   const secs = Math.max(0, Math.round((now.getTime() - then) / 1000));
-  if (secs < 60) return "just now";
+  if (secs < 60) return t("just now");
   const mins = Math.round(secs / 60);
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 60) return t("{count}m ago", { count: mins });
   const hours = Math.round(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return t("{count}h ago", { count: hours });
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days}d ago`;
+  if (days < 30) return t("{count}d ago", { count: days });
   const months = Math.round(days / 30);
-  if (months < 12) return `${months}mo ago`;
-  return `${Math.round(months / 12)}y ago`;
+  if (months < 12) return t("{count}mo ago", { count: months });
+  return t("{count}y ago", { count: Math.round(months / 12) });
 }

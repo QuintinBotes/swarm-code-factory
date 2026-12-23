@@ -12,6 +12,7 @@ import {
   useValidateSpec,
 } from "@/lib/api/spec";
 import type { SpecOverview } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import {
@@ -29,7 +30,7 @@ export interface LifecycleStepperProps {
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;
-  return "Something went wrong";
+  return t("Something went wrong");
 }
 
 /**
@@ -67,7 +68,7 @@ export function LifecycleStepper({ spec, client = apiClient }: LifecycleStepperP
   return (
     <div className="flex flex-col gap-3" data-testid="lifecycle-stepper">
       <ol
-        aria-label="Spec lifecycle"
+        aria-label={t("Spec lifecycle")}
         className="flex min-w-[30rem] items-start overflow-x-auto"
       >
         {PLAIN_LIFECYCLE_STEPS.map((step, index) => {
@@ -141,7 +142,7 @@ export function LifecycleStepper({ spec, client = apiClient }: LifecycleStepperP
           data-testid="stepper-complete"
           className="text-xs text-muted-foreground"
         >
-          Lifecycle complete — validated and traceable.
+          {t("Lifecycle complete — validated and traceable.")}
         </p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
@@ -156,7 +157,7 @@ export function LifecycleStepper({ spec, client = apiClient }: LifecycleStepperP
             ) : (
               <Flame className="h-3.5 w-3.5" aria-hidden />
             )}
-            {activeAction.mutation.isPending ? "Working…" : activeStep.actionLabel}
+            {activeAction.mutation.isPending ? t("Working…") : activeStep.actionLabel}
           </Button>
           {activeAction.mutation.isError ? (
             <span role="status" data-testid="stepper-error" className="text-xs text-danger">

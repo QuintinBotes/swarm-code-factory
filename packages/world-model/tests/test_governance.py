@@ -6,10 +6,15 @@ import json
 import uuid
 
 import pytest
+from conftest import T0
 
 from scf_world import Precedent, gate
+from scf_world.auto_accept import DECIDER, is_sampled, needs_person
+from scf_world.governance import by_policy
+from scf_world.ledger import ProposalData, ProposalStatus, SourceKind
 from scf_world.opinions import (
     NO_OPINION,
+    Agreement,
     Opinion,
     PastDecision,
     Question,
@@ -145,3 +150,81 @@ def test_a_reply_that_cant_be_read_is_no_opinion(reply: str) -> None:
     assert parse_opinion(reply) == NO_OPINION
     fenced = '```json\n{"verdict": "accept", "confidence": 0.9}\n```'
     assert parse_opinion(fenced) == Opinion("accept", 0.9)
+
+
+# --- accepting the easy ones (#767) ------------------------------------------ #
+
+
+@pytest.mark.parametrize(
+    ("accepts", "agreed", "meets"),
+    [
+        (0, 0, False),
+        (49, 49, False),
+        (50, 50, False),
+        (72, 72, False),
+        (73, 73, True),
+        (110, 109, True),
+        (200, 190, False),
+    ],
+)
+def test_the_bar_is_a_lower_bound_over_enough_decisions(
+    accepts: int, agreed: int, meets: bool
+) -> None:
+    assert Agreement("fact", accepts, agreed, 0, 0).meets_bar is meets
+
+
+def _suggested(kind: str = "fact", /, rationale: str = "", **payload: object) -> ProposalData:
+    return ProposalData(
+        id=uuid.uuid4(),
+        kind=kind,
+        payload=payload,
+        status=ProposalStatus.PROPOSED,
+        proposer_kind=SourceKind.AGENT,
+        proposer="agent-7",
+        rationale=rationale,
+        gate={},
+        decided_by=None,
+        decided_at=None,
+        decision_reason=None,
+        fact_id=None,
+        created_at=T0,
+        reversed_at=None,
+    )
+
+
+@pytest.mark.parametrize(
+    "proposal",
+    [
+        _suggested("merge"),
+        _suggested("vocabulary", kind="relation", phrase="sits in"),
+        _suggested("withdraw"),
+        _suggested("link", kind="table", table="customers"),
+        _suggested("link", kind="column", table="customers"),
+        _suggested("link", kind="relation", phrase="sits in", linked=True),
+        _suggested(statement={"value": "[redacted]"}),
+        _suggested(evidence={"quote": "Acme is in [removed]."}),
+        _suggested(evidence={"quote": "The prize[?] is 5."}),
+        _suggested(rationale="“The prize[?] is 5.”"),
+    ],
+)
+def test_these_always_need_a_person(proposal: ProposalData) -> None:
+    assert needs_person(proposal)
+
+
+def test_a_masked_quote_needs_a_person_and_the_rest_does_not() -> None:
+    link = _suggested("link", kind="relation", phrase="sits in", target_key="based_in")
+    assert needs_person(link, ["Acme sits in [redacted]."])
+    assert needs_person(link, ["Acme sits in Berlin."]) is None
+    assert needs_person(_suggested(statement={"value": "Berlin"})) is None
+
+
+def test_one_in_ten_is_checked_by_a_person_whatever_it_says() -> None:
+    ids = [uuid.UUID(int=n) for n in range(5000)]
+    share = sum(map(is_sampled, ids)) / len(ids)
+    assert 0.08 < share < 0.12
+    assert [is_sampled(i) for i in ids[:50]] == [is_sampled(i) for i in ids[:50]]
+
+
+def test_a_policy_is_never_a_person() -> None:
+    assert by_policy(DECIDER) and DECIDER.startswith("policy:world-auto@")
+    assert not any(map(by_policy, (None, str(uuid.uuid4()), "scf:link")))

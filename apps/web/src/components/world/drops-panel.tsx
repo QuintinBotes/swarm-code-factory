@@ -14,15 +14,17 @@ import { Loading, Skeleton } from "@/components/ui/skeleton";
 import { apiClient, type ScfApiClient } from "@/lib/api/client";
 import { useWorldDrops } from "@/lib/api/world";
 
+import { t } from "@/lib/i18n";
+
 import { errorDetail, formatTimestamp } from "./world-format";
 
 const REASONS: Record<string, string> = {
-  quote_not_in_chunk: "The document doesn't have these words.",
-  name_not_in_text: "The document doesn't have one of the names.",
-  time_not_in_quote: "These words don't have the date.",
-  malformed_item: "SCF couldn't make a statement of it.",
-  truncated_reply: "The model's reply was cut off.",
-  chunk_unextracted: "The model couldn't read this part.",
+  get quote_not_in_chunk() { return t("The document doesn't have these words."); },
+  get name_not_in_text() { return t("The document doesn't have one of the names."); },
+  get time_not_in_quote() { return t("These words don't have the date."); },
+  get malformed_item() { return t("SCF couldn't make a statement of it."); },
+  get truncated_reply() { return t("The model's reply was cut off."); },
+  get chunk_unextracted() { return t("The model couldn't read this part."); },
 };
 
 export function DropsPanel({ client = apiClient }: { client?: ScfApiClient }) {
@@ -30,7 +32,7 @@ export function DropsPanel({ client = apiClient }: { client?: ScfApiClient }) {
 
   if (drops.isLoading) {
     return (
-      <Loading label="Loading what was thrown out…">
+      <Loading label={t("Loading what was thrown out…")}>
         <div className="flex flex-col gap-2">
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-16 w-full" />
@@ -41,7 +43,7 @@ export function DropsPanel({ client = apiClient }: { client?: ScfApiClient }) {
   if (!drops.data) {
     return (
       <ErrorState
-        title="What was thrown out didn't load"
+        title={t("What was thrown out didn't load")}
         description={errorDetail(drops.error)}
         onRetry={() => void drops.refetch()}
       />
@@ -52,8 +54,8 @@ export function DropsPanel({ client = apiClient }: { client?: ScfApiClient }) {
     return (
       <EmptyState
         icon={<Trash2 aria-hidden />}
-        title="Nothing thrown out"
-        description="What SCF reads in a document but can't check against it shows here."
+        title={t("Nothing thrown out")}
+        description={t("What SCF reads in a document but can't check against it shows here.")}
       />
     );
   }
@@ -89,7 +91,7 @@ export function DropsPanel({ client = apiClient }: { client?: ScfApiClient }) {
           onClick={() => void drops.fetchNextPage()}
           disabled={drops.isFetchingNextPage}
         >
-          {drops.isFetchingNextPage ? "Loading…" : "Load more"}
+          {drops.isFetchingNextPage ? t("Loading…") : t("Load more")}
         </Button>
       ) : null}
     </div>

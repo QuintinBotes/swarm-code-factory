@@ -5,6 +5,7 @@ import { Fragment } from "react";
 
 import { Button } from "@/components/ui/button";
 import type { EnvironmentRead } from "@/lib/api/types";
+import { t } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 import { HealthBadge, StateBadge } from "./deployment-badges";
@@ -44,7 +45,7 @@ export function PipelineStages({
     <div
       data-testid="pipeline-stages"
       role="list"
-      aria-label="Promotion pipeline"
+      aria-label={t("Promotion pipeline")}
       className="flex items-stretch gap-2 overflow-x-auto pb-1"
     >
       {stages.map((env, index) => {
@@ -115,12 +116,12 @@ function Stage({
         <div className="flex items-center gap-1.5 text-muted-foreground">
           {env.requires_approval ? (
             <ShieldCheck
-              aria-label="Requires approval"
+              aria-label={t("Requires approval")}
               className="h-3.5 w-3.5"
             />
           ) : null}
           {env.is_restricted ? (
-            <Lock aria-label="Restricted environment" className="h-3.5 w-3.5" />
+            <Lock aria-label={t("Restricted environment")} className="h-3.5 w-3.5" />
           ) : null}
         </div>
       </header>
@@ -154,7 +155,7 @@ function Stage({
           className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-md border border-dashed border-border px-2 py-4 text-center"
         >
           <PackageOpen className="h-5 w-5 text-muted-foreground" aria-hidden />
-          <p className="text-[11px] text-muted-foreground">Nothing deployed yet</p>
+          <p className="text-[11px] text-muted-foreground">{t("Nothing deployed yet")}</p>
         </div>
       )}
 
@@ -166,7 +167,7 @@ function Stage({
           disabled={!live}
           onClick={onPromote}
         >
-          Promote
+          {t("Promote")}
           <ChevronRight className="h-3.5 w-3.5" aria-hidden />
         </Button>
       ) : null}
