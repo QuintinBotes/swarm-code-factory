@@ -14,6 +14,9 @@ curl -fsS -X PUT https://<host>/api/workspace/retention \
   -d '{"run_log_days": 90, "index_days": null}'
 ```
 
+The same admin can set `run_log_days` under **Settings → Workspace data**. `index_days` is
+set through the API only.
+
 `null` keeps that kind of data. The worker deletes once a day, at 03:30 UTC, and records
 what it deleted in the audit log. Runs are deleted in batches, each with an audit entry
 of its own. Before a source is emptied, an entry says so, and another one says how much

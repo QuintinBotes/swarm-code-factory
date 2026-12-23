@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Archive,
   Cable,
   Cpu,
   Database,
@@ -31,6 +32,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { label: "Repositories", href: "/settings/repositories", icon: GitBranch },
   { label: "Databases", href: "/settings/databases", icon: Database },
   { label: "Failed tasks", href: "/settings/failed-tasks", icon: RotateCcw },
+  { label: "Workspace data", href: "/settings/workspace", icon: Archive },
 ];
 
 function isActive(pathname: string | null, href: string): boolean {
@@ -40,7 +42,7 @@ function isActive(pathname: string | null, href: string): boolean {
 
 /**
  * Shared settings shell — a consistent section nav (Models & effort, Access,
- * SSO, Integrations, Repositories, Databases, Failed tasks) above every settings screen, so
+ * SSO, Integrations, Repositories, Databases, Failed tasks, Workspace data) above every settings screen, so
  * moving between them doesn't require a trip back out to the primary sidebar. Each screen still
  * owns its own header, form cards and single primary "Save" action below.
  */

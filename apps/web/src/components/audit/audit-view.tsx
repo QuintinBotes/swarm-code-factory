@@ -34,6 +34,7 @@ import {
   AUDIT_SEVERITIES,
   type AuditEntry,
 } from "@/lib/api/types";
+import { downloadBlob } from "@/lib/download";
 import { cn } from "@/lib/utils";
 
 import { OutcomeBadge, SeverityBadge } from "./audit-badges";
@@ -70,22 +71,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
     tag === "SELECT" ||
     target.isContentEditable
   );
-}
-
-function downloadText(text: string, filename: string): void {
-  if (typeof document === "undefined") return;
-  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
-    return; // jsdom / SSR: no object URLs — the status announcement still fires.
-  }
-  const blob = new Blob([text], { type: "application/x-ndjson" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(url);
 }
 
 function uniqueSorted(values: (string | null | undefined)[]): string[] {
@@ -204,7 +189,7 @@ export function AuditView({ client = apiClient }: AuditViewProps) {
     try {
       const ndjson = await client.exportAuditNdjson({ from: query.from, to: query.to });
       const count = ndjson.trim() ? ndjson.trim().split("\n").length : 0;
-      downloadText(ndjson, "audit-export.ndjson");
+      downloadBlob(new Blob([ndjson], { type: "application/x-ndjson" }), "audit-export.ndjson");
       const message = `Exported ${count} ${count === 1 ? "entry" : "entries"} as NDJSON.`;
       setStatus(message);
       toast.success(message);
