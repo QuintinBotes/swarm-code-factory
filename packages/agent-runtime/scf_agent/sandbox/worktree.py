@@ -265,8 +265,8 @@ def own_repository(worktree: Path, git_dir: Path, base: str | None = None) -> No
     worker, which never reads this one: a sandbox can write anything in it (#1069).
     """
 
-    def git(*args: str, stdin: str | None = None) -> str:
-        return _git(worktree, *args, git_dir=git_dir, stdin=stdin).stdout.strip()
+    def git(*args: str, stdin: str | None = None, env: dict[str, str] | None = None) -> str:
+        return _git(worktree, *args, git_dir=git_dir, stdin=stdin, env=env).stdout.strip()
 
     head = git("rev-parse", "HEAD")
     tip, branch = head, ""
@@ -282,11 +282,19 @@ def own_repository(worktree: Path, git_dir: Path, base: str | None = None) -> No
     try:
         for name in ("hooks", "info", "objects/pack", "refs/heads", "refs/tags"):
             (made / name).mkdir(parents=True)
+        # git writes a pack in the object directory first and then renames it, so that is the
+        # new one: the mirror's may be read-only, or on another volume.
+        objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+        env = {
+            "GIT_OBJECT_DIRECTORY": str(made / "objects"),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects,
+        }
         # No delta is searched for: what the mirror has packed is copied as it is.
         git(
             "pack-objects", "--quiet", "--revs", "--shallow", "--window=0", "--delta-base-offset",
             str(made / "objects" / "pack" / "pack"),
             stdin="".join(f"--shallow {commit}\n" for commit in shallow) + f"{head}\n{tip}\n",
+            env=env,
         )  # fmt: skip
         (made / "shallow").write_text("".join(f"{commit}\n" for commit in shallow))
         (made / "config").write_text(_OWN_CONFIG)
@@ -311,7 +319,11 @@ def own_repository(worktree: Path, git_dir: Path, base: str | None = None) -> No
 
 
 def _git(
-    repo_root: Path, *args: str, git_dir: Path | None = None, stdin: str | None = None
+    repo_root: Path,
+    *args: str,
+    git_dir: Path | None = None,
+    stdin: str | None = None,
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """``git`` in ``repo_root``; ``git_dir`` names its repository when it is a run checkout."""
     argv = (
@@ -326,6 +338,7 @@ def _git(
             capture_output=True,
             text=True,
             input=stdin,
+            env={**os.environ, **env} if env else None,
         )
     except FileNotFoundError as exc:  # git binary missing
         raise SandboxError("git executable not found") from exc
