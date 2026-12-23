@@ -1233,13 +1233,18 @@ def _check_claimed_criteria(run: PreparedRun, result: AgentRunResult) -> None:
     head = result.artifacts.get("head_commit")
     runs = []
     if result.status == RunStatus.SUCCEEDED and repo_path and head:
-        mirror = Path(str(repo_path))
+        mirror, target = Path(str(repo_path)), run.objective.primary_repo_target
         try:
             policy = policy_at(mirror, policy_ref(run.objective, result.artifacts))
         except (ValueError, yaml.YAMLError):
             policy = None  # an unreadable policy declares no command
         runs = run_declared_checks(
-            mirror, str(head), policy, run_id=run.run_id, workspace_id=run.workspace_id
+            mirror,
+            str(head),
+            policy,
+            base=target.base_branch if target else result.artifacts.get("base_commit"),
+            run_id=run.run_id,
+            workspace_id=run.workspace_id,
         )
     failed = [r.id for r in runs if not r.passed]
     if runs:

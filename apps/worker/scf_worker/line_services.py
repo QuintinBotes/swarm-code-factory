@@ -258,7 +258,12 @@ def line_services(
 
     def checks(inp: ServiceStationInput, run: _Run, commit: str, policy: Any) -> list[CheckRun]:
         return run_declared_checks(
-            run.mirror, commit, policy, run_id=inp.workflow_run_id, workspace_id=inp.workspace_id
+            run.mirror,
+            commit,
+            policy,
+            base=run.base,
+            run_id=inp.workflow_run_id,
+            workspace_id=inp.workspace_id,
         )
 
     def confirm_red(inp: ServiceStationInput) -> ServiceStationResult:

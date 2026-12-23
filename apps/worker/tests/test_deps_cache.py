@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import uuid
 from pathlib import Path
@@ -150,6 +151,20 @@ def test_only_a_new_runs_setup_keeps_its_packages(stack: _Stack) -> None:
     assert stack.run() == 0
 
 
+def test_a_stations_cache_is_found_from_the_mirror(
+    stack: _Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stations of a line share a checkout; its ``.git`` does not matter to the cache."""
+    monkeypatch.setenv("SCF_SANDBOX_WORKTREE_ROOT", str(stack.root))
+    stack.run()
+    line = {"workflow_run_id": str(uuid.uuid4()), run_workspace.STATION_KEY: {"tools": []}}
+    assert stack.run(**line) == 0
+    [tree] = stack.root.glob("scf-wt-*/tree")
+    shutil.rmtree(tree / ".git")
+    (tree / ".git").write_text("gitdir: elsewhere\n")
+    assert stack.run(**line) == 0
+
+
 def test_a_repository_without_a_lockfile_has_no_cache(stack: _Stack) -> None:
     _git(stack.repo, "rm", "-q", "pnpm-lock.yaml")
     _git(stack.repo, "commit", "-q", "-m", "no lockfile")
@@ -165,7 +180,11 @@ def test_the_last_entries_used_stay(stack: _Stack) -> None:
     for n in range(KEPT + 1):
         stack.commit("pnpm-lock.yaml", f"v{n}")
         cache = DepsCache.of(
-            stack.repo, policy.setup, root=str(stack.root), workspace_id=OURS, image="node:1"
+            stack.repo / ".git",
+            policy.setup,
+            root=str(stack.root),
+            workspace_id=OURS,
+            image="node:1",
         )
         assert cache is not None
         cache.save(deps)

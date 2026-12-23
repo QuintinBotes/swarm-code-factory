@@ -23,6 +23,8 @@ from scf_contracts.env import getenv
 
 pytestmark = pytest.mark.docker
 
+#: What each image has from the base: ``ps`` sees PID 1 (#1069).
+EVERY_IMAGE = [("ps -o comm= -p 1", r"^tini$"), ("git --version", r"^git version 2\.")]
 #: Each tool's version command and what its output must match.
 NODE = [("node --version", r"^v22\."), ("pnpm --version", r"^\d+\.\d+\.\d+")]
 RUST = [
@@ -99,7 +101,7 @@ async def test_the_image_runs_its_tools_as_10001_read_only_and_offline(
         assert info["HostConfig"]["NetworkMode"] == "none"
         whoami = await session.run("id -u", cwd="/workspace", timeout_s=30)
         assert whoami.stdout.strip() == "10001"
-        for command, expected in IMAGES[toolchain]:
+        for command, expected in [*EVERY_IMAGE, *IMAGES[toolchain]]:
             out = await session.run(command, cwd="/workspace", timeout_s=300)
             assert out.exit_code == 0, f"{command}: {out.stdout}{out.stderr}"
             assert re.search(expected, out.stdout.strip()), f"{command}: {out.stdout!r}"

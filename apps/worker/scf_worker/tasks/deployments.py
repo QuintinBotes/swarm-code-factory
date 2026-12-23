@@ -85,6 +85,7 @@ def _run_in_sandbox(workspace_id: uuid.UUID, command: str, timeout_s: int) -> in
         with _sandbox_commands(
             directory,
             None,
+            repo=None,
             run_id=uuid.uuid4(),
             workspace_id=workspace_id,
             settings=None,

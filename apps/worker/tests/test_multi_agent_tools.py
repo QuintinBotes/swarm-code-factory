@@ -118,7 +118,7 @@ def test_read_only_role_gets_private_worktree_and_role_model(tmp_path: Path) -> 
         subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
     default = ScriptedModelClient([])
     role_model = ScriptedModelClient(
-        [tool_response("read_file", {"path": ".git"}), finish_response("done")]
+        [tool_response("read_file", {"path": ".git/shallow"}), finish_response("done")]
     )
     objective = AgentObjective(
         objective="Review the repo",
@@ -133,8 +133,11 @@ def test_read_only_role_gets_private_worktree_and_role_model(tmp_path: Path) -> 
     names = {schema["name"] for schema in role_model.requests[0].tools}
     assert "read_file" in names
     assert "write_file" not in names
-    # The original repo has a .git directory; only the private worktree has this file.
-    assert any("gitdir:" in (step.observation or "") for step in result.steps)
+    # Only the private worktree's own repository is shallow, not the original.
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    assert any(head in (step.observation or "") for step in result.steps)
     worktrees = subprocess.run(
         ["git", "worktree", "list", "--porcelain"],
         cwd=repo,

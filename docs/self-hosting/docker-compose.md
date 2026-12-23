@@ -188,9 +188,10 @@ checkout is a directory of its own under `SCF_SANDBOX_WORKTREE_ROOT`
 (`/srv/scf/worktrees`), and repository mirrors are under `SCF_REPO_MIRRORS_DIR`
 (`/srv/scf/worktrees/mirrors`). A container sandbox mounts only its run's
 directory of that volume, which needs Docker Engine 26.1 or newer (volume
-subpath mounts); an older engine fails at preflight. Git metadata is not
-available inside the sandbox: the checkout's `.git` points at the mirror, which
-is not mounted, so a declared command that runs git fails.
+subpath mounts); an older engine fails at preflight. The mirror is not mounted:
+the checkout has a small repository of its own, with the commit under test and the
+run's base branch, so a declared command can run git
+([details](security.md#container-sandboxing-f19)).
 
 The worker image creates `/srv/scf/worktrees` owned by the worker user, and
 Docker copies that ownership into the volume when it is first created. A

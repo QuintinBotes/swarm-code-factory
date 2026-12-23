@@ -135,6 +135,8 @@ def _toolchain_gaps(
             _sandbox_commands(
                 worktree,
                 policy.model_copy(update={"setup": None}),  # the images alone hold the programs
+                repo=mirror,
+                base=base,
                 run_id=run_id,
                 workspace_id=workspace_id,
                 settings=None,
