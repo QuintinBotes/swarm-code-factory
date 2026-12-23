@@ -13,8 +13,9 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 PROJECT="${OFFLINE_PROJECT:-scf-offline}"
 export SCF_IMAGE_REGISTRY="$PROJECT" SCF_VERSION=offline SCF_PUBLIC_URL=https://offline.invalid/api
-# Two names in the compose file do not follow the project: never another stack's.
+# Three names in the compose file do not follow the project: never another stack's.
 export SCF_WORKTREE_VOLUME="$PROJECT-repos" SCF_SANDBOX_EGRESS_NETWORK="$PROJECT-egress"
+export SCF_RUN_NETWORK="$PROJECT-run-units"
 SCF_SECRET_KEY="$(openssl rand -base64 32)" TEMPORAL_CODEC_KEY="$(openssl rand -base64 32)"
 export SCF_SECRET_KEY TEMPORAL_CODEC_KEY
 # Any free host ports: the machine may serve 80 or 443 itself, as some GitHub runners do.

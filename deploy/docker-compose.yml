@@ -775,6 +775,9 @@ services:
   # (no network, or a dependency setup's egress network), and inspect, exec, stop and
   # remove on sandbox-labelled containers. Everything else is refused.
   run-docker-proxy:
+    build:
+      context: ..
+      dockerfile: deploy/docker/worker.Dockerfile
     image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
     restart: unless-stopped
     user: "1000:1000"

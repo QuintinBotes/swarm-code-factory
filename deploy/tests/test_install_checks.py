@@ -99,3 +99,11 @@ def test_no_job_can_pass_without_its_check() -> None:
         assert "if" not in job and "continue-on-error" not in job
         [step] = [s for s in job["steps"] if script in s.get("run", "")]
         assert "if" not in step and "continue-on-error" not in step
+
+
+def test_every_service_that_runs_our_image_can_build_it() -> None:
+    """`docker compose pull --ignore-buildable` asks a registry for any other image."""
+    services = yaml.safe_load((ROOT / "deploy/docker-compose.yml").read_text())["services"]
+    ours = {name for name, service in services.items() if "SCF_IMAGE_REGISTRY" in service["image"]}
+    assert "run-docker-proxy" in ours
+    assert {name for name in ours if "build" not in services[name]} == set()
