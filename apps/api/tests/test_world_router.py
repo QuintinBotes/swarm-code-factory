@@ -374,7 +374,9 @@ def test_run_lessons_setting_is_off_admin_only_and_audited(factory, clock) -> No
         workspace = session.get(Workspace, WS)
         assert workspace is not None and workspace.settings["run_lessons"] == {"enabled": True}
         (row,) = session.scalars(
-            select(AuditLog).where(AuditLog.action == "world.run_lessons_settings_updated")
+            select(AuditLog)
+            .where(AuditLog.action == "world.run_lessons_settings_updated")
+            .order_by(AuditLog.seq)
         ).all()
         assert row.workspace_id == WS and row.details == {"enabled": True}
     other = _client(factory, clock, _principal(workspace_id=WS2))
@@ -397,7 +399,9 @@ def test_upkeep_is_off_until_an_admin_sets_a_limit_and_audited(factory, clock) -
     assert member.get("/world/settings/upkeep").json() == {"calls_per_day": 5}
     with factory() as session:
         [row] = session.scalars(
-            select(AuditLog).where(AuditLog.action == "world.upkeep_settings_updated")
+            select(AuditLog)
+            .where(AuditLog.action == "world.upkeep_settings_updated")
+            .order_by(AuditLog.seq)
         )
         assert (row.workspace_id, row.details) == (WS, {"calls_per_day": 5})
     other = _client(factory, clock, _principal(workspace_id=WS2))
@@ -500,7 +504,9 @@ def test_a_contradiction_is_dismissed_by_a_person_and_audited(factory, clock, au
     assert people.post(path, headers=me).status_code == 404
     with factory() as session:
         [row] = session.scalars(
-            select(AuditLog).where(AuditLog.action == "world.conflict_dismissed")
+            select(AuditLog)
+            .where(AuditLog.action == "world.conflict_dismissed")
+            .order_by(AuditLog.seq)
         )
         assert row.details == {"kind": "both_ways", "fact_ids": conflict["fact_ids"]}
 
@@ -541,7 +547,9 @@ def test_only_people_write_rules_and_each_change_is_on_record(factory, clock, au
     assert people.delete("/world/rules/risk", headers=me).status_code == 204
     assert people.get("/world/rules/risk/matches", headers=me).status_code == 404
     with factory() as session:
-        rows = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_rule"))
+        rows = session.scalars(
+            select(AuditLog).where(AuditLog.target_type == "world_rule").order_by(AuditLog.seq)
+        )
         assert [(row.action, row.actor_id, row.details) for row in rows] == [
             ("world.rule_created", MEMBER, {"key": "risk", "version": 1, "enabled": False}),
             ("world.rule_updated", MEMBER, {"key": "risk", "version": 2, "enabled": True}),
@@ -1443,7 +1451,7 @@ def test_a_person_renames_a_thing_and_changes_its_kind(factory, clock) -> None:
     assert (then["label"], then["type_key"]) == ("Acme", "firm")
     with factory() as session:
         [entry] = session.scalars(
-            select(AuditLog).where(AuditLog.action == "world.entity_changed")
+            select(AuditLog).where(AuditLog.action == "world.entity_changed").order_by(AuditLog.seq)
         ).all()
     assert (entry.actor_id, entry.target_id) == (MEMBER, uuid.UUID(thing))
     assert entry.details == {"renamed": True, "type_key": {"old": "firm", "new": "person"}}
@@ -1465,7 +1473,7 @@ def test_why_a_fact_was_withdrawn_is_in_the_audit_record(factory, clock) -> None
     assert client.post(path, json={"reason": "repeated"}).status_code == 200
     with factory() as session:
         [entry] = session.scalars(
-            select(AuditLog).where(AuditLog.action == "world.fact_retracted")
+            select(AuditLog).where(AuditLog.action == "world.fact_retracted").order_by(AuditLog.seq)
         ).all()
     assert entry.details["reason"] == "repeated"
 
@@ -2009,7 +2017,11 @@ def test_every_removal_is_in_the_audit_log_without_the_words(factory, clock, rec
     removal = _remove(client, fact, preview, admin).json()
 
     with factory() as session:
-        rows = list(session.scalars(select(AuditLog).where(AuditLog.action.like("world.%"))))
+        rows = list(
+            session.scalars(
+                select(AuditLog).where(AuditLog.action.like("world.%")).order_by(AuditLog.seq)
+            )
+        )
     [entry] = [row for row in rows if row.action == "world.fact_removed"]
     assert (entry.target_id, entry.actor_id) == (uuid.UUID(fact["id"]), MEMBER2)
     assert entry.details == {
@@ -2180,7 +2192,9 @@ def test_a_document_is_deleted_and_brought_back(factory, library) -> None:
     assert [(f["phrase"], f["value"]) for f in _facts(client)] == [("uses", "Postgres")]
     assert client.post(f"{url}/restore").status_code == 409
     with factory() as session:
-        entries = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_document"))
+        entries = session.scalars(
+            select(AuditLog).where(AuditLog.target_type == "world_document").order_by(AuditLog.seq)
+        )
         assert [(entry.action, entry.details) for entry in entries] == [
             ("world.document_deleted", {"fact_ids": gone.json()["fact_ids"]}),
             ("world.document_restored", {"fact_ids": back.json()["fact_ids"]}),
@@ -2367,7 +2381,9 @@ def test_a_pack_is_previewed_imported_and_taken_out(factory, clock) -> None:
 
     with factory() as session:
         audited = session.scalars(
-            select(AuditLog.action).where(AuditLog.target_type == "world_vocabulary_import")
+            select(AuditLog.action)
+            .where(AuditLog.target_type == "world_vocabulary_import")
+            .order_by(AuditLog.seq)
         ).all()
     assert audited == ["world.vocabulary_imported"] * 2
 

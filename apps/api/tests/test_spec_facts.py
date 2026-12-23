@@ -596,6 +596,7 @@ def test_facts_that_take_too_long_do_not_hold_up_the_approval(
 ) -> None:
     fact = world.fact()
     key = world.spec()
+    monkeypatch.setattr(spec_facts, "PICK_SECONDS", 60.0)  # a busy machine can take 5
     with monkeypatch.context() as patched:
         patched.setattr(spec_facts, "PICK_SECONDS", 0.0)
         assert _facts(world, key)["unavailable"] is True
