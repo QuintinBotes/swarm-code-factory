@@ -145,5 +145,6 @@ not your backups: restore one of those into a throwaway stack every quarter, wit
 ## Related
 
 - [restore.md](restore.md): restoring and verifying a backup.
+- [recovery.md](recovery.md): what to expect from a recovery, and going back to a chosen minute.
 - [upgrade.md](upgrade.md): always back up before upgrading.
 - [security.md](security.md): protecting backup credentials.

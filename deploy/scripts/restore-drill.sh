@@ -2,7 +2,7 @@
 # The restore drill (#939): a stack with data in it is backed up on schedule, destroyed
 # with its volumes and its keys, and restored from the backup and the private key alone.
 #
-#   1. the stack up, with data seeded through the public API (deploy/e2e/seed.py)
+#   1. the stack up, with data in it (deploy/e2e/seed.py and seed_fact.py)
 #   2. the `backup` service makes its first scheduled backup and is healthy
 #   3. everything is destroyed: containers, volumes and SCF_SECRET_KEY
 #   4. the keys come back from the backup, then restore.sh, then the stack
@@ -52,7 +52,7 @@ export SCF_SECRET_KEY TEMPORAL_CODEC_KEY
 
 mkdir -p "$SCF_BACKUP_DIR" "$SCRATCH/seed"
 chmod 777 "$SCRATCH/seed" # the api image's user writes seed.json there
-cp deploy/e2e/seed.py "$SCRATCH/seed/"
+cp deploy/e2e/seed.py deploy/e2e/seed_fact.py "$SCRATCH/seed/"
 openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj /CN=scf-restore-drill \
 	-keyout "$SCRATCH/private.pem" -out "$CERTIFICATE" 2>/dev/null
 
@@ -69,6 +69,8 @@ ADMIN_KEY="$(dc exec -T -e SCF_SEED_ADMIN_KEY=1 api python -m scf_api.scripts.se
 	sed -n '/Admin API key/{n;n;p;}' | tr -d '[:space:]')"
 [[ -n "$ADMIN_KEY" ]] || { echo "seed printed no admin key" >&2; exit 1; }
 seed seed
+dc run --rm --no-deps -T -v "$SCRATCH/seed:/drill" --entrypoint python api \
+	/drill/seed_fact.py /drill/seed.json
 in_backup 'mkdir -p /srv/scf/worktrees/mirrors && echo drill >/srv/scf/worktrees/mirrors/marker'
 
 echo "== 2/5 the scheduled backup =="

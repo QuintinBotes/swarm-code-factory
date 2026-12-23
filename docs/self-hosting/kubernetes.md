@@ -134,6 +134,9 @@ moves only the four first-party images. The Temporal dev server takes its own
 `temporal.dev.image.repository`; the `helm test` pod always pulls
 `curlimages/curl`.
 
+The Compose stack installs offline too, once its images are on the machine: CI starts it every
+night on networks with no way out (`deploy/scripts/offline-install.sh`).
+
 ## Production install (managed datastores)
 
 Provision managed Postgres (with `vector`) and Redis, store every

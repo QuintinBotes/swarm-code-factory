@@ -1,0 +1,29 @@
+# Point-in-time recovery for the bundled Postgres, on top of docker-compose.yml:
+#
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.pitr.yml up -d
+#
+# docs/self-hosting/recovery.md is the guide. Use both files in every command from then
+# on: without this one the database is recreated and archives nothing.
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - archive_mode=on
+      # Close a segment after this many seconds, however little is in it: the RPO.
+      - -c
+      - archive_timeout=${SCF_WAL_TIMEOUT_SECONDS:-300}
+      # Whole or not at all, and never over a different one. Postgres asks again for a
+      # segment it did not mark as archived before it stopped: the same content is fine.
+      - -c
+      - archive_command=if test -f /wal/%f; then cmp -s %p /wal/%f; else cp %p /wal/%f.partial && sync /wal/%f.partial && mv /wal/%f.partial /wal/%f; fi
+      # Read only while the data directory holds a recovery.signal.
+      - -c
+      - restore_command=cp /wal/%f %p
+      - -c
+      - recovery_target_time=${SCF_RECOVERY_TARGET:-}
+      - -c
+      - recovery_target_action=pause
+    volumes:
+      # Owned by the database's user, uid 999, and best on another disk.
+      - ${SCF_WAL_DIR:?set SCF_WAL_DIR to the directory that holds the WAL archive}:/wal
