@@ -1288,8 +1288,9 @@ def test_a_server_that_stops_answering_holds_nothing_up(site: Site, monkeypatch)
     monkeypatch.setattr("scf_api.services.database_query.SECONDS", 2.0)
     with _stalling(site.shop.reader) as (login, stalled):
         admin = site.client()
-        made = admin.post("/world/databases", json=site.body(login)).json()
-        url = f"/world/databases/{made['id']}"
+        made = admin.post("/world/databases", json=site.body(login))
+        assert made.status_code == 201, made.text
+        url = f"/world/databases/{made.json()['id']}"
         ticks = [{"table": t, "columns": c} for t, c in site.shop.ticks.items()]
         assert admin.patch(url, json={"tables": ticks}).status_code == 200
         reached = threading.Event()

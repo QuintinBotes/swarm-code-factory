@@ -540,7 +540,9 @@ def test_only_people_write_rules_and_each_change_is_on_record(factory, clock, au
     assert people.delete("/world/rules/risk", headers=me).status_code == 204
     assert people.get("/world/rules/risk/matches", headers=me).status_code == 404
     with factory() as session:
-        rows = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_rule"))
+        rows = session.scalars(
+            select(AuditLog).where(AuditLog.target_type == "world_rule").order_by(AuditLog.seq)
+        )
         assert [(row.action, row.actor_id, row.details) for row in rows] == [
             ("world.rule_created", MEMBER, {"key": "risk", "version": 1, "enabled": False}),
             ("world.rule_updated", MEMBER, {"key": "risk", "version": 2, "enabled": True}),
@@ -1836,7 +1838,9 @@ def test_a_document_is_deleted_and_brought_back(factory, library) -> None:
     assert [(f["phrase"], f["value"]) for f in _facts(client)] == [("uses", "Postgres")]
     assert client.post(f"{url}/restore").status_code == 409
     with factory() as session:
-        entries = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_document"))
+        entries = session.scalars(
+            select(AuditLog).where(AuditLog.target_type == "world_document").order_by(AuditLog.seq)
+        )
         assert [(entry.action, entry.details) for entry in entries] == [
             ("world.document_deleted", {"fact_ids": gone.json()["fact_ids"]}),
             ("world.document_restored", {"fact_ids": back.json()["fact_ids"]}),
@@ -1862,7 +1866,9 @@ def test_only_a_person_signed_in_with_write_access_deletes_a_document(library, a
 
 def _exports(factory) -> list[tuple[str, dict]]:
     with factory() as session:
-        rows = session.scalars(select(AuditLog).where(AuditLog.action == "world.exported"))
+        rows = session.scalars(
+            select(AuditLog).where(AuditLog.action == "world.exported").order_by(AuditLog.seq)
+        )
         return [(row.result, row.details) for row in rows]
 
 
@@ -2219,7 +2225,9 @@ def test_only_its_owner_or_an_admin_changes_a_scenario(factory, clock, auth) -> 
     assert tried(_jwt(user_id=MEMBER2, role=UserRole.ADMIN)) == [200, 200, 200, 200, 204]
     assert client.get(path, headers=_bearer(_jwt())).status_code == 404
     with factory() as session:
-        rows = session.scalars(select(AuditLog).where(AuditLog.target_type == "world_scenario"))
+        rows = session.scalars(
+            select(AuditLog).where(AuditLog.target_type == "world_scenario").order_by(AuditLog.seq)
+        )
         said = [(row.action, row.details) for row in rows]
     assert said == [
         ("world.scenario_created", {}),

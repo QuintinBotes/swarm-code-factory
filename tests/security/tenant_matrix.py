@@ -927,6 +927,9 @@ NAMED: dict[str, str] = {
     "POST /world/facts/{fact_id}/supersede subject_id": "WorldEntity",
     "POST /world/facts/{fact_id}/supersede object_id": "WorldEntity",
     "POST /world/proposals object_id": "WorldEntity2",
+    "PUT /world/scenarios/{scenario_id}/changes changes[].fact_id": "WorldFact",
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.subject_id": "WorldEntity",
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.object_id": "WorldEntity2",
     "PUT /spec/specs/{spec_id} epic_id": "Epic",
     "POST /workflow/runs task_id": "Task",
     "POST /agent/runs task_id": "Task",
@@ -1096,6 +1099,15 @@ BODIES: dict[str, Any] = {
         "subject_id": "{WorldEntity}",
     },
     "POST /world/proposals object_id": {"phrase": "x", "subject_id": "{WorldEntity}"},
+    "PUT /world/scenarios/{scenario_id}/changes changes[].fact_id": {
+        "changes": [{"action": "withdraw"}]
+    },
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.subject_id": {
+        "changes": [{"action": "add", "statement": {"phrase": "x", "value": "x"}}]
+    },
+    "PUT /world/scenarios/{scenario_id}/changes changes[].statement.object_id": {
+        "changes": [{"action": "add", "statement": {"phrase": "x", "subject_id": "{WorldEntity}"}}]
+    },
     "POST /sprints/{sprint_id}/complete": {"carryover": "next_sprint"},
     "PUT /world/rules/{key}": {"name": "x", "definition": _WORLD_RULE},
     "POST /world/merges": {"survivor_id": "{WorldEntity}", "merged_id": "{WorldEntity2}"},
@@ -1211,6 +1223,7 @@ B_SEEDS = {
     "WorldEntity",
     "WorldEntity2",
     "WorldFact",
+    "WorldScenario",
     "Spec",
     "AgentRun",
     "RunRecording",
