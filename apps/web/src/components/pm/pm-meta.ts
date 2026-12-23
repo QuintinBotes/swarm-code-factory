@@ -35,7 +35,7 @@ export function providerLabel(provider: PmProvider): string {
 }
 
 const SYNC_DIRECTION_LABELS: Record<PmSyncDirection, string> = {
-  get bidirectional() { return t("Bidirectional"); },
+  get bidirectional() { return t("Issues in, run updates out"); },
   get inbound_only() { return t("Inbound only"); },
   get outbound_only() { return t("Outbound only"); },
 };
@@ -46,10 +46,10 @@ export function syncDirectionLabel(direction: PmSyncDirection): string {
 
 const SYNC_DIRECTION_HINTS: Record<PmSyncDirection, string> = {
   get bidirectional() {
-    return t("Changes flow both ways between SCF and the provider.");
+    return t("Issues come in, and SCF comments on them about its runs. Your edits on the SCF board stay here, unless they win a conflict.");
   },
-  get inbound_only() { return t("Provider changes update SCF; SCF edits stay local."); },
-  get outbound_only() { return t("SCF changes push out; provider edits are ignored."); },
+  get inbound_only() { return t("Issues come in. SCF writes nothing back."); },
+  get outbound_only() { return t("SCF comments on issues about its runs. Provider changes are ignored."); },
 };
 
 export function syncDirectionHint(direction: PmSyncDirection): string {

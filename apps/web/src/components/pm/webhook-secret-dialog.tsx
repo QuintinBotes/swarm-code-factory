@@ -68,7 +68,7 @@ export function WebhookSecretDialog({
             </div>
             <CopyField
               label={t("Webhook address")}
-              value={client.pmWebhookUrl(shown.provider, shown.id)}
+              value={shown.webhook_url}
             />
             <CopyField label={t("Webhook secret")} value={shown.webhook_secret} />
             <div className="flex justify-end">

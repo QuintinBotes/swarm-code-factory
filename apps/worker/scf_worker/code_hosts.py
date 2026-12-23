@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy import select
 
 from scf_api.services.agent_dispatch import refuse_other_github_server
+from scf_api.services.board_transport import gitlab_git_address, gitlab_transport
 from scf_contracts import CodeHost
 from scf_db.models import RepositoryConnection
 from scf_db.models.enums import RepoProvider
@@ -74,7 +75,10 @@ def _gitlab(
     session_factory: SessionFactory | None,
     transport: httpx.BaseTransport | None,
 ) -> CodeHost | None:
-    """GitLab with the connection's own token and instance, both from the vault (#376)."""
+    """GitLab with the connection's own token and instance, both from the vault (#376).
+
+    Each request, git's too, goes only to an address the deployment allows (#1082).
+    """
     row = _connection(session_factory, workspace_id, repo)
     if row is None:
         return None
@@ -84,6 +88,8 @@ def _gitlab(
     )
     if stored is None:
         return None
+    with (session_factory or finalizer.create_session_factory())() as session:
+        refuse_other_github_server(session, workspace_id, repo)
     try:
         data = json.loads(vault.get_secret(workspace_id, stored.id))
         creds = GitLabCredentials(
@@ -91,7 +97,9 @@ def _gitlab(
         )
     except (KeyError, TypeError, ValueError):  # expired or malformed: unusable, never echoed
         return None
-    return GitLabCodeHost(creds, transport=transport)
+    return GitLabCodeHost(
+        creds, transport=transport or gitlab_transport(), git_address=gitlab_git_address
+    )
 
 
 CODE_HOSTS: dict[str, HostFactory] = {

@@ -12,7 +12,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from sqlalchemy import create_engine
+from sqlalchemy import StaticPool, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from scf_contracts import AgentObjective, AgentRunResult, PullRequest, RepoTarget, RunStatus
@@ -153,6 +153,14 @@ def test_credentials_from_env_require_all_three(tmp_path: Path, pem: str) -> Non
     assert GitHubAppCredentials.from_env({**env, "SCF_GITHUB_APP_ID": ""}) is None
     missing_key = {**env, "SCF_GITHUB_APP_PRIVATE_KEY_PATH": str(tmp_path / "x")}
     assert GitHubAppCredentials.from_env(missing_key) is None
+
+
+@pytest.fixture(autouse=True)
+def database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delivery asks it whether the repository is on GitLab."""
+    engine = create_engine("sqlite://", poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(finalizer_module, "create_session_factory", lambda: sessionmaker(engine))
 
 
 def _objective(repo: Path) -> AgentObjective:

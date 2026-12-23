@@ -131,7 +131,8 @@ def resolve_run_repository(
         )
     elif not (path / "HEAD").is_file():
         raise RepositoryUnavailable(
-            f"no mirror of {full_name} for this workspace and no GitHub App credentials to fetch it"
+            f"no mirror of {full_name} for this workspace and no GitHub App credentials "
+            "or GitLab token to fetch it"
         )
     return objective.model_copy(update={"context": {**context, "repo_path": str(path)}})
 

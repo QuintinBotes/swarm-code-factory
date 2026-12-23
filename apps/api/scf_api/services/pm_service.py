@@ -50,6 +50,7 @@ from scf_api.settings import get_settings
 from scf_contracts.enums import APIKeyKind
 from scf_contracts.pm import (
     AdapterContext,
+    GenericAdapterConfig,
     HealthResult,
     PMAdapter,
     PMConnectionConfig,
@@ -77,8 +78,8 @@ from scf_db.models.pm import (
     PMWebhookDelivery,
 )
 from scf_integrations.pm import PMError, build_adapter
+from scf_integrations.pm.auth import token_header
 from scf_integrations.pm.jira import auth as jira_auth
-from scf_integrations.pm.linear import auth as linear_auth
 from scf_integrations.pm.transport import (
     HttpxJiraTransport,
     HttpxLinearTransport,
@@ -99,6 +100,15 @@ RESUME_DISPATCH_TASK = "scf.pm.resume_dispatch"
 #: A connection with no webhook for this long is degraded unless its config
 #: sets ``webhook_window_minutes`` (#380).
 DEFAULT_WEBHOOK_WINDOW_MINUTES = 24 * 60
+
+#: These ask a new webhook's address to prove itself, and SCF answers only while an
+#: administrator is setting one up (#1083).
+HANDSHAKE_PROVIDERS = frozenset({PMProvider.ASANA, PMProvider.MONDAY})
+WEBHOOK_SETUP_MINUTES = 15
+#: These sign with a secret of their own, which an administrator enters here.
+ENTERED_SECRET_PROVIDERS = frozenset(
+    {PMProvider.CLICKUP, PMProvider.LINEAR, PMProvider.TRELLO, PMProvider.MONDAY}
+)
 
 
 _celery_app = celery_app  # the seam tests monkeypatch
@@ -134,6 +144,10 @@ class PMAddressRefused(ValueError):
     """Raised for an address that a board can't be connected at."""
 
 
+class PMConfigRefused(ValueError):
+    """Raised for a connection setting that is missing or doesn't fit its provider."""
+
+
 class PMConnectionAmbiguous(LookupError):
     """Raised when a project holds several connections of the provider asked for."""
 
@@ -154,6 +168,25 @@ def _default_transport_factory(connection: PMConnection) -> PMTransport:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def webhook_url(connection: PMConnection) -> str:
+    """Where ``connection``'s provider sends events: SCF's configured public address."""
+    base = get_settings().public_url.rstrip("/")
+    return f"{base}/integrations/pm/webhooks/{connection.provider.value}/{connection.id}"
+
+
+def _checked_generic_config(
+    provider: PMProvider, config: GenericAdapterConfig | None
+) -> GenericAdapterConfig | None:
+    if (provider == PMProvider.GENERIC) != (config is not None):
+        raise PMConfigRefused("generic_config belongs to the provider generic, which needs it")
+    if config is not None:
+        try:
+            check_board_address(config.base_url, get_settings())
+        except ValueError as exc:
+            raise PMConfigRefused(f"generic_config.base_url: {exc}") from exc
+    return config
 
 
 class PMConnectionService:
@@ -191,6 +224,9 @@ class PMConnectionService:
                 check_board_address(cfg.external_base_url, get_settings())
             except ValueError as exc:
                 raise PMAddressRefused(str(exc)) from exc
+        generic_config = _checked_generic_config(provider, cfg.generic_config)
+        if provider == PMProvider.TRELLO and cfg.auth_type == "api_token" and not cfg.api_key:
+            raise PMConfigRefused("Trello needs the API key (api_key) that the token belongs to")
         with self._sf() as session:
             if in_workspace(session, Project, cfg.project_id, workspace_id) is None:
                 raise PMConnectionNotFound(f"no project {cfg.project_id}")
@@ -227,6 +263,10 @@ class PMConnectionService:
             config: dict = {}
             if cfg.api_token_email:
                 config["api_token_email"] = cfg.api_token_email
+            if cfg.api_key:
+                config["api_key"] = cfg.api_key
+            if generic_config is not None:
+                config["generic_config"] = generic_config.model_dump(mode="json")
             config["on_external_delete"] = cfg.on_external_delete
             config["dispatch"] = dispatch.model_dump(mode="json")
 
@@ -253,6 +293,8 @@ class PMConnectionService:
                 config=config,
             )
             session.add(connection)
+            session.flush()
+            connection.config = {**config, "webhook_callback_url": webhook_url(connection)}
             session.commit()
             session.refresh(connection)
             session.expunge(connection)
@@ -372,9 +414,18 @@ class PMConnectionService:
         dispatch: PMDispatchConfig | None = None,
         enabled: bool | None = None,
         webhook_window_minutes: int | None = None,
+        generic_config: GenericAdapterConfig | None = None,
     ) -> PMConnection:
         with self._sf() as session:
-            conn = self._load(session, workspace_id, connection_id)
+            # Locked: a stale config written back would open a webhook set-up that has ended.
+            conn = self._load(session, workspace_id, connection_id, lock=True)
+            if generic_config is not None:
+                checked = _checked_generic_config(conn.provider, generic_config)
+                assert checked is not None
+                conn.config = {
+                    **(conn.config or {}),
+                    "generic_config": checked.model_dump(mode="json"),
+                }
             if name is not None:
                 conn.name = name
             if status_map is not None:
@@ -405,25 +456,89 @@ class PMConnectionService:
             return conn
 
     def replace_webhook_secret(
-        self, workspace_id: uuid.UUID, connection_id: uuid.UUID
+        self, workspace_id: uuid.UUID, connection_id: uuid.UUID, entered: str | None = None
     ) -> tuple[PMConnection, str]:
         """Give the connection a new webhook secret; the old one stops working at once (#1075).
 
-        Also for a connection whose stored secret is gone.
+        SCF makes it, unless it is ``entered``: the one the provider made (#1083). Also for a
+        connection whose stored secret is gone.
         """
         with self._sf() as session:
             conn = self._load(session, workspace_id, connection_id, lock=True)
+            if entered is not None:
+                if conn.provider not in ENTERED_SECRET_PROVIDERS:
+                    raise PMConfigRefused(f"{conn.provider.value} takes the secret that SCF makes")
+                entered = entered.strip()
+                if not entered:
+                    raise PMConfigRefused("the webhook secret is empty")
             old_ref = conn.webhook_secret_ref
             conn.webhook_secret_ref, secret = self._put_webhook_secret(
-                workspace_id, conn.provider, conn.external_project_key
+                workspace_id, conn.provider, conn.external_project_key, entered
             )
+            # The address too: the person now sets the webhook up at the one SCF shows.
+            conn.config = {**(conn.config or {}), "webhook_callback_url": webhook_url(conn)}
             session.commit()
             session.refresh(conn)
             session.expunge(conn)
-        if old_ref:
-            with contextlib.suppress(SecretNotFoundError, ValueError):
-                self._vault.delete_secret(workspace_id, uuid.UUID(old_ref))
+        self._forget_secret(workspace_id, old_ref)
         return conn, secret
+
+    def start_webhook_setup(
+        self, workspace_id: uuid.UUID, connection_id: uuid.UUID
+    ) -> PMConnection:
+        """Let the provider's next request prove the webhook's address, once, for a while.
+
+        Asana makes a secret for each webhook, so the one of the webhook before is dropped here.
+        """
+        with self._sf() as session:
+            conn = self._load(session, workspace_id, connection_id, lock=True)
+            if conn.provider not in HANDSHAKE_PROVIDERS:
+                raise PMConfigRefused(f"{conn.provider.value} has no webhook set-up to wait for")
+            old_ref = None
+            if conn.provider == PMProvider.ASANA:
+                old_ref, conn.webhook_secret_ref = conn.webhook_secret_ref, None
+            until = _now() + timedelta(minutes=WEBHOOK_SETUP_MINUTES)
+            conn.config = {
+                **(conn.config or {}),
+                "webhook_callback_url": webhook_url(conn),
+                "webhook_setup_until": until.isoformat(),
+            }
+            session.commit()
+            session.refresh(conn)
+            session.expunge(conn)
+        self._forget_secret(workspace_id, old_ref)
+        return conn
+
+    def accept_handshake(self, connection_id: uuid.UUID, *, secret: str | None = None) -> bool:
+        """Whether a provider's set-up request is the one an administrator is waiting for.
+
+        Anyone who knows the address can send one. So it counts only while a person has just
+        asked for it, once, and a ``secret`` (Asana's) is kept only where there is none.
+        """
+        with self._sf() as session:
+            conn = session.get(PMConnection, connection_id, with_for_update=True)
+            if conn is None:
+                return False
+            config = dict(conn.config or {})
+            until = config.pop("webhook_setup_until", None)
+            if until is None or datetime.fromisoformat(until) <= _now():
+                return False
+            if secret is not None:
+                if not secret.strip() or conn.webhook_secret_ref:
+                    return False
+                conn.webhook_secret_ref, _ = self._put_webhook_secret(
+                    conn.workspace_id, conn.provider, conn.external_project_key, secret
+                )
+            conn.config = config
+            workspace_id = conn.workspace_id
+            session.commit()
+        self._audit.record(
+            category=AuditCategory.SYSTEM,
+            action="pm_webhook_handshake",
+            workspace_id=workspace_id,
+            connection_id=str(connection_id),
+        )
+        return True
 
     def disconnect(self, workspace_id: uuid.UUID, connection_id: uuid.UUID) -> PMConnection:
         """Best-effort unregister webhook + mark disabled; retain links + audit."""
@@ -704,6 +819,9 @@ class PMConnectionService:
                 # adapter consumers (e.g. CREATE_EXTERNAL_ISSUE) refuse a
                 # disabled connection without another lookup.
                 "connection_status": connection.status.value,
+                # What the provider signs, or names as the audience: the address it was given.
+                "webhook_callback_url": (connection.config or {}).get("webhook_callback_url")
+                or webhook_url(connection),
             },
         )
         transport = self._transport_factory(connection)
@@ -723,22 +841,29 @@ class PMConnectionService:
             )
         except (SecretNotFoundError, ValueError):
             return None
-        if connection.provider == PMProvider.JIRA:
-            if connection.auth_type == PMAuthType.API_TOKEN:
-                email = (connection.config or {}).get("api_token_email") or ""
-                return jira_auth.basic_auth_header(email, secret)
-            return jira_auth.bearer_header(secret)
-        if connection.provider == PMProvider.GITHUB_ISSUES:
-            return linear_auth.bearer_header(secret)
-        if connection.auth_type == PMAuthType.API_TOKEN:
-            return linear_auth.api_key_header(secret)
-        return linear_auth.bearer_header(secret)
+        config = connection.config or {}
+        return token_header(
+            ContractsProvider(connection.provider.value),
+            connection.auth_type.value,
+            secret,
+            email=config.get("api_token_email") or "",
+            api_key=config.get("api_key") or "",
+        )
+
+    def _forget_secret(self, workspace_id: uuid.UUID, ref: str | None) -> None:
+        if ref:
+            with contextlib.suppress(SecretNotFoundError, ValueError):
+                self._vault.delete_secret(workspace_id, uuid.UUID(ref))
 
     def _put_webhook_secret(
-        self, workspace_id: uuid.UUID, provider: PMProvider, project_key: str
+        self,
+        workspace_id: uuid.UUID,
+        provider: PMProvider,
+        project_key: str,
+        secret: str | None = None,
     ) -> tuple[str, str]:
-        """Store a new webhook secret; its vault reference and the secret itself."""
-        secret = secrets.token_hex(32)
+        """Store a webhook secret, a new one by default; its vault reference and the secret."""
+        secret = secret or secrets.token_hex(32)
         info = self._vault.put_secret(
             workspace_id=workspace_id,
             name=f"pm-webhook:{provider.value}:{project_key}",
@@ -769,12 +894,16 @@ def _default_maps(provider: PMProvider) -> tuple[dict, dict]:
 
 
 __all__ = [
+    "ENTERED_SECRET_PROVIDERS",
+    "HANDSHAKE_PROVIDERS",
     "PROCESS_WEBHOOK_TASK",
     "PMAddressRefused",
+    "PMConfigRefused",
     "PMConflictExists",
     "PMConnectionAmbiguous",
     "PMConnectionNotFound",
     "PMConnectionService",
     "PMError",
     "enqueue_process_webhook",
+    "webhook_url",
 ]

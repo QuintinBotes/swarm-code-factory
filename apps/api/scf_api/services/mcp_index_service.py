@@ -16,6 +16,7 @@ import os
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -71,6 +72,29 @@ def _refresh_as_connection_says(source: KnowledgeSource) -> None:
     schedule(source, now=datetime.now(UTC))
 
 
+def _config_of(connection: MCPConnection) -> dict[str, Any]:
+    """What a source's config repeats of its connection."""
+    return {
+        "mcp_connection_id": connection.id,
+        "index_strategy": connection.index_strategy.value,
+        "allowed_namespaces": list(connection.allowed_namespaces),
+        # For the worker, which never sees this process's connections. The token is
+        # kept only as a reference.
+        "connection": connection.model_dump(mode="json", include={"transport", "endpoint", "auth"}),
+    }
+
+
+def changes_indexed_source(
+    factory: SessionFactory, connection: MCPConnection, *, workspace_id: uuid.UUID
+) -> bool:
+    """Whether ``connection`` differs from what its source, if it is indexed, was given."""
+    source = find_indexed_source(factory, slug=connection.id, workspace_id=workspace_id)
+    kept = (source.config or {}) if source is not None else {"index_status": "disabled"}
+    return kept.get("index_status") != "disabled" and any(
+        kept.get(key) != value for key, value in _config_of(connection).items()
+    )
+
+
 def ensure_indexed_source(
     factory: SessionFactory, connection: MCPConnection, *, workspace_id: uuid.UUID
 ) -> uuid.UUID:
@@ -84,16 +108,7 @@ def ensure_indexed_source(
                 KnowledgeSource.uri == _source_uri(slug),
             )
         )
-        config = {
-            "mcp_connection_id": slug,
-            "index_strategy": MCPIndexStrategy.SYNC_AND_INDEX.value,
-            "allowed_namespaces": list(connection.allowed_namespaces),
-            # For the worker, which never sees this process's connections. The token is
-            # kept only as a reference.
-            "connection": connection.model_dump(
-                mode="json", include={"transport", "endpoint", "auth"}
-            ),
-        }
+        config = _config_of(connection)
         if source is None:
             source = KnowledgeSource(
                 workspace_id=workspace_id,
@@ -124,23 +139,26 @@ def ensure_indexed_source(
 def teardown_indexed_source(
     factory: SessionFactory, *, slug: str, workspace_id: uuid.UUID, purge: bool | None = None
 ) -> None:
-    """Disable the linked source; purge its chunks + ledger when configured."""
+    """Disable the linked source, then purge its chunks + ledger when configured.
+
+    Nothing is read from a disabled source, so search doesn't wait for the purge.
+    """
     purge = _delete_on_disable() if purge is None else purge
     source = find_indexed_source(factory, slug=slug, workspace_id=workspace_id)
     if source is None:
         return
     source_id = source.id
-    if purge:
-        store = PgVectorStore(factory, None)
-        store.delete_chunks(str(source_id))
-        purge_index(factory, source_id)
-        refresh_counts(store, str(source_id))
     with factory() as session:
         live = session.get(KnowledgeSource, source_id)
         if live is not None:
             live.config = {**(live.config or {}), "index_status": "disabled"}
             live.refresh_minutes = live.next_refresh_at = None
             session.commit()
+    if purge:
+        store = PgVectorStore(factory, None)
+        store.delete_chunks(str(source_id))
+        purge_index(factory, source_id)
+        refresh_counts(store, str(source_id))
 
 
 def index_status(
@@ -207,6 +225,7 @@ def enqueue_full_sync(source_id: uuid.UUID | str) -> None:
 
 __all__ = [
     "FULL_SYNC_TASK",
+    "changes_indexed_source",
     "enqueue_full_sync",
     "ensure_indexed_source",
     "find_indexed_source",

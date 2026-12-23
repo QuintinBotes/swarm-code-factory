@@ -15,6 +15,7 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts import (
+    Chunk,
     KnowledgeScope,
     ModelRequest,
     ModelResponse,
@@ -1182,3 +1183,49 @@ def test_the_text_of_a_file_is_masked(
     index_documents(knowledge)
     [document] = _documents(factory)
     assert secret not in (document.text or "")
+
+
+# --- an MCP connection's current settings ---------------------------------- #
+
+
+def test_reading_follows_an_mcp_connections_current_settings(
+    factory: sessionmaker[Session], knowledge: KnowledgeService
+) -> None:
+    source_id = _source(factory)
+
+    def settings(at: datetime = NOW, **config: object) -> None:
+        with factory() as s:
+            source = s.get_one(KnowledgeSource, source_id)
+            source.kind, source.last_synced_at = "mcp", at
+            source.config = {**source.config, **config}
+            s.commit()
+
+    def index(namespace: str, text: str) -> None:
+        chunk = Chunk(
+            content=text,
+            path=f"mcp://wiki/{namespace}",
+            chunk_type="mcp_resource",
+            metadata={"mcp_namespace": namespace},
+        )
+        assert knowledge.index(str(source_id), [chunk]).errors == []
+
+    index("engineering", "Acme runs the billing service.")
+    index("finance", "Acme runs the billing service too.")
+
+    settings(allowed_namespaces=["engineering"])
+    (due,) = _sweep(factory)  # the other one isn't even queued
+    assert [d.path for d in _documents(factory)] == ["mcp://wiki/engineering"]
+
+    # Queued, and then the connection changed: it waits, also for a reader that has its id.
+    reader = _reader()
+    for changed in ({"index_status": "disabled"}, {"allowed_namespaces": ["finance"]}):
+        settings(index_status="ready")
+        settings(**changed)
+        assert _sweep(factory) == []
+        read_document(factory, uuid.UUID(due), reader, clock=lambda: NOW)
+    assert reader[0].requests == []
+    assert [d.status for d in _documents(factory)] == ["pending"]
+
+    settings(allowed_namespaces=["engineering"])
+    _read(factory, reader)
+    assert [d.status for d in _documents(factory)] == ["done"]

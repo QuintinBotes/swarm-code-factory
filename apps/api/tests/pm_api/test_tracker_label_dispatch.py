@@ -75,7 +75,7 @@ def test_a_label_added_delivery_hands_its_trigger_to_the_worker(
         headers={**headers, "Content-Type": "application/json"},
     )
 
-    assert resp.status_code == 202, resp.text
+    assert resp.status_code == (200 if provider == "linear" else 202), resp.text
     assert len(handed) == 1 and handed[0] is not None
     assert handed[0]["trigger"]["labels_added"] == ["scf:run"]
     assert handed[0]["trigger"]["sender_id"] == sender
@@ -159,7 +159,7 @@ def test_scf_own_comment_echo_is_suppressed_at_intake(
         headers={**headers, "Content-Type": "application/json"},
     )
 
-    assert resp.status_code == 202, resp.text
+    assert resp.status_code == (200 if provider == "linear" else 202), resp.text
     with session_factory() as session:
         assert session.query(PMWebhookDelivery).one().status == PMDeliveryStatus.ECHO_SUPPRESSED
     assert enqueued == []

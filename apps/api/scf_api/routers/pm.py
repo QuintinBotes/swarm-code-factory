@@ -17,10 +17,12 @@ conflict ``resolve`` execution, and the outbound ``activity_events`` scan.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from scf_api.auth.rbac import Permission
@@ -36,18 +38,22 @@ from scf_api.schemas.pm import (
     PMDispatchState,
     PMLinkResponse,
     PMQueueEntryResponse,
+    PMWebhookSecretIn,
 )
 from scf_api.services.pm_service import (
     DEFAULT_WEBHOOK_WINDOW_MINUTES,
     PMAddressRefused,
+    PMConfigRefused,
     PMConflictExists,
     PMConnectionNotFound,
     PMConnectionService,
+    webhook_url,
 )
 from scf_contracts.legacy_names import LEGACY_PM_SECRET_HEADER, PM_SECRET_HEADER
 from scf_contracts.pm import PMConnectionConfig, PMProvider
 from scf_db.models.enums import PMSyncState
 from scf_db.models.pm import PMConnection
+from scf_integrations.pm.monday.webhooks import challenge_of
 
 router = APIRouter(prefix="/integrations/pm", tags=["integrations", "pm"])
 
@@ -84,14 +90,29 @@ def _to_response(service: PMConnectionService, conn: PMConnection) -> PMConnecti
         dispatch = PMDispatchConfig.model_validate((conn.config or {}).get("dispatch") or {})
     except ValidationError:
         dispatch = PMDispatchConfig()
+    until = (conn.config or {}).get("webhook_setup_until")
     resp = resp.model_copy(
         update={
             "has_credential": bool(conn.credential_ref),
             "has_webhook_secret": bool(conn.webhook_secret_ref),
             "dispatch": dispatch,
+            "webhook_url": webhook_url(conn),
+            "webhook_setup_until": datetime.fromisoformat(until) if until else None,
         }
     )
     return resp
+
+
+def _audit_webhook(
+    auth: AuthService, principal: Principal, connection: PMConnectionResponse, action: str
+) -> None:
+    auth.audit.emit(
+        action=f"pm_webhook.{action}",
+        principal=principal,
+        target_type="pm_connection",
+        target_id=connection.id,
+        details={"provider": connection.provider.value},
+    )
 
 
 def _show_webhook_secret_once(
@@ -104,13 +125,7 @@ def _show_webhook_secret_once(
     """Answer with a webhook secret just made; no other route returns it (#1075)."""
     response.headers["Cache-Control"] = "no-store"  # the secret: no replay store keeps it
     auth.audit.redactor.register_known_secret(secret)
-    auth.audit.emit(
-        action="pm_webhook.secret_set",
-        principal=principal,
-        target_type="pm_connection",
-        target_id=connection.id,
-        details={"provider": connection.provider.value},
-    )
+    _audit_webhook(auth, principal, connection, "secret_set")
     return PMConnectionWithSecret(**connection.model_dump(), webhook_secret=secret)
 
 
@@ -138,6 +153,8 @@ def create_connection(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"external_base_url: {exc}"
         ) from exc
+    except PMConfigRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except ValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -167,6 +184,47 @@ def replace_webhook_secret(
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
     return _show_webhook_secret_once(_to_response(service, conn), secret, principal, auth, response)
+
+
+@router.put("/connections/{connection_id}/webhook-secret", response_model=PMConnectionResponse)
+def enter_webhook_secret(
+    connection_id: uuid.UUID,
+    body: PMWebhookSecretIn,
+    principal: AdminDep,
+    service: PMServiceDep,
+    auth: AuthServiceDep,
+) -> PMConnectionResponse:
+    """Keep the secret that the provider made (ClickUp, Linear, Trello, monday.com).
+
+    It replaces the one there was and is never shown again.
+    """
+    secret = body.secret.get_secret_value()
+    auth.audit.redactor.register_known_secret(secret)
+    try:
+        conn, _ = service.replace_webhook_secret(principal.workspace_id, connection_id, secret)
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="connection not found") from exc
+    except PMConfigRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    answer = _to_response(service, conn)
+    _audit_webhook(auth, principal, answer, "secret_set")
+    return answer
+
+
+@router.post("/connections/{connection_id}/webhook-setup", response_model=PMConnectionResponse)
+def start_webhook_setup(
+    connection_id: uuid.UUID, principal: AdminDep, service: PMServiceDep, auth: AuthServiceDep
+) -> PMConnectionResponse:
+    """Answer the next set-up request of Asana or monday.com, once, for a few minutes."""
+    try:
+        conn = service.start_webhook_setup(principal.workspace_id, connection_id)
+    except PMConnectionNotFound as exc:
+        raise HTTPException(status_code=404, detail="connection not found") from exc
+    except PMConfigRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    answer = _to_response(service, conn)
+    _audit_webhook(auth, principal, answer, "setup_started")
+    return answer
 
 
 @router.get("/connections", response_model=list[PMConnectionResponse])
@@ -216,9 +274,12 @@ def patch_connection(
             dispatch=patch.dispatch,
             enabled=patch.enabled,
             webhook_window_minutes=patch.webhook_window_minutes,
+            generic_config=patch.generic_config,
         )
     except PMConnectionNotFound as exc:
         raise HTTPException(status_code=404, detail="connection not found") from exc
+    except PMConfigRefused as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     except ValueError as exc:  # allowed senders not in the provider's user id format
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -321,13 +382,52 @@ _SIGNATURE_HEADERS: dict[PMProvider, tuple[str, ...]] = {
     PMProvider.jira: _PM_SECRET,
     PMProvider.linear: ("linear-signature",),
     PMProvider.asana: ("x-hook-signature",),
-    PMProvider.monday: _PM_SECRET,
+    PMProvider.monday: ("authorization", *_PM_SECRET),
     PMProvider.github_projects: ("x-hub-signature-256",),
     PMProvider.github_issues: ("x-hub-signature-256",),
     PMProvider.clickup: ("x-signature",),
     PMProvider.trello: ("x-trello-webhook",),
     PMProvider.gitlab: ("x-gitlab-token",),
 }
+#: Their documentation asks for 200, and they stop sending after other answers.
+_WANTS_200 = frozenset({PMProvider.asana, PMProvider.linear})
+
+
+@router.api_route(
+    "/webhooks/{provider}/{connection_id}", methods=["GET", "HEAD"], include_in_schema=False
+)
+def webhook_address_exists(provider: PMProvider, connection_id: uuid.UUID) -> Response:
+    """Trello asks this before it makes a webhook. The answer says nothing about the connection."""
+    return Response(status_code=200)
+
+
+def _answer_handshake(
+    provider: PMProvider,
+    connection_id: uuid.UUID,
+    body: bytes,
+    headers: dict[str, str],
+    service: PMConnectionService,
+) -> Response | None:
+    """The answer to a new webhook's first request, or ``None`` when this isn't one."""
+    secret = challenge = None
+    if provider is PMProvider.asana and "x-hook-signature" not in headers:
+        secret = headers.get("x-hook-secret")
+    elif provider is PMProvider.monday:
+        challenge = challenge_of(body)
+    if secret is None and challenge is None:
+        return None
+    connection = service.get_connection_any_workspace(connection_id)
+    if (
+        connection is None
+        or connection.provider.value != provider.value
+        or len(secret or "") > 512
+        or not service.accept_handshake(connection_id, secret=secret)
+    ):
+        raise HTTPException(status_code=401, detail="no webhook set-up is waiting for this")
+    kept = {"Cache-Control": "no-store"}  # the secret: no replay store keeps it
+    if secret is not None:
+        return Response(status_code=200, headers={**kept, "X-Hook-Secret": secret})
+    return JSONResponse({"challenge": challenge}, headers=kept)
 
 
 @router.post("/webhooks/{provider}/{connection_id}")
@@ -337,14 +437,16 @@ async def webhook(
     names = _SIGNATURE_HEADERS.get(provider)
     if names is None:
         raise HTTPException(status_code=404, detail="no webhook intake for this provider")
+    body = await request.body()
+    headers = {k.lower(): v for k, v in request.headers.items()}
+    if (answer := _answer_handshake(provider, connection_id, body, headers, service)) is not None:
+        return answer
     if not any(request.headers.get(name) for name in names):
         raise HTTPException(status_code=401, detail="missing webhook signature")
     connection = service.get_connection_any_workspace(connection_id)
     if connection is None or connection.provider.value != provider.value:
         raise HTTPException(status_code=404, detail="connection not found")
-    body = await request.body()
-    headers = {k.lower(): v for k, v in request.headers.items()}
     code, _event = service.receive_webhook(connection, body, headers)
     if code == 401:
         raise HTTPException(status_code=401, detail="invalid signature")
-    return Response(status_code=202)
+    return Response(status_code=200 if provider in _WANTS_200 else 202)

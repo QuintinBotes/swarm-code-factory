@@ -28,6 +28,18 @@ class RepositoryOnOtherServer(CodeHostUnsupported):
         )
 
 
+class RepositoryOnTwoHosts(RepositoryOnOtherServer):
+    """GitLab and another server both have a repository of this name: a run can't tell which."""
+
+    def __init__(self, repo: str, hosts: list[str]) -> None:
+        self.provider = "gitlab"
+        IntegrationError.__init__(
+            self,
+            f"repository {repo!r} is registered on {' and '.join(hosts)}, and a run names it "
+            "by its path alone. Deactivate all but one of them.",
+        )
+
+
 def token_git_env(username: str, token: str) -> dict[str, str]:
     """git configuration sending ``username:token`` as basic auth, through env alone.
 

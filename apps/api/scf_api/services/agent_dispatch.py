@@ -60,7 +60,7 @@ from scf_db.models.enums import RepoProvider
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_db.models.enums import TaskStatus as DbTaskStatus
 from scf_db.models.pm import PMConnection, PMTaskLink
-from scf_integrations.code_hosts import RepositoryOnOtherServer
+from scf_integrations.code_hosts import RepositoryOnOtherServer, RepositoryOnTwoHosts
 from scf_integrations.code_hosts.github import git_base_url
 from scf_integrations.github import GitHubClient
 
@@ -215,8 +215,20 @@ def refuse_other_github_server(session: Session, workspace_id: uuid.UUID, repo: 
 
     Runs reach one server, ``SCF_GITHUB_API_URL``'s. A repository on another one stays
     registered, since its files can be indexed from a checkout. Registered on both, it is
-    refused too: a run could take the other server's installation.
+    refused too: a run could take the other server's installation. So is a GitLab project
+    whose path is registered on another server as well (``RepositoryOnTwoHosts``).
     """
+    named = session.execute(
+        select(RepositoryConnection.provider, RepositoryConnection.host)
+        .where(
+            RepositoryConnection.workspace_id == workspace_id,
+            RepositoryConnection.is_active.is_(True),
+            RepositoryConnection.name == repo,
+        )
+        .order_by(RepositoryConnection.host)
+    ).all()
+    if len(named) > 1 and any(provider == RepoProvider.GITLAB for provider, _ in named):
+        raise RepositoryOnTwoHosts(repo, [host for _, host in named])
     server = urlsplit(git_base_url(get_settings().github_api_url.rstrip("/"))).netloc.lower()
     host = session.scalar(
         select(RepositoryConnection.host)

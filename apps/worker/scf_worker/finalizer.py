@@ -97,14 +97,23 @@ def workspace_credentials(
     ``repo_full_name`` names, else the stored one. Only development falls back to
     the process-wide ``SCF_GITHUB_*`` variables; anywhere else a workspace that
     stored no credentials has none. Either way the GitHub server is the deployment's.
+    ``None`` too for a repository on GitLab: one of its name on GitHub is another one.
     """
+    from scf_api.services.repositories import on_gitlab
+
+    def _on_gitlab(repo: str) -> bool:
+        with (session_factory or create_session_factory())() as session:
+            return on_gitlab(session, workspace_id, repo)
+
     vault = _workspace_vault()
     stored = next(
         (s for s in vault.list_secrets(workspace_id) if s.name == WORKSPACE_SECRET_NAME), None
     )
     if stored is None:
         fallback = GitHubAppCredentials.from_env() if _development() else None
-        return _at_deployment_github(fallback) if fallback else None
+        if fallback is None or (repo_full_name and _on_gitlab(repo_full_name)):
+            return None
+        return _at_deployment_github(fallback)
     try:
         data = json.loads(vault.get_secret(workspace_id, stored.id))
         app_id, key = str(data["app_id"]), str(data["private_key_pem"])
@@ -112,6 +121,8 @@ def workspace_credentials(
         return None
     installation = None
     if repo_full_name:
+        if _on_gitlab(repo_full_name):
+            return None
         with (session_factory or create_session_factory())() as session:
             installation = session.scalar(
                 select(RepositoryConnection.installation_id)

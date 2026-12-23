@@ -34,6 +34,8 @@ from scf_mcp import (
 )
 from scf_mcp.testing import FakeTransport, sample_connection, sample_transport
 
+pytestmark = pytest.mark.usefixtures("mcp_database")
+
 
 @pytest.fixture
 def client(authenticate_app: Callable[..., FastAPI]) -> Iterator[TestClient]:

@@ -195,3 +195,9 @@ def workflow_db() -> Iterator[WorkflowDb]:
     Base.metadata.create_all(engine)
     yield WorkflowDb(sessionmaker(bind=engine, expire_on_commit=False, class_=Session))
     engine.dispose()
+
+
+@pytest.fixture
+def mcp_database(workflow_db: WorkflowDb, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty database for the routes that look for a connection's knowledge source."""
+    monkeypatch.setattr("scf_api.routers.mcp.get_session_factory", lambda: workflow_db.factory)

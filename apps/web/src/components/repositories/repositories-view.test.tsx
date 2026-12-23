@@ -21,6 +21,7 @@ function repo(over: Partial<RepositoryConnection> = {}): RepositoryConnection {
     default_branch: "main",
     policy_profile_id: null,
     is_active: true,
+    workspace_documents: false,
     ...over,
   };
 }
@@ -89,6 +90,8 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     listRepositories: vi.fn(() => Promise.resolve([repo(), web, old])),
     registerRepository: vi.fn(() => Promise.resolve(repo({ id: "r9" }))),
     deactivateRepository: vi.fn(() => Promise.resolve(repo({ is_active: false }))),
+    replaceRepositoryToken: vi.fn(() => Promise.resolve(repo())),
+    setWorkspaceDocuments: vi.fn(() => Promise.resolve(repo({ workspace_documents: true }))),
     getRouteMap: vi.fn(() => Promise.resolve(boards)),
     createRoute: vi.fn(() => Promise.resolve(route)),
     updateRoute: vi.fn(() => Promise.resolve(route)),
@@ -155,6 +158,69 @@ describe("RepositoriesView", () => {
     expect(client.registerRepository).toHaveBeenCalledWith({ path: "acme/new" });
   });
 
+  it("connects a GitLab project with a token that is not shown", async () => {
+    const client = makeClient();
+    renderView(client);
+    const user = userEvent.setup();
+    const form = await screen.findByRole("form", { name: "Register a repository" });
+    expect(within(form).queryByLabelText("Access token")).toBeNull();
+    await user.selectOptions(within(form).getByLabelText("Code host"), "gitlab");
+    expect(within(form).getByText(/scopes api and write_repository/)).toBeInTheDocument();
+    const token = within(form).getByLabelText("Access token");
+    expect(token).toHaveAttribute("type", "password");
+    await user.type(within(form).getByLabelText("Path"), "acme/app");
+    await user.type(token, " glpat-x ");
+    await user.click(within(form).getByRole("button", { name: "Register" }));
+    expect(client.registerRepository).toHaveBeenCalledWith({
+      path: "acme/app",
+      provider: "gitlab",
+      token: "glpat-x",
+    });
+    await waitFor(() => expect(token).toHaveValue(""));
+
+    await user.type(within(form).getByLabelText("Path"), "acme/two");
+    await user.type(token, "glpat-y");
+    await user.type(
+      within(form).getByLabelText("Server address (empty for gitlab.com)"),
+      "https://gitlab.example.com",
+    );
+    await user.click(within(form).getByRole("button", { name: "Register" }));
+    expect(client.registerRepository).toHaveBeenLastCalledWith({
+      path: "acme/two",
+      provider: "gitlab",
+      token: "glpat-y",
+      base_url: "https://gitlab.example.com",
+    });
+  });
+
+  it("replaces the token of a GitLab connection and says why one is refused", async () => {
+    const name = "gitlab.com/acme/app";
+    const replaceRepositoryToken = vi
+      .fn()
+      .mockRejectedValueOnce(refusal(422, "the token cannot read acme/app"))
+      .mockResolvedValueOnce(repo());
+    const client = makeClient({
+      listRepositories: vi.fn(() =>
+        Promise.resolve([
+          repo(),
+          repo({ id: "r4", provider: "gitlab", host: "gitlab.com", path: "acme/app" }),
+        ]),
+      ),
+      replaceRepositoryToken,
+    });
+    renderView(client);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: `Replace token ${name}` }));
+    expect(screen.queryByRole("button", { name: "Replace token github.com/acme/api" })).toBeNull();
+    const form = screen.getByRole("form", { name: `Replace the token of ${name}` });
+    await user.type(within(form).getByLabelText("Access token"), "glpat-z");
+    await user.click(within(form).getByRole("button", { name: "Save token" }));
+    expect(await within(form).findByRole("alert")).toHaveTextContent("cannot read acme/app");
+    await user.click(within(form).getByRole("button", { name: "Save token" }));
+    await waitFor(() => expect(form).not.toBeInTheDocument());
+    expect(replaceRepositoryToken).toHaveBeenLastCalledWith("r4", "glpat-z");
+  });
+
   it("AC-1: shows the API's reason for a refused registration", async () => {
     const client = makeClient({
       registerRepository: vi.fn(() =>
@@ -181,6 +247,33 @@ describe("RepositoriesView", () => {
     expect(client.deactivateRepository).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Confirm deactivate github.com/acme/api" }));
     expect(client.deactivateRepository).toHaveBeenCalledWith("r1");
+  });
+
+  it("lets an admin turn workspace documents on for a repository's runs", async () => {
+    const client = makeClient();
+    renderView(client);
+    const user = userEvent.setup();
+    const name = "Workspace documents in runs on github.com/acme/api";
+    const off = await screen.findByRole("switch", { name });
+    expect(off).not.toBeChecked();
+    await user.click(off);
+    expect(client.setWorkspaceDocuments).toHaveBeenCalledWith("r1", true);
+    await waitFor(() => expect(client.listRepositories).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows a member whether workspace documents are on, without a switch", async () => {
+    renderView(
+      makeClient({
+        me: role("member"),
+        listRepositories: vi.fn(() => Promise.resolve([repo({ workspace_documents: true }), web])),
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
+    const row = (await screen.findByRole("rowheader", { name: "github.com/acme/api" })).closest(
+      "tr",
+    ) as HTMLElement;
+    expect(within(row).getByText("On")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 
   it("AC-2: shows each board's routes with targets as host/owner/name", async () => {

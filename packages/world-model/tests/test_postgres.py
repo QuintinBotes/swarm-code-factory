@@ -61,6 +61,7 @@ from scf_db.models import (
     User,
     Workspace,
     WorldAllowance,
+    WorldClass,
     WorldConversation,
     WorldDatabaseQuestion,
     WorldDocument,
@@ -68,6 +69,7 @@ from scf_db.models import (
     WorldEntityVector,
     WorldFact,
     WorldMessage,
+    WorldRelation,
     WorldRemoval,
     WorldScenario,
     WorldScenarioChange,
@@ -382,6 +384,68 @@ def test_append_only_tables_refuse_changes_and_deletes(
             with pytest.raises(DBAPIError, match="append-only"):
                 session.execute(text(f"{change} WHERE workspace_id = :ws"), {"ws": workspace_id})
             session.rollback()
+
+
+@pytest.mark.parametrize(
+    ("wrong", "rule"),
+    [
+        ({"value": None}, "object_xor_value"),
+        ({"object_id": "the thing"}, "object_xor_value"),
+        ({"confidence": -0.01}, "confidence_range"),
+        ({"confidence": 1.01}, "confidence_range"),
+        ({"invalidated_reason": "retracted"}, "tombstone_pair"),
+        ({"invalidated_at": T0}, "tombstone_pair"),
+        ({"invalidated_at": T0, "invalidated_reason": "exploded"}, "tombstone_pair"),
+    ],
+)
+def test_the_database_refuses_a_fact_that_breaks_a_rule(
+    pg_factory: sessionmaker[Session], wrong: dict[str, Any], rule: str
+) -> None:
+    workspace_id = _workspace(pg_factory)
+    with pg_factory() as session:
+        thing = WorldRepository(session).insert_entity(workspace_id, label="Acme", now=T0).id
+        session.commit()
+
+        def fact(**changes: Any) -> WorldFact:
+            row = {
+                "workspace_id": workspace_id,
+                "subject_id": thing,
+                "phrase": "based in",
+                "value": "Berlin",
+                "layer": Layer.OPEN.value,
+                "source_kind": SourceKind.PERSON.value,
+                "actor": "u1",
+                "dedup_key": uuid.uuid4().hex,
+            }
+            return WorldFact(**row | changes)
+
+        # The edges of each rule are allowed, with every reason the code can give.
+        session.add_all([fact(confidence=0), fact(value=None, object_id=thing, confidence=1)])
+        session.add_all(
+            fact(invalidated_at=T0, invalidated_reason=reason.value) for reason in InvalidatedReason
+        )
+        session.commit()
+
+        if "object_id" in wrong:
+            wrong = {"object_id": thing}
+        session.add(fact(**wrong))
+        with pytest.raises(DBAPIError, match=f"world_fact_{rule}"):
+            session.commit()
+
+
+@pytest.mark.parametrize("table", [WorldClass, WorldRelation])
+def test_a_vocabulary_key_is_there_once_in_a_workspace(
+    pg_factory: sessionmaker[Session], table: type[WorldClass] | type[WorldRelation]
+) -> None:
+    mine, theirs = _workspace(pg_factory), _workspace(pg_factory)
+    more = {"kind": "state"} if table is WorldRelation else {}
+    with pg_factory() as session:
+        session.add_all(table(workspace_id=w, key="k", label="K", **more) for w in (mine, theirs))
+        session.commit()
+        # Nothing looks first, so it's the database that refuses.
+        session.add(table(workspace_id=mine, key="k", label="Again", **more))
+        with pytest.raises(DBAPIError, match=f"uq_{table.__tablename__}_workspace_key"):
+            session.commit()
 
 
 def test_a_thing_has_one_live_merge(pg_factory: sessionmaker[Session]) -> None:

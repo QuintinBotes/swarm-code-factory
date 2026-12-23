@@ -295,6 +295,10 @@ class PMConnectionConfig(_PMModel):
     auth_type: Literal["oauth", "api_token"] = "oauth"
     api_token: str | None = None  # stored to vault, never returned
     api_token_email: str | None = None  # Jira Basic (email + token)
+    #: Trello: the app's public API key, which goes with a person's token.
+    api_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9]{1,128}$")
+    #: ``generic``: how the board's API is reached and read.
+    generic_config: GenericAdapterConfig | None = None
     sync_direction: SyncDirection = SyncDirection.bidirectional
     # Spec M (M2, tracker wins): new connections default to external_wins so a
     # connected tracker owns its fields; existing rows keep their stored policy.
@@ -443,6 +447,14 @@ class GenericEndpointConfig(_PMModel):
     unregister_webhook: str | None = None
     me: str | None = None
 
+    @field_validator("*")
+    @classmethod
+    def _is_a_path(cls, value: str | None) -> str | None:
+        # Joined to the base URL as text: without the slash it could name another host.
+        if value is not None and not value.startswith("/"):
+            raise ValueError("an endpoint must begin with /")
+        return value
+
 
 # The forge-side fields a BYO board can populate via a dotted response path.
 # (The item's own id/key/url are covered separately by ``item_id_path`` /
@@ -475,7 +487,7 @@ class GenericAdapterConfig(_PMModel):
     """
 
     base_url: str
-    auth_header_name: str = "Authorization"
+    auth_header_name: str = Field(default="Authorization", pattern=r"^[A-Za-z0-9-]{1,64}$")
     endpoints: GenericEndpointConfig
     fields: dict[str, str]  # SCF field name -> dotted external JSON path
     status_map: dict[str, str]  # SCF StatusCategory value -> external status token (OUT)
