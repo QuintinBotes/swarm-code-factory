@@ -24,6 +24,7 @@ function source(over: Partial<KnowledgeSourceSummary> = {}): KnowledgeSourceSumm
     kind: "repo",
     uri: "github.com/o/forge",
     tracker: null,
+    drive: null,
     syncable: false,
     sync_mode: "full",
     sync_status: null,
@@ -422,6 +423,69 @@ describe("KnowledgeView", () => {
 
     expect(client.createBoardKnowledgeSource).toHaveBeenCalledWith("c1", 1440);
     expect(await screen.findByText(/Added Platform issues\./)).toBeInTheDocument();
+  });
+
+  it("checks a drive, adds it, and never shows what was typed for another service", async () => {
+    const drive = source({ id: "s10", name: "papers", drive: "s3", syncable: true });
+    const client = makeClient({
+      me: asAdmin(),
+      checkDrive: vi.fn(() => Promise.resolve({ names: ["team/plan.md"] })),
+      createDriveKnowledgeSource: vi.fn(() => Promise.resolve(drive)),
+    });
+    const user = userEvent.setup();
+    renderView(client);
+    const kind = await screen.findByLabelText("Service");
+    await user.selectOptions(kind, "webdav");
+    await user.type(screen.getByLabelText("App password"), "first");
+    await user.selectOptions(kind, "s3");
+    await user.type(screen.getByLabelText("Address of the service"), "https://s3.example.com ");
+    await user.type(screen.getByLabelText("Bucket"), "papers");
+    const check = screen.getByRole("button", { name: "Check" });
+    expect(check).toBeDisabled();
+    await user.type(screen.getByLabelText("Access key"), "someone");
+    const secret = screen.getByLabelText("Secret key");
+    expect(secret).toHaveAttribute("type", "password");
+    await user.type(secret, "second");
+    const body = {
+      connector: "s3",
+      url: "https://s3.example.com",
+      bucket: "papers",
+      access_key: "someone",
+      secret_key: "second",
+    };
+
+    await user.click(check);
+    expect(client.checkDrive).toHaveBeenCalledWith(body);
+    expect(await screen.findByText("team/plan.md")).toBeInTheDocument();
+    const add = screen.getByRole("button", { name: "Add drive" });
+    expect(add).toBeDisabled();
+    await user.click(
+      screen.getByRole("checkbox", { name: /Everyone in this workspace will be able to read/ }),
+    );
+    await user.click(add);
+    expect(client.createDriveKnowledgeSource).toHaveBeenCalledWith(body, 1440);
+    expect(await screen.findByText(/Added papers\./)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Secret key")).toBeNull();
+  });
+
+  it("gives a drive another key, and only a drive", async () => {
+    const drive = source({ id: "s10", name: "Cloud", drive: "webdav", syncable: true });
+    const client = makeClient({
+      me: asAdmin(),
+      listKnowledgeSources: vi.fn(() => Promise.resolve([source(), drive])),
+      changeDriveKey: vi.fn(() => Promise.resolve()),
+    });
+    const user = userEvent.setup();
+    renderView(client);
+    await user.click(await screen.findByRole("button", { name: "Change the key of Cloud" }));
+    expect(screen.getAllByRole("button", { name: /Change the key/ })).toHaveLength(1);
+    const form = within(screen.getByRole("form", { name: "New key of Cloud" }));
+    expect(form.queryByLabelText("Address of the folder")).toBeNull();
+    await user.type(form.getByLabelText("User name"), "bob");
+    await user.type(form.getByLabelText("App password"), "new");
+    await user.click(form.getByRole("button", { name: "Save key" }));
+    expect(client.changeDriveKey).toHaveBeenCalledWith("s10", { user: "bob", password: "new" });
+    expect(await screen.findByText(/The next sync uses it/)).toBeInTheDocument();
   });
 
   it("shows why a source failed and when it is tried again, and changes how often", async () => {

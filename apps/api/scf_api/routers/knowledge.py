@@ -720,6 +720,7 @@ def _summary(
         kind=source.kind.value,
         uri=strip_uri_credentials(source.uri),
         tracker=tracker if isinstance(tracker, str) else None,
+        drive=drive_kind(source),
         syncable=syncable(source),
         sync_mode=source.sync_mode.value,
         sync_status=run.status.value if run else None,
@@ -1466,9 +1467,12 @@ def _create_drive_source(
 ) -> KnowledgeSourceSummary:
     _allowed_drive(principal, drive, settings)
     with factory() as session:
-        # The workspace's lock, as for a web page.
+        # The workspace's lock, as for a web page; the vault adds a key to the workspace in a
+        # session of its own, which a full lock would keep waiting.
         session.execute(
-            select(Workspace.id).where(Workspace.id == principal.workspace_id).with_for_update()
+            select(Workspace.id)
+            .where(Workspace.id == principal.workspace_id)
+            .with_for_update(key_share=True)
         )
         same = session.scalars(
             select(KnowledgeSource).where(
@@ -1497,7 +1501,7 @@ def _create_drive_source(
         try:
             session.add(source)
             session.flush()
-            session.add(_drive_audit(principal, source, "knowledge_source.drive_connected"))
+            _audit_drive(session, principal, source, "knowledge_source.drive_connected")
             session.commit()
         except Exception:
             forget_key(source, vault)
@@ -1505,14 +1509,18 @@ def _create_drive_source(
     return _first_sync(factory, source)
 
 
-def _drive_audit(principal: Principal, source: KnowledgeSource, action: str) -> AuditEvent:
-    return AuditEvent(
-        workspace_id=principal.workspace_id,
-        action=action,
-        actor_id=principal.user_id,
-        target_type="knowledge_source",
-        target_id=source.id,
-        after={"connector": drive_kind(source), "uri": source.uri},
+def _audit_drive(
+    session: Session, principal: Principal, source: KnowledgeSource, action: str
+) -> None:
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action=action,
+            actor_id=principal.user_id,
+            target_type="knowledge_source",
+            target_id=source.id,
+            after={"connector": drive_kind(source), "uri": source.uri},
+        )
     )
 
 
@@ -1583,7 +1591,7 @@ def change_drive_key(
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
             ) from exc
-        session.add(_drive_audit(principal, source, "knowledge_source.key_changed"))
+        _audit_drive(session, principal, source, "knowledge_source.key_changed")
         session.commit()
 
 

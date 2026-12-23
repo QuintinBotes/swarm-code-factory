@@ -160,6 +160,8 @@ class KnowledgeSourceSummary(BaseModel):
     kind: str
     uri: str
     tracker: str | None = None
+    #: Which shared drive or cloud storage it is.
+    drive: str | None = None
     syncable: bool = False
     sync_mode: str
     sync_status: str | None = None

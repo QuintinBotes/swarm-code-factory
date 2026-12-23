@@ -256,6 +256,8 @@ export interface KnowledgeSourceSummary {
   kind: string;
   uri: string;
   tracker: string | null;
+  /** Which shared drive or cloud storage it is; null for any other source. */
+  drive: DriveKind | null;
   /** `POST /knowledge/sync` can sync it from its id alone (a GitHub tracker or a local checkout). */
   syncable: boolean;
   sync_mode: string;
@@ -276,6 +278,12 @@ export interface KnowledgeSourceSummary {
   /** Failed syncs in a row; each doubles the wait. */
   failures: number;
 }
+
+/** A shared drive or cloud storage that can be a knowledge source. */
+export type DriveKind = "webdav" | "s3" | "notion" | "gdrive";
+
+/** A drive with its key, as it is sent and never answered. */
+export type DriveInput = { connector: DriveKind } & Record<string, string>;
 
 /** What is at the address of a web source. */
 export type WebFormat = "page" | "feed" | "json_feed";

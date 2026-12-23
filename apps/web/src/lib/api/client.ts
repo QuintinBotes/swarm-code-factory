@@ -174,6 +174,7 @@ import type {
   TaskStatus,
   ValidationReport,
   WebFormat,
+  DriveInput,
   WorldChangeQuery,
   WorldClassEditIn,
   WorldActivityListOut,
@@ -572,6 +573,33 @@ export class ScfApiClient {
     return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
       method: "POST",
       body: { pm_connection_id: connectionId, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: read a shared drive or cloud storage; its first sync starts at once. */
+  createDriveKnowledgeSource(
+    drive: DriveInput,
+    refreshMinutes: number | null,
+  ): Promise<KnowledgeSourceSummary> {
+    return this.request<KnowledgeSourceSummary>("/knowledge/sources", {
+      method: "POST",
+      body: { drive, refresh_minutes: refreshMinutes },
+    });
+  }
+
+  /** Admin: try the key of a drive, and name the first documents; nothing is kept. */
+  checkDrive(drive: DriveInput): Promise<{ names: string[] }> {
+    return this.request<{ names: string[] }>("/knowledge/sources/check", {
+      method: "POST",
+      body: { drive },
+    });
+  }
+
+  /** Admin: give a drive another key in the place of the one it has. */
+  changeDriveKey(sourceId: string, key: Record<string, string>): Promise<void> {
+    return this.request<void>(`/knowledge/sources/${encodeURIComponent(sourceId)}/key`, {
+      method: "PUT",
+      body: { key },
     });
   }
 
