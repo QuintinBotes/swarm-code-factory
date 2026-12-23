@@ -25,7 +25,15 @@ from scf_api.services.workflow_engine import select_workflow_engine
 from scf_approval import ApprovalAuthorizer, ApprovalService, GateRegistry
 from scf_contracts import UserRole
 from scf_db.base import Base
-from scf_db.models import AgentRun, ApprovalRequest, Project, Task, WorkflowRun, Workspace
+from scf_db.models import (
+    AgentRun,
+    ApprovalRequest,
+    ExternalRun,
+    Project,
+    Task,
+    WorkflowRun,
+    Workspace,
+)
 from scf_db.models.enums import RunStatus, WorkflowState
 from scf_obs.metrics import RecordingMetrics, render_prometheus, reset_metrics, set_metrics
 
@@ -89,6 +97,35 @@ def test_open_runs_are_counted_with_the_age_of_the_oldest(
     # Since it started: the hours it was queued are not the run's.
     assert metrics.gauge_value("scf_run_oldest_seconds", state="running") == pytest.approx(14400, 1)
     assert metrics.gauge_value("scf_dependency_up", dependency="database") == 1
+
+
+@pytest.mark.parametrize(
+    ("parked", "age"),
+    [
+        ({}, 0),
+        ({"repo": "acme/widgets", "base_commit": "a" * 40}, 0),
+        ({"repo": "acme/widgets"}, 1200),  # SCF's worker has yet to prepare it
+    ],
+)
+def test_a_run_waiting_for_an_external_runner_does_not_age_the_queue(
+    engine: Engine,
+    metrics: RecordingMetrics,
+    sampler: HealthSampler,
+    parked: dict[str, str],
+    age: int,
+) -> None:
+    waiting = datetime.now(UTC) - timedelta(minutes=20)
+    run_id = _run(engine, RunStatus.PENDING, created_at=waiting)
+    with Session(engine) as session:
+        session.add(
+            ExternalRun(workspace_id=WS, agent_run_id=run_id, started_by=uuid.uuid4(), **parked)
+        )
+        session.commit()
+
+    sampler.sample()
+
+    assert metrics.gauge_value("scf_runs_open", state="pending") == 1
+    assert metrics.gauge_value("scf_run_oldest_seconds", state="pending") == pytest.approx(age, 1)
 
 
 def test_a_workflow_waiting_for_a_person_is_not_stuck(
