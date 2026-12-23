@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -36,6 +37,7 @@ from scf_api.schemas.context import (
     DroppedItemOut,
 )
 from scf_api.schemas.knowledge import KnowledgeHistoryStart
+from scf_api.services.repositories import workspace_documents_allowed
 from scf_contracts import KnowledgeScope, RetrievedChunk
 from scf_db.models import (
     AgentRun,
@@ -47,8 +49,9 @@ from scf_db.models import (
 )
 from scf_knowledge import KnowledgeService
 from scf_knowledge.history import history_starts
-from scf_knowledge.stores import passage_tables, there_at
+from scf_knowledge.stores import passage_tables, there_at, workspace_wide
 from scf_knowledge.text import is_instruction_path, strip_uri_credentials
+from scf_mcp.security import resource_in_scope
 from scf_spec import (
     FileSpecEngine,
     SpecNotFoundError,
@@ -380,6 +383,54 @@ def chunk_label(chunk: RetrievedChunk) -> str:
     return f"{label}#{'&'.join(place)}" if place else label
 
 
+def refuse_workspace_document(session: Session, source_id: uuid.UUID | None) -> None:
+    """403 for an agent that reads a document of the whole workspace by itself.
+
+    It gets passages of those with its run's brief, where the run's repositories decide. A
+    document without a source was handed in to the workspace.
+    """
+    if source_id is None or session.scalar(
+        select(KnowledgeSource.id).where(KnowledgeSource.id == source_id, workspace_wide())
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="an agent gets documents of the whole workspace only from "
+            "assemble_context with its agent_run_id, when the run's repositories allow it",
+        )
+
+
+def _still_shared(session: Session, chunks: Sequence[RetrievedChunk]) -> list[RetrievedChunk]:
+    """``chunks`` without those an MCP connection does not share, or no longer does.
+
+    The index can still hold a namespace, or a connection, that was taken away since its
+    last sync.
+    """
+    ids = {
+        uuid.UUID(chunk.source_id)
+        for chunk in chunks
+        if chunk.source_id and chunk.metadata.get("source_kind") == KnowledgeSourceKind.MCP.value
+    }
+    if not ids:
+        return list(chunks)
+    configs = {
+        str(source_id): config or {}
+        for source_id, config in session.execute(
+            select(KnowledgeSource.id, KnowledgeSource.config).where(KnowledgeSource.id.in_(ids))
+        )
+    }
+
+    def shared(chunk: RetrievedChunk) -> bool:
+        config = configs.get(chunk.source_id or "")
+        return config is None or (
+            config.get("index_status") != "disabled"
+            and resource_in_scope(
+                chunk.metadata.get("mcp_namespace"), config.get("allowed_namespaces") or ()
+            )
+        )
+
+    return [chunk for chunk in chunks if shared(chunk)]
+
+
 def _chunk_id(chunk: RetrievedChunk) -> str:
     if chunk.id:
         return chunk.id
@@ -675,6 +726,7 @@ def assemble_context(
     repos: Sequence[str] | None = None,
     at: datetime | None = None,
     only_repo: str | None = None,
+    workspace_documents: bool | None = None,
 ) -> AssembleOut:
     """Build the bundle; with ``agent_run_id``, record ``context_refs`` on it.
 
@@ -690,6 +742,10 @@ def assemble_context(
     may have written: only that repository's own passages, facts and lessons are used,
     whatever else the task names. Its instruction files are not items of their own,
     because the agent reads them from its checkout.
+
+    ``workspace_documents`` says whether passages of sources that belong to the whole
+    workspace may come in, also beside ``only_repo``; left out, nothing about them changes.
+    With ``agent_run_id`` the run's repositories decide, whatever the caller says.
 
     Workspace-scoped throughout: a foreign run raises
     :class:`AgentRunNotFoundError`; foreign entities, facts and chunks
@@ -726,12 +782,23 @@ def assemble_context(
     # plain chunk in the knowledge section.
     if repos is None and run is not None:
         repos = _run_repos(run)
-    scope = KnowledgeScope(workspace_id=workspace_id, repos=[only_repo] if only_repo else [], at=at)
+    if run is not None:
+        workspace_documents = workspace_documents_allowed(
+            session, workspace_id, _run_repos(run) or ()
+        )
+    scope = KnowledgeScope(
+        workspace_id=workspace_id,
+        repos=[only_repo] if only_repo else [],
+        workspace_documents=workspace_documents,
+        at=at,
+    )
     instructions = _instruction_candidates(
         session, workspace_id, repos=repos, seen_ids=set(), at=scope.at
     )
     instruction_by_id = {candidate.id: candidate for candidate in instructions}
     retrieved = knowledge.search(task[:MAX_QUERY_CHARS], scope, k=KNOWLEDGE_K)
+    if workspace_documents:
+        retrieved = _still_shared(session, retrieved)
     hits = [(chunk, _chunk_id(chunk)) for chunk in retrieved]
     hit_ids = list(dict.fromkeys(cid for _, cid in hits if cid in instruction_by_id))
     hit_set = set(hit_ids)
@@ -979,6 +1046,7 @@ __all__ = [
     "count_tokens",
     "is_instruction_path",
     "record_pull_request_outcome",
+    "refuse_workspace_document",
     "resolve_run_for_pull_request",
     "source_label",
 ]

@@ -21,6 +21,7 @@ function repo(over: Partial<RepositoryConnection> = {}): RepositoryConnection {
     default_branch: "main",
     policy_profile_id: null,
     is_active: true,
+    workspace_documents: false,
     ...over,
   };
 }
@@ -89,6 +90,7 @@ function makeClient(over: Record<string, unknown> = {}): ScfApiClient {
     listRepositories: vi.fn(() => Promise.resolve([repo(), web, old])),
     registerRepository: vi.fn(() => Promise.resolve(repo({ id: "r9" }))),
     deactivateRepository: vi.fn(() => Promise.resolve(repo({ is_active: false }))),
+    setWorkspaceDocuments: vi.fn(() => Promise.resolve(repo({ workspace_documents: true }))),
     getRouteMap: vi.fn(() => Promise.resolve(boards)),
     createRoute: vi.fn(() => Promise.resolve(route)),
     updateRoute: vi.fn(() => Promise.resolve(route)),
@@ -181,6 +183,33 @@ describe("RepositoriesView", () => {
     expect(client.deactivateRepository).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Confirm deactivate github.com/acme/api" }));
     expect(client.deactivateRepository).toHaveBeenCalledWith("r1");
+  });
+
+  it("lets an admin turn workspace documents on for a repository's runs", async () => {
+    const client = makeClient();
+    renderView(client);
+    const user = userEvent.setup();
+    const name = "Workspace documents in runs on github.com/acme/api";
+    const off = await screen.findByRole("switch", { name });
+    expect(off).not.toBeChecked();
+    await user.click(off);
+    expect(client.setWorkspaceDocuments).toHaveBeenCalledWith("r1", true);
+    await waitFor(() => expect(client.listRepositories).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows a member whether workspace documents are on, without a switch", async () => {
+    renderView(
+      makeClient({
+        me: role("member"),
+        listRepositories: vi.fn(() => Promise.resolve([repo({ workspace_documents: true }), web])),
+      }),
+    );
+    await waitFor(() => expect(screen.getByTestId("role-probe")).toHaveTextContent("member"));
+    const row = (await screen.findByRole("rowheader", { name: "github.com/acme/api" })).closest(
+      "tr",
+    ) as HTMLElement;
+    expect(within(row).getByText("On")).toBeInTheDocument();
+    expect(screen.queryByRole("switch")).toBeNull();
   });
 
   it("AC-2: shows each board's routes with targets as host/owner/name", async () => {

@@ -1399,6 +1399,8 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
     )
     work, remote = remotes.parent / "work", remotes / "acme" / "app.git"
     with factory() as session:
+        session.scalars(select(RepositoryConnection)).one().config = {"workspace_documents": True}
+        session.commit()
         engine = _engine(session, time_skip_env)
         async with build_temporal_worker(
             time_skip_env.client, tm.build_activities(factory), task_queue=TASK_QUEUE
@@ -1409,7 +1411,8 @@ async def test_a_runner_executes_the_agent_step_of_a_governed_run(
                 factory, work, {"health.py": "def health():\n    return 'ok'\n"}, "claude-opus-5-5"
             )
             assert first["context"]["approved_plan"]
-            # A lease sends the context to the runner: no workspace knowledge in it (#936).
+            # A lease sends the context to the runner: no workspace knowledge in it (#936),
+            # also when the repository allows workspace documents.
             assert not {"knowledge", "knowledge_status"} & first["context"].keys()
             await _wait_awaiting(handle, "review_approved_by_human")
 

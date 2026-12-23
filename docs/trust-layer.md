@@ -49,8 +49,10 @@ binds every activity except `scf.resume_agent`:
   and its criteria, and puts the passages, facts and accepted lessons it finds in
   the prompt, at most 8,000 tokens (4 characters each) of them. Each carries its
   source, and the whole block is data, not instructions. An issue's author chooses
-  the words searched for, so the search never leaves the run's own repository: no
-  other repository's passages, and only facts and lessons about this one. The agent run
+  the words searched for, so the search never reaches another repository: none of
+  its passages, and only facts and lessons about this one. Documents of the whole
+  workspace come in only when every repository of the run
+  [allows it](self-hosting/knowledge-sync.md#workspace-documents-in-runs). The agent run
   records the items and `knowledge_status` (`supplied`, `none` or `failed`, with
   counts) in its inputs and the ids in `context_refs`. A failed search does not stop
   the run.

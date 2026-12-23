@@ -987,6 +987,8 @@ export interface RepositoryConnection {
   default_branch: string;
   policy_profile_id: string | null;
   is_active: boolean;
+  /** Its runs may read documents that belong to the whole workspace. */
+  workspace_documents: boolean;
 }
 
 /** Body of `POST /integration/repositories`; the host's ids come from the host. */

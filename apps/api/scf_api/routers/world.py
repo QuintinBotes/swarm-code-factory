@@ -116,6 +116,7 @@ from scf_api.schemas.world import (
     WhyOut,
 )
 from scf_api.services.audit import SqlAuditWriter
+from scf_api.services.context_service import refuse_workspace_document
 from scf_api.services.world_service import (
     get_world_service,
     make_world_service,
@@ -1211,6 +1212,8 @@ def get_document(
 ) -> DocumentPageOut:
     """One version of a document, with its text and the facts read from any version of it."""
     row = _document(service, principal, document_id)
+    if principal.agent:
+        refuse_workspace_document(service.session, row.knowledge_source_id)
     facts = service.repository.facts_of_document(principal.workspace_id, row.source_ref)
     return DocumentPageOut(
         **_document_out(row).model_dump(),

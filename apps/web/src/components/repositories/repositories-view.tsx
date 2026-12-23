@@ -171,6 +171,7 @@ function RepositoriesTable({
             <th scope="col" className="px-3 py-2 font-medium">{t("Repository")}</th>
             <th scope="col" className="px-3 py-2 font-medium">{t("Default branch")}</th>
             <th scope="col" className="px-3 py-2 font-medium">{t("Status")}</th>
+            <th scope="col" className="px-3 py-2 font-medium">{t("Workspace documents in runs")}</th>
             {isAdmin ? (
               <th scope="col" className="px-3 py-2 font-medium">
                 <span className="sr-only">{t("Actions")}</span>
@@ -184,6 +185,9 @@ function RepositoriesTable({
           ))}
         </tbody>
       </table>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        {t("Workspace documents belong to no single repository: added files, web pages, shared drives, Jira boards and MCP servers. When this is on, SCF puts passages from them that fit the task in the agent's prompt, so they can end up in the code and the pull request. A run on several repositories needs it on for all of them.")}
+      </p>
     </div>
   );
 }
@@ -202,6 +206,11 @@ function RepositoryRow({
     mutationFn: () => client.deactivateRepository(repo.id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: REPOS_KEY }),
   });
+  const documents = useMutation({
+    mutationFn: (allowed: boolean) => client.setWorkspaceDocuments(repo.id, allowed),
+    // Refused or not, what the API holds now is what to show.
+    onSettled: () => queryClient.invalidateQueries({ queryKey: REPOS_KEY }),
+  });
   const name = `${repo.host}/${repo.path}`;
   return (
     <tr className="border-b border-border last:border-0 align-top">
@@ -210,6 +219,20 @@ function RepositoryRow({
       </th>
       <td className="px-3 py-2 font-mono text-xs">{repo.default_branch}</td>
       <td className="px-3 py-2 text-xs">{repo.is_active ? t("Active") : t("Inactive")}</td>
+      <td className="px-3 py-2 text-xs">
+        {isAdmin && repo.is_active ? (
+          <input
+            type="checkbox"
+            role="switch"
+            aria-label={t("Workspace documents in runs on {name}", { name })}
+            checked={repo.workspace_documents}
+            disabled={documents.isPending}
+            onChange={(e) => documents.mutate(e.target.checked)}
+            className="h-4 w-4 rounded border-input"
+          />
+        ) : repo.workspace_documents ? t("On") : t("Off")}
+        <Refusal error={documents.error} />
+      </td>
       {isAdmin ? (
         <td className="px-3 py-2">
           {repo.is_active ? (

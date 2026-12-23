@@ -315,6 +315,20 @@ the network 30 seconds after it starts. Before you upgrade, check that the sandb
 has a NetworkPolicy that denies egress and that your network plugin applies it
 ([security.md](security.md#kubernetes-pod-backend-233)).
 
+## Workspace documents in runs
+
+Runs no longer get passages from sources that belong to the whole workspace (documents added
+by hand, web pages, shared drives, Jira boards and MCP servers), unless an administrator
+allows it for the repository. It is off for every repository after the upgrade. You notice it
+in two places:
+
+- `assemble_context` with an `agent_run_id` used to search all of them. It now follows the
+  setting of the run's repositories.
+- A source of that kind with the same name or address as a repository used to count as that
+  repository's own. It no longer does.
+
+To turn it on, see [knowledge sync](knowledge-sync.md#workspace-documents-in-runs).
+
 ## Logger names
 
 Four loggers kept the project's old name and are renamed: a log filter or alert on `forge.agent_runner`, `forge.multi_agent`, `forge.audit` or `forge.slack_digest` now needs `scf.` in place of `forge.`.

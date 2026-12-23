@@ -42,10 +42,12 @@ from scf_contracts.enums import ChunkType, SpecStatus
 from scf_db.models import (
     AgentRun,
     KnowledgeSource,
+    RepositoryConnection,
     RetrievalChunk,
     RetrievalChunkPast,
     User,
     Workspace,
+    WorldDocument,
     WorldEntity,
     WorldFactFeedback,
 )
@@ -1507,3 +1509,161 @@ def test_the_store_flags_instruction_files_for_the_indexed_lookup(factory, knowl
         "docs/NOT_AGENTS.md": False,
         "README.md": False,
     }
+
+
+# --- documents of the whole workspace in a run (#936) -------------------------- #
+
+
+def _workspace_documents(factory, knowledge: KnowledgeService) -> dict[str, uuid.UUID]:
+    """o/a's own file, and what belongs to the workspace; every passage says ``zebra``."""
+    made: dict[str, uuid.UUID] = {"file": _source_id(WS)}
+    sources = {
+        "added": {"kind": "document", "uri": "added://"},
+        "page": {"kind": "url", "uri": "https://example.com/o/a", "config": {"format": "page"}},
+        "jira": {"kind": "url", "uri": "https://jira.test/OPS", "config": {"tracker": "jira"}},
+        "gitlab": {
+            "kind": "url",
+            "uri": "https://gitlab.test/x/y",
+            "config": {"tracker": "gitlab"},
+        },
+        "issues": {"kind": "url", "uri": "https://github.com/o/a", "config": {"tracker": "github"}},
+    }
+    with factory() as session:
+        for name, values in sources.items():
+            made[name] = uuid.uuid4()
+            session.add(KnowledgeSource(id=made[name], workspace_id=WS, name=name, **values))
+        session.commit()
+    for name, source_id in made.items():
+        chunk = Chunk(content=f"zebra from {name}", path=f"{name}.md")
+        assert knowledge.index(str(source_id), [chunk]).errors == []
+    return made
+
+
+def _connect(
+    factory, name: str, *, documents: bool | None = None, host: str = "github.com"
+) -> None:
+    with factory() as session:
+        config = {} if documents is None else {"workspace_documents": documents}
+        session.add(
+            RepositoryConnection(
+                workspace_id=WS, name=name, repo_id=f"{host}/{name}", host=host, config=config
+            )
+        )
+        session.commit()
+
+
+def _run_on(factory, *repos: str) -> str:
+    with factory() as session:
+        run = AgentRun(workspace_id=WS, inputs={"repo_targets": [{"repo": r} for r in repos]})
+        session.add(run)
+        session.commit()
+        return str(run.id)
+
+
+def _from(items: list[dict], key: str = "text") -> set[str]:
+    return {item[key].removeprefix("zebra from ") for item in items}
+
+
+OF_THE_WORKSPACE = {"added", "page", "jira"}
+OF_A_REPOSITORY = {"file", "gitlab", "issues"}
+
+
+def test_a_runs_brief_holds_workspace_documents_only_when_its_repositories_opted_in(
+    factory, clock, knowledge, engine
+) -> None:
+    member = _client(factory, clock, knowledge, engine, _principal())
+    _workspace_documents(factory, knowledge)
+    _connect(factory, "o/a", documents=True)
+    _connect(factory, "o/unset")
+    _connect(factory, "o/no", documents=False)
+    _connect(factory, "o/twice", documents=True)
+    _connect(factory, "o/twice", host="git.example.com")
+
+    def brief(*repos: str) -> set[str]:
+        return _from(
+            _assemble(member, task="zebra", agent_run_id=_run_on(factory, *repos))["items"]
+        )
+
+    assert brief("o/a") == OF_THE_WORKSPACE | OF_A_REPOSITORY
+    for refused in (["o/unset"], ["o/no"], ["o/a", "o/unset"], ["o/gone"], ["o/twice"], []):
+        assert brief(*refused) == OF_A_REPOSITORY, refused
+    # What a person asks for without a run doesn't change.
+    everything = _assemble(member, task="zebra", repos=["o/unset"])
+    assert _from(everything["items"]) == OF_THE_WORKSPACE | OF_A_REPOSITORY
+
+
+def test_a_run_gets_no_mcp_passages_that_the_connection_no_longer_shares(
+    factory, clock, knowledge, engine
+) -> None:
+    member = _client(factory, clock, knowledge, engine, _principal())
+    _connect(factory, "o/a", documents=True)
+    source_id = uuid.uuid4()
+    with factory() as session:
+        session.add(
+            KnowledgeSource(
+                id=source_id, workspace_id=WS, kind="mcp", name="wiki", uri="mcp://wiki"
+            )
+        )
+        session.commit()
+    chunks = [
+        Chunk(content=f"zebra from {ns}", path=ns, metadata={"mcp_namespace": ns})
+        for ns in ("engineering", "finance")
+    ]
+    assert knowledge.index(str(source_id), chunks).errors == []
+
+    def brief(**config: object) -> set[str]:
+        with factory() as session:
+            session.get_one(KnowledgeSource, source_id).config = config
+            session.commit()
+        return _from(_assemble(member, task="zebra", agent_run_id=_run_on(factory, "o/a"))["items"])
+
+    assert brief(allowed_namespaces=[]) == {"engineering", "finance"}
+    assert brief(allowed_namespaces=["engineering"]) == {"engineering"}
+    assert brief(allowed_namespaces=[], index_status="disabled") == set()
+
+
+def test_an_agents_token_cannot_look_for_workspace_documents_itself(
+    factory, clock, knowledge, engine
+) -> None:
+    """Also when a repository opted in: the token doesn't say which one the agent works on."""
+    sources = _workspace_documents(factory, knowledge)
+    _connect(factory, "o/a", documents=True)
+    with factory() as session:
+        document = WorldDocument(
+            workspace_id=WS,
+            knowledge_source_id=sources["added"],
+            source_ref="added.md",
+            version=1,
+            content_hash="0" * 64,
+            text="zebra from added",
+        )
+        session.add(document)
+        session.commit()
+        document_path = f"/world/documents/{document.id}"
+    person = _client(factory, clock, knowledge, engine, _principal(UserRole.AGENT_RUNNER))
+    agent = _client(
+        factory,
+        clock,
+        knowledge,
+        engine,
+        _principal(UserRole.AGENT_RUNNER).model_copy(update={"agent": True}),
+    )
+    everything = OF_THE_WORKSPACE | OF_A_REPOSITORY
+    asked = {"query": "zebra", "scope": {"workspace_documents": True}}
+    for client, sees in ((person, everything), (agent, OF_A_REPOSITORY)):
+        found = client.post("/knowledge/search", json=asked).json()["results"]
+        assert _from(found, "content") == sees
+        tool = _tool(client, "knowledge_search", {"query": "zebra", "k": 50})["result"]
+        assert _from(tool["structuredContent"]["results"], "content") == sees
+        assert _from(_assemble(client, task="zebra")["items"]) == sees
+        allowed = "added" in sees
+        for name, source_id in sources.items():
+            wanted = {"source": str(source_id), "path": f"{name}.md"}
+            code = 200 if name in sees else 403
+            assert client.get("/knowledge/document", params=wanted).status_code == code, name
+        wanted = {"source": str(sources["added"]), "path": "added.md"}
+        assert _tool(client, "knowledge_document", wanted)["result"]["isError"] is not allowed
+        assert client.get(document_path).status_code == (200 if allowed else 403)
+
+    bundle = _assemble(agent, task="zebra", agent_run_id=_run_on(factory, "o/a"))
+    assert _from(bundle["items"]) == everything

@@ -543,6 +543,38 @@ SCF's own guides are searched separately, on the **Help** page (`/help`), with
 `GET /help/search` or with the `help_search` tool. They ship with the API image, so
 this needs no internet connection.
 
+## Workspace documents in runs
+
+Some sources belong to the whole workspace and not to one repository: documents you add by
+hand, web pages, feeds, shared drives, Jira boards and MCP servers. An agent run does not
+get passages from them unless you allow it for its repository. It is off by default.
+
+An administrator turns it on under **Settings > Repositories**, or with
+`PATCH /integration/repositories/{id}` and `{"workspace_documents": true}`. The audit log
+records each change. A file in the repository can't turn it on, because a change to that
+repository could then do it.
+
+What it does:
+
+- Off: a run gets passages of its own repository only: its files and its issues.
+- On: before each attempt SCF also searches the workspace documents. What fits the task goes
+  into the agent's prompt, marked as untrusted data. It gives the agent no extra tools.
+- A run on several repositories gets them only when all of those repositories allow it.
+- Passages of an MCP server are left out when its connection is off, or when the connection
+  no longer allows their namespace.
+- `assemble_context` with an `agent_run_id` follows the setting of that run's repositories. A
+  run without a repository gets none.
+- An agent's own token can't search or open workspace documents. It gets them only through
+  `assemble_context` with its run.
+- SCF sends an external runner no retrieved passages, on or off.
+
+Turn it on only if everyone who can read the repository may see those documents: what the
+agent reads can end up in its code and its pull request. Turning it off counts from the next
+attempt. The records of earlier runs keep what they were given.
+
+Your own searches don't change. Facts are not part of this setting: a run gets the accepted
+facts about its repository with the words they were read from, also marked as untrusted.
+
 ## Reading documents for facts
 
 SCF can read a source's documents with the configured model and add what they

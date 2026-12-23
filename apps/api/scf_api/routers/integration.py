@@ -408,7 +408,8 @@ def change_repository(
     session: SessionDep,
     service: AuthServiceDep,
 ) -> RepositoryOut:
-    """Change the default branch, policy profile or active flag."""
+    """Change the default branch, policy profile, active flag, or whether runs on it may
+    read documents that belong to the whole workspace."""
     return _update(service, session, principal, connection_id, patch, "repository.updated")
 
 

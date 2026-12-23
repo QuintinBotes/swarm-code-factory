@@ -865,6 +865,14 @@ export class ScfApiClient {
     });
   }
 
+  /** Let runs on a repository read documents of the whole workspace, or stop that. */
+  setWorkspaceDocuments(connectionId: string, allowed: boolean): Promise<RepositoryConnection> {
+    return this.request<RepositoryConnection>(
+      `/integration/repositories/${encodeURIComponent(connectionId)}`,
+      { method: "PATCH", body: { workspace_documents: allowed } },
+    );
+  }
+
   /** Deactivate a connection; runs that name it keep their history. */
   deactivateRepository(connectionId: string): Promise<RepositoryConnection> {
     return this.request<RepositoryConnection>(

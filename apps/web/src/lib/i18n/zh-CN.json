@@ -3278,5 +3278,8 @@
   "'name' is required and must be a non-empty string": "'name' 为必填项，且必须是非空字符串",
   "'status' must be one of: {statuses}": "'status' 必须是以下之一：{statuses}",
   "'execution_mode' must be one of: {modes}": "'execution_mode' 必须是以下之一：{modes}",
-  "'{field}' must be a string or null": "'{field}' 必须是字符串或 null"
+  "'{field}' must be a string or null": "'{field}' 必须是字符串或 null",
+  "Workspace documents in runs": "运行中的工作区文档",
+  "Workspace documents in runs on {name}": "{name} 的运行中的工作区文档",
+  "Workspace documents belong to no single repository: added files, web pages, shared drives, Jira boards and MCP servers. When this is on, SCF puts passages from them that fit the task in the agent's prompt, so they can end up in the code and the pull request. A run on several repositories needs it on for all of them.": "工作区文档不属于任何单个仓库：添加的文件、网页、共享云盘、Jira 看板和 MCP 服务器。开启后，SCF 会把其中与任务相关的段落放入智能体的提示词，因此这些内容可能出现在代码和拉取请求中。涉及多个仓库的运行需要所有这些仓库都开启。"
 }

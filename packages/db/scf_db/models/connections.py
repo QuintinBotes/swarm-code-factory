@@ -54,6 +54,11 @@ class RepositoryConnection(WorkspaceScopedModel):
     config: Mapped[dict[str, Any]] = mapped_column(json_type(), default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(default=True, nullable=False)
 
+    @property
+    def workspace_documents(self) -> bool:
+        """Whether its runs may read documents of the whole workspace; no value is no."""
+        return (self.config or {}).get("workspace_documents") is True
+
 
 class MCPConnection(WorkspaceScopedModel):
     """A registered MCP server (spec: MCP Connection Schema).

@@ -169,6 +169,33 @@ def test_a_given_default_branch_is_kept(client: TestClient) -> None:
     assert resp.json()["default_branch"] == "release"
 
 
+def test_workspace_documents_are_off_until_an_admin_turns_them_on(
+    app: FastAPI, client: TestClient, sink: Sink
+) -> None:
+    made = client.post(ROUTE, json={"path": "acme/api"}).json()
+    assert made["workspace_documents"] is False
+    one = f"{ROUTE}/{made['id']}"
+
+    for role in (UserRole.VIEWER, UserRole.MEMBER, UserRole.AGENT_RUNNER):
+        act_as(app, role)
+        assert client.patch(one, json={"workspace_documents": True}).status_code == 403
+    act_as(app, UserRole.ADMIN)
+    assert client.get(one).json()["workspace_documents"] is False
+
+    assert client.patch(one, json={"workspace_documents": True}).status_code == 200
+    # Another change leaves it as it is.
+    assert client.patch(one, json={"default_branch": "x"}).json()["workspace_documents"] is True
+    assert client.patch(one, json={"workspace_documents": False}).status_code == 200
+    assert client.get(one).json()["workspace_documents"] is False
+
+    changes = [e for e in sink.events if "workspace_documents" in e.details]
+    assert [(e.action, e.details["workspace_documents"]) for e in changes] == [
+        ("repository.updated", True),
+        ("repository.updated", False),
+    ]
+    assert {str(e.target_id) for e in changes} == {made["id"]}
+
+
 def test_registering_needs_the_admin_role(app: FastAPI, client: TestClient) -> None:
     act_as(app, UserRole.MEMBER)
     assert client.post(ROUTE, json={"path": "acme/api"}).status_code == 403

@@ -52,10 +52,12 @@ from sqlalchemy import (
     ColumnElement,
     Float,
     Select,
+    and_,
     bindparam,
     case,
     delete,
     func,
+    not_,
     or_,
     select,
     text,
@@ -82,6 +84,7 @@ from scf_db.models import (
     RetrievalWorkspaceStat,
 )
 from scf_db.models.enums import ChunkType as DbChunkType
+from scf_db.models.enums import KnowledgeSourceKind
 from scf_db.models.world import SYNC_ACTOR, WorldDocument
 from scf_knowledge.allowance import scan_pages, scans_used
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
@@ -113,6 +116,7 @@ __all__ = [
     "rebuild_bm25_stats",
     "source_filter",
     "there_at",
+    "workspace_wide",
 ]
 
 # A session factory: anything callable that returns a new ``Session`` (e.g. a
@@ -384,8 +388,26 @@ def source_filter(scope: KnowledgeScope) -> list[ColumnElement[bool]]:
             )
         ]
         repo_match.append(KnowledgeSource.name.in_(list(scope.repos)))
+        if scope.workspace_documents:
+            repo_match.append(workspace_wide())
         where.append(or_(*repo_match))
+    if scope.workspace_documents is False:
+        # Also one that is named after a repository in ``repos``.
+        where.append(not_(workspace_wide()))
     return where
+
+
+def workspace_wide() -> ColumnElement[bool]:
+    """Whether a source belongs to the workspace and to no one repository.
+
+    A repository's files and its issues belong to it; so do the issues of a GitLab project.
+    """
+    tracker = func.coalesce(KnowledgeSource.config["tracker"].as_string(), "")
+    return and_(
+        KnowledgeSource.kind != KnowledgeSourceKind.REPO,
+        KnowledgeSource.repository_connection_id.is_(None),
+        tracker.not_in(("github", "gitlab")),
+    )
 
 
 def in_document(row: Any) -> tuple[int, int, int, str]:

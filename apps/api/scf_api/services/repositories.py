@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from collections.abc import Iterable
 
 import httpx
 from sqlalchemy import select
@@ -234,6 +235,29 @@ def find_repository(
     return row
 
 
+def workspace_documents_allowed(
+    session: Session, workspace_id: uuid.UUID, repos: Iterable[str]
+) -> bool:
+    """Whether a run on ``repos`` may read documents that belong to the whole workspace.
+
+    Every repository must have opted in. One that is not connected has not, and neither has
+    a run without a repository.
+    """
+
+    def opted_in(repo: str) -> bool:
+        connections = session.scalars(
+            select(RepositoryConnection).where(
+                RepositoryConnection.workspace_id == workspace_id,
+                RepositoryConnection.is_active.is_(True),
+                (RepositoryConnection.repo_id == repo) | (RepositoryConnection.name == repo),
+            )
+        ).all()  # the same name can be connected on two hosts
+        return bool(connections) and all(c.workspace_documents for c in connections)
+
+    wanted = set(repos)
+    return bool(wanted) and all(opted_in(repo) for repo in wanted)
+
+
 def update_repository(
     session: Session, workspace_id: uuid.UUID, connection_id: uuid.UUID, patch: RepositoryPatch
 ) -> RepositoryConnection:
@@ -242,6 +266,8 @@ def update_repository(
         row.default_branch = patch.default_branch
     if patch.is_active is not None:
         row.is_active = patch.is_active
+    if patch.workspace_documents is not None:
+        row.config = {**(row.config or {}), "workspace_documents": patch.workspace_documents}
     if "policy_profile_id" in patch.model_fields_set:
         profile = patch.policy_profile_id
         if profile is not None:

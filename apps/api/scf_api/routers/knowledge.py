@@ -86,7 +86,12 @@ from scf_api.schemas.knowledge import (
 from scf_api.schemas.world import DocumentOut
 from scf_api.security.ssrf import SsrfPinnedTransport, assert_safe_url, is_public_host
 from scf_api.services.audit import SqlAuditWriter
-from scf_api.services.context_service import chunk_label, count_tokens, source_label
+from scf_api.services.context_service import (
+    chunk_label,
+    count_tokens,
+    refuse_workspace_document,
+    source_label,
+)
 from scf_api.services.drives import (
     Drive,
     check_address,
@@ -460,6 +465,8 @@ def search(
     scope = KnowledgeScope.model_validate(
         request.scope.model_dump()
         | {"workspace_id": principal.workspace_id, "at": request.at or request.scope.at}
+        # An agent gets those with its run's brief, where the repository decides.
+        | ({"workspace_documents": False} if principal.agent else {})
     )
     if request.require_vector and not svc.vector_configured:
         raise HTTPException(
@@ -1792,6 +1799,8 @@ def document(
     ``at``, the document as SCF had it at that moment (#781).
     """
     found = workspace_source(session, principal.workspace_id, source)
+    if principal.agent:
+        refuse_workspace_document(session, found.id)
     rows: list[RetrievalChunk | RetrievalChunkPast] = []
     for of in passage_tables(at):
         rows += session.scalars(

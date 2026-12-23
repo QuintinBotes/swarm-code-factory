@@ -38,6 +38,8 @@ class RepositoryPatch(BaseModel):
     default_branch: str | None = Field(default=None, min_length=1, max_length=255)
     policy_profile_id: uuid.UUID | None = None
     is_active: bool | None = None
+    #: Let its runs read documents that belong to the whole workspace.
+    workspace_documents: bool | None = None
 
 
 class RepositoryOut(BaseModel):
@@ -52,3 +54,4 @@ class RepositoryOut(BaseModel):
     default_branch: str
     policy_profile_id: uuid.UUID | None
     is_active: bool
+    workspace_documents: bool

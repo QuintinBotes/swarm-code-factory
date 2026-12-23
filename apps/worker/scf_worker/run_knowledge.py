@@ -1,9 +1,10 @@
 """What a governed run's builder is told about its repository (#936).
 
 Before the agent starts, SCF searches the workspace's knowledge index and world model
-for the run's repository and puts what fits the budget in the objective's ``knowledge``
+for the run's repository, and the workspace's own documents when every repository of the
+run opted in, and puts what fits the budget in the objective's ``knowledge``
 context, which the prompt renders as labelled data (ADR-0014). An issue's text chooses the
-search words, so the search never leaves the run's own repository.
+search words, so the search never reaches another repository.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import Any
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.services.context_service import assemble_context
+from scf_api.services.repositories import workspace_documents_allowed
 from scf_api.services.world_service import make_world_service
 from scf_contracts import AgentObjective
 from scf_worker.indexer import build_knowledge_service
@@ -43,6 +45,9 @@ def supply_knowledge(
 ) -> SuppliedKnowledge:
     """Passages, facts and accepted lessons of ``repo`` for ``objective``.
 
+    Documents of the whole workspace come in too when every repository the objective
+    targets opted in.
+
     A run without them is still a valid run, so a failed search does not fail it: the
     status says what went wrong.
     """
@@ -57,6 +62,9 @@ def supply_knowledge(
     )
     try:
         with factory() as session:
+            documents = workspace_documents_allowed(
+                session, workspace_id, [repo, *(t.repo for t in objective.repo_targets)]
+            )
             bundle = assemble_context(
                 session=session,
                 world=make_world_service(session),
@@ -67,6 +75,7 @@ def supply_knowledge(
                 budget_tokens=KNOWLEDGE_BUDGET_TOKENS,
                 template="implementation",
                 only_repo=repo,
+                workspace_documents=documents,
             )
     except Exception as exc:
         logger.exception("no knowledge for a run on %s", repo)
@@ -79,6 +88,7 @@ def supply_knowledge(
             "tokens": bundle.total_tokens,
             "budget_tokens": bundle.budget_tokens,
             "legs": bundle.legs,
+            "workspace_documents": documents,
         },
         [{"source": item.source, "text": item.text} for item in bundle.items],
         [{"kind": ref.kind, "id": ref.id} for ref in bundle.context_refs],
