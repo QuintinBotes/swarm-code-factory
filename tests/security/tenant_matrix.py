@@ -514,7 +514,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/documents/{document_id}": ("WorldDocument",),
     "GET /world/documents/{document_id}/versions": ("WorldDocument",),
     "DELETE /world/documents/{document_id}": ("WorldDocument",),
-    "PUT /world/documents/{document_id}/speakers/{label}": ("WorldDocument",),
+    "PUT /world/documents/{document_id}/speakers/{label}": ("WorldDocument", "=Speaker 1"),
     "POST /world/documents/{document_id}/restore": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/statements": ("WorldDocument",),
     "POST /knowledge/documents/{document_id}/retry": ("WorldDocument",),
