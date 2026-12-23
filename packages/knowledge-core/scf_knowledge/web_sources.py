@@ -29,11 +29,13 @@ from scf_knowledge.text import storable
 
 __all__ = [
     "BOARD_TRACKERS",
+    "DRIVES",
     "WEB_FORMATS",
     "Entry",
     "FeedFetcher",
     "PageFetcher",
     "board_tracker",
+    "drive_kind",
     "parse_feed",
     "parse_json_feed",
     "read_by_fetcher",
@@ -46,6 +48,9 @@ WEB_FORMATS = ("page", "feed", "json_feed")
 
 #: The boards read with the key they were connected with; GitHub's is ``sync.sync_tracker``.
 BOARD_TRACKERS = ("gitlab", "jira")
+
+#: What ``config.connector`` of a shared drive or cloud storage can be (``scf_knowledge.drives``).
+DRIVES = ("webdav", "s3", "notion", "gdrive")
 
 #: The most text one page or entry may be, as for a synced file.
 MAX_PAGE_BYTES = 1_000_000
@@ -79,9 +84,15 @@ def board_tracker(source: KnowledgeSource) -> str | None:
     return found if source.kind == KnowledgeSourceKind.URL and found in BOARD_TRACKERS else None
 
 
+def drive_kind(source: KnowledgeSource) -> str | None:
+    """The kind of shared drive or cloud storage ``source`` is, if it is one (#780)."""
+    found = (source.config or {}).get("connector")
+    return found if source.kind == KnowledgeSourceKind.URL and found in DRIVES else None
+
+
 def read_by_fetcher(source: KnowledgeSource) -> bool:
     """Whether the worker reads ``source`` from its id alone, by a fetcher of its own."""
-    return web_format(source) is not None or board_tracker(source) is not None
+    return any(kind(source) is not None for kind in (web_format, board_tracker, drive_kind))
 
 
 def _short(text: str) -> str:
