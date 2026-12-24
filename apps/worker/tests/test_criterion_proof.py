@@ -159,6 +159,36 @@ def test_a_dotted_unittest_id_is_found_in_the_head_and_proven(tmp_path: Path) ->
     assert results[1].reason == "test_not_in_head: tests.test_gone.GoneTests.test_ok"
 
 
+def test_a_test_named_by_its_line_is_found_in_the_head_and_proven(tmp_path: Path) -> None:
+    """Vitest runs one test as ``path:line``; this runner takes the same form."""
+    line_policy = """repo_id: app\ntests_command: sh -c 'sh "${1%:*}"' sh\n"""
+    work = _work(
+        tmp_path,
+        policy=line_policy,
+        change={
+            "health.txt": "ok\n",
+            "tests/line.sh": "grep -q ok health.txt\n",
+        },
+    )
+    results = prove_criteria(
+        work,
+        base="main",
+        head=_git(work, "rev-parse", BRANCH),
+        criteria=["AC-1", "AC-2"],
+        proof_map={
+            "AC-1": {"tests": ["tests/line.sh:1"]},
+            "AC-2": {"tests": ["tests/gone.sh:7"]},
+        },
+        policy=Policy.model_validate(yaml.safe_load(line_policy)),
+        passed_checks=(),
+        run_id=uuid.uuid4(),
+        workspace_id=WS,
+    )
+
+    assert (results[0].verdict, results[0].reason) == ("proven", None)
+    assert results[1].reason == "test_not_in_head: tests/gone.sh:7"
+
+
 # --------------------------------------------------------------------------- #
 # Criterion 1: tests_command and the one argument the gate appends             #
 # --------------------------------------------------------------------------- #
