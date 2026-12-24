@@ -133,6 +133,28 @@ def test_a_released_version_is_published_only_from_its_tag(
     assert output.read_text() == (f"version={published}\n" if published else "")
 
 
+@pytest.mark.parametrize(
+    ("ref", "mode"),
+    [
+        ("refs/tags/v0.1.0", "--report-only"),
+        ("refs/tags/v0.1.1", "--check"),
+        ("refs/heads/v0.1.0", "--check"),
+        ("refs/heads/main", "--check"),
+    ],
+)
+def test_only_the_first_release_is_let_past_its_unmet_gates(
+    tmp_path: Path, ref: str, mode: str
+) -> None:
+    """#938: the owner's exception is for the tag v0.1.0 and nothing else."""
+    steps = _gate_job("release.yml", "release")["steps"]
+    [run] = [s["run"] for s in steps if "scf-release-readiness" in s.get("run", "")]
+    (tmp_path / "uv").write_text('#!/bin/sh\necho "$@"\n')
+    (tmp_path / "uv").chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "GITHUB_REF": ref}
+    done = subprocess.run(["bash", "-ec", run], env=env, capture_output=True, text=True, check=True)
+    assert f"--bar production {mode} " in done.stdout
+
+
 def test_ci_workflow_lints_commits_and_runs_readiness() -> None:
     text = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "cz check" in text, "ci.yml must lint commit messages with cz check"
