@@ -229,9 +229,8 @@ into it, then uninstall the old release. `helm uninstall` keeps the `forge-specs
 4. **Published packages.** The distributions are now `scf-*` and the web package is
    `@scf/web`. If any `forge-*` distribution was ever published to a package index, publish
    the new name there and deprecate the old one.
-5. **CODEOWNERS.** `.github/CODEOWNERS` names `@service-hive/*` teams; the repository
-   addresses now point at `QuintinBotes/swarm-code-factory`, but the team handles were not
-   changed. Point them at teams that exist in the new owner.
+5. **CODEOWNERS.** Done on 2026-12-24: `.github/CODEOWNERS` names `@QuintinBotes` instead of the
+   `@service-hive/*` teams.
 6. **Generated artifacts.** Regenerate the SBOMs at the next release (`make source-sbom`,
    `make sbom`); `release/sbom/forge-source.cdx.json` keeps its name until then. The recorded
    scanner output and SBOM under `docs/security/evidence/` are snapshots that still list the

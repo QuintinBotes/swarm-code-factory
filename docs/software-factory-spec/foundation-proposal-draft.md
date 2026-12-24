@@ -1,6 +1,7 @@
 # Draft: a foundation sandbox proposal for the Software Factory Specification
 
-**Status: draft, not submitted.** Whether, when and to whom to submit it is the owner's decision.
+**Status: draft, not submitted.** The owner read it on 2026-12-24 and decided not to submit it now.
+Whether, when and to whom to submit it stays the owner's decision.
 Points marked **Awaiting the owner** are open.
 
 - **Foundation:** the Agentic AI Foundation (AAIF), a directed fund of the Linux Foundation.
@@ -29,7 +30,7 @@ Read them again before submitting: the policy changed three times between July a
 |---|---|---|
 | Released under an OSI-approved permissive licence | **Needs an owner action** | SCF and the suite are Apache-2.0. The specification's text is CC BY 4.0, which is not an OSI-approved licence, and its schemas and examples have no stated licence ([ADR-0023](../architecture/adr/0023-specification-licence-and-governance.md)). The policy asks for an OSI-approved licence; the process document also accepts an "open specification" one. Ask the foundation whether CC BY 4.0 text qualifies, and settle the schemas |
 | A working implementation | **Met** with SCF as the reference implementation | SCF runs governed changes and records evidence. The conformance suite (#217) checks a bundle. For the specification alone, the suite is the only code |
-| At least one actively committing maintainer, with a documented intent to grow the contributor base | **Not yet met** | There is one active maintainer. [GOVERNANCE.md](../../GOVERNANCE.md) proposes how a second implementer becomes an editor, but the owner has not adopted it, and no intent to grow the contributor base is recorded |
+| At least one actively committing maintainer, with a documented intent to grow the contributor base | **Not yet met** | There is one active maintainer. [GOVERNANCE.md](../../GOVERNANCE.md) says how a second implementer becomes an editor, but no intent to grow the contributor base is recorded |
 | A written thesis of one to two pages | **Drafted** below | It needs the owner's agreement |
 | Transfer of trademarks and other assets to the Linux Foundation, and adoption of its technical charter | **Needs an owner action** | See "What acceptance would require" |
 | More than half of the Technical Committee in favour, then the Governing Board's approval | **Not yet met** | Follows a submission |
@@ -37,7 +38,8 @@ Read them again before submitting: the policy changed three times between July a
 ## What acceptance would require the owner to give up
 
 - **Trademarks.** Any trademark in the contributed project's name is transferred to the Linux
-  Foundation. No registration or search is recorded in this repository. **Awaiting the owner.**
+  Foundation. No registration or search is recorded in this repository. The search is put off until
+  the owner decides to submit.
 - **Project assets.** Repository ownership moves to the Linux Foundation, or its IT team gets
   administrative control. It also gets administrative access to the project's website and official
   social accounts, if there are any.
@@ -58,7 +60,8 @@ documented production use by at least two unaffiliated organisations, and commit
 organisations in the last six months. The README must say that Sandbox status is not an endorsement.
 A declined proposal can be made again after three months.
 
-The owner has not yet confirmed reading this section; ADR-0023 records it when they do.
+The owner confirmed reading this on 2026-12-24
+([ADR-0023](../architecture/adr/0023-specification-licence-and-governance.md)).
 
 ## Thesis
 
