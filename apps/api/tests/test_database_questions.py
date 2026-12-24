@@ -1392,9 +1392,10 @@ def _stalling(target: Login) -> Iterator[tuple[Login, threading.Event]]:
 
 
 def test_a_server_that_stops_answering_holds_nothing_up(site: Site, monkeypatch) -> None:
-    monkeypatch.setattr("scf_api.services.database_query.SECONDS", 2.0)
+    monkeypatch.setattr("scf_api.services.database_query.SECONDS", 5.0)
     with _stalling(site.shop.reader) as (login, stalled):
-        admin = site.client()
+        # Both apps are built first: that is slow, and must not use up the question's time.
+        admin, other = site.client(), site.client()
         made = admin.post("/world/databases", json=site.body(login))
         assert made.status_code == 201, made.text
         url = f"/world/databases/{made.json()['id']}"
@@ -1413,13 +1414,13 @@ def test_a_server_that_stops_answering_holds_nothing_up(site: Site, monkeypatch)
             asked = pool.submit(admin.post, f"{url}/ask", json=_question(site.shop))
             assert reached.wait(10)
             # Another question is told to wait, and an admin can remove the database meanwhile.
-            busy = site.client().post(f"{url}/ask", json=_question(site.shop))
+            busy = other.post(f"{url}/ask", json=_question(site.shop))
             assert (busy.status_code, "Someone else" in busy.text) == (409, True)
-            assert site.client().delete(url).status_code == 204
+            assert other.delete(url).status_code == 204
             assert not asked.done()
             answer = asked.result(timeout=20)
-            assert time.monotonic() - started < 6
-    assert (answer.status_code, "longer than 2 seconds" in answer.text) == (422, True)
+            assert time.monotonic() - started < 9
+    assert (answer.status_code, "longer than 5 seconds" in answer.text) == (422, True)
     assert [result for result, _ in site.audited("asked")] == ["failure"]
 
 
