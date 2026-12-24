@@ -1,7 +1,7 @@
 # 0023. Licence and governance of the Software Factory Specification
 
-**Status:** Accepted for the licence. Governance and the foundation proposal await the owner.
-**Date:** 2026-12-22
+**Status:** Accepted
+**Date:** 2026-12-22; governance and the foundation proposal decided 2026-12-24
 
 ## Context
 
@@ -24,17 +24,20 @@ The owner decided the licence on 2026-11-15 (roadmap section 3a, decision 17):
 
 ADR-0010 is unaffected: it covers what SCF takes in from other systems.
 
+On 2026-12-24 the owner also decided:
+
+- **Governance of the specification.** `GOVERNANCE.md` is adopted as it was proposed.
+- **The foundation proposal.** The owner has read
+  `docs/software-factory-spec/foundation-proposal-draft.md`, including what acceptance would mean
+  giving up. It is not submitted now. Whether, when and to which foundation to submit it stays the
+  owner's decision.
+- **A trademark search** on any name to be transferred is put off until the owner decides to submit.
+  The owner would arrange it.
+
 ## Open, awaiting the owner
 
 - **The licence of the specification's schemas, requirement index and examples.** The decision names
   none. The specification says so, and nothing in the tree implies one.
-- **Governance of the specification.** `GOVERNANCE.md` is a draft. It describes who decides today and
-  marks each choice the owner has yet to make.
-- **The foundation proposal.** `docs/software-factory-spec/foundation-proposal-draft.md` is a draft.
-  Whether and when to submit it, and to which foundation, is the owner's decision.
-- **That the owner has read the proposal draft**, including what acceptance would mean giving up:
-  not yet confirmed. Record the date here when it is.
-- **A trademark search** on any name to be transferred: not done, and nobody is assigned to it.
 
 ## The name
 

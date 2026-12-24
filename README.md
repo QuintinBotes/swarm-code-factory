@@ -247,7 +247,7 @@ Full docs index: **[`docs/`](./docs/README.md)**.
 - [Platform specification](./docs/SCF_SPEC.md) — the full SCF spec.
 - [Software Factory Specification v0.1](./docs/software-factory-spec/v0.1/spec.md) —
   the open "work item in, attested change out" contract, its levels and evidence format
-  (draft for comment). Its text is CC BY 4.0; [GOVERNANCE.md](./GOVERNANCE.md) (draft)
+  (draft for comment). Its text is CC BY 4.0; [GOVERNANCE.md](./GOVERNANCE.md)
   says who decides changes to it.
 - [Security policy](./SECURITY.md) and the
   [threat model](./docs/security/threat-model.md).

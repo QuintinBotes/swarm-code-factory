@@ -41,7 +41,7 @@ def test_code_of_conduct_is_contributor_covenant() -> None:
     assert "Contributor Covenant" in text
 
 
-def test_governance_says_who_decides_the_specification_and_what_is_still_open() -> None:
+def test_governance_says_who_decides_the_specification() -> None:
     text = _read("GOVERNANCE.md")
     for section in (
         "Who decides",
@@ -53,5 +53,10 @@ def test_governance_says_who_decides_the_specification_and_what_is_still_open() 
         _, heading, body = text.partition(f"\n## {section}\n")
         assert heading, f"GOVERNANCE.md has no section {section!r}"
         assert body.partition("\n## ")[0].strip(), f"section {section!r} is empty"
-    # A draft: the choices the owner has not made are marked, never stated as rules.
-    assert "**Status: draft.**" in text and "**Awaiting the owner:**" in text
+    assert "Awaiting the owner" not in text
+
+
+def test_codeowners_names_no_placeholder_team() -> None:
+    text = _read(".github/CODEOWNERS")
+    assert "@QuintinBotes" in text
+    assert "@service-hive/" not in text

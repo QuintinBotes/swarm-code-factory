@@ -1,7 +1,6 @@
 # Governance of the Software Factory Specification
 
-**Status: draft.** Every line marked **Awaiting the owner** is a proposal, not a rule. The rest
-describes how things work today.
+**Status: adopted by the owner on 2026-12-24.**
 
 This document covers the [Software Factory Specification](./docs/software-factory-spec/v0.1/spec.md)
 and its conformance suite. Changes to SCF's code follow [CONTRIBUTING.md](./CONTRIBUTING.md).
@@ -16,8 +15,7 @@ from, and no other implementation is known.
 
 A named second implementer would change that (see below).
 
-**Awaiting the owner:** whether anyone else holds a vote before then, and who decides when the owner
-is unavailable.
+Until then nobody else holds a vote. When the owner is unavailable, decisions wait.
 
 ## How a change is proposed and reviewed
 
@@ -28,8 +26,8 @@ is unavailable.
 3. The change is reviewed in public on the pull request. The owner accepts or declines it there and
    gives the reason.
 
-**Awaiting the owner:** a minimum comment period. Proposed: 14 days for a change that adds, removes
-or tightens a requirement, and none for a correction.
+A change that adds, removes or tightens a requirement stays open for comments for at least 14 days.
+A correction has no minimum.
 
 ## How a version is published
 
@@ -40,14 +38,11 @@ correct a typographical error. While the major version is 0, any version may cha
 The owner publishes a version by merging its directory, with its schemas and a suite that passes the
 version's own examples.
 
-**Awaiting the owner:** what version 1.0 requires. Proposed: two independent implementations with a
-published passing report.
+Version 1.0 requires two independent implementations, each with a published passing report.
 
 ## How a second implementer gains a say
 
 Anyone may propose and review changes today, and no contribution is weighed by employer.
-
-**Awaiting the owner:** everything below is proposed.
 
 - An implementer qualifies by publishing an evidence bundle from a system that shares no code with
   SCF, and a report in which the suite passes it at some level.
@@ -59,5 +54,4 @@ Anyone may propose and review changes today, and no contribution is weighed by e
 
 By a pull request that the owner merges, open for review like a change to the specification.
 
-**Awaiting the owner:** once there is a second editor, whether a change to this document needs that
-editor's agreement too. Proposed: yes.
+Once there is a second editor, a change to this document needs the agreement of every editor too.
