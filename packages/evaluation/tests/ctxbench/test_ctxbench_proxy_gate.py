@@ -9,7 +9,8 @@ from typing import Any
 import pytest
 
 from scf_eval.ctxbench.bank import load_bank
-from scf_eval.ctxbench.gate import ACCEPTANCE, FLOOR, Bar, gate_live, gate_proxy
+from scf_eval.ctxbench.gate import ACCEPTANCE, FLOOR, Bar, GateResult, ScoreBar, gate_proxy
+from scf_eval.ctxbench.gate import gate_live as _gate_live
 from scf_eval.ctxbench.proxy import ProxyError, evidence_matches, proxy_json, run_proxy
 
 BANK = load_bank(subject="acme-example/quayline")
@@ -130,17 +131,31 @@ def _live(score: float, hallucination: float, p50: float | None, **top: Any) -> 
         "tokens_p50": p50,
         "verdicts": dict.fromkeys(QUESTIONS, "C/C/C"),
     }
-    summary = {"kind": "ctxbench-live", "content_hash": "h", "valid": True, "questions": QUESTIONS}
+    summary = {"kind": "ctxbench-live", "content_hash": "h", "corpus_hash": "c"}
+    summary |= {"valid": True, "questions": QUESTIONS}
     return {**summary, "arms": {"forge": arm}, **top}
 
 
-@pytest.mark.parametrize(
-    ("half_points", "bar", "exit_code"),
-    [(154, FLOOR, 1), (155, FLOOR, 0), (165, ACCEPTANCE, 1), (166, ACCEPTANCE, 0)],
-)
-def test_gate_live_compares_the_score_unrounded(half_points: int, bar: Bar, exit_code: int) -> None:
-    # 90 asks: 165/180 is 27.5/30, which rounds to 0.92 and still misses the bar
-    assert gate_live(_live(half_points / 180, 0.0, 17_000), bar=bar).exit_code == exit_code
+SCORE_BAR = ScoreBar(0.8, 0.85, 1, "h", "c", "0123abc", "a-model", "2026-01-02")
+
+
+def gate_live(summary: dict[str, Any], **kwargs: Any) -> GateResult:
+    return _gate_live(summary, **{"score_bar": SCORE_BAR, **kwargs})
+
+
+@pytest.mark.parametrize(("half_points", "exit_code"), [(143, 1), (144, 0), (145, 0)])
+def test_gate_live_compares_the_score_unrounded(half_points: int, exit_code: int) -> None:
+    # 143/180 rounds to 0.79 and 144/180 is the bar itself
+    assert gate_live(_live(half_points / 180, 0.0, 17_000)).exit_code == exit_code
+
+
+def test_gate_live_passes_nothing_without_a_bar_for_this_bank_and_corpus() -> None:
+    good = _live(1.0, 0.0, 17_000)
+    assert "no score bar" in gate_live(good, score_bar=None).reasons[0]
+    for changed in ({"content_hash": "x"}, {"corpus_hash": "x"}):
+        result = gate_live({**good, **changed})
+        assert result.exit_code == 2
+        assert "must be set again" in result.reasons[0]
 
 
 @pytest.mark.parametrize(
@@ -162,7 +177,7 @@ def test_gate_live_hallucination_and_token_limits(
 
 
 def test_gate_live_floor_baseline_and_invalid() -> None:
-    floor_miss = gate_live(_live(0.85, 0.08, 18_000), bar=FLOOR)
+    floor_miss = gate_live(_live(0.79, 0.08, 18_000), bar=FLOOR)
     assert floor_miss.exit_code == 1
     assert len(floor_miss.reasons) == 3
     regressed = gate_live(_live(0.88, 0.05, 17_000), baseline=_live(0.94, 0.05, 17_000))

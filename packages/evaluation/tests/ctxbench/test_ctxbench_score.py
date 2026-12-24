@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from scf_eval.ctxbench import gate
 from scf_eval.ctxbench.bank import load_bank
 from scf_eval.ctxbench.report import build_summary, render_markdown
 from scf_eval.ctxbench.score import GradedAsk, ask_score, hallucinated, summarize
@@ -104,7 +106,10 @@ def test_summary_and_markdown_hold_numbers_and_verdicts_only() -> None:
     assert "published" not in markdown
 
 
-def test_summary_and_report_state_what_was_measured() -> None:
+def test_summary_and_report_state_what_was_measured(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(gate, "SCORE_BAR_PATH", tmp_path / "live-bar.json")
     summary = build_summary(_rows("forge", "correct"), bank=BANK, run=RUN)
     stamps = ("lane", "content_hash", "corpus_hash", "commit", "embedder")
     assert {k: summary[k] for k in stamps} == {

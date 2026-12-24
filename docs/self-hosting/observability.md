@@ -134,7 +134,7 @@ previous call plus its output, not the whole re-sent conversation, so it grows
 with what a run reads and writes rather than with the square of its calls; past
 80% of it the model is asked to wrap up and finish. A run also stops after
 `SCF_AGENT_MAX_ITERATIONS` tool turns (40 by default; `max_iterations` in the
-default branch's `.forge/policy.yaml` overrides it for one repository). Turns
+default branch's `.scf/policy.yaml` overrides it for one repository). Turns
 are not cost, which the token budget and the run time limit already bound, so
 the cap only stops a run that never finishes. With two turns left the model is
 asked to commit and finish. A run stopped by either limit before `finish` still

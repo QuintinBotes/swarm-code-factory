@@ -553,7 +553,7 @@ ran in as `agent_run.sandbox_kind`.
 ### Toolchain images
 
 A container sandbox runs one curated image (`deploy/sandbox/`), chosen by the
-`languages` in the repository's `.forge/policy.yaml`. When the policy names none,
+`languages` in the repository's `.scf/policy.yaml`. When the policy names none,
 the image is chosen by the repository's root files (`package.json`, `go.mod`,
 `Cargo.toml`, `*.sln`/`*.csproj`):
 

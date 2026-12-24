@@ -1,12 +1,13 @@
 """Gates over a live summary or a proxy result: exit 0 pass, 1 fail, 2 invalid.
 
-The live bar (spec J §2.4.1): J is accepted at score >= 0.92, hallucination
-<= 5.6% and p50 tokens <= 17.8k in two consecutive live runs
-(:data:`ACCEPTANCE`); a CI run fails under the hard floor 0.86 / 7% / 17.8k
-(:data:`FLOOR`). The figures are compared as they are, never rounded to the
-published precision: on 90 asks 165/180 (0.9167) misses the bar and
-166/180 meets it. A run also fails when its score falls more than ``noise``
-(0.05, lore's noise level) below a committed baseline. The proxy fails when
+The live score is held to one committed bar, ``live-bar.json`` beside this file
+(:func:`load_score_bar`), stored with the baseline it was derived from. Until the
+owner has confirmed one (#249) there is no file and no live run passes; a bar
+from another question set or corpus has to be set again. Hallucination and p50
+tokens keep spec J's figures: at most 5.6% (:data:`ACCEPTANCE`) or 7%
+(:data:`FLOOR`), and 17.8k. The figures are compared as they are, never rounded
+to the published precision. A run also fails when its score falls more than
+``noise`` (0.05) below a given baseline run. The proxy fails when
 any question's evidence hit goes from true to false, or when p50 bundle tokens
 rise more than 10% over the baseline; a baseline from another bank or corpus
 is invalid. It also holds p50 to :data:`TOKENS_P50_CEILING`, but a proxy bundle
@@ -20,8 +21,10 @@ baseline without the arm's score or taken on another bank.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
 __all__ = [
@@ -31,8 +34,10 @@ __all__ = [
     "TOKENS_P50_CEILING",
     "Bar",
     "GateResult",
+    "ScoreBar",
     "gate_live",
     "gate_proxy",
+    "load_score_bar",
 ]
 
 ASKS_PER_QUESTION = 3
@@ -42,13 +47,42 @@ TOKENS_P50_CEILING = 17_800
 
 @dataclass(frozen=True)
 class Bar:
-    min_score: float
     max_hallucination: float
     max_tokens_p50: int
 
 
-ACCEPTANCE = Bar(min_score=0.92, max_hallucination=0.056, max_tokens_p50=TOKENS_P50_CEILING)
-FLOOR = Bar(min_score=0.86, max_hallucination=0.07, max_tokens_p50=TOKENS_P50_CEILING)
+ACCEPTANCE = Bar(max_hallucination=0.056, max_tokens_p50=TOKENS_P50_CEILING)
+FLOOR = Bar(max_hallucination=0.07, max_tokens_p50=TOKENS_P50_CEILING)
+
+SCORE_BAR_PATH = Path(__file__).with_name("live-bar.json")
+
+
+@dataclass(frozen=True)
+class ScoreBar:
+    """The lowest passing score, and the baseline it was derived from."""
+
+    min_score: float
+    baseline_score: float
+    baseline_runs: int
+    content_hash: str
+    corpus_hash: str
+    commit: str
+    model: str
+    date: str
+
+    def __str__(self) -> str:
+        return (
+            f"score bar {self.min_score} from baseline {self.baseline_score}"
+            f" ({self.baseline_runs} run(s), {self.model}, commit {self.commit}, {self.date})"
+        )
+
+
+def load_score_bar() -> ScoreBar | None:
+    """The committed bar, or ``None`` while none is set."""
+    if not SCORE_BAR_PATH.exists():
+        return None
+    return ScoreBar(**json.loads(SCORE_BAR_PATH.read_text(encoding="utf-8")))
+
 
 _EXIT = {"pass": 0, "fail": 1, "invalid": 2}
 
@@ -70,12 +104,13 @@ def _verdict(failures: list[str]) -> GateResult:
 def gate_live(
     summary: Mapping[str, Any],
     *,
+    score_bar: ScoreBar | None,
     bar: Bar = FLOOR,
     baseline: Mapping[str, Any] | None = None,
     arm: str = "forge",
     noise: float = 0.05,
 ) -> GateResult:
-    """Gate ``summary.json``'s ``arm`` against ``bar`` and an optional baseline summary."""
+    """Gate ``summary.json``'s ``arm`` against the bars and an optional baseline summary."""
     if not summary.get("valid"):
         return GateResult("invalid", ("the run has invalid asks",))
     figures = (summary.get("arms") or {}).get(arm)
@@ -86,6 +121,15 @@ def gate_live(
     if not expected or asks != dict.fromkeys(expected, ASKS_PER_QUESTION):
         reason = f"the {arm} arm does not cover every question with {ASKS_PER_QUESTION} asks"
         return GateResult("invalid", (reason,))
+    if score_bar is None:
+        return GateResult("invalid", ("no score bar is set yet (#249)",))
+    for name, key, taken_on in (
+        ("question set", "content_hash", score_bar.content_hash),
+        ("corpus", "corpus_hash", score_bar.corpus_hash),
+    ):
+        if summary.get(key) != taken_on:
+            reason = f"the score bar was set on another {name}: it must be set again"
+            return GateResult("invalid", (reason,))
     base = None
     if baseline is not None:
         base = ((baseline.get("arms") or {}).get(arm) or {}).get("score")
@@ -97,8 +141,8 @@ def gate_live(
     failures = []
     # shortcut: summary.json holds four decimals, which cannot flip a comparison on a bank
     # under 100 questions (the first is at 113); store more decimals before gating a larger one.
-    if score < bar.min_score:
-        failures.append(f"score {score:.4f} below {bar.min_score}")
+    if score < score_bar.min_score:
+        failures.append(f"score {score:.4f} below {score_bar.min_score}")
     if hallucination > bar.max_hallucination:
         failures.append(f"hallucination {hallucination:.2%} above {bar.max_hallucination:.1%}")
     if figures["tokens_p50"] > bar.max_tokens_p50:

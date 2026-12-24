@@ -48,6 +48,16 @@ def test_missing_required_env_skips_without_running(tmp_path: Path) -> None:
     assert not marker.exists()  # command must NOT have run
 
 
+def test_a_live_gate_is_red_when_a_test_skipped() -> None:
+    def run(summary: str) -> Status:
+        check = {"run": f"echo '{summary}'", "required_env": ["SCF_X"]}
+        return run_command_check(check, timeout_seconds=30, env={**os.environ, "SCF_X": "1"})[0]
+
+    assert run("1 passed, 2 skipped in 0.1s") is Status.RED
+    assert run("2 skipped in 0.1s") is Status.RED
+    assert run("3 passed, 7 deselected in 0.1s") is Status.GREEN
+
+
 def test_command_timeout_is_red() -> None:
     status, detail = run_command_check(
         {"run": f'{sys.executable} -c "import time; time.sleep(10)"'},

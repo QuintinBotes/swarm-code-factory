@@ -649,10 +649,18 @@ def _cmd_report(args: argparse.Namespace, env: Mapping[str, str]) -> int:
 
 
 def _cmd_gate(args: argparse.Namespace) -> int:
-    from scf_eval.ctxbench.gate import ACCEPTANCE, FLOOR, GateResult, gate_live, gate_proxy
+    from scf_eval.ctxbench.gate import (
+        ACCEPTANCE,
+        FLOOR,
+        GateResult,
+        gate_live,
+        gate_proxy,
+        load_score_bar,
+    )
 
     path = Path(args.path)
     target = path / "summary.json" if path.is_dir() else path
+    score_bar = None
     try:
         data = json.loads(target.read_text(encoding="utf-8"))
         baseline = (
@@ -662,13 +670,16 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             result = gate_proxy(data, baseline=baseline)
         elif data.get("kind") == "ctxbench-live":
             bar = ACCEPTANCE if args.bar == "acceptance" else FLOOR
-            result = gate_live(data, bar=bar, baseline=baseline)
+            score_bar = load_score_bar()
+            result = gate_live(data, score_bar=score_bar, bar=bar, baseline=baseline)
         else:
             result = GateResult("invalid", (f"{target} is not a ctxbench result",))
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         # unreadable, or a result or baseline of another shape: never a pass or a bar miss
         result = GateResult("invalid", (f"cannot read the result or baseline: {exc!r}",))
     print(f"gate: {result.status}")
+    if score_bar is not None:
+        print(f"  {score_bar}")
     for reason in result.reasons:
         print(f"  {reason}")
     return result.exit_code
@@ -721,7 +732,9 @@ def add_parsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> Non
     gate = csub.add_parser("gate", help="exit 0 pass, 1 fail, 2 invalid")
     gate.add_argument("path", help="a run directory or proxy-result.json")
     gate.add_argument("--baseline", default=None)
-    gate.add_argument("--bar", choices=("floor", "acceptance"), default="floor")
+    gate.add_argument(
+        "--bar", choices=("floor", "acceptance"), default="floor", help="which hallucination limit"
+    )
 
 
 def _dispatch(args: argparse.Namespace, env: Mapping[str, str]) -> int:

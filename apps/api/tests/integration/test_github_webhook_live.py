@@ -43,7 +43,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.live_github]
 
 
 def _require(name: str) -> str:
-    val = os.environ.get(name)
+    val = getenv(name)
     if not val:
         pytest.skip(
             f"live GitHub creds absent — set {name} to run the live webhook lane; "

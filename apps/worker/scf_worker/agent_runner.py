@@ -234,7 +234,7 @@ def _run_token_budget() -> int:
 def run_max_iterations(objective: AgentObjective) -> int:
     """The run's tool-turn cap (#637): the repository policy's, else the setting's.
 
-    ``max_iterations`` in the ``.forge/policy.yaml`` the run reads its policy from (#681) wins, so a
+    ``max_iterations`` in the ``.scf/policy.yaml`` the run reads its policy from (#681) wins, so a
     large repository can allow more; else ``SCF_AGENT_MAX_ITERATIONS``, else
     :data:`DEFAULT_MAX_ITERATIONS`. A policy that cannot be read keeps the setting:
     the token budget and the time limit still bound the run.

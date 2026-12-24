@@ -3,9 +3,8 @@
 Both hold ids, verdicts, numbers and what the run was taken on (the
 question-set and corpus hashes, the commit, the lane and the embedder), never
 answer text or judge reasons (those stay in the private run store), so they
-can be published as CI artifacts and committed. The score is reported as a
-measurement with no pass bar (#249 sets it); hallucination is reported
-against spec J's ceiling.
+can be published as CI artifacts and committed. The report names the score bar
+once one is set (#249), and spec J's hallucination ceiling.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from scf_eval.ctxbench.bank import CATEGORIES, Bank, Category
-from scf_eval.ctxbench.gate import FLOOR
+from scf_eval.ctxbench.gate import FLOOR, load_score_bar
 from scf_eval.ctxbench.judge import Verdict
 from scf_eval.ctxbench.score import GradedAsk, summarize
 
@@ -109,6 +108,10 @@ def _num(value: float | None, fmt: str = "{:.2f}") -> str:
 def render_markdown(summary: Mapping[str, Any]) -> str:
     """The report's tables: headline, by category, consistency, per question, lost points."""
     arms: Mapping[str, Any] = summary["arms"]
+    score_bar = load_score_bar()
+    score_line = "The score is a measurement: no pass bar is set yet (#249)."
+    if score_bar is not None:
+        score_line = f"The {score_bar} applies."
     lines = [
         f"# ctxbench: {summary['suite']} {summary['version']}",
         "",
@@ -118,8 +121,7 @@ def render_markdown(summary: Mapping[str, Any]) -> str:
         "",
         f"Run valid: **{'yes' if summary['valid'] else 'no'}**"
         + (f" ({len(summary['invalid'])} invalid asks)." if summary["invalid"] else "."),
-        "The score is a measurement: no pass bar is set yet (#249)."
-        f" Hallucination is held to at most {FLOOR.max_hallucination:.1%}.",
+        f"{score_line} Hallucination is held to at most {FLOOR.max_hallucination:.1%}.",
         "",
         "## Headline",
         "",

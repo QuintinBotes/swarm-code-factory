@@ -75,7 +75,7 @@ x-python-env: &python-env
   # explicitly and allowed only in development (#184). The worker image has only
   # Python, so a repository that needs Node, Rust, Go or .NET uses the container
   # tier through docker-proxy below: set SCF_SANDBOX_KIND=container, or
-  # `sandbox: {isolation: container}` in its .forge/policy.yaml, after
+  # `sandbox: {isolation: container}` in its .scf/policy.yaml, after
   # `make dev-sandbox-images` (#598).
   SCF_SANDBOX_KIND: ${SCF_SANDBOX_KIND:-${FORGE_SANDBOX_KIND:-worktree}}
   SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:-dev-only-insecure-secret-change-me-0123456789abcdef}}

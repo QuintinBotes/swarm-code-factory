@@ -124,5 +124,9 @@ without `ANTHROPIC_API_KEY`. When it is run, record here the score and the hallu
 the agent and judge models, the date and the number of runs; `report` writes the full tables to the
 run directory.
 
-The pass bar for the score is not set: it is the subject of #249, which sets it from this baseline.
+The pass bar for the score is not set: #249 sets it from this baseline, once the owner has confirmed
+the number. Until then `scf-cli ctxbench gate` answers "invalid" for every live run, never "pass".
+The bar goes in `packages/evaluation/scf_eval/ctxbench/live-bar.json` with `min_score`,
+`baseline_score`, `baseline_runs`, `content_hash`, `corpus_hash`, `commit`, `model` and `date`. A
+run on another question set or corpus is refused until the bar is set again.
 Hallucination is held to at most 7% and the p50 context to at most 17,800 tokens (spec J §2.4).
