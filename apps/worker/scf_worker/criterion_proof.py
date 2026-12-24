@@ -16,6 +16,7 @@ Anything else, including an error, leaves the criterion unproven with its reason
 from __future__ import annotations
 
 import functools
+import re
 import shlex
 import subprocess  # nosec B404  # runs the declared test command as an argv list, never a shell
 import time
@@ -168,8 +169,9 @@ def _test_paths(test: str) -> list[str]:
 
     A pytest id is a path (``tests/test_a.py::test_b``). A dotted unittest id
     (``tests.test_a.ATests.test_b``) lives in the module its longest prefix names.
+    Vitest and others name a test by its line (``src/a.test.ts:12``).
     """
-    path = test.split("::")[0]
+    path = re.sub(r"(:\d+)+$", "", test.split("::")[0])
     if "/" in path or path.endswith(".py") or "." not in path:
         return [path]
     parts = path.split(".")
