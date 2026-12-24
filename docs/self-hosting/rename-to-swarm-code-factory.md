@@ -9,7 +9,8 @@ The rename changed names in the source tree, and moved the default published ima
 (see [Images](#if-you-run-a-deployment)). It changed no other behaviour, and every name that
 a running deployment, stored data or another system depends on was kept. **Once the images are
 published at the new location, an existing deployment keeps working with its current `.env`,
-database, secrets and dashboards.**
+database, secrets and dashboards.** One exception: the production Compose files need
+`SCF_SECRET_KEY`, and `deploy/docker-compose.yml` also `SCF_PUBLIC_URL`, under these names.
 
 The rename was done by `scripts/rename_project.py`. Every place the old name remains is listed,
 with its reason, in `tests/rename_allowlist.toml`, and `tests/test_rename_allowlist.py` fails
@@ -156,8 +157,10 @@ kept, and a later change will need a migration or a staged rollout.
 6. **Log queries.** Queries or alerts that filter on a logger name starting with `forge_`
    need `scf_`.
 
-Leave your database, your GitHub secrets and your dashboards as they are. Your `.env` keeps
-working until 0.2.0; rename its keys before then (see below).
+Leave your database, your GitHub secrets and your dashboards as they are. In the `.env` of a
+production Compose install, rename `FORGE_SECRET_KEY` to `SCF_SECRET_KEY` and `FORGE_PUBLIC_URL`
+to `SCF_PUBLIC_URL` now: Compose stops with a message naming the one that is missing. Your other
+old names keep working until 0.2.0; rename them before then (see below).
 
 ### Helm
 
@@ -478,7 +481,7 @@ reason, and the rename check fails on any other use.
 
 | Alias | Read since | Removed in | What to do |
 |---|---|---|---|
-| Every `FORGE_X` environment variable, read as a fallback for `SCF_X` (#595) | 0.1.0 | 0.2.0 | Rename your keys: `scf-cli admin migrate-env <file>` |
+| Every `FORGE_X` environment variable, read as a fallback for `SCF_X` (#595) | 0.1.0 | 0.2.0 | Rename your keys: `scf-cli admin migrate-env <file>`. The production Compose files already need `SCF_SECRET_KEY` and `SCF_PUBLIC_URL` |
 | `.forge/policy.yaml` and `.forge/policy.tests.yaml`, read when the repository has no `.scf/` policy | 0.1.0 | 0.2.0 | `git mv .forge .scf` in each governed repository |
 | The `forge:run` issue label, accepted next to `scf:run` while the connection's label is the default | 0.1.0 | 0.2.0 | Rename the label in your tracker to `scf:run` |
 | The `forge:run:<id>` comment marker, recognised on comments SCF wrote before the rename | 0.1.0 | 0.2.0 | Nothing; old comments stop being recognised as SCF's own |
@@ -517,11 +520,14 @@ scripts (`scripts/lib/scf-env.sh`).
 ### Moving to the `SCF_*` names
 
 The code, the Compose files, the Helm chart, the example env files and the docs now use the
-`SCF_*` names. Nothing has to change on the day you upgrade; do these before 0.2.0.
+`SCF_*` names. On the day you upgrade, only a production Compose install has something to
+change (step 1); do the rest before 0.2.0.
 
 1. **Docker Compose.** Run `scf-cli admin migrate-env deploy/.env` (and on any other env file
-   you pass with `--env-file`). Until then the Compose files read `${SCF_X:-${FORGE_X:-default}}`,
-   so an old `.env` keeps working. Image build arguments are read the same way.
+   you pass with `--env-file`). The production files stop until `SCF_SECRET_KEY`, and in
+   `deploy/docker-compose.yml` also `SCF_PUBLIC_URL`, are set under these names. For every other
+   variable the Compose files read `${SCF_X:-${FORGE_X:-default}}` until 0.2.0, so the old name
+   keeps working. Image build arguments are read the same way.
 2. **Helm, values.** A `secrets.data.FORGE_X` key in your values file or `--set` is written to
    the Secret as `SCF_X` and wins over the chart's default, so an old values file keeps working.
    Rename the keys when convenient.
