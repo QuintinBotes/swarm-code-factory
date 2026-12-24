@@ -145,7 +145,7 @@ jobs:
           pnpm --filter @scf/web build
           pnpm --filter @scf/web test
 
-      # --- The automated PRODUCTION readiness meta-gate (blocking) --- #
+      # --- The automated PRODUCTION readiness meta-gate (blocking, but for v0.1.0) --- #
       # May legitimately exit 1 until every production gate is green/attested
       # (e.g. the human pentest). The workflow surfaces the report either way.
       - name: Source SBOM (feeds G-SEC-EVIDENCE)
@@ -153,8 +153,13 @@ jobs:
           curl -sSfL https://raw.githubusercontent.com/anchore/syft/main/install.sh \
             | sudo sh -s -- -b /usr/local/bin
           make source-sbom
-      - name: Release readiness (production, blocking)
-        run: uv run scf-release-readiness --bar production --check --out RELEASE_READINESS.md
+      # Owner decision, 2026-12-24 (#938): v0.1.0 is an early version and is published with its
+      # unmet gates in the attached report. Every other version is still stopped here.
+      - name: Release readiness (production, blocking except for v0.1.0)
+        run: |
+          mode=--check
+          if [ "$GITHUB_REF" = refs/tags/v0.1.0 ]; then mode=--report-only; fi
+          uv run scf-release-readiness --bar production "$mode" --out RELEASE_READINESS.md
 
       # Here, so that a release without notes stops before anything is published.
       - name: Release notes (this version's CHANGELOG section)

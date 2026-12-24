@@ -31,7 +31,7 @@ turn a written work item into a pull request, with people deciding at the gates.
 - **Everything is on record.** Each run keeps its steps, costs, checks and decisions, and
   the audit log is append-only. SCF signs a statement about each change it attests, which
   you can check without SCF.
-- **It works with what you have.** Code on GitHub. Issues from GitHub, GitLab, Jira,
+- **It works with what you have.** Code on GitHub or GitLab. Issues from GitHub, GitLab, Jira,
   Linear, Asana, monday.com, ClickUp and Trello, or SCF's own board. Agents and people can
   search your code and documents, and an admin can connect a PostgreSQL database to ask
   questions about, read-only.
@@ -68,13 +68,15 @@ release and are not on PyPI.
 
 ### Known limits
 
-- **Not ready for production.** `RELEASE_READINESS.md`, attached to the release, lists each
-  release check and its result. No outside party has tested SCF, and it has not run for
-  weeks with many teams on it.
+- **Not ready for production.** This version was published before its release checks were
+  met. `RELEASE_READINESS.md`, attached to the release, lists each check and its result. No
+  outside party has tested SCF, and it has not run for weeks with many teams on it.
 - **Settings, the API and the database may still change** in any 0.x release.
 - **Connections to outside services are tested mostly against stand-ins.** Try GitHub, your
   issue tracker, Slack, your identity provider and your model provider with a test
-  repository or account first. GitLab as the place where your code lives is not finished.
+  repository or account first. GitLab as the place where your code lives has never been
+  tried against a real GitLab, and does less than GitHub; see
+  [GitLab as a code host](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/integrations/gitlab.md).
 - **Only the container sandbox is tested.** The gVisor and Firecracker options exist, but
   no test on the real thing backs them. The `worktree` option isolates nothing and is for
   development only.

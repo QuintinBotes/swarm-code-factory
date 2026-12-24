@@ -10,16 +10,12 @@ It needs no secrets: it uses the token GitHub gives each run.
 
 ## 1. Before the tag
 
-1. **The readiness check must be able to pass.** The step *Release readiness (production,
-   blocking)* stops every release until all checks in
-   [`release/gates.yaml`](../../release/gates.yaml) are met. For 0.1.0 they are not: they
-   include an outside penetration test, weeks of real use, and tests with real accounts. So
-   a tag stops there and publishes nothing.
-
-   To release before they are met is the owner's decision. It is one line in
-   `.github/workflows/release.yml`, merged to `main` before the tag: replace `--check` with
-   `--report-only` in that step. The report is then still made, still says "not met", and is
-   attached to the release.
+1. **The readiness check does not stop 0.1.0.** The step *Release readiness* stops a release
+   until all checks in [`release/gates.yaml`](../../release/gates.yaml) are met. They include
+   an outside penetration test, weeks of real use, and tests with real accounts, so 0.1.0
+   does not meet them. The owner decided on 2026-12-24 to publish 0.1.0 all the same: for the
+   tag `v0.1.0` the step only reports. The report still says "not met" and is attached to the
+   release. Every later version is stopped again.
 2. **The version is the same everywhere.** `uv run cz version -p` prints `0.1.0`, and
    `uv run pytest -q tests/test_versioning.py tests/test_ci_supplychain.py` passes.
    `CHANGELOG.md` has a section `## v0.1.0`: its text becomes the release notes. Do not run
@@ -39,10 +35,11 @@ It needs no secrets: it uses the token GitHub gives each run.
    If images named `swarm-code-factory/...` exist under your packages from an earlier try,
    each must give this repository write access (*Package settings > Manage Actions access*).
 
-**Optional: a rehearsal.** `gh workflow run release.yml --ref main -f version=0.1.0-rc.1`
-does all of it except the GitHub Release: it really publishes and signs images and a chart,
-as `0.1.0-rc.1`. The packages exist after that, so you can do
-[step 4](#4-make-the-packages-public) early.
+**Optional: a rehearsal.** The exception above is for the tag alone, so the readiness step
+stops a rehearsal until the checks are met. After that,
+`gh workflow run release.yml --ref main -f version=0.1.0-rc.1` does all of it except the
+GitHub Release: it really publishes and signs images and a chart, as `0.1.0-rc.1`. The
+packages exist after that, so you can do [step 4](#4-make-the-packages-public) early.
 
 ## 2. The tag
 
