@@ -4,18 +4,19 @@ from __future__ import annotations
 
 import random
 import re
+import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import Engine
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scf_contracts.dtos import Chunk, KnowledgeScope
 from scf_db.models import KnowledgeSource, RetrievalChunk, Workspace, WorldRemoval
 from scf_knowledge.chunking import chunk_markdown
-from scf_knowledge.removed import Removals, least_words, mask_passages, widened
+from scf_knowledge.removed import Removals, least_words, mask_passages, names_lock, widened
 from scf_knowledge.stores import Bm25Store, PgVectorStore
 from scf_knowledge.sync import ChangeSet, full_sync, incremental_sync
 
@@ -245,3 +246,78 @@ def test_a_store_without_the_key_refuses_to_index(
 ) -> None:
     with pytest.raises(RuntimeError, match="removal key"):
         full_sync(PgVectorStore(factory, None), str(source.id), {"a.md": QUOTE})
+
+
+LATER = "The key hangs behind the red door"
+
+
+def _removal(workspace_id: uuid.UUID, quote: str) -> WorldRemoval:
+    return WorldRemoval(
+        workspace_id=workspace_id,
+        request_id=uuid.uuid4(),
+        target_table="world_evidence",
+        target_id=uuid.uuid4(),
+        actor="user:a",
+        reason_kind="other",
+        fingerprints={"quotes": Removals(KEY).quote(quote)},
+    )
+
+
+class Interrupted:
+    """An embedder that does something else before it answers."""
+
+    model = "interrupted"
+    dimension = 1536
+
+    def __init__(self, meanwhile: Callable[[], None]) -> None:
+        self._meanwhile = meanwhile
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        self._meanwhile()
+        return [[1.0] * self.dimension for _ in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return [1.0] * self.dimension
+
+
+def test_words_removed_while_a_sync_embeds_are_not_stored(
+    factory: sessionmaker[Session], source: KnowledgeSource
+) -> None:
+    def remove() -> None:
+        with factory() as session:
+            session.add(_removal(source.workspace_id, LATER))
+            session.commit()
+
+    store = PgVectorStore(factory, Interrupted(remove), removal_key=lambda: KEY)
+    kept = Chunk(content="Nothing of note.", chunk_type="markdown", path="b.md")
+    store.index(
+        str(source.id),
+        [Chunk(content=f"Note: {LATER}.", chunk_type="markdown", path="a.md"), kept],
+    )
+    with factory() as session:
+        rows = {row.path: row for row in session.query(RetrievalChunk)}
+    assert rows["a.md"].content == "Note: [removed]."
+    # Its vector would be of the words as they were.
+    assert (rows["a.md"].embedding is None, rows["b.md"].embedding is None) == (True, False)
+
+
+@pytest.mark.parametrize("db_engine", ["postgres"], indirect=True)
+def test_a_write_waits_for_a_removal_that_is_not_committed_yet(
+    factory: sessionmaker[Session], source: KnowledgeSource
+) -> None:
+    store = PgVectorStore(factory, None, removal_key=lambda: KEY)
+    chunk = Chunk(content=f"Note: {LATER}.", chunk_type="markdown", path="a.md")
+    writing = threading.Thread(target=store.index, args=(str(source.id), [chunk]))
+    with factory() as session:
+        lock = func.pg_advisory_xact_lock(names_lock(source.workspace_id))
+        session.execute(select(lock))
+        session.add(_removal(source.workspace_id, LATER))
+        session.flush()
+        writing.start()
+        writing.join(timeout=1)
+        waited = writing.is_alive()
+        session.commit()
+    writing.join(timeout=30)
+    with factory() as session:
+        contents = [row.content for row in session.query(RetrievalChunk)]
+    assert (waited, contents) == (True, ["Note: [removed]."])

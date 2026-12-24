@@ -93,7 +93,14 @@ from scf_knowledge.allowance import scan_pages, scans_used
 from scf_knowledge.fusion import DEFINES_QUERY_IDENTIFIER
 from scf_knowledge.interrupts import INTERRUPTS
 from scf_knowledge.redaction import redact_secrets
-from scf_knowledge.removed import RemovalKey, Removals, mask_passages, redacted_chunks, title_of
+from scf_knowledge.removed import (
+    RemovalKey,
+    Removals,
+    mask_passages,
+    names_lock,
+    redacted_chunks,
+    title_of,
+)
 from scf_knowledge.text import (
     cap_query_terms,
     chunk_tokens,
@@ -861,9 +868,18 @@ class PgVectorStore:
     ) -> None:
         """Insert one batch of rows and move the BM25 statistics with them, in one transaction."""
         with self._session_factory() as session:
+            # A fact may have been removed while this was embedded. No removal ends between this
+            # and the commit, so the next one finds these rows.
+            if is_postgres:
+                lock = func.pg_advisory_xact_lock_shared(names_lock(workspace_id))
+                session.execute(select(lock))
+            removals = Removals.of(session, workspace_id, self._removal_key)
             df_delta: Counter[str] = Counter()
             tokens_total = 0
-            for chunk, content_hash in batch:
+            for given, given_hash in batch:
+                [chunk] = redacted_chunks([given], removals.mask)
+                masked = chunk is not given
+                content_hash = chunk.content_hash or given_hash
                 tokens = chunk_tokens(chunk.content, chunk.path)
                 tokens_total += len(tokens)
                 df_delta.update(set(tokens))
@@ -883,7 +899,8 @@ class PgVectorStore:
                     language=chunk.language,
                     content_hash=content_hash,
                     chunk_metadata=metadata,
-                    embedding=vectors[content_hash],
+                    # Of the words as they were: the backlog makes a new one.
+                    embedding=None if masked else vectors[given_hash],
                     token_count=len(tokens),
                     is_instruction=is_instruction_path(chunk.path),
                 )

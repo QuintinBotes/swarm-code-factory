@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from itertools import groupby
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.orm import Session
 
 from scf_contracts.dtos import Chunk
@@ -29,6 +29,7 @@ __all__ = [
     "Removals",
     "least_words",
     "mask_passages",
+    "names_lock",
     "one_row",
     "redacted_chunks",
     "strings",
@@ -199,6 +200,11 @@ class Removals:
     def _hash(self, kind: str, parts: Sequence[str]) -> str:
         message = "\0".join((kind, *parts)).encode()
         return hmac.digest(self._key, message, "sha256").hex()
+
+
+def names_lock(workspace_id: uuid.UUID) -> ColumnElement[int]:
+    """The key of the Postgres lock that a removal holds until it is committed."""
+    return func.hashtextextended(f"world_names:{workspace_id}", 0)
 
 
 def title_of(passage: Any) -> str:

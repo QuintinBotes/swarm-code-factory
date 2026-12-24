@@ -68,6 +68,9 @@ _HOOK_FILES = (
     "jest.config.*",
     "vitest.config.*",
     ".mocharc*",
+    "build.rs",
+    ".pnpmfile.*",
+    ".npmrc",
 )
 #: The shell's operators: the word after one is a program again.
 _OPERATOR_CHARS = set("();<>|&")
@@ -133,10 +136,10 @@ def changed_test_hooks(repo: Path, base: str, head: str, commands: list[str]) ->
 
     Any ``conftest.py``, ``pytest.ini``, ``tox.ini``, ``setup.cfg``,
     ``sitecustomize.py``, ``usercustomize.py``, ``*.pth``, ``jest.config.*``,
-    ``vitest.config.*`` or ``.mocharc*``; a ``pyproject.toml`` whose ``[tool.pytest*]``
-    tables changed; a ``package.json`` whose ``scripts``, ``jest`` or ``mocha`` changed;
-    and a top-level module or package named like a program, or ``-m`` module, of
-    ``commands``.
+    ``vitest.config.*``, ``.mocharc*``, ``build.rs``, ``.pnpmfile.*`` or ``.npmrc``; a
+    ``pyproject.toml`` whose ``[tool.pytest*]`` tables changed; a ``package.json`` whose
+    ``scripts``, ``jest`` or ``mocha`` changed; and a top-level module or package named
+    like a program, or ``-m`` module, of ``commands``.
     """
     programs = set().union(*(_programs(c) for c in commands))
     # -z: git would otherwise quote an unusual path, and its name would not match.
