@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from scf_api import cli, cli_ctxbench
 from scf_db.base import Base
 from scf_db.session import create_session_factory
+from scf_eval.ctxbench import gate as gate_module
 from scf_eval.ctxbench.bank import SUITE_DIR, suite_hash
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -343,7 +344,14 @@ def _run_once(suite: Path, out: Path, arm: str, *extra: str) -> int:
     return cli.main(_live(suite, *argv))
 
 
-def test_run_grade_report_gate(synthetic_suite: Path, env: None, tmp_path: Path) -> None:
+def test_run_grade_report_gate(
+    synthetic_suite: Path,
+    env: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(gate_module, "SCORE_BAR_PATH", tmp_path / "live-bar.json")
     run_dir = tmp_path / "run"
     argv = ["ctxbench", "run", "--out", str(run_dir), "--arms", "none,forge"]
     argv += ["--mcp-url", "http://forge.invalid/api/v1/mcp", "--concurrency", "4"]
@@ -392,7 +400,16 @@ def test_run_grade_report_gate(synthetic_suite: Path, env: None, tmp_path: Path)
     assert summary["commit"] == meta["forge_sha"] + (" (dirty)" if meta["forge_dirty"] else "")
     assert written.read_text() == (run_dir / "report.md").read_text()
     assert "The score is a measurement: no pass bar is set yet (#249)." in written.read_text()
+    assert cli.main(["ctxbench", "gate", str(run_dir)]) == 2  # no score bar is set
+    bar = {"min_score": 0.9, "baseline_score": 0.95, "baseline_runs": 1, "commit": "0123abc"}
+    bar |= {"model": "a-model", "date": "2026-01-02"}
+    bar |= {key: summary[key] for key in ("content_hash", "corpus_hash")}
+    (tmp_path / "live-bar.json").write_text(json.dumps(bar), encoding="utf-8")
+    capsys.readouterr()
     assert cli.main(["ctxbench", "gate", str(run_dir), "--bar", "acceptance"]) == 0
+    assert "score bar 0.9 from baseline 0.95 (1 run(s), a-model" in capsys.readouterr().out
+    assert cli.main(report) == 0
+    assert "The score bar 0.9 from baseline 0.95" in written.read_text()
     baseline = tmp_path / "baseline.json"
     baseline.write_text(json.dumps(summary), encoding="utf-8")
     gate = ["ctxbench", "gate", str(run_dir), "--baseline", str(baseline)]

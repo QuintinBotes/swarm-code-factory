@@ -105,8 +105,8 @@ Expected evidence to capture for G-GH:
 - token mint + `health()` OK with a real latency;
 - a PR number + URL printed for `scf/hardening-smoke-<runid>`;
 - the review reads returning (possibly empty) lists;
-- the webhook real-delivery assertion passing (or a clear skip if the App has no
-  delivery yet — see step 5);
+- the webhook real-delivery assertion passing (it skips while the App has no
+  delivery yet, see step 5, and a skipped test fails the gate);
 - teardown leaving **no** orphan branch/PR (rerun twice; both green).
 
 ## 5. Webhook deliveries

@@ -9,7 +9,8 @@
 #
 # check.kind:
 #   command  — run a shell command; if any required_env is unset it is NOT run
-#              (SKIPPED_NO_CREDS). exit 0 ⇒ GREEN.
+#              (SKIPPED_NO_CREDS). exit 0 ⇒ GREEN, unless the check has
+#              required_env and pytest skipped a test: then RED.
 #   evidence — stat an artifact (+ optional max_age_days freshness) and run a
 #              predicate (exists | json_all | json_path_eq | regex |
 #              cyclonedx_components_min | coverage_min).
@@ -38,8 +39,9 @@ gates:
     title: One real BYOK model provider completes a live agent run (redaction verified)
     check:
       kind: command
-      run: "uv run pytest -m integration -q apps/api -k model_provider"
-      required_env: [ANTHROPIC_API_KEY]
+      # The provider-swap test needs every provider set up, so one always skips.
+      run: "uv run --group providers pytest -m live_model -q -k 'not provider_swap'"
+      required_env: [ANTHROPIC_API_KEY, SCF_MODEL_PROVIDER]
 
   - id: G-RAG-REAL
     bar: beta
@@ -48,7 +50,7 @@ gates:
     title: RAG eval on a learned local embedder — honest recall@k / MRR / nDCG (not 1.000)
     check:
       kind: command
-      run: "uv run pytest -m realeval -q"
+      run: "uv run --with sentence-transformers pytest packages/evaluation/tests -m realeval -q"
       required_env: [SCF_RUN_REALEVAL]
 
   - id: G-GH
@@ -58,8 +60,12 @@ gates:
     title: Real GitHub App — installation-token mint + PR open + verified webhook
     check:
       kind: command
-      run: "uv run pytest -m integration -q -k github_app"
-      required_env: [GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY]
+      run: "uv run pytest -m live_github -q"
+      required_env:
+        - SCF_GITHUB_APP_ID
+        - SCF_GITHUB_INSTALLATION_ID
+        - SCF_GITHUB_TEST_REPO
+        - SCF_GITHUB_WEBHOOK_SECRET
 
   - id: G-MCP
     bar: beta
@@ -68,8 +74,8 @@ gates:
     title: Real MCP server over HTTP — write-default-deny, token binding, redacted audit
     check:
       kind: command
-      run: "uv run pytest -m integration -q -k mcp_live"
-      required_env: [SCF_MCP_INTEGRATION_URL]
+      run: "uv run pytest -m live_mcp -q"
+      required_env: [MCP_LIVE_TRANSPORT]
 
   - id: G-SLACK
     bar: beta
@@ -78,8 +84,8 @@ gates:
     title: Real Slack workspace — message post + slash-command signature verification
     check:
       kind: command
-      run: "uv run pytest -m integration -q -k slack_live"
-      required_env: [SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET]
+      run: "uv run pytest -m live_slack -q"
+      required_env: [SLACK_BOT_TOKEN, SLACK_SIGNING_SECRET, SLACK_TEST_CHANNEL]
 
   - id: G-BUILD
     bar: beta

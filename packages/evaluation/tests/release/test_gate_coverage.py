@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import shlex
 from pathlib import Path
 
 from scf_eval.release.model import load_gates
@@ -49,3 +51,19 @@ def test_human_only_gates_present_and_manual() -> None:
     for gid in HUMAN_ONLY:
         assert gid in by_id, f"missing human-only gate {gid}"
         assert by_id[gid].kind == "manual", f"{gid} must be a manual (never auto-green) gate"
+
+
+def test_a_live_gate_selects_its_tests_by_a_mark_they_carry() -> None:
+    """A name that matches no test, or a mark none carries, can never prove a gate."""
+    tests = "\n".join(
+        path.read_text(encoding="utf-8")
+        for top in ("apps", "packages")
+        for path in (REPO_ROOT / top).glob("*/tests/**/test_*.py")
+    )
+    for gate in load_gates(MANIFEST):
+        if not gate.check.get("required_env"):
+            continue
+        args = shlex.split(gate.check["run"])
+        mark = args[args.index("-m") + 1]
+        assert mark != "integration", f"{gate.id}: the mark covers every live lane"
+        assert re.search(rf"mark\.{mark}\b", tests), f"{gate.id}: no test is marked {mark}"

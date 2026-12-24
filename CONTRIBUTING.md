@@ -106,7 +106,7 @@ The worker image has only Python. For a repository that needs Node, Rust, Go or
 ```bash
 make dev-sandbox-images                          # or SANDBOX_IMAGES="rust node polyglot"
 SCF_SANDBOX_KIND=container make dev-up         # every repository, or per repository:
-# .forge/policy.yaml:  sandbox: {isolation: container}
+# .scf/policy.yaml:  sandbox: {isolation: container}
 ```
 
 The repository's `languages` choose the image. See

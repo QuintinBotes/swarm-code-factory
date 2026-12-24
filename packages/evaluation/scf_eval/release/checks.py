@@ -34,6 +34,7 @@ from scf_eval.release.model import Status
 # Env var names whose *values* must never appear in the rendered report.
 _SECRET_NAME_RE = re.compile(r"(SECRET|TOKEN|PASSWORD|PRIVATE|_KEY|APIKEY|API_KEY)", re.IGNORECASE)
 _OUTPUT_TAIL_CHARS = 800
+_PYTEST_SKIPPED_RE = re.compile(r"\b[1-9]\d* skipped\b")
 
 
 def redact(text: str, env: dict[str, str] | None = None) -> str:
@@ -95,6 +96,9 @@ def run_command_check(
 
     tail = redact(_tail((completed.stdout or "") + "\n" + (completed.stderr or "")), environ)
     if completed.returncode == 0:
+        # A live test that skipped proved nothing, and pytest still exits 0.
+        if required and (skipped := _PYTEST_SKIPPED_RE.search(completed.stdout or "")):
+            return (Status.RED, f"exit 0, but {skipped.group(0)}: {tail}")
         return (Status.GREEN, "exit 0")
     return (Status.RED, f"exit {completed.returncode}: {tail}")
 
