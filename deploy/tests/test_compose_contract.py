@@ -41,6 +41,12 @@ def _volume_mounts(service: dict) -> list[str]:
     return [v if isinstance(v, str) else v.get("source", "") for v in service.get("volumes", [])]
 
 
+def test_no_required_variable_is_another_ones_default() -> None:
+    """Compose before 5.1 reads ``${A:-${B:?message}}``'s default even when A is set, and stops."""
+    for path in sorted(DEPLOY.glob("docker-compose*.yml")):
+        assert not re.findall(r":?-\$\{\w+:?\?", path.read_text(encoding="utf-8")), path.name
+
+
 def test_worker_has_no_docker_socket() -> None:
     """AC15 — the worker never mounts the raw Docker socket."""
     worker = _service("worker")
@@ -843,7 +849,7 @@ def test_a_script_that_removes_volumes_names_them_after_its_project(
 @pytest.mark.parametrize("script", ["upgrade-test.sh", "restore-drill.sh"])
 def test_a_script_that_starts_the_stack_sets_every_required_variable(script: str) -> None:
     compose = (DEPLOY / "docker-compose.yml").read_text(encoding="utf-8")
-    required = set(re.findall(r"\$\{(SCF_\w+):-\$\{\w+:\?", compose))
+    required = set(re.findall(r"\$\{(SCF_\w+):\?", compose))
     assert {"SCF_SECRET_KEY", "SCF_PUBLIC_URL"} <= required
     text = (DEPLOY / "scripts" / script).read_text(encoding="utf-8")
     assert {name for name in required if not re.search(rf"\b{name}=", text)} == set()

@@ -273,12 +273,12 @@ services:
       # production stack can never boot with an ephemeral key (fail-closed at the
       # orchestration layer, mirroring the app + CI check-config gate). Prefer the
       # mounted Docker secret below (SCF_SECRET_KEY_FILE) over an inline value.
-      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}
       SCF_SECRET_KEY_FILE: /run/secrets/scf_secret_key
       # #304: the address browsers reach the API at, including the /api prefix Caddy
       # strips. SSO, SAML and SCIM addresses, the CLI sign-in link, the cookie-write
       # origin check and the cookie's Secure flag are built from it.
-      SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:-${FORGE_PUBLIC_URL:?set SCF_PUBLIC_URL to the API address browsers use, e.g. https://<DOMAIN>/api (see docs/self-hosting/docker-compose.md)}}
+      SCF_PUBLIC_URL: ${SCF_PUBLIC_URL:?set SCF_PUBLIC_URL to the API address browsers use, e.g. https://<DOMAIN>/api (see docs/self-hosting/docker-compose.md)}
       # Two-tier envelope encryption for BYOK secrets (rotatable, versioned KEK).
       SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
       # HARD-02 BYOK model provider. The API resolves a per-workspace model client
@@ -428,7 +428,7 @@ services:
       SCF_TASK_MAX_RETRIES: ${SCF_TASK_MAX_RETRIES:-${FORGE_TASK_MAX_RETRIES:-3}}
       # HARD-13: the worker resolves BYOK secrets through the same master KEK as
       # the API; fail-closed if unset (no ephemeral key in production).
-      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}
       SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
       # Spec J production embedder (ADR-0018). Empty/unset -> chunks indexed
       # without vectors for honest BM25-only search. MUST match the api's
@@ -559,7 +559,7 @@ services:
       OBS_ENABLED: ${OBS_ENABLED:-false}
       SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:-scf}@db:5432/${POSTGRES_DB:-scf}
       # HARD-13: fail-closed master KEK (same key as api/worker).
-      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}
       SCF_ENVELOPE_ENCRYPTION: ${SCF_ENVELOPE_ENCRYPTION:-${FORGE_ENVELOPE_ENCRYPTION:-true}}
       # HARD-05: live MCP transport is opt-in. Unset/false -> NullTransport (503
       # on any live op). Set true to drive real MCP servers over real HTTP/stdio.
@@ -1020,7 +1020,7 @@ services:
       SCF_GITHUB_API_URL: ${SCF_GITHUB_API_URL:-${FORGE_GITHUB_API_URL:-https://api.github.com}}
       # #175: the worker signs each pull request's attestation with the stored key,
       # which is encrypted under the same master KEK as the API's; fail-closed if unset.
-      SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}}
+      SCF_SECRET_KEY: ${SCF_SECRET_KEY:?set a stable SCF_SECRET_KEY (see deploy/.env.production.example)}
     volumes:
       - scf_repos:/srv/scf/worktrees
       # A governed run's checks and merge gate read its spec; they never write one.

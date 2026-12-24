@@ -13,7 +13,9 @@ just before merge instead of resolving conflicts with in-flight branches by hand
   ``FORGE_*`` and ``FORGE_{name}``. A name that only ends in ``FORGE_...``
   (``TERVIN_FORGE_TOKEN``, read by another project) and a quoted bare prefix are left alone.
 - Compose files keep reading the old name during the overlap:
-  ``${FORGE_X:-default}`` becomes ``${SCF_X:-${FORGE_X:-default}}``.
+  ``${FORGE_X:-default}`` becomes ``${SCF_X:-${FORGE_X:-default}}``. A required one
+  becomes ``${SCF_X:?message}`` only: Compose before 5.1 reads the fallback even when
+  the new name is set, and stops on it.
 - Dockerfiles do the same for build arguments: ``ARG FORGE_X=default`` gains
   ``ARG SCF_X=${FORGE_X}`` and the rest of the file uses ``SCF_X``.
 - Skipped: the fallback helpers and their tests, this script and its test, the
@@ -91,6 +93,8 @@ def _reference(inner: str) -> str:
         wrapped = f":-${{FORGE_{var[4:]}"
         if rest.startswith(wrapped) and _close(rest, 2) == len(rest) - 1:
             return f"${{{var}:-${{FORGE_{var[4:]}" + _rest(rest[len(wrapped) : -1]) + "}}"
+    if var.startswith("FORGE_") and rest.startswith((":?", "?")):
+        return f"${{SCF_{var[6:]}" + _rest(rest) + "}"
     if var.startswith("FORGE_"):
         return f"${{SCF_{var[6:]}:-${{{var}" + _rest(rest) + "}}"
     return "${" + var + _rest(rest) + "}"

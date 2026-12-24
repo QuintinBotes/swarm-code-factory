@@ -36,7 +36,8 @@ def test_plain_text(before: str, after: str) -> None:
         ),
         (
             f"  {OLD}SECRET_KEY: ${{{OLD}SECRET_KEY:?set {OLD}SECRET_KEY}}",
-            f"  SCF_SECRET_KEY: ${{SCF_SECRET_KEY:-${{{OLD}SECRET_KEY:?set SCF_SECRET_KEY}}}}",
+            # Required: no fallback, which Compose before 5.1 would stop on.
+            "  SCF_SECRET_KEY: ${SCF_SECRET_KEY:?set SCF_SECRET_KEY}",
         ),
         (
             f"image: ${{{OLD}IMAGE_REGISTRY:-ghcr.io/x}}/api:${{{OLD}VERSION:-0.1.0}}",

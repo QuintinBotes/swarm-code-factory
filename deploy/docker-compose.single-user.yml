@@ -33,7 +33,7 @@ x-python-env: &python-env
   # Every private host at once (#868).
   SCF_SSRF_ALLOW_PRIVATE: ${SCF_SSRF_ALLOW_PRIVATE:-false}
   SCF_ENVIRONMENT: production
-  SCF_SECRET_KEY: ${SCF_SECRET_KEY:-${FORGE_SECRET_KEY:?set SCF_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}}
+  SCF_SECRET_KEY: ${SCF_SECRET_KEY:?set SCF_SECRET_KEY in deploy/.env.single-user (see docs/self-hosting/single-user.md)}
   SCF_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-scf}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env.single-user}@db:5432/${POSTGRES_DB:-scf}
   SCF_REDIS_URL: redis://redis:6379/0
   # Where PDF and Office files are opened (#784). Empty: they are refused and not indexed.
