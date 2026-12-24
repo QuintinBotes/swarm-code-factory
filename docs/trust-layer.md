@@ -653,8 +653,8 @@ the builder's objective.
     The deny-list, matched on file names in any letter case: any `conftest.py`,
     `pytest.ini`, `tox.ini`, `setup.cfg`,
     `sitecustomize.py`, `usercustomize.py`, `*.pth`, `jest.config.*`,
-    `vitest.config.*` or `.mocharc*`; a `pyproject.toml` whose `[tool.pytest*]`
-    tables changed; a `package.json` whose `scripts`, `jest` or `mocha` changed;
+    `vitest.config.*`, `.mocharc*`, `build.rs`, `.pnpmfile.*` or `.npmrc`; a
+    `pyproject.toml` whose `[tool.pytest*]` tables changed; a `package.json` whose `scripts`, `jest` or `mocha` changed;
     and a top-level module or package named like a program, or `-m` module, of
     an approved scenario's command (`pytest.py` or `pytest/` for `pytest`). It
     is a deny-list, not a boundary (see the limitations above).

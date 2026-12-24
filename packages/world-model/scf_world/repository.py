@@ -57,7 +57,7 @@ from scf_db.models.world import (
     WorldRelation,
     WorldRemoval,
 )
-from scf_knowledge.removed import RemovalKey, Removals
+from scf_knowledge.removed import RemovalKey, Removals, names_lock
 from scf_world.checking import DOUBTFUL
 from scf_world.governance import POLICY
 from scf_world.jobs import note_change
@@ -609,8 +609,7 @@ class WorldRepository:
         finds the first's. SQLite has no such lock and serialises its writers itself.
         """
         if self._session.get_bind().dialect.name == "postgresql":
-            key = func.hashtextextended(f"world_names:{workspace_id}", 0)
-            self._session.execute(select(func.pg_advisory_xact_lock(key)))
+            self._session.execute(select(func.pg_advisory_xact_lock(names_lock(workspace_id))))
 
     def insert_entity(
         self,
