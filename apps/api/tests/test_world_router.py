@@ -2603,6 +2603,8 @@ def test_a_file_reader_that_answers_something_else_is_not_available(
         assert "the words" not in resp.text
 
 
+# Its requests run at once, and the SQLite fixture has one connection for all threads.
+@pytest.mark.parametrize("db_engine", ["postgres"], indirect=True)
 def test_two_vocabularies_are_opened_at_a_time_and_a_third_does_not_wait(
     factory, clock, monkeypatch
 ) -> None:
