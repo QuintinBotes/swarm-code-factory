@@ -181,7 +181,9 @@ def test_without_the_switch_no_runner_route_is_registered() -> None:
     assert on - off == {
         ("GET", "/runner/opt-in"),
         ("PUT", "/runner/opt-in"),
+        ("GET", "/runner/registrations"),
         ("POST", "/runner/registrations"),
+        ("DELETE", "/runner/registrations/{runner_id}"),
         ("POST", "/runner/leases"),
         ("POST", "/runner/runs/{run_id}/renew"),
         ("POST", "/runner/runs/{run_id}/events"),
@@ -538,13 +540,60 @@ def test_a_result_ends_the_run_once(api: Api, db: Any, status: str, event: str) 
     last = _events(db, run)[-1]
     assert (last.type, last.observed_by) == (event, f"runner:{runner}")
 
-    # The token died with the lease, so a second result does not even reach the claim.
-    assert api.post(run, "result", token, {"status": "failed"}).status_code == 401
+    # A runner that lost the answer repeats the result; another result is refused.
+    assert api.post(run, "result", token, body).status_code == 204
+    assert api.post(run, "result", token, {"status": "failed"}).status_code == 409
+    # For everything else the token died with the lease.
+    assert api.post(run, "renew", token).status_code == 401
+    assert api.post(run, "events", token, {"events": [MESSAGE]}).status_code == 401
     assert _run(db, run).status.value == status
     assert len(_events(db, run)) == 2
     assert api.lease(runner, run).status_code == 409
     read = api.http.get(f"/agent/runs/{run}", headers=bearer(OWNER)).json()
     assert read["status"] == status
+
+
+def test_an_expired_lease_takes_no_result_even_a_repeated_one(api: Api, db: Any) -> None:
+    run, _, token = api.leased()
+    with db.factory() as s:
+        expire_leases(s, now=datetime.now(UTC) + timedelta(seconds=301))
+    for _ in range(2):
+        assert api.post(run, "result", token, {"status": "succeeded"}).status_code == 401
+    assert _run(db, run).status is RunStatus.FAILED
+
+
+def test_a_person_lists_and_removes_their_own_runners(api: Api, db: Any) -> None:
+    run, runner, token = api.leased()
+    second = api.register()
+    theirs = api.register(STRANGER, OTHER_WS)
+
+    def listed(user: uuid.UUID = OWNER, ws: uuid.UUID = WS) -> list[str]:
+        resp = api.http.get("/runner/registrations", headers=bearer(user, ws))
+        assert resp.status_code == 200, resp.text
+        return [row["id"] for row in resp.json()]
+
+    def remove(which: str, user: uuid.UUID = OWNER) -> int:
+        path = f"/runner/registrations/{which}"
+        return int(api.http.delete(path, headers=bearer(user)).status_code)
+
+    with db.factory() as s:
+        colleague = User(workspace_id=WS, email="c@a.test", role=UserRole.ADMIN)
+        s.add(colleague)
+        s.commit()
+    assert set(listed()) == {runner, second}
+    assert listed(colleague.id) == [] and listed(STRANGER, OTHER_WS) == [theirs]
+    assert remove(runner, colleague.id) == remove(theirs) == 404
+
+    assert remove(runner) == 204
+    assert remove(runner) == 404
+    assert listed() == [second]
+    # It leases nothing more, and the lease it held is void.
+    assert api.lease(runner, api.start()).status_code == 404
+    assert api.post(run, "renew", token).status_code == 401
+    assert api.post(run, "result", token, {"status": "succeeded"}).status_code == 401
+    with db.factory() as s:
+        [entry] = s.scalars(select(AuditLog).where(AuditLog.action == "external_runner.removed"))
+        assert (entry.actor_id, entry.target_id) == (OWNER, uuid.UUID(runner))
 
 
 def test_of_two_results_at_once_one_counts(api: Api, db: Any) -> None:
@@ -631,6 +680,11 @@ def _repo_run(api: Api, db: Any) -> tuple[uuid.UUID, str]:
     assert resp.status_code == 200, resp.text
     lease = resp.json()
     assert (lease["repo"], lease["base_branch"]) == ("acme/app", "main")
+    assert lease["host"] == "github.com"
+    for read in ("/agent/runs", f"/agent/runs/{run}"):
+        body = api.http.get(read, headers=bearer(OWNER)).json()
+        shown = body[0] if isinstance(body, list) else body
+        assert (shown["repository"], shown["host"]) == ("acme/app", "github.com")
     assert (lease["base_commit"], lease["branch"]) == ("a" * 40, "scf/run-1")
     token = lease.pop("token")
     assert token not in resp.text.replace(token, "", 1)
@@ -654,7 +708,10 @@ def test_a_bundle_waits_for_the_worker_with_its_result(api: Api, db: Any) -> Non
         # The close-out ends the run, not the end of the lease.
         assert expire_leases(s, now=datetime.now(UTC) + timedelta(days=1)) == 0
     assert _run(db, run).completed_at is None
-    assert api.post(run, "result", token, body).status_code == 401
+    assert api.post(run, "result", token, body).status_code == 204
+    other = {**body, "bundle": _encoded(b"OTHER")}
+    assert api.post(run, "result", token, other).status_code == 409
+    assert api.closing == [run]  # handed over once
 
 
 def test_a_repository_run_without_a_bundle_ends_as_before(api: Api, db: Any) -> None:

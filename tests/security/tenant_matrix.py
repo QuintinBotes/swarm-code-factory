@@ -563,6 +563,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     "GET /world/scenarios/{scenario_id}": ("WorldScenario",),
     "PATCH /world/scenarios/{scenario_id}": ("WorldScenario",),
     "DELETE /world/scenarios/{scenario_id}": ("WorldScenario",),
+    "DELETE /runner/registrations/{runner_id}": ("ExternalRunner",),
     "PUT /world/scenarios/{scenario_id}/changes": ("WorldScenario",),
     "GET /world/scenarios/{scenario_id}/result": ("WorldScenario",),
     "POST /world/scenarios/{scenario_id}/suggest": ("WorldScenario",),

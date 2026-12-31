@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import logging
 import re
 import uuid
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
@@ -35,13 +36,14 @@ from scf_api.deps import DbSession, Principal, SettingsDep
 from scf_api.enqueue import WORKER_QUEUE, celery_app
 from scf_api.observability.redaction import redact_text
 from scf_api.routers._rbac import require_permission
-from scf_api.services.agent_dispatch import STRIPPED_CONTEXT
+from scf_api.services.agent_dispatch import STRIPPED_CONTEXT, repository_hosts
 from scf_api.services.external_runs import (
     RUNNER_REPORT_KEY,
     RunnerCaller,
     claim_end,
     end_external_run,
     end_revoked_runs,
+    ended_by,
     lease_run,
     may_run,
     observer_of,
@@ -178,6 +180,66 @@ class RegisteredRunner(BaseModel):
     observed_by: str
 
 
+def _registered(runner: ExternalRunner) -> RegisteredRunner:
+    return RegisteredRunner(id=runner.id, name=runner.name, observed_by=observer_of(runner.id))
+
+
+@router.get(
+    "/registrations", response_model=list[RegisteredRunner], summary="The caller's own runners."
+)
+def list_registrations(principal: RunnerPrincipalDep, session: DbSession) -> list[RegisteredRunner]:
+    rows = session.scalars(
+        select(ExternalRunner)
+        .where(
+            ExternalRunner.workspace_id == principal.workspace_id,
+            ExternalRunner.owner_user_id == _person(principal, session),
+            ExternalRunner.removed_at.is_(None),
+        )
+        .order_by(ExternalRunner.created_at, ExternalRunner.id)
+    )
+    return [_registered(row) for row in rows]
+
+
+@router.delete(
+    "/registrations/{runner_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove a runner of the caller.",
+)
+def remove_registration(
+    runner_id: uuid.UUID, principal: RunnerPrincipalDep, session: DbSession
+) -> None:
+    """It leases nothing more, and a lease it holds is void: that run ends when it expires."""
+    owner = _person(principal, session)
+    runner = _own_runner(session, principal, owner, runner_id)
+    if runner is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="runner not found")
+    runner.removed_at = datetime.now(UTC)
+    SqlAuditWriter(session).emit(
+        AuditEvent(
+            workspace_id=principal.workspace_id,
+            action="external_runner.removed",
+            actor_id=owner,
+            target_type="external_runner",
+            target_id=runner.id,
+            details={"runner_id": str(runner.id), "name": runner.name},
+        )
+    )
+    session.commit()
+
+
+def _own_runner(
+    session: DbSession, principal: Principal, owner: uuid.UUID, runner_id: uuid.UUID
+) -> ExternalRunner | None:
+    return session.scalar(
+        select(ExternalRunner).where(
+            ExternalRunner.id == runner_id,
+            ExternalRunner.workspace_id == principal.workspace_id,
+            ExternalRunner.owner_user_id == owner,
+            ExternalRunner.removed_at.is_(None),
+        )
+    )
+
+
 @router.post(
     "/registrations",
     response_model=RegisteredRunner,
@@ -216,7 +278,7 @@ def register(
         )
     )
     session.commit()
-    return RegisteredRunner(id=runner.id, name=runner.name, observed_by=observer_of(runner.id))
+    return _registered(runner)
 
 
 class LeaseRequest(_Body):
@@ -236,6 +298,8 @@ class LeasedRun(BaseModel):
     #: The repository target: where the change starts, and the one branch its bundle may
     #: carry. The runner fetches the code with its owner's own access.
     repo: str | None = None
+    #: The server ``repo`` is on, such as ``github.com``.
+    host: str | None = None
     base_branch: str | None = None
     base_commit: str | None = None
     branch: str | None = None
@@ -290,13 +354,7 @@ def lease(
     if not runners_allowed(session, principal.workspace_id, settings.environment):
         refused("not_opted_in")
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail=RUNNERS_NOT_ALLOWED)
-    runner = session.scalar(
-        select(ExternalRunner).where(
-            ExternalRunner.id == body.runner_id,
-            ExternalRunner.workspace_id == principal.workspace_id,
-            ExternalRunner.owner_user_id == owner,
-        )
-    )
+    runner = _own_runner(session, principal, owner, body.runner_id)
     if runner is None:
         refused("runner_not_found")
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="runner not found")
@@ -320,6 +378,9 @@ def lease(
         description=inputs.get("description"),
         acceptance_criteria=inputs.get("acceptance_criteria") or [],
         repo=leased.row.repo,
+        host=repository_hosts(session, principal.workspace_id, [leased.row.repo]).get(
+            leased.row.repo
+        ),
         base_branch=leased.row.base_branch,
         base_commit=leased.row.base_commit,
         branch=leased.row.branch,
@@ -330,16 +391,19 @@ def lease(
     )
 
 
-def require_lease(
+def _lease_of(
     run_id: uuid.UUID,
     session: DbSession,
     settings: SettingsDep,
-    authorization: Annotated[str | None, Header()] = None,
+    authorization: str | None,
+    *,
+    ended: bool = False,
 ) -> RunnerCaller:
-    """Accept only the live lease token of the run in the path; every refusal is one 401."""
     scheme, _, token = (authorization or "").partition(" ")
     caller = (
-        verify_runner_token(session, token.strip(), run_id) if scheme.lower() == "bearer" else None
+        verify_runner_token(session, token.strip(), run_id, ended=ended)
+        if scheme.lower() == "bearer"
+        else None
     )
     if caller is None or not runners_allowed(session, caller.workspace_id, settings.environment):
         raise HTTPException(
@@ -350,7 +414,28 @@ def require_lease(
     return caller
 
 
+def require_lease(
+    run_id: uuid.UUID,
+    session: DbSession,
+    settings: SettingsDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> RunnerCaller:
+    """Accept only the live lease token of the run in the path; every refusal is one 401."""
+    return _lease_of(run_id, session, settings, authorization)
+
+
+def require_lease_or_its_result(
+    run_id: uuid.UUID,
+    session: DbSession,
+    settings: SettingsDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> RunnerCaller:
+    """As :func:`require_lease`, and the token of a lease that its own result ended."""
+    return _lease_of(run_id, session, settings, authorization, ended=True)
+
+
 LeaseDep = Annotated[RunnerCaller, Depends(require_lease)]
+ResultLeaseDep = Annotated[RunnerCaller, Depends(require_lease_or_its_result)]
 
 
 class LeaseExpiry(BaseModel):
@@ -504,7 +589,7 @@ def _result_schema() -> dict[str, Any]:
     return schema
 
 
-async def _result_body(request: Request, _caller: LeaseDep) -> RunnerResult:
+async def _result_body(request: Request, _caller: ResultLeaseDep) -> RunnerResult:
     """The result, read only once the lease token is checked: it may be large."""
     try:
         return RunnerResult.model_validate_json(await request.body())
@@ -552,12 +637,16 @@ def _bundle(text: str, caller: RunnerCaller, limit: int) -> bytes:
 )
 def submit_result(
     body: Annotated[RunnerResult, Depends(_result_body)],
-    caller: LeaseDep,
+    caller: ResultLeaseDep,
     session: DbSession,
     settings: SettingsDep,
     close_out: Annotated[Callable[[uuid.UUID], None], Depends(get_close_out_enqueue)],
 ) -> None:
-    """With a bundle, SCF imports and delivers the change, and only then ends the run."""
+    """With a bundle, SCF imports and delivers the change, and only then ends the run.
+
+    The same result again answers as the first did, so a runner that lost the answer may
+    repeat it. Any other result for a lease that is over is refused.
+    """
     bundle = None
     if body.bundle is not None:
         bundle = _bundle(body.bundle, caller, settings.runner_bundle_max_bytes)
@@ -580,10 +669,15 @@ def submit_result(
             **({"criterion_proof": proof} if proof else {}),
         },
     )
-    if not claim_end(session, caller, result, bundle):
+    digest = hashlib.sha256(body.model_dump_json().encode("utf-8")).hexdigest()
+    claimed = claim_end(session, caller, result, bundle, digest=digest)
+    if not claimed and not ended_by(session, caller, digest):
         raise _over()
     if bundle is None:
+        # On a repeat this does nothing, unless the first try stopped before it.
         end_external_run(session, caller.run_id, result, observed_by=observer)
+        return
+    if not claimed:
         return
     try:
         close_out(caller.run_id)

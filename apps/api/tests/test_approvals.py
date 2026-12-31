@@ -270,6 +270,39 @@ def test_already_resolved_and_duplicate_vote_409(
     assert second.status_code == 409
 
 
+def test_a_decision_on_what_the_gate_no_longer_shows_is_refused(
+    make_client: Callable[..., TestClient], producer: TestClient, service: ApprovalService
+) -> None:
+    client = make_client()
+    gate = _create(producer, "deploy", gate_payload={"environment": "staging"})
+    path = f"/approvals/{gate['id']}"
+    seen = client.get(f"{path}/context").json()["revision"]
+    assert seen and client.get(f"{path}/context").json()["revision"] == seen
+
+    stored = service._repo._items[uuid.UUID(gate["id"])]  # type: ignore[attr-defined]
+    stored.gate_payload = {"environment": "production", "restricted_environment": True}
+    stale = client.post(f"{path}/decision", json={"decision": "approve", "revision": seen})
+    assert stale.status_code == 409 and stale.json()["detail"].startswith("approval_changed")
+    assert client.get(f"{path}/decisions").json() == []
+
+    now = client.get(f"{path}/context").json()["revision"]
+    assert now != seen
+    decided = client.post(f"{path}/decision", json={"decision": "approve", "revision": now})
+    assert decided.status_code == 200, decided.text
+    assert [vote["counted"] for vote in client.get(f"{path}/decisions").json()] == [True]
+
+
+def test_one_gate_says_why_the_caller_may_not_decide_it(
+    make_client: Callable[..., TestClient], producer: TestClient
+) -> None:
+    path = f"/approvals/{_create(producer, 'policy_override')['id']}"
+    admin, member = make_client(), make_client(role=UserRole.MEMBER)
+    assert admin.get(path).json()["cannot_decide"] is None
+    assert "admin" in member.get(path).json()["cannot_decide"]
+    assert admin.post(f"{path}/decision", json={"decision": "reject"}).status_code == 200
+    assert member.get(path).json()["cannot_decide"] is None  # nothing left to decide
+
+
 def test_approve_blocked_returns_reasons(
     make_client: Callable[..., TestClient], producer: TestClient, service: ApprovalService
 ) -> None:

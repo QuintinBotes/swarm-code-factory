@@ -21,8 +21,9 @@ from scf_api.main import create_app
 from scf_api.routers import run_events as run_events_router
 from scf_contracts import UserRole
 from scf_db.base import Base
-from scf_db.models import AgentRun, AgentRunEvent, Workspace
+from scf_db.models import AgentRun, AgentRunEvent, WorkflowRun, Workspace
 from scf_db.models.enums import RunStatus
+from scf_workflow.temporal.ids import agent_run_id
 
 WS = uuid.UUID("00000000-0000-0000-0000-0000000000e1")
 OTHER = uuid.UUID("00000000-0000-0000-0000-0000000000e2")
@@ -219,6 +220,47 @@ def test_foreign_and_unknown_runs_are_404(factory) -> None:
     run_id = _seed_finished_run(factory)
     assert _client(factory, OTHER).get(f"/agent/runs/{run_id}/events").status_code == 404
     assert _client(factory).get(f"/agent/runs/{uuid.uuid4()}/events").status_code == 404
+
+
+def _waiting(factory) -> tuple[uuid.UUID, uuid.UUID]:
+    """A governed run whose agent has not started: its workflow's id and the run's id."""
+    with factory() as session:
+        workflow = WorkflowRun(workspace_id=WS)
+        session.add(workflow)
+        session.commit()
+        return workflow.id, agent_run_id(workflow.id)
+
+
+def test_follows_a_governed_run_from_before_its_agent_starts(factory) -> None:
+    _, run_id = _waiting(factory)
+
+    def begin() -> None:
+        time.sleep(0.2)
+        with factory() as session:
+            session.add(AgentRun(id=run_id, workspace_id=WS, status=RunStatus.RUNNING))
+            session.commit()
+        _event(factory, run_id, 1, "thread.started", "gated")
+        _event(factory, run_id, 2, "thread.completed", "observed")
+
+    worker = threading.Thread(target=begin)
+    worker.start()
+    with _client(factory).stream("GET", f"/agent/runs/{run_id}/events") as resp:
+        assert resp.status_code == 200
+        body = resp.read().decode()
+    worker.join()
+    assert [e["event"] for e in _messages(body)] == ["thread.started", "thread.completed"]
+
+
+def test_the_stream_ends_with_a_workflow_that_never_started_its_agent(factory) -> None:
+    workflow_id, run_id = _waiting(factory)
+    assert _client(factory, OTHER).get(f"/agent/runs/{run_id}/events").status_code == 404
+    with factory() as session:
+        session.get(WorkflowRun, workflow_id).completed_at = datetime.now(UTC)
+        session.commit()
+    started = time.monotonic()
+    resp = _client(factory).get(f"/agent/runs/{run_id}/events")
+    assert (resp.status_code, resp.text) == (200, "")
+    assert time.monotonic() - started < 4  # not the time limit of a stream
 
 
 def test_the_session_cookie_alone_opens_the_stream_of_its_own_workspace(

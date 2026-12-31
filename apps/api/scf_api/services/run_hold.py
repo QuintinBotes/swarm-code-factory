@@ -20,7 +20,7 @@ from scf_db.models import WorkflowRun
 from scf_policy.loader import POLICY_RELATIVE_PATH
 from scf_workflow.temporal.ids import agent_run_id
 
-__all__ = ["held_because", "not_started"]
+__all__ = ["held_because", "not_started", "workflow_of_first"]
 
 _POLICY = POLICY_RELATIVE_PATH.as_posix()
 #: What holds the run and what releases it, by the reason the worker records.
@@ -63,6 +63,17 @@ def held_because(context: dict[str, Any]) -> str | None:
     return " ".join([*dict.fromkeys(reasons), "The run then continues by itself."])
 
 
+def workflow_of_first(
+    session: Session, *, workspace_id: uuid.UUID, run_id: uuid.UUID
+) -> WorkflowRun | None:
+    """The workflow run whose first agent run has the id ``run_id``."""
+    # shortcut: the id is a hash of the workflow run's, so each is tried; store it on the
+    # run when a workspace has too many runs to hash on a page load.
+    ids = session.scalars(select(WorkflowRun.id).where(WorkflowRun.workspace_id == workspace_id))
+    found = next((i for i in ids if agent_run_id(i) == run_id), None)
+    return in_workspace(session, WorkflowRun, found, workspace_id) if found is not None else None
+
+
 def not_started(
     session: Session, *, workspace_id: uuid.UUID, run_id: uuid.UUID
 ) -> AgentRunResult | None:
@@ -70,11 +81,7 @@ def not_started(
 
     Whoever starts a governed run is given that agent run's id, before it exists.
     """
-    # shortcut: the id is a hash of the workflow run's, so each is tried; store it on the
-    # run when a workspace has too many runs to hash on a page load.
-    ids = session.scalars(select(WorkflowRun.id).where(WorkflowRun.workspace_id == workspace_id))
-    found = next((i for i in ids if agent_run_id(i) == run_id), None)
-    run = in_workspace(session, WorkflowRun, found, workspace_id) if found is not None else None
+    run = workflow_of_first(session, workspace_id=workspace_id, run_id=run_id)
     if run is None:
         return None
     held = held_because(run.context) if run.completed_at is None else None

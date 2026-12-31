@@ -27,7 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
@@ -208,6 +208,23 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
         )
     )
     return row is not None
+
+
+def repository_hosts(
+    session: Session, workspace_id: uuid.UUID, repos: Iterable[str | None]
+) -> dict[str | None, str]:
+    """The server each of ``repos`` is connected on; one connected on two servers is left out."""
+    rows = session.execute(
+        select(RepositoryConnection.name, RepositoryConnection.host).where(
+            RepositoryConnection.workspace_id == workspace_id,
+            RepositoryConnection.is_active.is_(True),
+            RepositoryConnection.name.in_({repo for repo in repos if repo}),
+        )
+    ).all()
+    found: dict[str, set[str]] = {}
+    for name, host in rows:
+        found.setdefault(name, set()).add(host)
+    return {name: hosts.pop() for name, hosts in found.items() if len(hosts) == 1}
 
 
 def refuse_other_github_server(session: Session, workspace_id: uuid.UUID, repo: str) -> None:

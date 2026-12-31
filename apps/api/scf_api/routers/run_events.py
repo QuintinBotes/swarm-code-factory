@@ -3,6 +3,7 @@
 ADR-0013, spec L seam 3. The worker appends events as the run progresses; this
 route replays what is stored after the client's last event id, then polls for
 more until it has sent a terminal event (``thread.completed`` / ``thread.failed``).
+A governed run whose agent has not started is followed too, until its workflow ends.
 A run that finished without a terminal event (older runs, or a failed event
 write) ends the stream once nothing new arrives. Streams are bounded in time;
 the client reconnects with ``Last-Event-ID`` and loses nothing.
@@ -28,8 +29,9 @@ from scf_api.auth.rbac import Permission
 from scf_api.db import get_session_factory
 from scf_api.deps import Principal
 from scf_api.routers._rbac import require_permission
+from scf_api.services.run_hold import workflow_of_first
 from scf_contracts import TERMINAL_EVENTS, RunEvent, RunEventType
-from scf_db.models import AgentRun, AgentRunEvent
+from scf_db.models import AgentRun, AgentRunEvent, WorkflowRun
 from scf_db.models.enums import RunStatus
 
 logger = logging.getLogger("scf_api.run_events")
@@ -66,6 +68,21 @@ def _run_status(factory: SessionFactory, run_id: uuid.UUID, workspace_id: uuid.U
         if run is None or run.workspace_id != workspace_id:
             return None
         return str(run.status.value if hasattr(run.status, "value") else run.status)
+
+
+def _waiting_workflow(
+    factory: SessionFactory, run_id: uuid.UUID, workspace_id: uuid.UUID
+) -> uuid.UUID | None:
+    """The workflow run that will start the agent run ``run_id``, which has no row yet."""
+    with factory() as session:
+        run = workflow_of_first(session, workspace_id=workspace_id, run_id=run_id)
+        return run.id if run is not None else None
+
+
+def _still_waits(factory: SessionFactory, workflow_id: uuid.UUID) -> bool:
+    with factory() as session:
+        run = session.get(WorkflowRun, workflow_id)
+        return run is not None and run.completed_at is None
 
 
 def _fetch(
@@ -113,7 +130,11 @@ def _last_id(header: str | None) -> int:
 
 
 async def _stream(
-    factory: SessionFactory, run_id: uuid.UUID, workspace_id: uuid.UUID, cursor: int
+    factory: SessionFactory,
+    run_id: uuid.UUID,
+    workspace_id: uuid.UUID,
+    cursor: int,
+    workflow_id: uuid.UUID | None = None,
 ) -> AsyncIterator[str]:
     started = last_sent = time.monotonic()
     ended = False
@@ -132,7 +153,12 @@ async def _stream(
             return
         if not rows:
             run_status = await run_in_threadpool(_run_status, factory, run_id, workspace_id)
-            if run_status is None or RunStatus(run_status) in _FINISHED:
+            if run_status is None:
+                if workflow_id is None or not await run_in_threadpool(
+                    _still_waits, factory, workflow_id
+                ):
+                    return
+            elif RunStatus(run_status) in _FINISHED:
                 # The worker stores terminal events before the final status, so
                 # nothing more is coming.
                 return
@@ -159,11 +185,14 @@ async def stream_run_events(
     after: Annotated[int | None, Query(ge=0)] = None,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
 ) -> StreamingResponse:
-    if await run_in_threadpool(_run_status, factory, run_id, principal.workspace_id) is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
+    workspace_id, workflow_id = principal.workspace_id, None
+    if await run_in_threadpool(_run_status, factory, run_id, workspace_id) is None:
+        workflow_id = await run_in_threadpool(_waiting_workflow, factory, run_id, workspace_id)
+        if workflow_id is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
     cursor = max(after or 0, _last_id(last_event_id))
     return StreamingResponse(
-        _stream(factory, run_id, principal.workspace_id, cursor),
+        _stream(factory, run_id, workspace_id, cursor, workflow_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
