@@ -129,8 +129,25 @@ jobs:
           uv run ruff format --check .
       - name: Type-check
         run: make typecheck
+      - name: Let the disposable database skip waiting for the disk
+        run: |
+          PGPASSWORD=forge psql -h localhost -U forge forge_test \
+            -c "ALTER SYSTEM SET fsync = off" \
+            -c "ALTER SYSTEM SET synchronous_commit = off" \
+            -c "ALTER SYSTEM SET full_page_writes = off" \
+            -c "SELECT pg_reload_conf()"
+      # The parts of ci.yml, each in its own process: in one process for all of them,
+      # queries stalled for seconds after an hour and tests with a time limit failed.
       - name: Tests
-        run: uv run pytest -q
+        run: |
+          uv run pytest -q apps/api --ignore-glob='apps/api/tests/test_[n-z]*.py'
+          uv run pytest -q apps/api/tests/test_[n-z]*.py
+          uv run pytest -q apps/worker
+          uv run pytest -q packages/db packages/world-model packages/knowledge-core
+          uv run pytest -q packages/agent-runtime
+          uv run pytest -q --ignore=apps/api --ignore=apps/worker --ignore=packages/db \
+            --ignore=packages/world-model --ignore=packages/knowledge-core \
+            --ignore=packages/agent-runtime
 
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
