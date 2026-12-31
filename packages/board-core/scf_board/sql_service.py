@@ -445,21 +445,25 @@ class SqlAlchemyBoardService:
             updated_at=row.updated_at,
         )
 
+    def add_task(self, session: Session, data: TaskDTO) -> Task:
+        """A new task in the caller's transaction; the caller commits."""
+        now = _now()
+        row = Task(
+            id=uuid.uuid4(),
+            workspace_id=self._ws,
+            key=next_key(session, self._ws, Task, "TASK"),
+            created_at=now,
+            updated_at=now,
+        )
+        self._apply_task_fields(row, data, session)
+        session.add(row)
+        session.flush()
+        self._set_edges(session, row.id, data.depends_on)
+        return row
+
     def create_task(self, data: TaskDTO) -> TaskDTO:
         with self._sf() as session:
-            now = _now()
-            new_id = uuid.uuid4()
-            row = Task(
-                id=new_id,
-                workspace_id=self._ws,
-                key=next_key(session, self._ws, Task, "TASK"),
-                created_at=now,
-                updated_at=now,
-            )
-            self._apply_task_fields(row, data, session)
-            session.add(row)
-            session.flush()
-            self._set_edges(session, new_id, data.depends_on)
+            row = self.add_task(session, data)
             session.commit()
             return self._task_to_dto(session, row)
 

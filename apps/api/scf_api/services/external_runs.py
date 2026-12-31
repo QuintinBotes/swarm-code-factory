@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Select, false, or_, select, update
+from sqlalchemy import CursorResult, Select, and_, false, or_, select, update
 from sqlalchemy.orm import Session
 
 from scf_api.auth.rbac import Permission, permissions_for
@@ -55,6 +55,7 @@ __all__ = [
     "end_external_run",
     "end_revoked_runs",
     "end_unawaited_runs",
+    "ended_by",
     "expire_leases",
     "lease_run",
     "may_run",
@@ -271,9 +272,12 @@ def lease_run(
     return None
 
 
-def verify_runner_token(session: Session, token: str, run_id: uuid.UUID) -> RunnerCaller | None:
+def verify_runner_token(
+    session: Session, token: str, run_id: uuid.UUID, *, ended: bool = False
+) -> RunnerCaller | None:
     """The live lease ``token`` holds on ``run_id``; ``None`` for anything else.
 
+    With ``ended``, a lease that its own result ended counts too, for a repeat of it.
     The runner's owner must still be allowed to run agents: a lease ends with the
     person's access, not only with its expiry.
     """
@@ -284,12 +288,12 @@ def verify_runner_token(session: Session, token: str, run_id: uuid.UUID) -> Runn
         lease_id = uuid.UUID(hex=lease_hex)
     except ValueError:
         return None
+    live = and_(ExternalRun.ended_at.is_(None), ExternalRun.expires_at > datetime.now(UTC))
     lease = session.scalar(
         select(ExternalRun).where(
             ExternalRun.id == lease_id,
             ExternalRun.agent_run_id == run_id,
-            ExternalRun.ended_at.is_(None),
-            ExternalRun.expires_at > datetime.now(UTC),
+            or_(live, ExternalRun.result_sha256.is_not(None)) if ended else live,
         )
     )
     if lease is None or lease.runner_id is None or not secret:
@@ -297,7 +301,9 @@ def verify_runner_token(session: Session, token: str, run_id: uuid.UUID) -> Runn
     if not hmac.compare_digest(lease.token_sha256 or "", _digest(token)):
         return None
     runner = session.get(ExternalRunner, lease.runner_id)
-    if runner is None or not may_run(session.get(User, runner.owner_user_id), lease.workspace_id):
+    if runner is None or runner.removed_at is not None:
+        return None
+    if not may_run(session.get(User, runner.owner_user_id), lease.workspace_id):
         return None
     return RunnerCaller(lease.id, run_id, lease.workspace_id, runner.id, lease.repo)
 
@@ -326,8 +332,12 @@ def claim_end(
     caller: RunnerCaller,
     result: AgentRunResult | None = None,
     bundle: bytes | None = None,
+    *,
+    digest: str | None = None,
 ) -> bool:
     """End the live lease for its result; ``False`` when it is already over.
+
+    ``digest`` names the request, for :func:`ended_by`.
 
     With a ``bundle`` both are stored for the worker, whose close-out ends the run (#261).
     """
@@ -344,11 +354,19 @@ def claim_end(
             ended_at=now,
             result=result.model_dump(mode="json") if result is not None else None,
             bundle=bundle,
+            result_sha256=digest,
         )
         .execution_options(synchronize_session=False),
     )
     session.commit()
     return claimed
+
+
+def ended_by(session: Session, caller: RunnerCaller, digest: str) -> bool:
+    """Whether the request ``digest`` names is the one that ended the lease."""
+    return digest == session.scalar(
+        select(ExternalRun.result_sha256).where(ExternalRun.id == caller.lease_id)
+    )
 
 
 def end_external_run(

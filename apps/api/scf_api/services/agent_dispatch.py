@@ -27,14 +27,14 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from scf_api.observability.audit import AuditCategory, AuditLog
 from scf_api.services.board_routes import MULTI_REPOSITORY_ROUTE, routed_targets, routes_of
@@ -44,12 +44,15 @@ from scf_api.services.observability_analytics_service import (
     build_analytics_service,
 )
 from scf_api.settings import get_settings
+from scf_board.exceptions import NoProjectError
+from scf_board.sql_service import SqlAlchemyBoardService
 from scf_contracts import (
     AcceptanceCriterion,
     AgentObjective,
     AgentRunResult,
     ExecutionMode,
     RepoTarget,
+    TaskDTO,
 )
 from scf_contracts.pm import ExternalTask, RoutingFacts
 from scf_db.default_branch import stored_target, with_default_branch
@@ -208,6 +211,23 @@ def repo_connected(session: Session, workspace_id: uuid.UUID, repo: str) -> bool
         )
     )
     return row is not None
+
+
+def repository_hosts(
+    session: Session, workspace_id: uuid.UUID, repos: Iterable[str | None]
+) -> dict[str | None, str]:
+    """The server each of ``repos`` is connected on; one connected on two servers is left out."""
+    rows = session.execute(
+        select(RepositoryConnection.name, RepositoryConnection.host).where(
+            RepositoryConnection.workspace_id == workspace_id,
+            RepositoryConnection.is_active.is_(True),
+            RepositoryConnection.name.in_({repo for repo in repos if repo}),
+        )
+    ).all()
+    found: dict[str, set[str]] = {}
+    for name, host in rows:
+        found.setdefault(name, set()).add(host)
+    return {name: hosts.pop() for name, hosts in found.items() if len(hosts) == 1}
 
 
 def refuse_other_github_server(session: Session, workspace_id: uuid.UUID, repo: str) -> None:
@@ -523,6 +543,9 @@ EXECUTION_TARGET_KEY = "execution_target"
 EXTERNAL_RUNNER = "external_runner"
 
 
+_TITLE_CHARS = 512  # as wide as the column
+
+
 def runner_ignores(task: Task) -> list[str]:
     """The task's settings an external runner would ignore."""
     ignored = [name for name in ("allowed_actions", "restricted_actions") if getattr(task, name)]
@@ -538,6 +561,7 @@ def start_governed_run(
     started_by: str,
     server_context: dict | None = None,
     external_runner: bool = False,
+    create_task: bool = False,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     """Start the workflow run a repository-changing objective runs inside (#276).
 
@@ -549,7 +573,8 @@ def start_governed_run(
     Server-owned and tracker context keys are stripped: ``server_context`` is
     SCF's own provenance for a tracker reference or an A2A message. With ``external_runner``
     each agent step is parked for a runner instead of running on SCF's worker (#264); every
-    gate stays.
+    gate stays. With ``create_task`` an objective that names no task gets a new one, which a
+    refusal does not keep.
     """
     from scf_api.services.workflow_engine import select_workflow_engine
     from scf_workflow.exceptions import DuplicateRunError, WorkflowError
@@ -559,7 +584,21 @@ def start_governed_run(
 
     problems: list[str] = []
     task = None
-    if objective.task_id is None:
+    if objective.task_id is None and create_task:
+        board = SqlAlchemyBoardService(sessionmaker(session.get_bind()), workspace_id)
+        try:
+            task = board.add_task(
+                session,
+                TaskDTO(
+                    title=objective.objective[:_TITLE_CHARS],
+                    description=objective.description,
+                    acceptance_criteria=objective.acceptance_criteria,
+                ),
+            )
+        except NoProjectError as exc:
+            raise GovernedRunRefused(str(exc)) from exc
+        objective = objective.model_copy(update={"task_id": task.id})
+    elif objective.task_id is None:
         problems.append(
             "governed_run_requires_task: create one with POST /board/tasks and send its id "
             "as task_id"

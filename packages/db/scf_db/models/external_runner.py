@@ -34,6 +34,8 @@ class ExternalRunner(WorkspaceScopedModel):
         Uuid(as_uuid=True), ForeignKey("app_user.id", ondelete="CASCADE"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
+    #: Set when its owner removed it: it leases nothing more and its leases are void.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ExternalRunnerOptIn(WorkspaceScopedModel):
@@ -85,6 +87,8 @@ class ExternalRun(WorkspaceScopedModel):
     #: The runner's result and git bundle, waiting for close-out, which empties ``bundle``.
     result: Mapped[dict[str, Any] | None] = mapped_column(json_type(), nullable=True)
     bundle: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    #: The request that ended the lease, so that a repeat of it is told apart from another.
+    result_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     closing_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     close_attempts: Mapped[int] = mapped_column(
         Integer, default=0, server_default=text("0"), nullable=False

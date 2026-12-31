@@ -667,7 +667,9 @@ DECLARED: dict[str, Permission] = {
     **dict.fromkeys(
         [
             "POST /agent/runs",
+            "GET /runner/registrations",
             "POST /runner/registrations",
+            "DELETE /runner/registrations/{runner_id}",
             "POST /runner/leases",
             "POST /agent/runs/{run_id}/fork",
             "POST /policy/simulate",

@@ -72,6 +72,7 @@ from scf_approval.models import (
     ApprovalRequest,
     ApprovalResolution,
     ApprovalSummary,
+    ApprovalView,
     GateStatus,
     GateType,
 )
@@ -110,6 +111,10 @@ def get_decider(principal: ReaderDep, session: DbSession) -> ApprovalPrincipal:
 
 
 DeciderDep = Annotated[ApprovalPrincipal, Depends(get_decider)]
+
+
+class ContextChanged(Exception):
+    """The gate no longer shows what the decision was made on (409)."""
 
 
 def _not_found(approval_id: uuid.UUID) -> HTTPException:
@@ -285,13 +290,13 @@ def put_approval_settings(
     return body
 
 
-@router.get("/{approval_id}", response_model=ApprovalRequest)
+@router.get("/{approval_id}", response_model=ApprovalView)
 async def get_approval(
-    service: ServiceDep, principal: ReaderDep, approval_id: uuid.UUID
-) -> ApprovalRequest:
+    service: ServiceDep, principal: ReaderDep, actor: DeciderDep, approval_id: uuid.UUID
+) -> ApprovalView:
     """One gate (workspace-scoped; cross-workspace ids look nonexistent)."""
     try:
-        return await service.get(approval_id, workspace_id=principal.workspace_id)
+        return await service.view(approval_id, workspace_id=principal.workspace_id, actor=actor)
     except ApprovalNotFoundError:
         raise _not_found(approval_id) from None
 
@@ -336,6 +341,8 @@ async def decide_approval(
     body — and authorization is the domain ``ApprovalAuthorizer`` (the same
     one every other surface calls), so accountability cannot be forged. The
     surface recorded with the decision comes from the credential, never a header.
+    A decision that names the ``revision`` of the context it was made on is refused with
+    ``409`` ``approval_changed`` once the gate shows something else.
     A run's ``spec`` gate is not approved while a held-out scenario drafted for its
     spec is undecided (#288): ``409`` ``held_out_scenarios_undecided``, checked after
     the gate's status and the authorizer, before the vote is recorded.
@@ -345,6 +352,12 @@ async def decide_approval(
     spec_approval = SpecApproval(session, principal.workspace_id)
 
     async def before_decision(gate: ApprovalRequest) -> None:
+        if body.revision is not None:
+            shown = await service.get_context(
+                approval_id, workspace_id=principal.workspace_id, session=session
+            )
+            if shown.revision != body.revision:
+                raise ContextChanged
         if (
             body.decision is not ApprovalAction.APPROVE
             or gate.gate_type is not GateType.SPEC
@@ -385,6 +398,12 @@ async def decide_approval(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"approval {approval_id} is already {err.status.value}",
+        ) from None
+    except ContextChanged:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="approval_changed: what this approval shows is not what was decided on; "
+            "read it again",
         ) from None
     except DuplicateDecisionError:
         raise HTTPException(

@@ -41,6 +41,7 @@ from scf_approval.models import (
     ApprovalRequest,
     ApprovalResolution,
     ApprovalSummary,
+    ApprovalView,
     GateStatus,
     GateType,
     Principal,
@@ -60,6 +61,7 @@ from scf_approval.repository import (
     AlreadyResolvedError,
     ApprovalNotFoundError,
     ApprovalRepository,
+    decided_something,
 )
 from scf_contracts import GatedChange, RiskReader, gate_decision, tighten_approvals
 
@@ -200,6 +202,15 @@ class ApprovalService:
             raise ApprovalNotFoundError(approval_id)
         return request
 
+    async def view(
+        self, approval_id: uuid.UUID, *, workspace_id: uuid.UUID, actor: Principal
+    ) -> ApprovalView:
+        """:meth:`get`, with why ``actor`` may not decide it, as the inbox says it."""
+        request = await self.get(approval_id, workspace_id=workspace_id)
+        pending = request.status is GateStatus.PENDING
+        refusal = self._refusal(actor, request) if pending else None
+        return ApprovalView(**request.model_dump(), cannot_decide=refusal)
+
     async def list(
         self,
         *,
@@ -287,7 +298,7 @@ class ApprovalService:
             context.precedents = await self.precedents(
                 workspace_id=workspace_id, action_type=action_type, exclude=request.id
             )
-        return context
+        return context.with_revision()
 
     async def precedents(
         self,
@@ -363,8 +374,11 @@ class ApprovalService:
     async def decisions(
         self, approval_id: uuid.UUID, *, workspace_id: uuid.UUID
     ) -> builtins.list[ApprovalDecisionRecord]:
-        await self.get(approval_id, workspace_id=workspace_id)  # 404 if cross-tenant
-        return await self._repo.decisions_for(approval_id)
+        request = await self.get(approval_id, workspace_id=workspace_id)  # 404 if cross-tenant
+        votes = await self._repo.decisions_for(approval_id)
+        for vote in votes:
+            vote.counted = decided_something(vote, request)
+        return votes
 
     # ------------------------------------------------------------------ #
     # resolve                                                             #

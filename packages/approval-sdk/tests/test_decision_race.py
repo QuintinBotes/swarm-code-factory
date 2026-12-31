@@ -70,6 +70,7 @@ async def test_a_refused_vote_is_audited_beside_its_stored_row(
             before_decision=approved_meanwhile,
         )
     [vote] = await service.decisions(request.id, workspace_id=WS)
+    assert vote.counted is False
     refused = [r for r in fake_audit.records if r["status"] == "decision_refused"]
     assert [(r["actor"], r["request_id"], r["metadata"]["decision"]) for r in refused] == [
         (f"user:{ADMIN_ID}", request.id, vote.decision.value)

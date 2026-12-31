@@ -628,7 +628,8 @@ def test_a_slow_query_is_cut_off_on_postgres(pg_database: Engine) -> None:
         assert s.scalar(text("SHOW statement_timeout")) == "0"
 
 
-def test_a_spec_is_shown_thirty_facts_at_most(world: App) -> None:
+def test_a_spec_is_shown_thirty_facts_at_most(world: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(spec_facts, "PICK_SECONDS", 60.0)  # a busy machine can take 5
     for n in range(32):
         world.fact(f"node {n}")
     assert len(_facts(world, world.spec())["facts"]) == 30

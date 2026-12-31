@@ -908,7 +908,9 @@ curl -fsS -X POST https://<host>/api/auth/personal-tokens \
   work.
 - **No token administers the workspace.** No token holds `write` or an
   administrator's permissions: none changes the board, opens an approval, or
-  manages keys, secrets, members, teams or grants. Team and project access
+  manages keys, secrets, members, teams or grants. One exception: when a token that
+  starts runs starts one that changes a repository and names no board task, SCF adds
+  that task for it. The run's spec still waits for a person's approval. Team and project access
   (F30) see every token as a workspace viewer.
 - **A token is never more than its owner.** A deciding token decides with its
   owner's current role. A token that starts runs is minted only when both the

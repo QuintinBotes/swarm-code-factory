@@ -17,8 +17,10 @@ widened; the DB-side enum gains the value additively).
 from __future__ import annotations
 
 import enum
+import hashlib
+import json
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field, field_validator
@@ -162,6 +164,13 @@ class ApprovalContext(BaseModel):
     run_held: str | None = None
     #: A held action's earlier decisions of the same type, newest first (#191).
     precedents: list[ApprovalPrecedent] | None = None
+    #: Names everything above. A decision that sends it back is refused if anything changed.
+    revision: str = ""
+
+    def with_revision(self) -> Self:
+        shown = json.dumps(self.model_dump(mode="json", exclude={"revision"}), sort_keys=True)
+        self.revision = hashlib.sha256(shown.encode("utf-8")).hexdigest()
+        return self
 
 
 class ApprovalRequest(BaseModel, _Provenance):
@@ -194,6 +203,13 @@ class ApprovalRequest(BaseModel, _Provenance):
     resolved_at: datetime | None = None
 
 
+class ApprovalView(ApprovalRequest):
+    """One gate as the caller sees it."""
+
+    #: Why the caller may not decide this pending gate; ``None`` when they may.
+    cannot_decide: str | None = None
+
+
 class ApprovalSummary(BaseModel, _Provenance):
     """One approval-inbox row."""
 
@@ -222,6 +238,8 @@ class ApprovalDecisionRequest(BaseModel):
     note: str | None = None
     #: On a run's ``spec`` gate: the world-model facts the person had on the screen (#775).
     fact_ids: list[UUID] | None = Field(default=None, max_length=30)
+    #: The ``revision`` of the context the person was shown. Absent: not checked.
+    revision: str | None = Field(default=None, max_length=64)
 
     @field_validator("note")
     @classmethod
@@ -238,6 +256,8 @@ class ApprovalDecisionRecord(BaseModel):
     decision: ApprovalAction
     note: str | None = None
     created_at: datetime | None = None
+    #: False for a vote that lost a race: it was refused and decided nothing.
+    counted: bool = True
 
 
 class ResolutionOutcome(BaseModel):

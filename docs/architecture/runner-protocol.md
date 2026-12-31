@@ -52,7 +52,9 @@ model provider configured on the server, as every run does.
 | Route | Credential | Answer |
 |---|---|---|
 | `POST /runner/registrations` `{name}` | A personal token with `runners:register` | `201` with the runner's `id` and the observer its events will carry |
-| `POST /runner/leases` `{runner_id, run_id?}` | A session or token with `run_agent` of the same person | `200` with the run's text, its repository target, the lease token and its expiry; `204` when no run is parked; `409` when `run_id` cannot be leased |
+| `GET /runner/registrations` | A session or token with `run_agent` | `200` with the caller's own runners |
+| `DELETE /runner/registrations/{runner_id}` | A session or token with `run_agent` of the same person | `204`; the runner leases nothing more, and a lease it holds is void |
+| `POST /runner/leases` `{runner_id, run_id?}` | A session or token with `run_agent` of the same person | `200` with the run's text, its repository target and the server it is on (`host`), the lease token and its expiry; `204` when no run is parked; `409` when `run_id` cannot be leased |
 | `POST /runner/runs/{run_id}/renew` | The lease token | `200` with the new expiry |
 | `POST /runner/runs/{run_id}/events` `{events}` | The lease token | `204`; up to 100 events |
 | `POST /runner/runs/{run_id}/result` `{status, summary?, bundle?, attestation?, criterion_proof?}` | The lease token | `204`; ends the run, or hands its bundle to the close-out |
@@ -65,8 +67,11 @@ Lease rules:
 - A runner leases only the runs its owner started, unless the workspace's opt-in sets `any_runner`. One
   conditional update decides, so of two requests one wins. `409` is one answer for a run that is leased,
   ended, held by a factory pause, unknown, started by another person or of another workspace.
-- The audit chain records each registration, each lease, each refused lease and each change of the
-  opt-in, with the person, the runner and the run, and never a token.
+- The same result sent again is answered `204` as the first was, so a runner that lost the answer may
+  repeat it. Another result for that lease is refused with `409`. A lease that expired takes neither.
+- A run whose runner was removed ends as failed when its lease expires, as one that went away does.
+- The audit chain records each registration, each removal, each lease, each refused lease and each change
+  of the opt-in, with the person, the runner and the run, and never a token.
 - The lease token is returned once, and SCF keeps only its SHA-256. It opens the three routes of its own
   run and nothing else, until the lease ends or its owner may no longer run agents. Every refusal is the
   same `401`.
@@ -205,6 +210,5 @@ The run's `artifacts.executed_by` names the runner. For a run outside a workflow
 
 - **When the runner goes away.** The run fails and its work is lost with the machine. There is no
   partial result and no second attempt; a person starts a new run.
-- **Registrations.** No route lists or removes a registered runner.
 - **Unattended execution.** Whether a desktop leases runs while nobody is there is the runner's concern.
   SCF does not see it, and has no rule for it.

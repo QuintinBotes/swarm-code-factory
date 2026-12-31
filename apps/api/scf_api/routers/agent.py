@@ -55,6 +55,7 @@ from scf_api.services.agent_dispatch import (
     TrackerRefNotFound,
     build_tracker_objective,
     create_and_enqueue_run,
+    repository_hosts,
     resolve_tracker_ref,
     route_task_run,
     start_governed_run,
@@ -78,7 +79,8 @@ from scf_api.services.run_hold import not_started
 from scf_api.services.workflow_engine import resolve_backend
 from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
-from scf_db.models import AgentRun, RunRecording
+from scf_db.base import in_workspace
+from scf_db.models import AgentRun, RunRecording, WorkflowRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.pm.errors import ExternalNotFound, ProviderError
@@ -527,7 +529,8 @@ def run(
     """Admit a run only when a provider is available, then dispatch it.
 
     Under the Temporal backend a run that names a repository starts a workflow run
-    and its agent runs behind the workflow's gates (#276); any other run is
+    and its agent runs behind the workflow's gates (#276). Such a run belongs to a board
+    task: a person who names none gets a new one, named after the objective. Any other run is
     enqueued for the worker. A run under a spent hard spend cap is refused with
     402 and a detail naming the cap (#230).
     """
@@ -588,9 +591,18 @@ def run(
                 started_by=f"user:{principal.user_id}",
                 server_context=server_context,
                 external_runner=external,
+                # For a person only: no agent and no key without an owner adds to the board.
+                create_task=not body.tracker_ref
+                and not principal.agent
+                and principal.user_id != principal.credential_id,
+            )
+            started = in_workspace(
+                store.session, WorkflowRun, workflow_run_id, principal.workspace_id
             )
             return CreateRunResponse(
-                run_id=agent_run_id, task_id=objective.task_id, workflow_run_id=workflow_run_id
+                run_id=agent_run_id,
+                task_id=started.task_id if started is not None else objective.task_id,
+                workflow_run_id=workflow_run_id,
             )
         return create_and_enqueue_run(
             store.session,
@@ -637,6 +649,9 @@ class AgentRunSummary(BaseModel):
     status: str
     #: ``provider:key`` of the tracker issue the run was started from, if any.
     tracker_ref: str | None = None
+    #: The repository the run works on, and the server it is on, such as ``github.com``.
+    repository: str | None = None
+    host: str | None = None
     created_at: datetime
     finished_at: datetime | None = None
 
@@ -645,6 +660,19 @@ def _tracker_ref(inputs: dict | None) -> str | None:
     tracker = ((inputs or {}).get("context") or {}).get("tracker")
     ref = tracker.get("ref") if isinstance(tracker, dict) else None
     return ref if isinstance(ref, str) else None
+
+
+def _repository(inputs: dict | None) -> str | None:
+    """The run's first repository, as its objective names it."""
+    targets = (inputs or {}).get("repo_targets") or []
+    return targets[0].get("repo") if targets else None
+
+
+class AgentRunView(AgentRunResult):
+    """``GET /agent/runs/{id}``: the result, and the repository the run works on."""
+
+    repository: str | None = None
+    host: str | None = None
 
 
 @router.get("/runs", response_model=list[AgentRunSummary])
@@ -661,12 +689,16 @@ def list_runs(
         .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
         .limit(limit)
         .offset(offset)
-    )
+    ).all()
+    repos = {row.id: _repository(row.inputs) for row in rows}
+    hosts = repository_hosts(session, principal.workspace_id, repos.values())
     return [
         AgentRunSummary(
             id=row.id,
             status=row.status.value,
             tracker_ref=_tracker_ref(row.inputs),
+            repository=repos[row.id],
+            host=hosts.get(repos[row.id]),
             created_at=row.created_at,
             finished_at=row.completed_at,
         )
@@ -674,8 +706,8 @@ def list_runs(
     ]
 
 
-@router.get("/runs/{run_id}", response_model=AgentRunResult)
-def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRunResult:
+@router.get("/runs/{run_id}", response_model=AgentRunView)
+def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRunView:
     """Fetch a recorded agent run result with its steps (own workspace only).
 
     A governed run whose agent has not started answers ``pending``, with why (#793).
@@ -685,7 +717,10 @@ def get_run(store: StoreDep, principal: ReaderDep, run_id: uuid.UUID) -> AgentRu
     )
     if result is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"no agent run {run_id}")
-    return result
+    row = in_workspace(store.session, AgentRun, run_id, principal.workspace_id)
+    repo = _repository(row.inputs) if row is not None else None
+    host = repository_hosts(store.session, principal.workspace_id, [repo]).get(repo)
+    return AgentRunView(**result.model_dump(), repository=repo, host=host)
 
 
 _STATUS_CACHE = StatusCache()
