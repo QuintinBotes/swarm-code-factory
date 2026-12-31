@@ -15,9 +15,10 @@ from sqlalchemy.orm import Session
 from scf_agent import AgentRunner
 from scf_agent.testing import ScriptedModelClient, finish_response
 from scf_api.db import get_db
+from scf_api.deps import Principal, get_current_principal
 from scf_api.main import create_app
 from scf_api.routers.agent import get_agent_enqueue, get_agent_runner
-from scf_contracts import AgentObjective
+from scf_contracts import AgentObjective, UserRole
 from scf_db.models import (
     AgentRun,
     Project,
@@ -125,14 +126,65 @@ def test_a_repository_changing_run_starts_a_workflow_run(
     assert [t["repo"] for t in task.repo_targets] == [REPO]
 
 
-def test_a_governed_run_without_a_task_is_refused(
+def _without_a_person(client: TestClient) -> None:
+    """Call as an API key that is bound to no person."""
+    key = uuid.uuid4()
+    client.app.dependency_overrides[get_current_principal] = lambda: Principal(  # type: ignore[attr-defined]
+        user_id=key,
+        credential_id=key,
+        workspace_id=TEST_WORKSPACE_ID,
+        role=UserRole.AGENT_RUNNER,
+    )
+
+
+def test_a_person_who_names_no_task_gets_one(
+    client: TestClient, agent_session: Session, fake_temporal: Any
+) -> None:
+    project = _task(agent_session).project_id
+    criteria = [{"id": "AC-1", "text": "Each widget has a label"}]
+
+    resp = client.post("/agent/runs", json=_body(None, acceptance_criteria=criteria))
+
+    assert resp.status_code == 202, resp.text
+    [run] = _runs(agent_session)
+    task = agent_session.get(Task, run.task_id)
+    assert task is not None and resp.json()["task_id"] == str(task.id)
+    assert (task.key, task.title, task.project_id) == (
+        "TASK-1",
+        "Make widgets accessible",
+        project,
+    )
+    assert task.description == "Every widget has a label."
+    assert [c["text"] for c in task.acceptance_criteria] == ["Each widget has a label"]
+    assert [t["repo"] for t in task.repo_targets] == [REPO]
+    assert run.context["trigger"]["objective"]["task_id"] == str(task.id)
+    [params] = fake_temporal.started
+    assert params.task_id == task.id
+
+
+def test_a_refused_run_leaves_no_task_and_a_workspace_without_a_project_is_told(
+    client: TestClient, agent_session: Session, fake_temporal: Any
+) -> None:
+    none = client.post("/agent/runs", json=_body(None))
+    assert none.status_code == 409 and "has no project" in none.json()["detail"]
+
+    [mine] = [_task(agent_session).id]
+    long = _body(None, objective="x" * 600, repo_targets=[{"repo": "acme/unknown"}])
+    assert client.post("/agent/runs", json=long).status_code == 422
+    agent_session.rollback()  # as closing the request's session does
+    assert agent_session.scalars(select(Task.id)).all() == [mine]
+    assert _runs(agent_session) == [] and fake_temporal.started == []
+
+
+def test_a_key_of_no_person_must_name_a_task(
     client: TestClient,
     agent_session: Session,
     enqueued: list[AgentObjective],
     fake_temporal: Any,
 ) -> None:
-    """Criterion 2: a workflow run needs a board task."""
+    """Criterion 2: a workflow run needs a board task, and only a person adds one."""
     _task(agent_session)
+    _without_a_person(client)
 
     resp = client.post("/agent/runs", json=_body(None))
 
@@ -150,6 +202,7 @@ def test_a_refusal_names_every_problem_and_where_each_setting_belongs(
 ) -> None:
     """#724: one refusal says all a request that ran on the direct path needs."""
     task = _task(agent_session, repo_targets=[{"repo": "acme/other"}])
+    _without_a_person(client)
     settings = {"instructions": "Only touch docs/", "restricted_actions": ["run_command"]}
     unsupported = (
         "governed_run_unsupported: instructions (put it in the task's description), "

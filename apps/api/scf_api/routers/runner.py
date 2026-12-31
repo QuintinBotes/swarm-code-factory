@@ -112,6 +112,15 @@ def _person(principal: Principal, session: DbSession) -> uuid.UUID:
     return principal.user_id
 
 
+def _owner(principal: Principal) -> uuid.UUID:
+    """Whose runners the caller manages; a key bound to no person owns none."""
+    if principal.agent:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, detail="a runner needs the credential of a person"
+        )
+    return principal.user_id
+
+
 class RunnerOptIn(_Body):
     """Whether the workspace allows external runners (#263)."""
 
@@ -192,7 +201,7 @@ def list_registrations(principal: RunnerPrincipalDep, session: DbSession) -> lis
         select(ExternalRunner)
         .where(
             ExternalRunner.workspace_id == principal.workspace_id,
-            ExternalRunner.owner_user_id == _person(principal, session),
+            ExternalRunner.owner_user_id == _owner(principal),
             ExternalRunner.removed_at.is_(None),
         )
         .order_by(ExternalRunner.created_at, ExternalRunner.id)
@@ -209,7 +218,7 @@ def remove_registration(
     runner_id: uuid.UUID, principal: RunnerPrincipalDep, session: DbSession
 ) -> None:
     """It leases nothing more, and a lease it holds is void: that run ends when it expires."""
-    owner = _person(principal, session)
+    owner = _owner(principal)
     runner = _own_runner(session, principal, owner, runner_id)
     if runner is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="runner not found")

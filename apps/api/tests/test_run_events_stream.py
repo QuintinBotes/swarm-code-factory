@@ -21,7 +21,7 @@ from scf_api.main import create_app
 from scf_api.routers import run_events as run_events_router
 from scf_contracts import UserRole
 from scf_db.base import Base
-from scf_db.models import AgentRun, AgentRunEvent, WorkflowRun, Workspace
+from scf_db.models import AgentRun, AgentRunEvent, Project, Task, WorkflowRun, Workspace
 from scf_db.models.enums import RunStatus
 from scf_workflow.temporal.ids import agent_run_id
 
@@ -225,7 +225,13 @@ def test_foreign_and_unknown_runs_are_404(factory) -> None:
 def _waiting(factory) -> tuple[uuid.UUID, uuid.UUID]:
     """A governed run whose agent has not started: its workflow's id and the run's id."""
     with factory() as session:
-        workflow = WorkflowRun(workspace_id=WS)
+        project = Project(workspace_id=WS, name="Core", key="CORE")
+        session.add(project)
+        session.flush()
+        task = Task(workspace_id=WS, project_id=project.id, key="CORE-1", title="Widgets")
+        session.add(task)
+        session.flush()
+        workflow = WorkflowRun(workspace_id=WS, task_id=task.id)
         session.add(workflow)
         session.commit()
         return workflow.id, agent_run_id(workflow.id)

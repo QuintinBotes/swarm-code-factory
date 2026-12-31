@@ -14,13 +14,24 @@ branch_labels = None
 depends_on = None
 
 
+def _new_columns() -> list[tuple[str, sa.Column]]:
+    return [
+        ("external_runner", sa.Column("removed_at", sa.DateTime(timezone=True), nullable=True)),
+        ("external_run", sa.Column("result_sha256", sa.String(64), nullable=True)),
+    ]
+
+
+def _has(table: str, column: str) -> bool:
+    return column in {c["name"] for c in sa.inspect(op.get_bind()).get_columns(table)}
+
+
 def upgrade() -> None:
-    op.add_column(
-        "external_runner", sa.Column("removed_at", sa.DateTime(timezone=True), nullable=True)
-    )
-    op.add_column("external_run", sa.Column("result_sha256", sa.String(64), nullable=True))
+    for table, column in _new_columns():  # a new database is created with them
+        if not _has(table, column.name):
+            op.add_column(table, column)
 
 
 def downgrade() -> None:
-    op.drop_column("external_run", "result_sha256")
-    op.drop_column("external_runner", "removed_at")
+    for table, column in _new_columns():
+        if _has(table, column.name):
+            op.drop_column(table, column.name)

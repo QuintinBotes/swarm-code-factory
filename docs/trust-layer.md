@@ -399,7 +399,10 @@ binds every activity except `scf.resume_agent`:
   approves the spec and the agent starts, `GET /agent/runs/{run_id}` answers
   `pending`, with the run's state and `workflow_run_id` under `artifacts`. The
   request is refused with a 409 that names every problem it has, when it:
-  - has no `task_id` (`governed_run_requires_task`);
+  - has no `task_id` and comes from a tracker reference, an agent or a key bound to no
+    person (`governed_run_requires_task`). A person who names no task, also with a personal
+    token that starts runs, gets a new one in the workspace's oldest project, with the
+    objective's title, description and criteria;
   - names a task already on another repository (`task_repository_mismatch`), or
     asks for another `delivery` than the task's target (`task_delivery_mismatch`);
   - names a task with an active run (`governed_run_active`);

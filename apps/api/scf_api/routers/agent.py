@@ -80,7 +80,7 @@ from scf_api.services.workflow_engine import resolve_backend
 from scf_api.settings import Settings, get_settings
 from scf_contracts import AgentObjective, AgentRunResult, ExecutionMode, ModelClient
 from scf_db.base import in_workspace
-from scf_db.models import AgentRun, RunRecording
+from scf_db.models import AgentRun, RunRecording, WorkflowRun
 from scf_db.models.enums import RunStatus as DbRunStatus
 from scf_integrations.code_hosts import RepositoryOnOtherServer
 from scf_integrations.pm.errors import ExternalNotFound, ProviderError
@@ -529,7 +529,8 @@ def run(
     """Admit a run only when a provider is available, then dispatch it.
 
     Under the Temporal backend a run that names a repository starts a workflow run
-    and its agent runs behind the workflow's gates (#276); any other run is
+    and its agent runs behind the workflow's gates (#276). Such a run belongs to a board
+    task: a person who names none gets a new one, named after the objective. Any other run is
     enqueued for the worker. A run under a spent hard spend cap is refused with
     402 and a detail naming the cap (#230).
     """
@@ -590,9 +591,18 @@ def run(
                 started_by=f"user:{principal.user_id}",
                 server_context=server_context,
                 external_runner=external,
+                # For a person only: no agent and no key without an owner adds to the board.
+                create_task=not body.tracker_ref
+                and not principal.agent
+                and principal.user_id != principal.credential_id,
+            )
+            started = in_workspace(
+                store.session, WorkflowRun, workflow_run_id, principal.workspace_id
             )
             return CreateRunResponse(
-                run_id=agent_run_id, task_id=objective.task_id, workflow_run_id=workflow_run_id
+                run_id=agent_run_id,
+                task_id=started.task_id if started is not None else objective.task_id,
+                workflow_run_id=workflow_run_id,
             )
         return create_and_enqueue_run(
             store.session,
