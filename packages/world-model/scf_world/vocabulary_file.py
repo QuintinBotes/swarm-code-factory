@@ -18,7 +18,9 @@ from typing import Any, Literal, NoReturn
 from xml.sax import SAXParseException
 
 import rdflib.parser
+import rdflib.plugins.parsers.jsonld
 import rdflib.plugins.shared.jsonld.context
+import rdflib.plugins.shared.jsonld.util
 from pydantic import BaseModel, Field
 from rdflib import BNode, Graph, URIRef
 from rdflib import Literal as Text
@@ -139,6 +141,11 @@ def _refuse_address(*args: Any, **kwargs: Any) -> NoReturn:
 setattr(rdflib.parser, "_urlopen", _refuse_address)  # noqa: B010
 setattr(rdflib.parser, "_create_input_source_from_location", _refuse_address)  # noqa: B010
 setattr(rdflib.plugins.shared.jsonld.context, "source_to_json", _refuse_address)  # noqa: B010
+
+# rdflib prefers orjson when it is installed. Python's own reader is the one the checks below
+# use, so both see the same file.
+setattr(rdflib.plugins.shared.jsonld.util, "_HAS_ORJSON", False)  # noqa: B010
+setattr(rdflib.plugins.parsers.jsonld, "_HAS_ORJSON", False)  # noqa: B010
 
 #: What the database can't keep as text.
 _UNKEEPABLE = re.compile("[\0\ud800-\udfff]")

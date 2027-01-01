@@ -4,6 +4,7 @@
 #   helm install scf deploy/helm/swarm-code-factory -n scf \
 #     -f deploy/helm/swarm-code-factory/values-production.yaml \
 #     -f deploy/helm/swarm-code-factory/examples/values-gke.yaml
+#   kubectl apply -n scf -f deploy/helm/swarm-code-factory/examples/gke-policies.yaml
 #
 # Prerequisites (docs/self-hosting/kubernetes.md, "Google GKE"): the GKE Gateway
 # controller (enabled on the cluster); the Filestore CSI driver (its
@@ -55,3 +56,6 @@ externalDatabase:
   host: 10.10.0.3
 externalRedis:
   host: 10.10.0.4
+  # Memorystore signs with an authority of its own, which the chart cannot mount yet.
+  tls:
+    enabled: false
