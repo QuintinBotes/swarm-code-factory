@@ -41,9 +41,13 @@ class _PMTransportBridge(httpx.BaseTransport):
         except RateLimitError as exc:
             headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after is not None else {}
             return httpx.Response(429, headers=headers)
-        return httpx.Response(
-            response.status_code, json=response.json_body, headers=response.headers
-        )
+        # json_body is already decoded: with these headers httpx would decode it again.
+        headers = {
+            name: value
+            for name, value in response.headers.items()
+            if name.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+        }
+        return httpx.Response(response.status_code, json=response.json_body, headers=headers)
 
 
 async def request_github(
