@@ -12,9 +12,9 @@ The wiring that needs the database or auth; the logic lives in
   ``assemble_context`` per question, then ``proxy-result.json``. No network
   and no model; a missing retrieval leg is an error and writes no result.
 * ``run``, ``grade``, ``regrade``, ``report``, ``gate``: the live lane, run
-  only when invoked and refused without ``ANTHROPIC_API_KEY``. Each ask and
-  grade runs in its own directory under a temporary root, never under the run
-  directory; ``asks.jsonl`` grows as the asks finish.
+  only when invoked and refused without ``ANTHROPIC_API_KEY`` or
+  ``CLAUDE_CODE_OAUTH_TOKEN``. Each ask and grade runs in its own directory
+  under a temporary root, never under the run directory; ``asks.jsonl`` grows as the asks finish.
 
 The subject (``<owner>/<repo>``) comes only from ``SCF_CTXBENCH_SUBJECT``
 and the benchmark key only from ``SCF_CTXBENCH_TOKEN``; neither is ever
@@ -59,8 +59,6 @@ __all__ = ["GROUP", "add_parsers", "run"]
 
 GROUP = "ctxbench"
 TOKEN_ENV = "SCF_CTXBENCH_TOKEN"  # nosec B105  # an environment variable name, not a password
-#: The live lane's only model credential (each call gets an empty HOME).
-API_KEY_ENV = "ANTHROPIC_API_KEY"
 
 #: What the proxy asks ``assemble_context`` for (the MCP tool's defaults).
 PROXY_BUDGET_TOKENS = 8_000
@@ -451,16 +449,18 @@ def _ask_row(arm: str, question: Question, rep: int, **context: Any) -> dict[str
         }
 
 
-def _need_api_key(env: Mapping[str, str]) -> None:
-    if not env.get(API_KEY_ENV):
-        raise CtxbenchError(f"set {API_KEY_ENV}: the live lane calls a model")
+def _need_credential(env: Mapping[str, str]) -> None:
+    from scf_eval.ctxbench.claude import CREDENTIAL_ENV
+
+    if not any(env.get(name) for name in CREDENTIAL_ENV):
+        raise CtxbenchError(f"set {' or '.join(CREDENTIAL_ENV)}: the live lane calls a model")
 
 
 def _cmd_run(args: argparse.Namespace, env: Mapping[str, str]) -> int:
     from scf_eval.ctxbench.claude import AGENT_EFFORT, AGENT_MODEL, JUDGE_MODEL, claude_version
     from scf_eval.ctxbench.prompts import load_prompts, prompt_hashes
 
-    _need_api_key(env)
+    _need_credential(env)
     arms = [arm for arm in args.arms.split(",") if arm]
     if not arms or set(arms) - set(ARMS):
         raise CtxbenchError(f"--arms must name some of {', '.join(ARMS)}")
@@ -589,7 +589,7 @@ def _judged(
 def _cmd_grade(args: argparse.Namespace, env: Mapping[str, str], *, regrade: bool) -> int:
     from scf_eval.ctxbench.prompts import load_prompts
 
-    _need_api_key(env)
+    _need_credential(env)
     run_dir = Path(args.run_dir)
     target = run_dir / "graded.jsonl"
     if target.exists() and not regrade:
