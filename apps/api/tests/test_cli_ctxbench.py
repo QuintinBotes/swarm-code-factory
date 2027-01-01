@@ -469,10 +469,11 @@ def test_run_refuses_without_its_inputs(
     refused = "set ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN: the live lane calls a model"
     assert capsys.readouterr().err.count(refused) == 2
     assert not (tmp_path / "r").exists()
-    # A subscription's token is enough: the next thing missing is the run itself.
+    # A subscription's token is enough: the next refusal is about the directory.
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok-fake-never-used")
-    assert cli.main(_live(synthetic_suite, "ctxbench", "grade", str(tmp_path))) == 2
-    assert refused not in capsys.readouterr().err
+    there = ["ctxbench", "run", "--out", str(tmp_path), "--arms", "none"]
+    assert cli.main(_live(synthetic_suite, *there)) == 2
+    assert "never overwrites" in capsys.readouterr().err
 
 
 def test_a_forge_tool_error_makes_the_run_invalid(env: None, tmp_path: Path) -> None:

@@ -13,8 +13,8 @@ The wiring that needs the database or auth; the logic lives in
   and no model; a missing retrieval leg is an error and writes no result.
 * ``run``, ``grade``, ``regrade``, ``report``, ``gate``: the live lane, run
   only when invoked and refused without ``ANTHROPIC_API_KEY`` or
-  ``CLAUDE_CODE_OAUTH_TOKEN``. Each ask and grade runs in its own directory under a temporary root, never under the run
-  directory; ``asks.jsonl`` grows as the asks finish.
+  ``CLAUDE_CODE_OAUTH_TOKEN``. Each ask and grade runs in its own directory
+  under a temporary root, never under the run directory; ``asks.jsonl`` grows as the asks finish.
 
 The subject (``<owner>/<repo>``) comes only from ``SCF_CTXBENCH_SUBJECT``
 and the benchmark key only from ``SCF_CTXBENCH_TOKEN``; neither is ever
