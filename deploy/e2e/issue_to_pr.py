@@ -540,11 +540,15 @@ def _record(scf: Api, seen: dict[str, Any], artifacts: Artifacts) -> None:
         except ScenarioError as exc:
             seen[name] = str(exc)
     if isinstance(seen["marks"], dict) and (attempt := seen["marks"].get("agent_run_id")):
-        try:
-            trace = scf.poll(f"/observability/runs/{attempt}/trace")
-        except ScenarioError as exc:
-            trace = {"unreadable": str(exc)}
-        artifacts.write("trace.json", trace or {})
+        for name, path in (
+            ("attempt.json", f"/agent/runs/{attempt}"),
+            ("trace.json", f"/observability/runs/{attempt}/trace"),
+        ):
+            try:
+                found = scf.poll(path)
+            except ScenarioError as exc:
+                found = {"unreadable": str(exc)}
+            artifacts.write(name, found or {})
     artifacts.write("evidence.json", seen)
 
 
