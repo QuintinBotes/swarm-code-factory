@@ -37,7 +37,7 @@ ATTEMPT = str(uuid.uuid4())
 IDS = {
     name: str(uuid.uuid4()) for name in ("repository", "project", "connection", "secret", "task")
 }
-BRANCH = f"scf/octo-sandbox-7/run-{uuid.UUID(RUN).hex[:12]}"
+BRANCH = f"scf/octo-sandbox-7/run-{uuid.UUID(ATTEMPT).hex[:12]}"
 ADMIN = "scf_admin-key-for-the-test"
 PEM = (
     rsa.generate_private_key(public_exponent=65537, key_size=2048)

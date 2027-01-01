@@ -424,7 +424,9 @@ def _pull_request_gate(scf: Api, run_id: str, seconds: float, gates: list[str]) 
     return _wait("pull request gate", seconds, ask, lambda: f"the run is in {state}")
 
 
-def _check_github(github: Api, repo: str, tag: str, issue: int, run_id: str) -> dict[str, Any]:
+def _check_github(
+    github: Api, repo: str, tag: str, issue: int, run_id: str, attempt_id: str
+) -> dict[str, Any]:
     """The pull request and the one comment SCF must have left on GitHub."""
     default = github.call("GET", f"/repos/{repo}")["default_branch"]
     pulls = _pulls(github, repo, tag, issue)
@@ -434,7 +436,7 @@ def _check_github(github: Api, repo: str, tag: str, issue: int, run_id: str) -> 
     wrong = []
     if pull["base"]["ref"] != default:
         wrong.append(f"it targets {pull['base']['ref']}, not {default}")
-    if not pull["head"]["ref"].endswith(f"run-{uuid.UUID(run_id).hex[:12]}"):
+    if not pull["head"]["ref"].endswith(f"run-{uuid.UUID(attempt_id).hex[:12]}"):
         wrong.append(f"its branch {pull['head']['ref']} is not the run's")
     if pull["changed_files"] < 1:
         wrong.append("it changes no file")
@@ -512,9 +514,9 @@ def issue_to_pull_request(
         if [gate["gate_type"] for gate in waiting] != ["pr"]:
             raise ScenarioError(f"{len(waiting)} gates wait on the run, not one pull request gate")
         seen |= {"state": "awaiting_review", "approval": waiting[0]["id"]}
-        seen |= _check_github(github, settings.repo, tag, issue["number"], run_id)
-        marks = scf.call("GET", f"/workflow/runs/{run_id}/evidence")
-        attempt = scf.call("GET", f"/agent/runs/{marks['agent_run_id']}")
+        attempt_id = scf.call("GET", f"/workflow/runs/{run_id}/evidence")["agent_run_id"]
+        seen |= _check_github(github, settings.repo, tag, issue["number"], run_id, attempt_id)
+        attempt = scf.call("GET", f"/agent/runs/{attempt_id}")
         seen["sandbox_kind"] = attempt["artifacts"].get("sandbox_kind")
         if seen["sandbox_kind"] != sandbox_kind:
             raise ScenarioError(f"the run used a {seen['sandbox_kind']} sandbox")
