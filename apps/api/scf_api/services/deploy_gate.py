@@ -173,6 +173,17 @@ class _RepositoryReader:
         policy = self._policy(repo_id)
         return policy.risk_rules if policy is not None else None
 
+    def on_default_branch(self, repo_id: str, commit_sha: str) -> bool:
+        try:
+            with self._github(repo_id, {"contents": "read"}) as client:
+                if not _FULL_SHA.fullmatch(commit_sha):  # it becomes part of the path
+                    raise ValueError(f"{commit_sha!r} is not a commit's full hash")
+                return client.on_default_branch(repo_id, commit_sha)
+        except _NoGitHubAppError:
+            if get_settings().environment == "development":  # as for the policy
+                return True
+            raise
+
     def commit_sha(self, repo: str, ref: str) -> str:
         with self._github(repo, {"contents": "read"}) as client:
             return client.commit_sha(repo, ref)

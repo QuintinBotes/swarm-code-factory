@@ -337,6 +337,12 @@ in two places:
 
 To turn it on, see [knowledge sync](knowledge-sync.md#workspace-documents-in-runs).
 
+## Deployments take merged commits only
+
+A deployment of a commit that is not on the repository's default branch is refused, in every
+environment. Merge the change first. If you deployed from a release branch or a pull request's
+own commit, that stops working ([deploy providers](../integrations/deploy-providers.md#what-the-gate-reads)).
+
 ## Logger names
 
 Four loggers kept the project's old name and are renamed: a log filter or alert on `forge.agent_runner`, `forge.multi_agent`, `forge.audit` or `forge.slack_digest` now needs `scf.` in place of `forge.`.

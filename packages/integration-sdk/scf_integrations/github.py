@@ -582,6 +582,21 @@ class GitHubClient:
             raise GitHubError(f"{path} is not a file GitHub can show")
         return base64.b64decode(data["content"])
 
+    def on_default_branch(self, repo: str, commit_sha: str) -> bool:
+        """Whether ``commit_sha`` is part of ``repo``'s default branch."""
+        r = self.owner_repo(repo)
+        action = "on_default_branch"
+        resp = self._request("GET", f"/repos/{r}", action=action, repo=r)
+        self._raise_for_status(resp)
+        branch = quote(str(resp.json()["default_branch"]), safe="/")
+        resp = self._request(
+            "GET", f"/repos/{r}/compare/{branch}...{commit_sha}", action=action, repo=r
+        )
+        if resp.status_code == 404:  # no such commit here, or no history in common
+            return False
+        self._raise_for_status(resp)
+        return int(resp.json()["ahead_by"]) == 0
+
     def request_reviews(self, pr: PullRequest, reviewers: list[str]) -> None:
         repo = self.owner_repo(pr.repo)
         users, teams = self._split_reviewers(reviewers)

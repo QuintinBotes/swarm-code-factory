@@ -46,6 +46,7 @@ class FakeGitHub:
         self.there = True
         self.checks: list[dict[str, Any]] = [GREEN]
         self.app = True
+        self.unmerged: set[str] = set()
         self.asked: list[tuple[uuid.UUID, str, dict[str, str]]] = []
 
     def client(
@@ -74,8 +75,11 @@ class FakeGitHub:
             return httpx.Response(200, json={"encoding": "base64", "content": content})
         if path == "/repos/org/api/commits/main":
             return httpx.Response(200, json={"sha": SHA})
+        if path.startswith("/repos/org/api/compare/main..."):
+            ahead = path.rsplit("...", 1)[1] in self.unmerged
+            return httpx.Response(200, json={"ahead_by": int(ahead)})
         assert path == "/repos/org/api", path
-        return httpx.Response(200, json={})
+        return httpx.Response(200, json={"default_branch": "main"})
 
 
 @pytest.fixture
@@ -163,6 +167,24 @@ def test_only_development_goes_without_a_github_app(
     request.getfixturevalue("production")
     with pytest.raises(GateBlockedError, match="no GitHub App"):
         readers.policy.deploy_rules(REPO)
+
+
+def test_only_development_deploys_an_unplaced_commit_without_a_github_app(
+    github: FakeGitHub, readers: GateReaders, request: Any
+) -> None:
+    github.app = False
+    assert readers.policy.on_default_branch(REPO, SHA) is True
+    request.getfixturevalue("production")
+    with pytest.raises(Exception, match="no GitHub App"):
+        readers.policy.on_default_branch(REPO, SHA)
+
+
+@pytest.mark.parametrize("commit", ["main", "a" * 7, f"../../../other/api/commits/{SHA}"])
+def test_only_a_full_hash_is_placed_on_the_default_branch(
+    commit: str, readers: GateReaders
+) -> None:
+    with pytest.raises(ValueError, match="full hash"):
+        readers.policy.on_default_branch(REPO, commit)
 
 
 # --------------------------------------------------------------------- the commit
@@ -277,6 +299,19 @@ def test_an_approved_deployment_reads_the_policy_again(
     refused = approve(waiting)
     assert refused["state"] == "gate_rejected"
     assert "not declared in deploy_rules" in refused["failure_reason"]
+
+
+def test_an_unmerged_commit_is_refused_and_a_merged_one_deploys(
+    github: FakeGitHub, client_factory: Callable[..., TestClient], project_id: uuid.UUID
+) -> None:
+    configure_pipeline(client_factory(UserRole.ADMIN), project_id)
+    member = client_factory(UserRole.MEMBER)
+    github.unmerged = {MERGED}
+
+    refused = _request(member, project_id, commit_sha=MERGED)
+    assert refused["state"] == "gate_rejected"
+    assert "not on the repository's default branch" in refused["failure_reason"]
+    assert _request(member, project_id)["state"] == "succeeded"
 
 
 def test_a_pipeline_is_not_stored_against_a_policy_that_cannot_be_read(

@@ -77,6 +77,40 @@ def test_a_file_that_cannot_be_read_is_not_a_missing_one(
         GitHub(answers).client.default_branch_file("org/api", ".forge/policy.yaml")
 
 
+_COMPARE = "GET /repos/org/api/compare/release/2...abc"
+
+
+@pytest.mark.parametrize(
+    ("answer", "on_it"),
+    [
+        (httpx.Response(200, json={"ahead_by": 0, "behind_by": 3}), True),
+        (httpx.Response(200, json={"ahead_by": 1, "behind_by": 0}), False),
+        (httpx.Response(404), False),
+    ],
+)
+def test_a_commit_is_on_the_default_branch_when_it_adds_nothing_to_it(
+    answer: httpx.Response, on_it: bool
+) -> None:
+    repo = httpx.Response(200, json={"default_branch": "release/2"})
+    client = GitHub({_REPO: repo, _COMPARE: answer}).client
+    assert client.on_default_branch("github.com/org/api", "abc") is on_it
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {_REPO: httpx.Response(404)},
+        {
+            _REPO: httpx.Response(200, json={"default_branch": "release/2"}),
+            _COMPARE: httpx.Response(500),
+        },
+    ],
+)
+def test_a_commit_that_cannot_be_compared_is_an_error(answers: dict[str, httpx.Response]) -> None:
+    with pytest.raises(GitHubError):
+        GitHub(answers).client.on_default_branch("org/api", "abc")
+
+
 @pytest.mark.parametrize(
     ("statuses", "state"),
     [([], "pending"), ([{"state": "in_progress"}], "in_progress"), ([{"state": "error"}], "error")],

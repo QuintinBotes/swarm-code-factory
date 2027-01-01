@@ -57,6 +57,9 @@ class FakePolicy:
     def risk_rules(self, repo_id: str) -> RiskRules | None:
         return self.risk
 
+    def on_default_branch(self, repo_id: str, commit_sha: str) -> bool:
+        return True
+
 
 class FakeGitHub:
     def __init__(self, status: str = "success") -> None:
