@@ -33,7 +33,12 @@ from scf_eval.ctxbench.prompts import load_prompts
 
 FAKE = str(Path(__file__).resolve().parent / "fake_claude.py")
 SUBJECT = "acme-example/quayline"
-ENV = {"PATH": os.environ["PATH"], "ANTHROPIC_API_KEY": "sk-test", "LEAK": "x"}
+ENV = {
+    "PATH": os.environ["PATH"],
+    "ANTHROPIC_API_KEY": "sk-test",
+    "CLAUDE_CODE_OAUTH_TOKEN": "tok-test",
+    "LEAK": "x",
+}
 BANK = load_bank(subject=SUBJECT)
 
 
@@ -78,8 +83,9 @@ def test_a_forge_ask_is_isolated_and_parsed(tmp_path: Path) -> None:
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     for flag in ("--print", "--verbose", "--strict-mcp-config", "--no-session-persistence"):
         assert flag in argv
+    assert argv[argv.index("--allowedTools") + 1 :] == ["mcp__forge"]
     assert "Question: where?" not in argv  # the prompt goes on stdin
-    assert {"PATH", "HOME", "ANTHROPIC_API_KEY"} <= set(seen["env_keys"])
+    assert {"PATH", "HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"} <= set(seen["env_keys"])
     assert "LEAK" not in seen["env_keys"]
     assert seen["origin"] == f"https://github.com/{SUBJECT}"
     assert seen["home_settings"] == "{}"

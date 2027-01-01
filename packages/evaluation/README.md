@@ -59,8 +59,9 @@ are asked against committed beside them and both frozen by hash
   a p50 rise over 10%. Its bundles are capped at 8,000 tokens, so spec J's
   17,800-token ceiling bounds the live lane, not this one. Baseline, after the
   suite was hardened once before it was frozen: recall 0.9821, p50 2,086 tokens.
-- **Live** (by hand, needs `ANTHROPIC_API_KEY`): Claude Code answers through
-  SCF's MCP server and an Opus judge grades the answers. The score is a
+- **Live** (by hand, needs `ANTHROPIC_API_KEY`, or the
+  `CLAUDE_CODE_OAUTH_TOKEN` that `claude setup-token` makes for a Claude
+  subscription): Claude Code answers through SCF's MCP server and an Opus judge grades the answers. The score is a
   measurement with no pass bar yet (#249); hallucination is held to 7%.
 
 Results and how to reproduce them: [`docs/CTXBENCH_RESULTS.md`](../../docs/CTXBENCH_RESULTS.md).
