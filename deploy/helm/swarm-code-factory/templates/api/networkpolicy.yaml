@@ -18,7 +18,7 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.api.service.port }}
-    # web / worker / mcp-gateway reach the api.
+    # web / worker / mcp-gateway reach the api, and `helm test`'s pod.
     - from:
         - podSelector:
             matchExpressions:
@@ -27,7 +27,7 @@ spec:
                 values: [{{ .Release.Name }}]
               - key: app.kubernetes.io/component
                 operator: In
-                values: [web, worker, mcp-gateway{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
+                values: [web, worker, mcp-gateway, test{{ if .Values.temporal.enabled }}, temporal-worker{{ end }}]
         {{- if include "swarm-code-factory.runJobs" . }}
         # A run pod reads and records its run here, never in the database.
         - podSelector:

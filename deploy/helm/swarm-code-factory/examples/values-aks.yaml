@@ -55,3 +55,4 @@ externalDatabase:
   host: scf.postgres.database.azure.com
 externalRedis:
   host: scf.redis.cache.windows.net
+  port: 6380  # its TLS port; 6379 is plain text and off by default

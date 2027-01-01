@@ -1,0 +1,20 @@
+{{- if and .Values.worker.enabled .Values.worker.keda.enabled }}
+{{- $secret := include "swarm-code-factory.secretName" . }}
+{{- $key := "REDIS_PASSWORD" }}
+{{- if not .Values.redis.enabled }}
+{{- $secret = .Values.externalRedis.existingSecret | default $secret }}
+{{- $key = .Values.externalRedis.passwordKey }}
+{{- end }}
+# The Redis password, read where the pods read it. KEDA takes a missing key for no password.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "swarm-code-factory.fullname" . }}-worker
+  labels:
+    {{- include "swarm-code-factory.componentLabels" (dict "ctx" . "component" "worker") | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: {{ $secret }}
+      key: {{ $key }}
+{{- end }}
