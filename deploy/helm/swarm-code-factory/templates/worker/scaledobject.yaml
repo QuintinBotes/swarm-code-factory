@@ -20,6 +20,8 @@ spec:
         listName: {{ .Values.worker.keda.listName | quote }}
         listLength: {{ .Values.worker.keda.lagThreshold | quote }}
         enableTLS: {{ and (not .Values.redis.enabled) .Values.externalRedis.tls.enabled | quote }}
+      authenticationRef:
+        name: {{ include "swarm-code-factory.fullname" . }}-worker
     {{- with .Values.worker.keda.legacyListName }}
     {{- /* The pre-rename queue, drained until 0.2.0. */}}
     - type: redis
@@ -28,6 +30,8 @@ spec:
         listName: {{ . | quote }}
         listLength: {{ $.Values.worker.keda.lagThreshold | quote }}
         enableTLS: {{ and (not $.Values.redis.enabled) $.Values.externalRedis.tls.enabled | quote }}
+      authenticationRef:
+        name: {{ include "swarm-code-factory.fullname" $ }}-worker
     {{- end }}
 {{- end }}
 

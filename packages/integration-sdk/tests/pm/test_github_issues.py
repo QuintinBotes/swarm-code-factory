@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -23,6 +24,7 @@ from scf_integrations.pm.errors import (
     ProviderError,
     RateLimitError,
 )
+from scf_integrations.pm.transport import HttpxPMTransport
 
 from .conftest import load_json
 
@@ -56,6 +58,23 @@ async def test_fetch_fixture(github_issues_adapter):
     assert external.assignee_external_id == "octocat"
     assert external.external_updated_at == datetime(2026, 11, 7, 10, tzinfo=UTC)
     assert external.raw == {}
+
+
+async def test_fetch_reads_a_compressed_answer(github_issues_ctx):
+    # GitHub compresses its answers, and the transport decodes them before the bridge.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            content=gzip.compress(json.dumps(load_json("github_issues/issue.json")).encode()),
+        )
+
+    transport = HttpxPMTransport(transport=httpx.MockTransport(handler))
+    try:
+        adapter = GitHubIssuesAdapter(transport, github_issues_ctx, auth_header="Bearer t")
+        assert (await adapter.fetch_external("42")).external_id == "42"
+    finally:
+        await transport.aclose()
 
 
 @pytest.mark.parametrize("status", list(StatusCategory))

@@ -12,6 +12,8 @@ import pytest
 from conftest import WS, WS2, FakeClock
 from rdflib import Graph
 from rdflib.compare import isomorphic
+from rdflib.plugins.parsers import jsonld as jsonld_parser
+from rdflib.plugins.shared.jsonld import util as jsonld_util
 from sqlalchemy import Engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -171,6 +173,20 @@ def test_owl_and_rdfs_become_kinds_relations_and_rules(service: WorldModelServic
         "facts about things, which an import of a vocabulary leaves": 2,
         "a kind or relation that isn't in the file or here": 1,
     }
+
+
+def test_json_ld_is_read_and_written_by_pythons_own_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reader that checked the file reads it, `@json` values included."""
+    for module in (jsonld_parser, jsonld_util):
+        monkeypatch.setattr(module, "orjson", None)
+    document = {
+        "@context": {"v": {"@id": "http://example.test/value", "@type": "@json"}},
+        "@id": "http://example.test/Agent",
+        "@type": "http://www.w3.org/2002/07/owl#Class",
+        "v": ["a", 1, [2]],
+    }
+    read = read_vocabulary(json.dumps(document).encode(), "json-ld")
+    assert [kind.address for kind in read.kinds] == ["http://example.test/Agent"]
 
 
 @pytest.mark.parametrize("format", ["turtle", "xml", "json-ld"])
