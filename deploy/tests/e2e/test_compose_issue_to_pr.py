@@ -80,7 +80,7 @@ def _environment(
         **made,
         **SHARED,
         "SCF_IMAGE_REGISTRY": "swarm-code-factory",
-        "SCF_VERSION": "0.1.0",
+        "SCF_VERSION": "0.1.1",
         "DOMAIN": "localhost",
         "CADDY_HTTP_PORT": "18080",
         "CADDY_HTTPS_PORT": "18443",

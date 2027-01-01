@@ -1,6 +1,6 @@
 [project]
 name = "scf-worker"
-version = "0.1.0"
+version = "0.1.1"
 description = "Celery worker application: indexer, syncer, and agent-runner tasks."
 readme = "README.md"
 requires-python = ">=3.14"

@@ -243,7 +243,7 @@ def test_the_default_worker_starts_with_the_settings_the_chart_gives_it() -> Non
     assert settings.missing() == []
     assert (settings.namespace, settings.service_account) == ("scf", "scf-run")
     assert (settings.secret, settings.claim) == ("scf-secret", "scf-worktrees")
-    assert settings.image == "registry.example/worker:0.1.0"
+    assert settings.image == "registry.example/worker:0.1.1"
     assert env["SCF_RUN_API_URL"] == f"http://scf-api:{API_PORT}"
     for name in ("scf-worker", "scf-temporal-worker"):
         pod = _one(docs, "Deployment", name)["spec"]["template"]["spec"]

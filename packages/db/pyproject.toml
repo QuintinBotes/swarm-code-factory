@@ -1,6 +1,6 @@
 [project]
 name = "scf-db"
-version = "0.1.0"
+version = "0.1.1"
 description = "SQLAlchemy 2.x data model and Alembic migrations for Swarm Code Factory."
 readme = "README.md"
 requires-python = ">=3.14"

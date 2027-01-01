@@ -1,6 +1,6 @@
 [project]
 name = "scf-contracts"
-version = "0.1.0"
+version = "0.1.1"
 description = "Frozen Pydantic DTOs and Protocol interfaces shared across all Swarm Code Factory packages."
 readme = "README.md"
 requires-python = ">=3.14"

@@ -11,7 +11,7 @@
 # the stack down (trap).
 #
 # Env knobs: SMOKE_PROJECT (forge-prod-smoke), SMOKE_TIMEOUT_SECONDS (300),
-# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.0),
+# COMPOSE_FILE (deploy/docker-compose.yml), SCF_VERSION (0.1.1),
 # CADDY_HTTP_PORT and CADDY_HTTPS_PORT (0: any free port).
 set -euo pipefail
 

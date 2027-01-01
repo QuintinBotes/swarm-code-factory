@@ -69,7 +69,7 @@ def _default_redactor() -> Callable[[str], str]:
 
 
 def create_app(settings: BridgeSettings) -> FastAPI:
-    app = FastAPI(title="SCF CLI bridge", version="0.1.0")
+    app = FastAPI(title="SCF CLI bridge", version="0.1.1")
     app.state.settings = settings
     app.state.runner = subprocess.run
     #: Injection point for detect_clis()'s own `which=`, so tests never depend

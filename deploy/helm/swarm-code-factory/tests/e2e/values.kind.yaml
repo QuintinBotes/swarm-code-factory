@@ -22,21 +22,21 @@ image:
   pullPolicy: Never
 
 api:
-  image: { repository: api, tag: "0.1.0" }
+  image: { repository: api, tag: "0.1.1" }
   resources: { requests: { cpu: 50m } }
   autoscaling: { enabled: false }
 worker:
-  image: { repository: worker, tag: "0.1.0" }
+  image: { repository: worker, tag: "0.1.1" }
   resources: { requests: { cpu: 50m } }
   beat:
     resources: { requests: { cpu: 10m } }
   autoscaling: { enabled: false }
 web:
-  image: { repository: web, tag: "0.1.0" }
+  image: { repository: web, tag: "0.1.1" }
   resources: { requests: { cpu: 20m } }
   autoscaling: { enabled: false }
 mcpGateway:
-  image: { repository: mcp-gateway, tag: "0.1.0" }
+  image: { repository: mcp-gateway, tag: "0.1.1" }
   resources: { requests: { cpu: 20m } }
   autoscaling: { enabled: false }
 

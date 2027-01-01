@@ -12,8 +12,8 @@ services:
       dockerfile: deploy/docker/file-reader.Dockerfile
       target: recordings
       args:
-        WORKER_IMAGE: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/file-reader-recordings:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+        WORKER_IMAGE: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/file-reader-recordings:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     tmpfs:
       - /tmp:size=512m,mode=1777
     volumes:

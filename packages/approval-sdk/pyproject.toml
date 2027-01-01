@@ -1,6 +1,6 @@
 [project]
 name = "scf-approval"
-version = "0.1.0"
+version = "0.1.1"
 description = "Human Approval System SDK — the canonical approval-gate primitive: one gate table/service, six gate types, one server-side authorization policy, provider/hook registry, deploy + policy-override gates, single-use override grants."
 readme = "README.md"
 requires-python = ">=3.14"

@@ -114,7 +114,7 @@ class HttpMcpTransport:
         params: dict[str, Any] = {
             "protocolVersion": self._protocol_version,
             "capabilities": {},
-            "clientInfo": {"name": "forge-mcp", "version": "0.1.0"},
+            "clientInfo": {"name": "forge-mcp", "version": "0.1.1"},
         }
         # RFC 8707 audience binding: advertise the resource indicator the token is
         # bound to. Carried in the request ``_meta`` (an MCP-permitted extension)

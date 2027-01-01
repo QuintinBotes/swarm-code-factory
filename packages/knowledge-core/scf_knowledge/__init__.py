@@ -79,7 +79,7 @@ from scf_knowledge.sync import (
 )
 from scf_knowledge.text import ENGLISH_STOPWORDS, query_terms, tokenize
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "DEFAULT_MAX_CHARS",

@@ -94,7 +94,7 @@ api:
   enabled: true
   image:
     repository: api
-    tag: "0.1.0"
+    tag: "0.1.1"
     digest: ""
   replicaCount: 1
   resources:
@@ -127,7 +127,7 @@ worker:
   enabled: true
   image:
     repository: worker
-    tag: "0.1.0"
+    tag: "0.1.1"
     digest: ""
   replicaCount: 1
   resources:
@@ -188,7 +188,7 @@ web:
   enabled: true
   image:
     repository: web
-    tag: "0.1.0"
+    tag: "0.1.1"
     digest: ""
   replicaCount: 1
   resources:
@@ -223,7 +223,7 @@ mcpGateway:
   enabled: true
   image:
     repository: mcp-gateway
-    tag: "0.1.0"
+    tag: "0.1.1"
     digest: ""
   replicaCount: 1
   resources:
@@ -256,7 +256,7 @@ mcpGateway:
 fileReader:
   enabled: true
   # The worker's image when empty. One that also reads scans and pictures is built from
-  # deploy/docker/file-reader.Dockerfile: {repository: file-reader, tag: "0.1.0"}.
+  # deploy/docker/file-reader.Dockerfile: {repository: file-reader, tag: "0.1.1"}.
   image: {}
   # With the recordings target of that file: a claim with the speech models in it, which the
   # reader gets read-only, and room for one recording: tmpSize 512Mi, limits.memory 5Gi.

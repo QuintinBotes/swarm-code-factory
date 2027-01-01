@@ -1,6 +1,6 @@
 [project]
 name = "scf-workflow"
-version = "0.1.0"
+version = "0.1.1"
 description = "Postgres-backed FSM workflow engine and DSL parser for Swarm Code Factory."
 readme = "README.md"
 requires-python = ">=3.14"

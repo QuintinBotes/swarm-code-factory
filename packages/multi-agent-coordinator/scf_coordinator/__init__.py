@@ -45,7 +45,7 @@ from scf_coordinator.state import SupervisionState
 from scf_coordinator.supervisor import HumanResumeInput, Supervisor
 from scf_coordinator.workspace import SubAgentWorkspaceManager, WorktreeHandle
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "AcceptanceCheck",

@@ -36,7 +36,7 @@ from scf_auth.tokens import (
 )
 from scf_auth.vault import EnvKeyProvider, SecretVault, StaticKeyProvider
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "REDACTED",

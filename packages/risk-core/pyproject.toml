@@ -1,6 +1,6 @@
 [project]
 name = "scf-risk"
-version = "0.1.0"
+version = "0.1.1"
 description = "Risk classification: derive a change's risk class from its diff facts and the policy's risk rules."
 readme = "README.md"
 requires-python = ">=3.14"

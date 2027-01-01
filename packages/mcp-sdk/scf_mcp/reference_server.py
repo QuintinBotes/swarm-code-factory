@@ -42,7 +42,7 @@ from typing import Any
 PLANTED_SECRET = "Authorization: Bearer sk-reference-secret-DO-NOT-USE-000"
 
 SERVER_PROTOCOL_VERSION = "2025-06-18"
-SERVER_INFO = {"name": "forge-reference-mcp", "version": "0.1.0"}
+SERVER_INFO = {"name": "forge-reference-mcp", "version": "0.1.1"}
 
 
 def _default_resources() -> list[dict[str, Any]]:

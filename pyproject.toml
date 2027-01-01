@@ -1,6 +1,6 @@
 [project]
 name = "swarm-code-factory"
-version = "0.1.0"
+version = "0.1.1"
 description = "Swarm Code Factory — From specification to shipped software."
 readme = "README.md"
 requires-python = ">=3.14"

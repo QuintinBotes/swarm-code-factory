@@ -137,15 +137,17 @@ def test_a_released_version_is_published_only_from_its_tag(
     ("ref", "mode"),
     [
         ("refs/tags/v0.1.0", "--report-only"),
-        ("refs/tags/v0.1.1", "--check"),
-        ("refs/heads/v0.1.0", "--check"),
+        ("refs/tags/v0.1.1", "--report-only"),
+        ("refs/tags/v0.1.2", "--check"),
+        ("refs/tags/v0.1.10", "--check"),
+        ("refs/heads/v0.1.1", "--check"),
         ("refs/heads/main", "--check"),
     ],
 )
-def test_only_the_first_release_is_let_past_its_unmet_gates(
+def test_only_the_first_two_versions_are_let_past_its_unmet_gates(
     tmp_path: Path, ref: str, mode: str
 ) -> None:
-    """#938: the owner's exception is for the tag v0.1.0 and nothing else."""
+    """#938: the owner's exception is for the tags v0.1.0 and v0.1.1 and nothing else."""
     steps = _gate_job("release.yml", "release")["steps"]
     [run] = [s["run"] for s in steps if "scf-release-readiness" in s.get("run", "")]
     (tmp_path / "uv").write_text('#!/bin/sh\necho "$@"\n')

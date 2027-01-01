@@ -9,4 +9,4 @@ those stay in the host keychain, used by the CLI itself.
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"

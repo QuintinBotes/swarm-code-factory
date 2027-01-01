@@ -9,10 +9,10 @@ description: |
 type: application
 
 # Chart SemVer: the same as the SCF release.
-version: 0.1.0
+version: 0.1.1
 # The SCF application release this chart is co-versioned with. Used as the
 # default image tag when a per-workload image.tag is not set.
-appVersion: "0.1.0"
+appVersion: "0.1.1"
 
 home: https://github.com/QuintinBotes/swarm-code-factory
 sources:

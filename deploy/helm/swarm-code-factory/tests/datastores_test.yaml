@@ -157,14 +157,14 @@ tests:
           metadata:
             name: scf-postgresql
             namespace: scf
-            labels: {helm.sh/chart: swarm-code-factory-0.1.0}
+            labels: {helm.sh/chart: swarm-code-factory-0.1.1}
           spec: {template: {spec: {containers: [{name: x, image: docker.io/pgvector/pgvector:pg16}]}}}
         - apiVersion: apps/v1
           kind: StatefulSet
           metadata:
             name: scf-redis-master
             namespace: scf
-            labels: {helm.sh/chart: swarm-code-factory-0.1.0}
+            labels: {helm.sh/chart: swarm-code-factory-0.1.1}
           spec: {template: {spec: {containers: [{name: x, image: docker.io/redis:7.4-alpine}]}}}
     asserts:
       - notFailedTemplate: {}

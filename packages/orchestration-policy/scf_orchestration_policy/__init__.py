@@ -14,7 +14,7 @@ from scf_orchestration_policy.complexity import (
 )
 from scf_orchestration_policy.role_config import resolve_effective_config
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "BlastRadiusLevel",

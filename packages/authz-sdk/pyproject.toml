@@ -1,6 +1,6 @@
 [project]
 name = "scf-authz"
-version = "0.1.0"
+version = "0.1.1"
 description = "Pure, total permission resolver and RBAC permission tables for Swarm Code Factory (F30)."
 readme = "README.md"
 requires-python = ">=3.14"

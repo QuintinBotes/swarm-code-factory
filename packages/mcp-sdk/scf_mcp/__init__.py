@@ -57,7 +57,7 @@ from scf_mcp.transports import (
     live_transport_factory,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "SENSITIVE_KEYS",

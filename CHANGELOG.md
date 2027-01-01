@@ -4,13 +4,13 @@
 
 All notable changes to SCF are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres
-to [Semantic Versioning](https://semver.org/). The 0.1.0 section was written by hand.
-Later sections are generated from the
+to [Semantic Versioning](https://semver.org/). The 0.1.1 and 0.1.0
+sections were written by hand. Later sections are generated from the
 [Conventional Commits](https://www.conventionalcommits.org/) history by
 `uv run cz changelog` (run by `make bump`). The release workflow uses a version's section
 as its release notes and fails when there is none.
 
-## v0.1.0
+## v0.1.1
 
 The first release of Swarm Code Factory (SCF): a self-hosted platform on which AI agents
 turn a written work item into a pull request, with people deciding at the gates.
@@ -43,12 +43,12 @@ turn a written work item into a pull request, with people deciding at the gates.
 With Docker Compose you need Docker Engine 26.1 or newer, 4 CPU cores and 8 GB of memory:
 
 ```bash
-git clone --branch v0.1.0 https://github.com/QuintinBotes/swarm-code-factory.git
+git clone --branch v0.1.1 https://github.com/QuintinBotes/swarm-code-factory.git
 cd swarm-code-factory
 ```
 
 Follow the
-[quickstart](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/self-hosting/quickstart.md).
+[quickstart](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.1/docs/self-hosting/quickstart.md).
 At its step 4, use these two commands to run this release's images instead of building them:
 
 ```bash
@@ -57,9 +57,9 @@ docker compose -f deploy/docker-compose.yml up -d
 ```
 
 On Kubernetes, the chart is `oci://ghcr.io/quintinbotes/charts/swarm-code-factory`,
-version `0.1.0`. It needs shared storage for the runs, or a setting that does without:
+version `0.1.1`. It needs shared storage for the runs, or a setting that does without:
 read the
-[Kubernetes guide](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/self-hosting/kubernetes.md)
+[Kubernetes guide](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.1/docs/self-hosting/kubernetes.md)
 before you install. The same page shows how to check the signatures and how to copy
 everything in `images.txt` to a registry of your own.
 
@@ -76,7 +76,7 @@ release and are not on PyPI.
   issue tracker, Slack, your identity provider and your model provider with a test
   repository or account first. GitLab as the place where your code lives has never been
   tried against a real GitLab, and does less than GitHub; see
-  [GitLab as a code host](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/integrations/gitlab.md).
+  [GitLab as a code host](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.1/docs/integrations/gitlab.md).
 - **Only the container sandbox is tested.** The gVisor and Firecracker options exist, but
   no test on the real thing backs them. The `worktree` option isolates nothing and is for
   development only.
@@ -86,10 +86,27 @@ release and are not on PyPI.
 - **The chart's optional reranker does not start with its default image**, which cannot be
   downloaded. Leave `reranker.enabled` off, or name another image.
 - **Reading scans and recordings needs an image you build yourself**; see
-  [scans](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/self-hosting/knowledge-sync.md#scans-and-pictures)
+  [scans](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.1/docs/self-hosting/knowledge-sync.md#scans-and-pictures)
   and
-  [recordings](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/self-hosting/knowledge-sync.md#recordings).
+  [recordings](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.1/docs/self-hosting/knowledge-sync.md#recordings).
 - **No upgrade from a release has been tested**, because this is the first. If you ran SCF
   from source under its earlier name, read
-  [the rename guide](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.0/docs/self-hosting/rename-to-swarm-code-factory.md):
+  [the rename guide](https://github.com/QuintinBotes/swarm-code-factory/blob/v0.1.1/docs/self-hosting/rename-to-swarm-code-factory.md):
   this release still accepts the old names, and 0.2.0 will not.
+
+## v0.1.0
+
+Not published. The tag and its images exist, but the release page was never made public. Use
+0.1.1, which has everything 0.1.0 had and these changes:
+
+- **Issues from GitHub Issues start runs again.** SCF could not read GitHub's compressed
+  answers, so a labelled issue started nothing.
+- **Only merged commits can be deployed.** SCF refuses a commit that is not on the
+  repository's default branch.
+- **Helm: the worker autoscaler signs in to Redis.** It could not before, so workers did not
+  scale with Redis authentication on.
+- **Uploaded JSON-LD vocabularies** are read with one JSON reader, also for deeply nested files.
+- **A run's context comes from its own repositories.** `assemble_context` for a run no longer
+  returns files and issues of other repositories in the workspace.
+- **Helm: the evaluation Temporal gets its image** also when `image.pullPolicy` is `Never`.
+- **Red text and buttons** have enough contrast in both themes.

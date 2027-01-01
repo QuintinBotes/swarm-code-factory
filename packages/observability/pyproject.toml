@@ -1,6 +1,6 @@
 [project]
 name = "scf-obs"
-version = "0.1.0"
+version = "0.1.1"
 description = "Observability & cost metrics SDK (F38) — typed Key-Metric facade with bounded cardinality, idempotent UsageMeter cost emission over the durable cost ledger, structured redacted logging, and a no-op degraded mode."
 readme = "README.md"
 requires-python = ">=3.14"
