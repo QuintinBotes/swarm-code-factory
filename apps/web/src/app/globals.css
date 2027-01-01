@@ -65,10 +65,10 @@
     --success-foreground: 0 0% 100%;
     --warning: 38 92% 48%;
     --warning-foreground: 30 45% 12%;
-    --danger: 2 78% 52%;
+    --danger: 2 78% 45%;
     --danger-foreground: 0 0% 100%;
     /* `destructive` kept as an alias for existing shadcn components */
-    --destructive: 2 78% 52%;
+    --destructive: 2 78% 45%;
     --destructive-foreground: 0 0% 100%;
 
     /* Lines + focus */
@@ -122,10 +122,10 @@
     --success-foreground: 150 45% 8%;
     --warning: 38 92% 55%;
     --warning-foreground: 30 45% 10%;
-    --danger: 2 74% 55%;
-    --danger-foreground: 0 0% 100%;
-    --destructive: 2 74% 55%;
-    --destructive-foreground: 0 0% 100%;
+    --danger: 2 74% 64%;
+    --danger-foreground: 2 45% 10%;
+    --destructive: 2 74% 64%;
+    --destructive-foreground: 2 45% 10%;
 
     --border: 216 16% 22%;
     --input: 216 16% 24%;
