@@ -77,7 +77,8 @@ settings > Change visibility > Public*:
 ## 5. Verify, then publish the draft
 
 Do this as a stranger would, with no login to `ghcr.io` (`docker logout ghcr.io`, and
-`helm registry logout ghcr.io`):
+`helm registry logout ghcr.io`). Use cosign 3: cosign 2.6.1 reports `no signatures found`
+for images that are signed:
 
 ```bash
 VERSION=0.1.1

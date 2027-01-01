@@ -144,7 +144,8 @@ copy them from the release's `build-manifest.json`.
 
 ### Verify signatures
 
-The images and the chart are signed with keyless cosign by the release workflow:
+The images and the chart are signed with keyless cosign by the release workflow. Use
+cosign 3: cosign 2.6.1 reports `no signatures found` for them.
 
 ```bash
 cosign verify ghcr.io/quintinbotes/swarm-code-factory/api:0.1.1 \
