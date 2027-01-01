@@ -1,0 +1,17 @@
+# For the Compose install test only (docs/self-hosting/testing-installs.md): the stack asks
+# the claude and codex CLIs of this machine, through a bridge the test starts.
+x-local-cli: &local-cli
+  SCF_CLI_BRIDGE_URL: ${SCF_CLI_BRIDGE_URL:?}
+  SCF_CLI_BRIDGE_TOKEN: ${SCF_CLI_BRIDGE_TOKEN:?}
+  SCF_LOCAL_CLI_PREFERENCE: ${SCF_LOCAL_CLI_PREFERENCE:?}
+
+services:
+  api:
+    environment:
+      <<: *local-cli
+  worker:
+    environment:
+      <<: *local-cli
+  temporal-worker:
+    environment:
+      <<: *local-cli
