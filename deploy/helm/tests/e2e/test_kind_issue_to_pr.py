@@ -83,14 +83,23 @@ def bridge(sandbox: Any, tmp_path_factory: pytest.TempPathFactory) -> Iterator[d
         yield given
 
 
-def _bridge_egress(node: str, bridge: dict[str, str]) -> dict[str, Any]:
-    """Lets a run pod reach the bridge, on the address the cluster has for this machine."""
+def _bridge_values(node: str, bridge: dict[str, str]) -> dict[str, Any]:
+    """Lets a run pod reach the bridge, on the address the cluster has for this machine.
+
+    That is then the one outside address a run reaches and its sandbox may not, so the check
+    of the sandbox's network policy uses it too.
+    """
     url = urlsplit(bridge["SCF_CLI_BRIDGE_URL"])
     found = _run([DOCKER, "exec", node, "getent", "ahostsv4", str(url.hostname)])
     assert found.returncode == 0, f"{url.hostname}: {found.stderr}"
-    return {
-        "to": [{"ipBlock": {"cidr": f"{found.stdout.split()[0]}/32"}}],
+    address = found.stdout.split()[0]
+    rule = {
+        "to": [{"ipBlock": {"cidr": f"{address}/32"}}],
         "ports": [{"protocol": "TCP", "port": url.port}],
+    }
+    return {
+        "runs": {"egress": {"model": [rule]}},
+        "sandbox": {"kubernetes": {"policyCheckAddress": f"{address}:{url.port}"}},
     }
 
 
@@ -119,7 +128,7 @@ def _private_values(
     }
     values: dict[str, Any] = {"secrets": {"data": data}}
     if bridge:
-        values["runs"] = {"egress": {"model": [_bridge_egress(node, bridge)]}}
+        values |= _bridge_values(node, bridge)
     path = folder / "values.yaml"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         yaml.safe_dump(values, file)
