@@ -1,0 +1,20 @@
+repo_id: github.com/QuintinBotes/swarm-code-factory
+name: Swarm Code Factory
+purpose: SCF works on its own roadmap issues.
+languages: [python, typescript]
+commands:
+  install: uv sync
+  lint: uv run ruff check . && uv run ruff format --check .
+  type_check: make typecheck
+  test: uv run pytest
+tests_command: uv run pytest
+write_rules:
+  allow: [apps/**, packages/**, tests/**, docs/**, specs/**, benchmarks/**, scripts/**, examples/**, CHANGELOG.md, README.md]
+  deny: [.github/**, Makefile, infra/**, .scf/**, .orbit/**, scripts/roadmap-loop.sh, .env*, secrets/**, "*.pem", "*.key"]
+review_rules:
+  approval_required_for_merge: true
+  min_approvals: 1
+deploy_rules:
+  allow_agent_deploy: false
+allowed_actions: [read_repo, write_code, run_tests, open_pr, read_knowledge]
+restricted_actions: [deploy_prod, delete_files, push_to_main, modify_access_controls]

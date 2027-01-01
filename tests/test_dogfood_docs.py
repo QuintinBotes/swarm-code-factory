@@ -1,4 +1,4 @@
-"""``docs/dogfood/README.md``: its policy denies what it says, and its output is real (#201)."""
+"""``docs/dogfood/README.md``: the repository's policy denies what it says (#201)."""
 
 from __future__ import annotations
 
@@ -9,23 +9,19 @@ import pytest
 
 from scf_api.cli import main
 
-README = Path(__file__).resolve().parents[1] / "docs" / "dogfood" / "README.md"
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / "docs" / "dogfood" / "README.md"
 
 
-def test_the_documented_policy_run_is_what_the_documented_files_print(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_the_documented_policy_run_is_what_the_repositorys_policy_prints(
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    text = README.read_text()
-    policy, suite = re.findall(r"^```yaml\n(.*?)^```", text, re.M | re.S)
-    [console] = re.findall(r"^```console\n(.*?)^```", text, re.M | re.S)
-    (tmp_path / ".scf").mkdir()
-    (tmp_path / ".scf" / "policy.yaml").write_text(policy)
-    (tmp_path / ".scf" / "policy.tests.yaml").write_text(suite)
+    [console] = re.findall(r"^```console\n(.*?)^```", README.read_text(), re.M | re.S)
     [paths] = re.findall(r"^\$ for path in (.*); do$", console, re.M)
 
-    assert main(["policy", "test", str(tmp_path)]) == 0
+    assert main(["policy", "test", str(ROOT)]) == 0
     for path in paths.split():
-        simulate = ["policy", "simulate", str(tmp_path), "--action", "write_file", "--path", path]
+        simulate = ["policy", "simulate", str(ROOT), "--action", "write_file", "--path", path]
         assert main(simulate) == 0
 
     documented = [line for line in console.splitlines() if not line.startswith(("$", ">"))]

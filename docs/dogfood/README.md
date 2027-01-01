@@ -18,10 +18,10 @@ Set `WORKFLOW_ENGINE_BACKEND=temporal` for the API, the worker and the Temporal 
 ([Docker Compose](../self-hosting/docker-compose.md)). Only a governed run gets an
 attestation. Without one, the queue stops at the first issue.
 
-### Add the policy
+### Check the policy
 
-The repository has no `.scf/policy.yaml` yet. The owner adds it: see
-[the policy](#the-policy) below. SCF reads it from the default branch, so merge it first.
+The repository has a [`.scf/policy.yaml`](../../.scf/policy.yaml), which SCF reads from the
+default branch. See [the policy](#the-policy) below.
 
 ### Connect the repository
 
@@ -132,62 +132,11 @@ for one issue. While `blocked` stays on an issue, the script skips it and takes 
 
 ## The policy
 
-This is a proposal, not a policy in force. The owner checks it and adds it as
-`.scf/policy.yaml`. The `commands` have not been tried in SCF's sandbox. The deny list
+[`.scf/policy.yaml`](../../.scf/policy.yaml) is in force; the owner approved it on
+2027-01-01. Its `commands` have not been tried in SCF's sandbox. The deny list
 covers CI definitions, the queue's own configuration and environment files. A deny rule
 wins over an allow rule, and a path on neither list is denied.
-
-```yaml
-repo_id: github.com/QuintinBotes/swarm-code-factory
-name: Swarm Code Factory
-purpose: SCF works on its own roadmap issues.
-languages: [python, typescript]
-commands:
-  install: uv sync
-  lint: uv run ruff check . && uv run ruff format --check .
-  type_check: make typecheck
-  test: uv run pytest
-write_rules:
-  allow: [apps/**, packages/**, tests/**, docs/**, specs/**, benchmarks/**, scripts/**, examples/**, CHANGELOG.md, README.md]
-  deny: [.github/**, Makefile, infra/**, .scf/**, .orbit/**, scripts/roadmap-loop.sh, .env*, secrets/**, "*.pem", "*.key"]
-review_rules:
-  approval_required_for_merge: true
-  min_approvals: 1
-deploy_rules:
-  allow_agent_deploy: false
-allowed_actions: [read_repo, write_code, run_tests, open_pr, read_knowledge]
-restricted_actions: [deploy_prod, delete_files, push_to_main, modify_access_controls]
-```
-
-Put these tests beside it, as `.scf/policy.tests.yaml`:
-
-```yaml
-cases:
-  - name: a CI workflow cannot be written
-    tool_call: { tool: write_file, path: .github/workflows/ci.yml }
-    expect_effect: deny
-  - name: the Makefile that CI runs cannot be written
-    tool_call: { tool: write_file, path: Makefile }
-    expect_effect: deny
-  - name: the policy cannot be written
-    tool_call: { tool: write_file, path: .scf/policy.yaml }
-    expect_effect: deny
-  - name: the Orbit configuration cannot be written
-    tool_call: { tool: write_file, path: .orbit/config.yaml }
-    expect_effect: deny
-  - name: the queue script cannot be written
-    tool_call: { tool: write_file, path: scripts/roadmap-loop.sh }
-    expect_effect: deny
-  - name: an environment file cannot be written
-    tool_call: { tool: write_file, path: .env }
-    expect_effect: deny
-  - name: an environment file in a folder cannot be written
-    tool_call: { tool: write_file, path: deploy/.env.dev }
-    expect_effect: deny
-  - name: source code can be written
-    tool_call: { tool: write_file, path: apps/worker/scf_worker/example.py }
-    expect_effect: allow
-```
+[`.scf/policy.tests.yaml`](../../.scf/policy.tests.yaml) checks the deny list.
 
 ### The test run
 
@@ -213,6 +162,3 @@ action=write_file effect=deny severity=critical
 action=write_file effect=deny severity=critical
   reason: path 'deploy/.env.dev' matches a write_rules.deny pattern
 ```
-
-When the owner adds the policy, run the same commands on the real file and replace this
-section with that output.
