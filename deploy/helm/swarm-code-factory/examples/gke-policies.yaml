@@ -1,0 +1,18 @@
+# What Google's load balancer needs besides values-gke.yaml, for a release named `scf`:
+#
+#   kubectl apply -n scf -f deploy/helm/swarm-code-factory/examples/gke-policies.yaml
+#
+# It ends every request after 30 seconds unless told otherwise, also a live run stream or a
+# WebSocket, and takes the limit from here, not from the HTTPRoute. An hour is the chart's
+# `ingress.sseReadTimeout`. NOT tested on a live GKE cluster.
+apiVersion: networking.gke.io/v1
+kind: GCPBackendPolicy
+metadata:
+  name: scf-api
+spec:
+  targetRef:
+    group: ""
+    kind: Service
+    name: scf-api
+  default:
+    timeoutSec: 3600

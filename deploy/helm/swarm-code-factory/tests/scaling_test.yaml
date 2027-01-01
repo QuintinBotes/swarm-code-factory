@@ -32,6 +32,14 @@ tests:
       - equal:
           path: spec.triggers[1].metadata.listName
           value: forge
+  - it: gives the KEDA scaler the bundled Redis's password
+    template: templates/worker/triggerauthentication.yaml
+    set:
+      worker.keda.enabled: true
+    asserts:
+      - equal:
+          path: spec.secretTargetRef
+          value: [{parameter: password, name: RELEASE-NAME-scf-secret, key: REDIS_PASSWORD}]
   - it: drops the legacy queue trigger when legacyListName is empty
     template: templates/worker/scaledobject.yaml
     set:

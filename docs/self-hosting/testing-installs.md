@@ -110,3 +110,37 @@ directory to keep the evidence.
 If a test was killed before it could clean up, set `SCF_E2E_TAG` to the start of the
 issue's title, up to the colon, and run
 `uv run python deploy/e2e/issue_to_pr.py cleanup`.
+
+## The chart on a local stand-in for a cloud
+
+`deploy/e2e/cloud/cloud.sh` installs the chart as the [Kubernetes guide](kubernetes.md) says
+to on EKS, AKS or GKE, with `values-production.yaml` and that cloud's example file unchanged,
+on a [kind](https://kind.sigs.k8s.io) cluster shaped like that cloud. It needs no cloud
+account, no model and no GitHub repository. It calls no model and costs nothing.
+
+```bash
+make build-images                            # once
+deploy/e2e/cloud/cloud.sh up aws             # or azure, gcp
+deploy/e2e/cloud/cloud.sh check aws
+deploy/e2e/cloud/cloud.sh down aws
+deploy/e2e/cloud/cloud.sh all                # all three, one after the other
+```
+
+You need Docker with about 8 GB free, `kind`, `helm`, `kubectl`, `openssl` and `python3`. It
+uses a kubeconfig of its own, under `~/.cache/scf-local-cloud`, and never yours.
+
+| Part | Stand-in |
+|---|---|
+| RDS, Azure Database, Cloud SQL | Postgres outside the cluster under the file's own address, TLS only, with a user who is no superuser |
+| ElastiCache, Azure Cache, Memorystore | Redis outside the cluster with a password: TLS on 6379, TLS on 6380, and plain text |
+| EFS, Azure Files, Filestore | one directory that all three nodes mount, under the cloud's storage class name |
+| The load balancer | Envoy Gateway under the cloud's GatewayClass name, calling from the addresses `networkPolicy.edgeFrom` names |
+| The public certificate authorities | one made for the run, which the images and KEDA trust |
+
+`check` goes through the edge over HTTPS, writes data and reads it back after the API pods are
+replaced, and checks TLS to the database, the shared storage across nodes, the worker's queue,
+the KEDA scaler, the network policy and `helm test`.
+
+**What it cannot show:** IAM and workload identity, the providers' own load balancers and
+their limits, their storage drivers, and the managed services themselves. A pass means that
+the chart and the example file fit together, not that SCF was tested on that cloud.
