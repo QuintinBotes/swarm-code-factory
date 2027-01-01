@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -98,7 +98,7 @@ def _spend(session: Session, usd: str, *, project_id: uuid.UUID | None = None) -
             completion_tokens=10,
             cost_usd=Decimal(usd),
             request_id=uuid.uuid4().hex,
-            occurred_at=datetime.now(UTC) - timedelta(hours=1),
+            occurred_at=datetime.now(UTC),  # an hour ago may be last month, which no cap counts
         )
     )
     session.commit()

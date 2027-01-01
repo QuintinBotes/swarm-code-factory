@@ -166,7 +166,7 @@ class World:
                     model="m",
                     cost_usd=Decimal(spent),
                     request_id=uuid.uuid4().hex,
-                    occurred_at=datetime.now(UTC) - timedelta(hours=1),
+                    occurred_at=datetime.now(UTC),
                 )
             )
             s.commit()
