@@ -711,7 +711,7 @@ def check_webhook_signature_fail_closed() -> None:
 def check_ssrf_guard() -> None:
     from scf_api.security import SsrfBlockedError, assert_safe_url
     from scf_knowledge.embeddings import HttpEmbeddingClient
-    from scf_knowledge.reranker import JinaRerankerClient
+    from scf_knowledge.reranker import build_reranker_from_settings
 
     blocked = [
         "http://169.254.169.254/latest/meta-data/",
@@ -747,12 +747,16 @@ def check_ssrf_guard() -> None:
             base_url="http://169.254.169.254/v1",
             url_validator=assert_safe_url,
         )
-    with pytest.raises(SsrfBlockedError):
-        JinaRerankerClient(
-            "jina-reranker-v2",
-            base_url="http://169.254.169.254/v1",
-            url_validator=assert_safe_url,
-        )
+    # The reranker has its own check, run where the api and worker build it.
+    for allow_insecure in (False, True):
+        with pytest.raises(ValueError, match="cloud metadata"):
+            build_reranker_from_settings(
+                Settings(
+                    rerank_provider="selfhosted",
+                    rerank_base_url="http://169.254.169.254/v1",
+                    rerank_allow_insecure_url=allow_insecure,
+                )
+            )
 
 
 def check_ratelimit_429() -> None:

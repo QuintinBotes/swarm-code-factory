@@ -76,7 +76,7 @@ Bearer tokens, api_key=... pairs, JWTs, and AWS AKIA keys survive in no sink: sc
 
 ### `ssrf-guard`
 
-assert_safe_url rejects 169.254.169.254, 127.0.0.1, RFC1918, ::1, ULA, 0.0.0.0, and file://; accepts a public IP and an allowlisted host; the scf_knowledge HTTP clients raise through the injected validator.
+assert_safe_url rejects 169.254.169.254, 127.0.0.1, RFC1918, ::1, ULA, 0.0.0.0, and file://; accepts a public IP and an allowlisted host; the scf_knowledge embedder raises through the injected validator, and the reranker's own check refuses a metadata host whatever its settings say.
 
 ### `ratelimit-429`
 
