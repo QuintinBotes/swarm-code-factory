@@ -30,6 +30,9 @@ DEPLOY = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(DEPLOY / "e2e"))
 import issue_to_pr as driver  # noqa: E402
 
+#: Passes the CLI bridge's settings to the stack, which ``docker-compose.yml`` does not.
+LOCAL_CLI_OVERLAY = DEPLOY / "e2e" / "docker-compose.local-cli.yml"
+
 PROJECT = "scf-install-e2e"
 EDGE = "https://localhost:18443"
 #: Names one Docker host shares between stacks: this one's own, so that removing them
@@ -59,7 +62,9 @@ def sandbox(tmp_path: Path) -> Iterator[Any]:
         yield prepared
 
 
-def _environment(settings: Any, folder: Path) -> tuple[dict[str, str], dict[str, str]]:
+def _environment(
+    settings: Any, folder: Path, bridge: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
     """What ``docker compose`` runs with, and the secrets made for this stack.
 
     The stack's settings are in an ``.env`` file only this user can read. The process gets
@@ -85,6 +90,7 @@ def _environment(settings: Any, folder: Path) -> tuple[dict[str, str], dict[str,
         "SCF_AGENT_RUN_TOKEN_BUDGET": driver.TOKEN_BUDGET,
         "ANTHROPIC_API_KEY": settings.anthropic_key,
         "OPENAI_API_KEY": settings.openai_key,
+        **bridge,
     }
     with os.fdopen(os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
         file.writelines(f"{name}='{value}'\n" for name, value in lines.items())
@@ -94,11 +100,23 @@ def _environment(settings: Any, folder: Path) -> tuple[dict[str, str], dict[str,
 
 
 @pytest.fixture
-def stack(sandbox: Any, tmp_path: Path) -> Iterator[Any]:
+def bridge(sandbox: Any, tmp_path: Path) -> Iterator[dict[str, str]]:
+    """What makes the stack use this machine's ``claude`` and ``codex``, when asked to."""
+    if not driver.local_cli():
+        yield {}
+        return
+    with driver.cli_bridge(tmp_path / "bridge.log") as given:
+        yield given
+
+
+@pytest.fixture
+def stack(sandbox: Any, bridge: dict[str, str], tmp_path: Path) -> Iterator[Any]:
     """``dc(*args)`` over a running, healthy stack; its logs are kept, all else goes."""
     settings, _tag, artifacts = sandbox
-    env, made = _environment(settings, tmp_path)
-    artifacts.known |= made
+    env, made = _environment(settings, tmp_path, bridge)
+    artifacts.known |= made | {k: v for k, v in bridge.items() if k.endswith("_TOKEN")}
+    files = [DEPLOY / "docker-compose.yml", *([LOCAL_CLI_OVERLAY] if bridge else [])]
+    chosen = [part for file in files for part in ("-f", str(file))]
 
     def run(*command: str, check: bool = True) -> str:
         ran = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
@@ -107,9 +125,7 @@ def stack(sandbox: Any, tmp_path: Path) -> Iterator[Any]:
         return ran.stdout
 
     def dc(*args: str, check: bool = True) -> str:
-        return run(
-            "docker", "compose", "-f", str(DEPLOY / "docker-compose.yml"), *args, check=check
-        )
+        return run("docker", "compose", *chosen, *args, check=check)
 
     try:
         dc("up", "-d", "--no-build")
@@ -150,4 +166,6 @@ def test_an_issue_becomes_a_pull_request_on_compose(
         artifacts,
         verify=ssl.create_default_context(cafile=str(root)),
         sandbox_kind="container",  # what docker-compose.yml sets by default
+        # A call through a CLI takes up to a minute or so.
+        wait_seconds=60 * 60 if driver.local_cli() else 20 * 60,
     )

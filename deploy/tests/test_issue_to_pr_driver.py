@@ -331,6 +331,35 @@ def test_check_names_each_missing_secret_and_shows_no_value(
         driver.load_settings()
 
 
+def test_the_local_clis_stand_in_for_the_model_keys_and_spend_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SCF_E2E_LOCAL_CLI", "1")
+    chosen = driver.load_settings()
+    assert (chosen.anthropic_key, chosen.openai_key) == ("", "")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert driver.problems() == []
+
+    for name in ("claude", "codex"):
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with driver.cli_bridge(tmp_path / "bridge.log") as given:
+        port = given["SCF_CLI_BRIDGE_URL"].rsplit(":", 1)[1]
+        local = f"http://127.0.0.1:{port}"
+        assert httpx.post(f"{local}/v1/complete", json={}).status_code == 401
+    with pytest.raises(httpx.TransportError):
+        httpx.get(f"{local}/health")
+
+    (tmp_path / "codex").unlink()
+    with (
+        pytest.raises(driver.ScenarioError, match="both be installed"),
+        driver.cli_bridge(tmp_path / "bridge.log"),
+    ):
+        pass
+
+
 def test_the_settings_never_show_a_secret(settings: Any) -> None:
     shown = repr(settings)
     assert not re.search("PRIVATE KEY|-value", shown), shown
