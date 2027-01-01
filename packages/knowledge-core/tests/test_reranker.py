@@ -340,6 +340,18 @@ def test_ssrf_guard_allows_private_selfhosted() -> None:
         assert isinstance(build_reranker("selfhosted", base_url=url), GracefulReranker)
 
 
+@pytest.mark.parametrize(
+    "host",
+    ["169.254.169.254", "[::ffff:169.254.169.254]", "[fd00:ec2::254]", "metadata.google.internal"],
+)
+@pytest.mark.parametrize("allow_insecure_url", [False, True])
+def test_ssrf_guard_always_rejects_cloud_metadata(host: str, allow_insecure_url: bool) -> None:
+    with pytest.raises(ValueError, match="cloud metadata"):
+        build_reranker(
+            "selfhosted", base_url=f"http://{host}", allow_insecure_url=allow_insecure_url
+        )
+
+
 def test_ssrf_guard_public_selfhosted_allowed_with_optin() -> None:
     reranker = build_reranker(
         "selfhosted", base_url="https://reranker.example.com", allow_insecure_url=True
