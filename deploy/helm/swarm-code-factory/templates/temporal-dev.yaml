@@ -48,7 +48,7 @@ spec:
         - name: temporal
           # Not under image.registry, which holds the SCF images: mirror by repository.
           image: {{ printf "%s:%s@%s" $dev.image.repository $dev.image.tag $dev.image.digest }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          imagePullPolicy: IfNotPresent
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           args:
