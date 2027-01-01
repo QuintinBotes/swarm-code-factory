@@ -43,6 +43,9 @@ class _Policy:
     def risk_rules(self, repo_id: str) -> RiskRules | None:
         return self.risk
 
+    def on_default_branch(self, repo_id: str, commit_sha: str) -> bool:
+        return True
+
 
 class _CI:
     def get_combined_status(self, repo_id: str, commit_sha: str) -> str:

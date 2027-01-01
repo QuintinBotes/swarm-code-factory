@@ -166,6 +166,23 @@ def test_what_cannot_be_read_blocks_with_a_reason(
     assert len(ev.blocking_reasons) == 1 and ev.blocking_reasons[0]
 
 
+@pytest.mark.parametrize("environment", ["dev", "production"])
+@pytest.mark.parametrize(
+    ("merged", "why"), [(False, "merge it first"), (RuntimeError("host down"), "host down")]
+)
+def test_a_commit_that_is_not_known_to_be_merged_is_refused(
+    session: Session, project_id, environment: str, merged: bool | Exception, why: str
+) -> None:
+    seeded = seed_pipeline(session, project_id=project_id)
+    dep = make_deployment(session, seeded["env"][environment], "abc123")
+    policy = FakePolicyReader(DeployRules())
+    policy.merged = merged
+    ev = _evaluator(session, policy=policy).evaluate(dep.id)
+    assert ev.can_proceed is False
+    assert _check(ev, GateCheckName.POLICY_ALLOWS) == GateCheckStatus.FAILED
+    assert why in ev.blocking_reasons[0]
+
+
 @pytest.mark.parametrize("environment", ["dev", " Dev "])
 def test_an_environment_the_policy_restricts_needs_approval_whatever_the_pipeline_says(
     session: Session, project_id, environment: str

@@ -237,12 +237,18 @@ class FakePolicyReader:
             restricted_environments=["staging", "production"],
         )
         self.risk = risk
+        self.merged: bool | Exception = True
 
     def deploy_rules(self, repo_id: str) -> DeployRules:
         return self.rules
 
     def risk_rules(self, repo_id: str) -> RiskRules | None:
         return self.risk
+
+    def on_default_branch(self, repo_id: str, commit_sha: str) -> bool:
+        if isinstance(self.merged, Exception):
+            raise self.merged
+        return self.merged
 
 
 class FakeValidationReader:

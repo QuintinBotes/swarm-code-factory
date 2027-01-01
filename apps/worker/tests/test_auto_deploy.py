@@ -62,6 +62,9 @@ class FakeGitHub:
     def default_branch_file(self, repo: str, path: str) -> bytes | None:
         return self.policy
 
+    def on_default_branch(self, repo: str, commit_sha: str) -> bool:
+        return True
+
     def check_runs_for_ref(self, repo: str, ref: str) -> list[dict[str, Any]]:
         return [{"name": "build", "status": self.status, "conclusion": "success"}]
 

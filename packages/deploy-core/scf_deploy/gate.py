@@ -4,9 +4,11 @@ Composes repo policy ``deploy_rules``, predecessor-success ordering, automated
 checks (CI green, spec validated, security clean), and freeze-window state into a
 :class:`GateEvaluation`. **Deterministic, total, and never raises** — every input
 combination yields a ``GateEvaluation``. A required check with no reader or no result
-fails, and so does a policy that cannot be read (ADR-0007). An environment that the
-pipeline or the policy restricts **always** requires human approval; no input can relax
-that. A classified change's risk class may gate a deploy too, when its repository
+fails, and so does a policy that cannot be read (ADR-0007). A commit that is not on the
+repository's default branch fails too; a rollback does not pass through here. An
+environment that the pipeline or the policy restricts **always** requires human
+approval; no input can relax that. A classified change's risk class may gate a deploy
+too, when its repository
 enforces risk (#194); it never ungates one.
 """
 
@@ -58,6 +60,8 @@ class PolicyReader(Protocol):
     def deploy_rules(self, repo_id: str) -> DeployRules: ...
 
     def risk_rules(self, repo_id: str) -> RiskRules | None: ...
+
+    def on_default_branch(self, repo_id: str, commit_sha: str) -> bool: ...
 
 
 @runtime_checkable
@@ -182,6 +186,7 @@ class DeploymentGateEvaluator:
         rules, refusal = self._deploy_rules(dep.repo_id)
         if not env.pipeline.enabled:
             refusal = "the pipeline is disabled"
+        refusal = refusal or self._off_branch(dep.repo_id, dep.commit_sha)
         restricted = _norm(env.name) in map(_norm, rules.restricted_environments)
 
         checks: list[GateCheckResult] = []
@@ -274,6 +279,16 @@ class DeploymentGateEvaluator:
         except Exception as exc:
             logger.warning("could not read the policy of %s", repo_id, exc_info=True)
             return DeployRules(), str(exc) or "the repository's policy could not be read"
+
+    def _off_branch(self, repo_id: str, commit_sha: str) -> str | None:
+        """Why the commit may not be deployed when it is not merged, else ``None``."""
+        try:
+            if self.policy is not None and self.policy.on_default_branch(repo_id, commit_sha):
+                return None
+        except Exception as exc:
+            logger.warning("could not place %s in %s", commit_sha, repo_id, exc_info=True)
+            return f"could not check that {commit_sha} is on the default branch: {exc}"
+        return f"{commit_sha} is not on the repository's default branch: merge it first"
 
     def _check_policy(
         self, env_name: str, rules: DeployRules, refusal: str | None
