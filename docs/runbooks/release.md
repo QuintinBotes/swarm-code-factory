@@ -10,12 +10,12 @@ It needs no secrets: it uses the token GitHub gives each run.
 
 ## 1. Before the tag
 
-1. **The readiness check does not stop 0.1.0.** The step *Release readiness* stops a release
+1. **The readiness check does not stop 0.1.1.** The step *Release readiness* stops a release
    until all checks in [`release/gates.yaml`](../../release/gates.yaml) are met. They include
-   an outside penetration test, weeks of real use, and tests with real accounts, so 0.1.0
-   does not meet them. The owner decided on 2026-12-24 to publish 0.1.0 all the same: for the
-   tag `v0.1.0` the step only reports. The report still says "not met" and is attached to the
-   release. Every later version is stopped again.
+   an outside penetration test, weeks of real use, and tests with real accounts, so 0.1.1
+   does not meet them. The owner decided to publish it all the same (on 2026-12-24 for 0.1.0,
+   on 2027-01-01 for 0.1.1): for these two tags the step only reports. The report still says
+   "not met" and is attached to the release. Every later version is stopped again.
 2. **The version is the same everywhere.** `uv run cz version -p` prints `0.1.1`, and
    `uv run pytest -q tests/test_versioning.py tests/test_ci_supplychain.py` passes.
    `CHANGELOG.md` has a section `## v0.1.1`: its text becomes the release notes. Do not run
