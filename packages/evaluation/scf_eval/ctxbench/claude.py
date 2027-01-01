@@ -5,7 +5,9 @@ temporary HOME holding only ``.claude/settings.json = {}``, an empty ``git
 init`` working directory whose ``origin`` names the subject, no built-in
 tools (``--tools ""``), only the MCP servers of the call's config
 (``--strict-mcp-config``) and no session persistence. The environment holds
-only ``PATH`` and ``ANTHROPIC_API_KEY``. A wall-clock timeout kills the
+only ``PATH`` and the credential: ``ANTHROPIC_API_KEY``, or the
+``CLAUDE_CODE_OAUTH_TOKEN`` of ``claude setup-token``, which uses a subscription
+(the CLI takes the key when both are set). A wall-clock timeout kills the
 process; the call is then flagged ``guard_tripped`` and scored on whatever it
 returned, as is a run the CLI stops at its budget or turn limit.
 
@@ -34,6 +36,7 @@ from typing import Any
 __all__ = [
     "AGENT_EFFORT",
     "AGENT_MODEL",
+    "CREDENTIAL_ENV",
     "GUARD_STOPS",
     "JUDGE_MODEL",
     "ClaudeCall",
@@ -53,8 +56,10 @@ JUDGE_MODEL = "claude-opus-5-5"
 DEFAULT_TIMEOUT_S = 600
 #: Far above any expected per-question cost: a guard that should never trip.
 MAX_BUDGET_USD = 1.0
+#: Either one signs the CLI in.
+CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")
 #: The only variables a call inherits.
-PASSED_ENV = ("PATH", "ANTHROPIC_API_KEY")
+PASSED_ENV = ("PATH", *CREDENTIAL_ENV)
 SCF_SERVER = "forge"
 SCF_TOOL_PREFIX = f"mcp__{SCF_SERVER}__"
 #: Result subtypes of a run the CLI stopped at ``--max-budget-usd`` or its turn limit.
@@ -143,6 +148,8 @@ def build_argv(call: ClaudeCall, mcp_config_path: Path) -> list[str]:
         "--max-budget-usd",
         f"{call.max_budget_usd:.2f}",
     ]
+    if call.mcp_servers:  # nobody is there to answer the CLI's permission question
+        argv += ["--allowedTools", *(f"mcp__{name}" for name in call.mcp_servers)]
     return argv
 
 

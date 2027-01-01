@@ -107,6 +107,24 @@ The Compose test uses its own project name, volumes and networks (`scf-install-e
 the ports 18080 and 18443, so it can run beside another stack. Set `SCF_E2E_ARTIFACTS` to a
 directory to keep the evidence.
 
+### Without model keys
+
+Both tests can use the `claude` and `codex` you are signed in to on this machine
+([local CLI provider](local-cli-provider.md)). `claude` builds and `codex` reviews. It spends
+their allowance and no money, and it leaves `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` unused,
+also when they are set. It proves the install and its path to the pull request, not the API
+clients of the two providers.
+
+```bash
+export SCF_E2E_LOCAL_CLI=1 SCF_INSTALL_E2E=1
+uv run pytest deploy/tests/e2e -q -m install_e2e_compose
+uv run pytest deploy/helm/tests/e2e -q -m install_e2e
+```
+
+The test starts a CLI bridge of its own on a loopback port and stops it at the end. The
+containers reach it as `host.docker.internal`, which Docker Desktop and OrbStack provide. On
+kind, the network policy of a run opens for that one address and port.
+
 If a test was killed before it could clean up, set `SCF_E2E_TAG` to the start of the
 issue's title, up to the colon, and run
 `uv run python deploy/e2e/issue_to_pr.py cleanup`.

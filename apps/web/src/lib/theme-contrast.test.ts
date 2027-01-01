@@ -36,4 +36,49 @@ describe("theme contrast", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it.each([
+    ["light", /:root \{([\s\S]*?)\n  \}/],
+    ["dark", /\n  \.dark \{([\s\S]*?)\n  \}/],
+  ])("reads red at 4.5:1 or more in the %s theme", (_theme, block) => {
+    const css =
+      readFileSync(join(SRC, "app/globals.css"), "utf8").match(block)?.[1] ??
+      "";
+    const color = (name: string) =>
+      hslToRgb(
+        css.match(new RegExp(`--${name}: ([\\d.]+) ([\\d.]+)% ([\\d.]+)%;`)) ??
+          [],
+      );
+    for (const red of ["danger", "destructive"]) {
+      for (const other of ["background", "card", `${red}-foreground`]) {
+        expect(contrast(color(red), color(other))).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });
+
+function hslToRgb(match: ArrayLike<string>): number[] {
+  const [h, s, l] = [
+    Number(match[1]),
+    Number(match[2]) / 100,
+    Number(match[3]) / 100,
+  ];
+  return [0, 8, 4].map((n) => {
+    const k = (n + h / 30) % 12;
+    return l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+  });
+}
+
+function luminance(rgb: number[]): number {
+  const [r = NaN, g = NaN, b = NaN] = rgb.map((c) =>
+    c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4,
+  );
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrast(a: number[], b: number[]): number {
+  const [low = NaN, high = NaN] = [luminance(a), luminance(b)].sort(
+    (x, y) => x - y,
+  );
+  return (high + 0.05) / (low + 0.05);
+}

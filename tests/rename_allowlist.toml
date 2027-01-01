@@ -260,7 +260,7 @@ category = "compatibility"
 reason = "Wire names spelled in code and tests: the command spellings the tervin integration reads (specs/006-tervin-bridge: the planned forge acp agent command, the JSON CLI mode in the architecture diagram), the reference MCP server's _forge/inspect JSON-RPC method, and the forge. prefix of the browser storage key."
 
 [[spans]]
-pattern = '\bmcp__forge__|\bexpect_forge\b|\bforge_(sha|dirty)\b|\btest_(a_forge_ask_is_isolated_and_parsed|an_unreachable_forge_makes_the_run_invalid|a_forge_tool_error_makes_(the_run|an_ask)_invalid|only_forge_tools_may_be_listed)\b'
+pattern = '\bmcp__forge(__|\b)|\bexpect_forge\b|\bforge_(sha|dirty)\b|\btest_(a_forge_ask_is_isolated_and_parsed|an_unreachable_forge_makes_the_run_invalid|a_forge_tool_error_makes_(the_run|an_ask)_invalid|only_forge_tools_may_be_listed)\b'
 category = "compatibility"
 reason = "ctxbench: mcp__forge__* is the tool prefix the Claude CLI derives from the MCP server name forge; forge_sha and forge_dirty are keys of the stored run manifest; expect_forge and the tests are named after the stored forge arm."
 

@@ -11,6 +11,7 @@ import hmac
 import json
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -28,12 +29,15 @@ from scf_contracts.env import names
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
 import issue_to_pr as driver
 
+REAL_CLOCK = {"monotonic": time.monotonic, "sleep": time.sleep}
 REPO = "octo/sandbox"
 TAG = "scf-e2e-kind-0a1b2c3d"
 RUN = str(uuid.uuid4())
 ATTEMPT = str(uuid.uuid4())
-IDS = {name: str(uuid.uuid4()) for name in ("repository", "project", "connection", "secret")}
-BRANCH = f"scf/octo-sandbox-7/run-{uuid.UUID(RUN).hex[:12]}"
+IDS = {
+    name: str(uuid.uuid4()) for name in ("repository", "project", "connection", "secret", "task")
+}
+BRANCH = f"scf/octo-sandbox-7/run-{uuid.UUID(ATTEMPT).hex[:12]}"
 ADMIN = "scf_admin-key-for-the-test"
 PEM = (
     rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -129,6 +133,7 @@ class FakeSCF:
         self.ready = True
         self.dispatched = True
         self.sandbox_kind = "container"
+        self.scenarios = [{"id": str(uuid.uuid4()), "state": s} for s in ("draft", "rejected")]
 
     def _check(self, request: httpx.Request) -> None:
         method, path = request.method.lower(), request.url.path
@@ -187,9 +192,19 @@ class FakeSCF:
                 self.github.deliver_pull_request()
             if self.gates[0] in ("coding", "failed"):
                 return []
-            gate = {"id": str(uuid.uuid4()), "gate_type": self.gates[0], "workflow_run_id": RUN}
+            gate = {
+                "id": str(uuid.uuid4()),
+                "gate_type": self.gates[0],
+                "workflow_run_id": RUN,
+                "task_id": IDS["task"],
+            }
             return [gate, {**gate, "workflow_run_id": str(uuid.uuid4())}]
+        if path == f"/tasks/{IDS['task']}/held-out-scenarios":
+            return self.scenarios
+        if path == f"/tasks/{IDS['task']}/held-out-scenarios/{self.scenarios[0]['id']}/approve":
+            self.scenarios[0]["state"] = "approved"
         if path.endswith("/decision"):
+            assert all(row["state"] != "draft" for row in self.scenarios)
             self.gates.pop(0)
         if path == f"/workflow/runs/{RUN}":
             state = {"pr": "awaiting_review", "failed": "failed"}.get(self.gates[0], "coding")
@@ -329,6 +344,37 @@ def test_check_names_each_missing_secret_and_shows_no_value(
     assert not [value for value in SECRETS.values() if value in out]
     with pytest.raises(driver.ScenarioError, match="OPENAI_API_KEY is not set"):
         driver.load_settings()
+
+
+def test_the_local_clis_stand_in_for_the_model_keys_and_spend_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SCF_E2E_LOCAL_CLI", "1")
+    chosen = driver.load_settings()
+    assert (chosen.anthropic_key, chosen.openai_key) == ("", "")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.delenv("OPENAI_API_KEY")
+    assert driver.problems() == []
+
+    for name in ("claude", "codex"):
+        (tmp_path / name).write_text("#!/bin/sh\n")
+        (tmp_path / name).chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name, real in REAL_CLOCK.items():  # the bridge is a real process
+        monkeypatch.setattr(driver.time, name, real)
+    with driver.cli_bridge(tmp_path / "bridge.log") as given:
+        port = given["SCF_CLI_BRIDGE_URL"].rsplit(":", 1)[1]
+        local = f"http://127.0.0.1:{port}"
+        assert httpx.post(f"{local}/v1/complete", json={}).status_code == 401
+    with pytest.raises(httpx.TransportError):
+        httpx.get(f"{local}/health")
+
+    (tmp_path / "codex").unlink()
+    with (
+        pytest.raises(driver.ScenarioError, match="both be installed"),
+        driver.cli_bridge(tmp_path / "bridge.log"),
+    ):
+        pass
 
 
 def test_the_settings_never_show_a_secret(settings: Any) -> None:

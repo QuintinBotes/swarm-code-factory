@@ -120,7 +120,9 @@ scf-cli ctxbench gate proxy-result.json \
 
 No live baseline exists yet: the live lane (`scf-cli ctxbench run`, `grade`, `report`) has not been
 run on `ctxbench-scf` with credentials. It runs only when invoked by hand, never in CI, and refuses
-without `ANTHROPIC_API_KEY`. When it is run, record here the score and the hallucination rate with
+without `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. The second comes from
+`claude setup-token` and uses a Claude subscription, not API credit; the costs in the run's record
+are then what the API would have charged. When it is run, record here the score and the hallucination rate with
 the agent and judge models, the date and the number of runs; `report` writes the full tables to the
 run directory.
 

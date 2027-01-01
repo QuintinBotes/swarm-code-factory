@@ -8,7 +8,8 @@ The driver knows nothing about how SCF is installed, so kind and Compose share i
     uv run python deploy/e2e/issue_to_pr.py cleanup   # removes what SCF_E2E_TAG left
 
 It needs the settings in ``REQUIRED`` and a disposable repository: see
-docs/self-hosting/testing-installs.md. It spends model tokens, up to ``MAX_USD``.
+docs/self-hosting/testing-installs.md. It spends model tokens, up to ``MAX_USD``,
+or with ``SCF_E2E_LOCAL_CLI=1`` the allowance of this machine's ``claude`` and ``codex``.
 """
 
 from __future__ import annotations
@@ -16,11 +17,16 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
+import secrets
+import socket
+import subprocess
 import sys
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,6 +47,7 @@ REQUIRED = (
     # SCF refuses a reviewer of the builder's own model family.
     "OPENAI_API_KEY",
 )
+MODEL_KEYS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
 BUILDER_MODEL = "claude-sonnet-5-5"
 REVIEWER_MODEL = "gpt-6.1-sol"
 #: Tokens one agent run may use, for the install's SCF_AGENT_RUN_TOKEN_BUDGET.
@@ -72,12 +79,63 @@ def _setting(name: str) -> str:
     return (getenv(name) or "").strip()
 
 
+def local_cli() -> bool:
+    """Whether the signed-in ``claude`` (builder) and ``codex`` (reviewer) of this machine
+    stand in for the two model keys."""
+    return getenv("SCF_E2E_LOCAL_CLI") == "1"
+
+
+@contextmanager
+def cli_bridge(log: Path) -> Iterator[dict[str, str]]:
+    """The settings of a CLI bridge of this test's own, for an install on this machine.
+
+    It listens on loopback only, with a port and a token of its own, so it is never the one
+    another stack uses.
+    """
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    token = secrets.token_urlsafe(32)
+    shared = {"SCF_CLI_BRIDGE_TOKEN": token, "SCF_LOCAL_CLI_PREFERENCE": "claude,codex"}
+    # The last two name the folder of a sign-in that is not in the home folder.
+    passed = ("PATH", "HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
+    own = {name: os.environ[name] for name in passed if name in os.environ}
+    with log.open("w") as out:
+        bridge = subprocess.Popen(
+            [sys.executable, "-m", "scf_cli_bridge.main"],
+            env={**own, **shared, "SCF_CLI_BRIDGE_PORT": str(port)},
+            stdout=out,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+
+            def health() -> dict[str, Any] | None:
+                if bridge.poll() is not None:
+                    raise ScenarioError(f"the CLI bridge stopped: {log.read_text()[-500:]}")
+                try:
+                    return dict(httpx.get(f"http://127.0.0.1:{port}/health").json())
+                except httpx.TransportError:
+                    return None
+
+            clis = _wait("CLI bridge", 60, health, log.read_text, every=1)["clis"]
+            if clis != ["claude", "codex"]:
+                raise ScenarioError(f"claude and codex must both be installed, found {clis}")
+            yield {
+                **shared,
+                "SCF_MODEL_PROVIDER": "local_cli",
+                "SCF_CLI_BRIDGE_URL": f"http://host.docker.internal:{port}",
+            }
+        finally:
+            bridge.terminate()
+            bridge.wait(timeout=30)
+
+
 def problems() -> list[str]:
     """Why the scenario cannot start. The repository's secrets keep the old prefix (their
     values cannot be read back to rename them), so a missing one is named both ways."""
     found = []
     for name in REQUIRED:
-        if not _setting(name):
+        if not _setting(name) and not (local_cli() and name in MODEL_KEYS):
             _, secret = names(name)
             found.append(f"{name} is not set (repository secret {secret or name})")
     repo, key = _setting("SCF_GITHUB_TEST_REPO"), _setting("SCF_GITHUB_APP_PRIVATE_KEY")
@@ -99,8 +157,9 @@ def load_settings() -> Settings:
         repo=_setting("SCF_GITHUB_TEST_REPO"),
         webhook_secret=_setting("SCF_GITHUB_WEBHOOK_SECRET"),
         private_key=_setting("SCF_GITHUB_APP_PRIVATE_KEY"),
-        anthropic_key=_setting("ANTHROPIC_API_KEY"),
-        openai_key=_setting("OPENAI_API_KEY"),
+        # With the local CLIs a key that is set must not be used, or spent, by accident.
+        anthropic_key="" if local_cli() else _setting("ANTHROPIC_API_KEY"),
+        openai_key="" if local_cli() else _setting("OPENAI_API_KEY"),
     )
 
 
@@ -223,7 +282,8 @@ def _connect(scf: Api, settings: Settings, pm_token: str) -> str:
     )
     repository = scf.call("POST", "/integration/repositories", {"path": repo})
     for role in ("reviewer", "adversary"):
-        wanted = {"model_or_tier": REVIEWER_MODEL, "effort": "medium"}
+        reviewer = "local-cli:codex" if local_cli() else REVIEWER_MODEL
+        wanted = {"model_or_tier": reviewer, "effort": "medium"}
         scf.call("PUT", f"/ao/role-config/{role}", wanted)
     cap = {"name": "install test", "scope": "workspace", "period": "monthly"}
     cap |= {"amount": MAX_USD, "currency": "USD", "hard_cap": True}
@@ -309,7 +369,11 @@ def _deliver(scf: Api, settings: Settings, connection: str, issue: dict, sender:
 
 
 def _wait[T](
-    what: str, seconds: float, ask: Callable[[], T | None], detail: Callable[[], str]
+    what: str,
+    seconds: float,
+    ask: Callable[[], T | None],
+    detail: Callable[[], str],
+    every: float = 10,
 ) -> T:
     """The first answer of ``ask`` that is not ``None``; ``detail`` says why there is none."""
     deadline = time.monotonic() + seconds
@@ -318,13 +382,21 @@ def _wait[T](
             return answer
         if time.monotonic() > deadline:
             raise ScenarioError(f"no {what} after {seconds:.0f} seconds: {detail()}")
-        time.sleep(10)
+        time.sleep(every)
 
 
 def _refusals(scf: Api, connection: str) -> str:
     entries = scf.poll(f"/observability/audit?connection_id={connection}") or []
     why = [entry.get("status") for entry in entries if entry["action"] == "pm_dispatch_skipped"]
     return f"SCF refused the issue: {why}" if why else "SCF recorded no refusal"
+
+
+def _approve_scenarios(scf: Api, task_id: str) -> None:
+    """Approve the drafted held-out scenarios: a gate waits until each is decided."""
+    path = f"/tasks/{task_id}/held-out-scenarios"
+    for row in scf.call("GET", path):
+        if row["state"] == "draft":
+            scf.call("POST", f"{path}/{row['id']}/approve")
 
 
 def _pull_request_gate(scf: Api, run_id: str, seconds: float, gates: list[str]) -> dict[str, Any]:
@@ -339,6 +411,7 @@ def _pull_request_gate(scf: Api, run_id: str, seconds: float, gates: list[str]) 
                 return dict(gate)
             if gate["gate_type"] not in EARLY_GATES:
                 raise ScenarioError(f"the run waits at a {gate['gate_type']} gate")
+            _approve_scenarios(scf, gate["task_id"])
             scf.call("POST", f"/approvals/{gate['id']}/decision", {"decision": "approve"})
             gates.append(gate["gate_type"])
         run = scf.poll(f"/workflow/runs/{run_id}")
@@ -351,7 +424,9 @@ def _pull_request_gate(scf: Api, run_id: str, seconds: float, gates: list[str]) 
     return _wait("pull request gate", seconds, ask, lambda: f"the run is in {state}")
 
 
-def _check_github(github: Api, repo: str, tag: str, issue: int, run_id: str) -> dict[str, Any]:
+def _check_github(
+    github: Api, repo: str, tag: str, issue: int, run_id: str, attempt_id: str
+) -> dict[str, Any]:
     """The pull request and the one comment SCF must have left on GitHub."""
     default = github.call("GET", f"/repos/{repo}")["default_branch"]
     pulls = _pulls(github, repo, tag, issue)
@@ -361,7 +436,7 @@ def _check_github(github: Api, repo: str, tag: str, issue: int, run_id: str) -> 
     wrong = []
     if pull["base"]["ref"] != default:
         wrong.append(f"it targets {pull['base']['ref']}, not {default}")
-    if not pull["head"]["ref"].endswith(f"run-{uuid.UUID(run_id).hex[:12]}"):
+    if not pull["head"]["ref"].endswith(f"run-{uuid.UUID(attempt_id).hex[:12]}"):
         wrong.append(f"its branch {pull['head']['ref']} is not the run's")
     if pull["changed_files"] < 1:
         wrong.append("it changes no file")
@@ -439,9 +514,9 @@ def issue_to_pull_request(
         if [gate["gate_type"] for gate in waiting] != ["pr"]:
             raise ScenarioError(f"{len(waiting)} gates wait on the run, not one pull request gate")
         seen |= {"state": "awaiting_review", "approval": waiting[0]["id"]}
-        seen |= _check_github(github, settings.repo, tag, issue["number"], run_id)
-        marks = scf.call("GET", f"/workflow/runs/{run_id}/evidence")
-        attempt = scf.call("GET", f"/agent/runs/{marks['agent_run_id']}")
+        attempt_id = scf.call("GET", f"/workflow/runs/{run_id}/evidence")["agent_run_id"]
+        seen |= _check_github(github, settings.repo, tag, issue["number"], run_id, attempt_id)
+        attempt = scf.call("GET", f"/agent/runs/{attempt_id}")
         seen["sandbox_kind"] = attempt["artifacts"].get("sandbox_kind")
         if seen["sandbox_kind"] != sandbox_kind:
             raise ScenarioError(f"the run used a {seen['sandbox_kind']} sandbox")
@@ -538,7 +613,8 @@ def main(argv: list[str]) -> int:
         for problem in (found := problems()):
             print(f"::error::{problem}" if getenv("GITHUB_ACTIONS") else problem)
         if not found:
-            print(f"all settings present; one install may spend up to USD {MAX_USD}")
+            spends = "claude and codex allowance" if local_cli() else f"up to USD {MAX_USD}"
+            print(f"all settings present; one install may spend {spends}")
         return 1 if found else 0
     if command == "cleanup" and (tag := getenv("SCF_E2E_TAG")):
         settings = load_settings()
