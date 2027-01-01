@@ -337,6 +337,12 @@ in two places:
 
 To turn it on, see [knowledge sync](knowledge-sync.md#workspace-documents-in-runs).
 
+## A run's context comes from its own repositories
+
+`assemble_context` with an `agent_run_id` used to return files and issues of every repository
+in the workspace. It now returns those of the run's repositories only, and `repos` cannot add
+another one. To let a run read a second repository, name it in the run's `repo_targets`.
+
 ## Deployments take merged commits only
 
 A deployment of a commit that is not on the repository's default branch is refused, in every

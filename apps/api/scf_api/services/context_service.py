@@ -697,9 +697,10 @@ def assemble_context(
 ) -> AssembleOut:
     """Build the bundle; with ``agent_run_id``, record ``context_refs`` on it.
 
-    ``repos`` scopes instruction files to those repositories; left out, a
-    run's own ``repo_targets`` scope them, and with neither every repository
-    in the workspace contributes.
+    ``repos`` scopes instruction files to those repositories; left out, every
+    repository in the workspace contributes. A run on named repositories gets the
+    passages and instruction files of those alone, and ``repos`` can only narrow
+    its instruction files further.
 
     With ``at``, the facts are those that held and were known at that moment, and the
     passages and instruction files as SCF had them then (#781). Specs are today's: git has
@@ -747,15 +748,15 @@ def assemble_context(
     # with their origin). A search hit is an instruction only when its id
     # is in that set; anything else with an instruction-like path stays a
     # plain chunk in the knowledge section.
-    if repos is None and run is not None:
-        repos = _run_repos(run)
+    run_repos = (_run_repos(run) or []) if run is not None else []
+    if run_repos:
+        own = {repo.casefold() for repo in run_repos}
+        repos = run_repos if repos is None else [r for r in repos if r.casefold() in own]
     if run is not None:
-        workspace_documents = workspace_documents_allowed(
-            session, workspace_id, _run_repos(run) or ()
-        )
+        workspace_documents = workspace_documents_allowed(session, workspace_id, run_repos)
     scope = KnowledgeScope(
         workspace_id=workspace_id,
-        repos=[only_repo] if only_repo else [],
+        repos=[only_repo] if only_repo else run_repos,
         workspace_documents=workspace_documents,
         at=at,
     )
