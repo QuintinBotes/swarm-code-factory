@@ -146,6 +146,23 @@ tests:
       externalRedis.tls.enabled: true
     asserts:
       - equal: {path: "spec.triggers[0].metadata.enableTLS", value: "true"}
+  - it: gives the KEDA scaler the password the pods use, for both queues
+    templates: [templates/worker/scaledobject.yaml, templates/worker/triggerauthentication.yaml]
+    set:
+      worker.keda.enabled: true
+      externalRedis.existingSecret: redis-auth
+      externalRedis.passwordKey: token
+    asserts:
+      - equal: {path: "spec.triggers[0].authenticationRef.name", value: scf-worker}
+        template: templates/worker/scaledobject.yaml
+      - equal: {path: "spec.triggers[1].authenticationRef.name", value: scf-worker}
+        template: templates/worker/scaledobject.yaml
+      - equal: {path: metadata.name, value: scf-worker}
+        template: templates/worker/triggerauthentication.yaml
+      - equal:
+          path: spec.secretTargetRef
+          value: [{parameter: password, name: redis-auth, key: token}]
+        template: templates/worker/triggerauthentication.yaml
 
 ---
 suite: the production profile reaches managed datastores without URLs in its Secret (#405)

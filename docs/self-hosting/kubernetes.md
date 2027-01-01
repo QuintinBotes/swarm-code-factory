@@ -57,7 +57,7 @@ a `PodDisruptionBudget`, liveness/readiness probes, a hardened `securityContext`
 |---|---|---|
 | `api` | `ghcr.io/quintinbotes/swarm-code-factory/api` | readiness `GET /readyz`, liveness `GET /healthz` |
 | `worker` | `ghcr.io/quintinbotes/swarm-code-factory/worker` | liveness `celery -A scf_worker inspect ping` |
-| `web` | `ghcr.io/quintinbotes/swarm-code-factory/web` | liveness/readiness `GET /healthz` |
+| `web` | `ghcr.io/quintinbotes/swarm-code-factory/web` | liveness/readiness `GET /` |
 | `mcp-gateway` | `ghcr.io/quintinbotes/swarm-code-factory/mcp-gateway` | liveness/readiness `GET /health` |
 
 Next to them runs one `beat` Deployment: the Celery beat scheduler that
@@ -666,8 +666,9 @@ helm install scf deploy/helm/swarm-code-factory -n scf \
   -f deploy/helm/swarm-code-factory/examples/values-<platform>.yaml
 ```
 
-CI renders each file and checks it with kubeconform. **Live installs on EKS, GKE
-and AKS are not yet tested in CI.**
+CI renders each file and checks it with kubeconform. Each file also installs and works on a
+[local stand-in for its cloud](testing-installs.md#the-chart-on-a-local-stand-in-for-a-cloud).
+**No file is tested on a live EKS, GKE or AKS cluster.**
 
 ### Amazon EKS ([`values-eks.yaml`](../../deploy/helm/swarm-code-factory/examples/values-eks.yaml))
 
@@ -685,10 +686,14 @@ and AKS are not yet tested in CI.**
 - Edge: the GKE Gateway controller, GatewayClass `gke-l7-global-external-managed`,
   with a TLS Secret (or a Certificate Manager map). The network policy admits
   Google's front-end and health-check ranges (`130.211.0.0/22`, `35.191.0.0/16`).
+  Also apply [`gke-policies.yaml`](../../deploy/helm/swarm-code-factory/examples/gke-policies.yaml):
+  without it Google's load balancer ends every request after 30 seconds, live run streams
+  too.
 - Spec store: the Filestore CSI driver (`standard-rwx`, 1 TiB minimum on the basic
   tier).
 - Identity: Workload Identity Federation for GKE (`iam.gke.io/gcp-service-account`).
-- Datastores: Cloud SQL for PostgreSQL with `vector`, Memorystore for Redis.
+- Datastores: Cloud SQL for PostgreSQL with `vector`, Memorystore for Redis without
+  in-transit encryption ([why](#managed-datastores)).
 
 ### Azure AKS ([`values-aks.yaml`](../../deploy/helm/swarm-code-factory/examples/values-aks.yaml))
 
@@ -699,7 +704,7 @@ and AKS are not yet tested in CI.**
   webhook also needs the pod label `azure.workload.identity/use: "true"`, which the
   chart does not set yet.
 - Datastores: Azure Database for PostgreSQL flexible server with `vector`
-  allow-listed, Azure Cache for Redis.
+  allow-listed, Azure Cache for Redis on its TLS port, 6380.
 
 ## Monitoring
 
@@ -745,7 +750,9 @@ otelCollector:
 ## Scaling and high availability
 
 Each request-serving tier has a CPU `HorizontalPodAutoscaler`; the worker can use
-a KEDA `ScaledObject` on Redis list length (`worker.keda.enabled=true`).
+a KEDA `ScaledObject` on Redis list length (`worker.keda.enabled=true`). KEDA reads the
+Redis password from the same Secret and key as the pods. With `externalRedis.tls.enabled`,
+KEDA itself must trust the Redis certificate's authority.
 `PodDisruptionBudget`s plus pod anti-affinity keep the service up during node
 drains and rolling upgrades (`maxUnavailable: 0`).
 
