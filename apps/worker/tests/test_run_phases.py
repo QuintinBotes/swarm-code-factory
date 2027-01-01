@@ -14,7 +14,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -1170,7 +1170,7 @@ def _spent_cap(factory: sessionmaker[Session], project_id: uuid.UUID | None = No
                 model=MODEL,
                 cost_usd=Decimal("5"),
                 request_id=uuid.uuid4().hex,
-                occurred_at=datetime.now(UTC) - timedelta(hours=1),
+                occurred_at=datetime.now(UTC),
             )
         )
         s.commit()

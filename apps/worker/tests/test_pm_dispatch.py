@@ -1985,7 +1985,7 @@ def test_a_spent_hard_cap_skips_the_issue_run_and_records_why(
                 model="claude-opus-5-5",
                 cost_usd=Decimal("5"),
                 request_id="r-1",
-                occurred_at=datetime.now(UTC) - timedelta(hours=1),
+                occurred_at=datetime.now(UTC),
             )
         )
         session.commit()
