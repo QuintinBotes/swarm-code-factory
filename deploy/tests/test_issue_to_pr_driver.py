@@ -11,6 +11,7 @@ import hmac
 import json
 import re
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from scf_contracts.env import names
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "e2e"))
 import issue_to_pr as driver
 
+REAL_CLOCK = {"monotonic": time.monotonic, "sleep": time.sleep}
 REPO = "octo/sandbox"
 TAG = "scf-e2e-kind-0a1b2c3d"
 RUN = str(uuid.uuid4())
@@ -345,6 +347,8 @@ def test_the_local_clis_stand_in_for_the_model_keys_and_spend_none(
         (tmp_path / name).write_text("#!/bin/sh\n")
         (tmp_path / name).chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path))
+    for name, real in REAL_CLOCK.items():  # the bridge is a real process
+        monkeypatch.setattr(driver.time, name, real)
     with driver.cli_bridge(tmp_path / "bridge.log") as given:
         port = given["SCF_CLI_BRIDGE_URL"].rsplit(":", 1)[1]
         local = f"http://127.0.0.1:{port}"
