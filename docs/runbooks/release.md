@@ -3,8 +3,8 @@
 A release starts when the owner pushes a `vX.Y.Z` tag. The
 [release workflow](../../.github/workflows/release.yml) then tests the code again, publishes
 the images and the Helm chart to `ghcr.io`, signs them, and prepares a **draft** GitHub
-Release. The owner publishes the draft by hand. The commands below are for `0.1.0`, the first
-release.
+Release. The owner publishes the draft by hand. The commands below are for `0.1.1`, the first
+release to be published: `v0.1.0` was built, but its draft stays unpublished.
 
 It needs no secrets: it uses the token GitHub gives each run.
 
@@ -16,10 +16,10 @@ It needs no secrets: it uses the token GitHub gives each run.
    does not meet them. The owner decided on 2026-12-24 to publish 0.1.0 all the same: for the
    tag `v0.1.0` the step only reports. The report still says "not met" and is attached to the
    release. Every later version is stopped again.
-2. **The version is the same everywhere.** `uv run cz version -p` prints `0.1.0`, and
+2. **The version is the same everywhere.** `uv run cz version -p` prints `0.1.1`, and
    `uv run pytest -q tests/test_versioning.py tests/test_ci_supplychain.py` passes.
-   `CHANGELOG.md` has a section `## v0.1.0`: its text becomes the release notes. Do not run
-   `make bump` for 0.1.0: the version is already set, and it would write that section over
+   `CHANGELOG.md` has a section `## v0.1.1`: its text becomes the release notes. Do not run
+   `make bump` for 0.1.1: the version is already set, and it would write that section over
    again and make a tag of its own.
 3. **CI is green on the commit you will tag**, `helm-chart` and `images-multiarch` included:
 
@@ -37,14 +37,14 @@ It needs no secrets: it uses the token GitHub gives each run.
 
 **Optional: a rehearsal.** The exception above is for the tag alone, so the readiness step
 stops a rehearsal until the checks are met. After that,
-`gh workflow run release.yml --ref main -f version=0.1.0-rc.1` does all of it except the
-GitHub Release: it really publishes and signs images and a chart, as `0.1.0-rc.1`. The
+`gh workflow run release.yml --ref main -f version=0.1.1-rc.1` does all of it except the
+GitHub Release: it really publishes and signs images and a chart, as `0.1.1-rc.1`. The
 packages exist after that, so you can do [step 4](#4-make-the-packages-public) early.
 
 ## 2. The tag
 
 ```bash
-git fetch origin && git tag -a v0.1.0 -m "SCF 0.1.0" origin/main && git push origin v0.1.0
+git fetch origin && git tag -a v0.1.1 -m "SCF 0.1.1" origin/main && git push origin v0.1.1
 ```
 
 ## 3. Watch
@@ -62,7 +62,8 @@ gh run watch "$(gh run list --workflow release.yml --limit 1 --json databaseId -
 
 ## 4. Make the packages public
 
-GitHub makes a new package private, and it can only be changed in the browser. Until then
+The twelve packages are public since 0.1.0, so 0.1.1 can skip this section. GitHub makes a
+new package private, and it can only be changed in the browser. Until then
 nobody else can install the release. This is needed once per package, not at every release.
 
 Open <https://github.com/QuintinBotes?tab=packages>. For each of the twelve, choose *Package
@@ -79,7 +80,7 @@ Do this as a stranger would, with no login to `ghcr.io` (`docker logout ghcr.io`
 `helm registry logout ghcr.io`):
 
 ```bash
-VERSION=0.1.0
+VERSION=0.1.1
 IMAGES=ghcr.io/quintinbotes/swarm-code-factory
 CHARTS=ghcr.io/quintinbotes/charts
 signed_by_release() {
@@ -115,7 +116,7 @@ folder where SCF was never built: follow the *Install* section of the release no
 When all of it is right:
 
 ```bash
-gh release edit v0.1.0 --draft=false --latest
+gh release edit v0.1.1 --draft=false --latest
 ```
 
 From the first commit on `main` after the tag, two CI jobs upgrade from it: `deploy-nightly`
@@ -132,12 +133,12 @@ Look at the log first: `gh run view <run id> --log-failed`.
 | Something outside SCF (a download, a registry, a machine) | `gh run rerun <run id> --failed`. What succeeded is kept. A job that runs again pushes the same version again, and later jobs use the new digests. |
 | `release (gate)`, because of our code | Nothing was published. Fix it on `main`, then move the tag (below). |
 | `images` or `images work`, because of our code | Some images may be there under this version. They are private the first time, and the next run replaces them. Fix it on `main`, then move the tag. |
-| `publish`, after the draft was made | Delete the draft, `gh release delete v0.1.0`, then rerun the failed jobs. Otherwise there may be two. |
+| `publish`, after the draft was made | Delete the draft, `gh release delete v0.1.1`, then rerun the failed jobs. Otherwise there may be two. |
 
 Moving the tag:
 
 ```bash
-git push --delete origin v0.1.0 && git tag -d v0.1.0   # then section 2 again
+git push --delete origin v0.1.1 && git tag -d v0.1.1   # then section 2 again
 ```
 
 **Move a tag only while its packages are private and its release is a draft.** After that

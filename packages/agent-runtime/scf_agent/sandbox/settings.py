@@ -21,12 +21,12 @@ from scf_contracts import env as scf_env
 
 # Default per-language image pins. Production overrides these with @sha256 digest
 # pins via env (digest resolution needs registry access, unavailable offline).
-DEFAULT_IMAGE_PYTHON = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0"
-DEFAULT_IMAGE_NODE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.0"
-DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.0"
-DEFAULT_IMAGE_RUST = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-rust:0.1.0"
-DEFAULT_IMAGE_DOTNET = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-dotnet:0.1.0"
-DEFAULT_IMAGE_POLYGLOT = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-polyglot:0.1.0"
+DEFAULT_IMAGE_PYTHON = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.1"
+DEFAULT_IMAGE_NODE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-node:0.1.1"
+DEFAULT_IMAGE_GO = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-go:0.1.1"
+DEFAULT_IMAGE_RUST = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-rust:0.1.1"
+DEFAULT_IMAGE_DOTNET = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-dotnet:0.1.1"
+DEFAULT_IMAGE_POLYGLOT = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-polyglot:0.1.1"
 
 #: The toolchain each language name a policy may give runs on (#598). A name not
 #: here (``yaml``, ``markdown``) needs no toolchain of its own.

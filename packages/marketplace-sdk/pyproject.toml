@@ -1,6 +1,6 @@
 [project]
 name = "scf-marketplace"
-version = "0.1.0"
+version = "0.1.1"
 description = "Integration marketplace SDK — federated registries, signed package manifests, supply-chain-safe installer for community MCP connectors & skill profiles."
 readme = "README.md"
 requires-python = ">=3.14"

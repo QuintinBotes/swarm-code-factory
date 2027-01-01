@@ -92,7 +92,7 @@ during the run are removed from these files before they are written.
 ## Run it on your own machine
 
 You need Docker, `uv`, and for kind also `kind`, `helm` and `kubectl`. The tests build the
-images themselves, as `swarm-code-factory/<name>:0.1.0`.
+images themselves, as `swarm-code-factory/<name>:0.1.1`.
 
 ```bash
 uv sync --all-packages

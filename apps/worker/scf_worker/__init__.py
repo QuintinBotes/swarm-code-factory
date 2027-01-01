@@ -10,6 +10,6 @@ from __future__ import annotations
 from scf_worker.celery_app import celery_app
 from scf_worker.celery_app import celery_app as app
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = ["app", "celery_app"]

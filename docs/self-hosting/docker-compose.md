@@ -91,7 +91,7 @@ for the API, worker, web, MCP gateway and sandbox images (`linux/amd64` and
 
 ```bash
 # in deploy/.env
-SCF_VERSION=0.1.0
+SCF_VERSION=0.1.1
 
 docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d --remove-orphans

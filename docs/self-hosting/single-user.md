@@ -70,7 +70,7 @@ Optional variables, read from the same file:
 | `SCF_OSV_LOOKUP` | `true` | Look up the dependencies a change adds at `api.osv.dev`, which is sent their names and versions. `false` turns it off, and such a change then waits for a person ([trust layer](../trust-layer.md)) |
 | `SCF_OSV_MIRROR_DIR` | unset | A directory in the worker with a copy of OSV's data, read instead of `api.osv.dev` |
 | `POSTGRES_USER`, `POSTGRES_DB` | `scf` | Database user and name. An install from before the rename keeps `forge`: set both, or rename them ([the rename](rename-to-swarm-code-factory.md#data-names)) |
-| `SCF_VERSION` | `0.1.0` | Tag of the locally built `api` and `worker` images |
+| `SCF_VERSION` | `0.1.1` | Tag of the locally built `api` and `worker` images |
 | `SCF_SANDBOX_KIND` | `container` | The sandbox tier agent commands run in: `container`, `gvisor` or `microvm` ([Sandbox tier](#sandbox-tier)) |
 
 ## Start and stop

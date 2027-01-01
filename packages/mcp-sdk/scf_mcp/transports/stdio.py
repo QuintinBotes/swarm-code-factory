@@ -99,7 +99,7 @@ class StdioMcpTransport:
         params: dict[str, Any] = {
             "protocolVersion": self._protocol_version,
             "capabilities": {},
-            "clientInfo": {"name": "forge-mcp", "version": "0.1.0"},
+            "clientInfo": {"name": "forge-mcp", "version": "0.1.1"},
         }
         payload = self._exchange(build_request("initialize", params, self._ids.next()))
         parse_response(payload)

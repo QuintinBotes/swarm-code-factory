@@ -27,7 +27,7 @@ from scf_skill.injection import inject_profile
 from scf_skill.loader import load_profile, load_profiles
 from scf_skill.registry import SkillProfileRegistry
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "ACTION_ALIASES",

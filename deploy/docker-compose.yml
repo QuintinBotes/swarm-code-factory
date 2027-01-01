@@ -68,13 +68,13 @@ x-sandbox-env: &sandbox-env
   # Run checkouts and repository mirrors live on that volume, which both workers mount.
   SCF_SANDBOX_WORKTREE_ROOT: /srv/scf/worktrees
   SCF_REPO_MIRRORS_DIR: /srv/scf/worktrees/mirrors
-  SCF_SANDBOX_IMAGE_PYTHON: ${SCF_SANDBOX_IMAGE_PYTHON:-${FORGE_SANDBOX_IMAGE_PYTHON:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-python:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
-  SCF_SANDBOX_IMAGE_NODE: ${SCF_SANDBOX_IMAGE_NODE:-${FORGE_SANDBOX_IMAGE_NODE:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-node:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
-  SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-go:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
-  SCF_SANDBOX_IMAGE_RUST: ${SCF_SANDBOX_IMAGE_RUST:-${FORGE_SANDBOX_IMAGE_RUST:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-rust:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
-  SCF_SANDBOX_IMAGE_DOTNET: ${SCF_SANDBOX_IMAGE_DOTNET:-${FORGE_SANDBOX_IMAGE_DOTNET:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-dotnet:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
+  SCF_SANDBOX_IMAGE_PYTHON: ${SCF_SANDBOX_IMAGE_PYTHON:-${FORGE_SANDBOX_IMAGE_PYTHON:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-python:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}}
+  SCF_SANDBOX_IMAGE_NODE: ${SCF_SANDBOX_IMAGE_NODE:-${FORGE_SANDBOX_IMAGE_NODE:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-node:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}}
+  SCF_SANDBOX_IMAGE_GO: ${SCF_SANDBOX_IMAGE_GO:-${FORGE_SANDBOX_IMAGE_GO:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-go:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}}
+  SCF_SANDBOX_IMAGE_RUST: ${SCF_SANDBOX_IMAGE_RUST:-${FORGE_SANDBOX_IMAGE_RUST:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-rust:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}}
+  SCF_SANDBOX_IMAGE_DOTNET: ${SCF_SANDBOX_IMAGE_DOTNET:-${FORGE_SANDBOX_IMAGE_DOTNET:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-dotnet:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}}
   # A repository whose languages need more than one toolchain (#598).
-  SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-polyglot:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}}
+  SCF_SANDBOX_IMAGE_POLYGLOT: ${SCF_SANDBOX_IMAGE_POLYGLOT:-${FORGE_SANDBOX_IMAGE_POLYGLOT:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/sandbox-polyglot:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}}
   SCF_SANDBOX_ALLOWED_IMAGES: ${SCF_SANDBOX_ALLOWED_IMAGES:-${FORGE_SANDBOX_ALLOWED_IMAGES:-}}
   SCF_SANDBOX_NETWORK: ${SCF_SANDBOX_NETWORK:-${FORGE_SANDBOX_NETWORK:-none}}
   SCF_SANDBOX_EGRESS_NETWORK: ${SCF_SANDBOX_EGRESS_NETWORK:-${FORGE_SANDBOX_EGRESS_NETWORK:-scf_sandbox_egress}}
@@ -119,7 +119,7 @@ x-run-env: &run-env
   # broker or docker-proxy.
   SCF_RUN_EXECUTOR: ${SCF_RUN_EXECUTOR:-${FORGE_RUN_EXECUTOR:-docker}}
   SCF_RUN_API_URL: http://api:8000
-  SCF_RUN_IMAGE: ${SCF_RUN_IMAGE:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}}
+  SCF_RUN_IMAGE: ${SCF_RUN_IMAGE:-${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}}
   SCF_RUN_NETWORK: ${SCF_RUN_NETWORK:-scf_run_units}
   SCF_RUN_UNIT_DOCKER_HOST: tcp://run-docker-proxy:2375
   SCF_RUN_TIME_LIMIT: ${SCF_RUN_TIME_LIMIT:-${FORGE_RUN_TIME_LIMIT:-3600}}
@@ -201,7 +201,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: "no"
     user: "1000:1000"
     command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
@@ -227,7 +227,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     # HARD-11: give the API time to drain in-flight requests on SIGTERM before
@@ -379,7 +379,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     # HARD-11: warm (graceful) shutdown. Celery traps SIGTERM, stops prefetching,
@@ -510,7 +510,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_reader.server"]
@@ -548,7 +548,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/mcp-gateway.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/mcp-gateway:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/mcp-gateway:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -613,7 +613,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/web.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/web:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/web:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -780,7 +780,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_worker.run_unit_proxy"]
@@ -997,7 +997,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_worker.temporal_main"]

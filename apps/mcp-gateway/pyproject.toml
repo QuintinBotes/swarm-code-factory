@@ -1,6 +1,6 @@
 [project]
 name = "scf-mcp-gateway"
-version = "0.1.0"
+version = "0.1.1"
 description = "MCP client manager gateway service for Swarm Code Factory."
 readme = "README.md"
 requires-python = ">=3.14"

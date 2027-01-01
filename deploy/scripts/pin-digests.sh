@@ -22,7 +22,7 @@ COMPOSE_FILES=(
   "$REPO_ROOT/deploy/docker-compose.single-user.yml"
 )
 MANIFEST="$REPO_ROOT/deploy/build-manifest.json"
-SCF_VERSION="${SCF_VERSION:-0.1.0}"
+SCF_VERSION="${SCF_VERSION:-0.1.1}"
 SCF_IMAGE_REGISTRY="${SCF_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
 DIGEST_RE='@sha256:[0-9a-f]{64}$'
 

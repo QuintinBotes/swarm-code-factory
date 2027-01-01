@@ -1,6 +1,6 @@
 [project]
 name = "scf-world"
-version = "0.1.0"
+version = "0.1.1"
 description = "World model — an append-only bitemporal fact ledger: two clocks (world time and record time), evidence-backed extraction, temporal closing, identity recall, proposal governance, reasoning, and decision drift. Pure domain logic plus the SQL repository; HTTP lives in scf-api."
 readme = "README.md"
 requires-python = ">=3.14"

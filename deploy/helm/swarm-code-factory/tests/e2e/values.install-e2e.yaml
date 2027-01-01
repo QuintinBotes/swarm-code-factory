@@ -35,5 +35,5 @@ networkPolicy:
 
 secrets:
   data:
-    SCF_SANDBOX_IMAGE_PYTHON: swarm-code-factory/sandbox-python:0.1.0
+    SCF_SANDBOX_IMAGE_PYTHON: swarm-code-factory/sandbox-python:0.1.1
     SCF_SANDBOX_CPUS: "0.25" # fits a 2-CPU node

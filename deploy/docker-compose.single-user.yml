@@ -106,7 +106,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     command: ["alembic", "-c", "packages/db/alembic.ini", "upgrade", "head"]
     environment: *python-env
     restart: "no"
@@ -118,7 +118,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/api.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/api:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     environment:
@@ -155,7 +155,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/worker.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     # `-B` (#346): the one worker also runs the stack's one beat scheduler. Do not scale it.
@@ -203,7 +203,7 @@ services:
   # Opens PDF and Office files, which come from anyone (#784). It is given no secret, no
   # volume: one internal network, which only the API and the worker join too.
   file-reader:
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/worker:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     restart: unless-stopped
     user: "1000:1000"
     command: ["python", "-m", "scf_reader.server"]
@@ -231,7 +231,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/web.Dockerfile
-    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/web:${SCF_VERSION:-${FORGE_VERSION:-0.1.0}}
+    image: ${SCF_IMAGE_REGISTRY:-${FORGE_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}}/web:${SCF_VERSION:-${FORGE_VERSION:-0.1.1}}
     profiles: [web]
     restart: unless-stopped
     user: "1000:1000"

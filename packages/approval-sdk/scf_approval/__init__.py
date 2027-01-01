@@ -75,7 +75,7 @@ from scf_approval.repository import (
 from scf_approval.requirements import GateRequirementResolver
 from scf_approval.service import ApprovalService
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "APPROVAL_REQUESTED_TOPIC",

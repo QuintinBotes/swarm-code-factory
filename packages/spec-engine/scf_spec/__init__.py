@@ -103,7 +103,7 @@ from scf_spec.projection import (
 from scf_spec.tasks import generate_tasks, test_ref_for
 from scf_spec.traceability import build_traceability, build_validation_report
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 #: Convenience alias: the canonical engine implementation for this package.
 SpecEngineService = FileSpecEngine

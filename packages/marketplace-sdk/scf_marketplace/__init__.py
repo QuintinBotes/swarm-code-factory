@@ -77,7 +77,7 @@ from scf_marketplace.registry_client import (
 from scf_marketplace.signing import SigningKeyError, load_private_key, sign_manifest_hash
 from scf_marketplace.verifier import Ed25519SignatureVerifier, verify_package, verify_version
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "INSTALLERS",

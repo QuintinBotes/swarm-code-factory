@@ -15,7 +15,7 @@ scf_env_compat
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SBOM_DIR="${SBOM_DIR:-$REPO_ROOT/deploy/sbom}"
-SCF_VERSION="${SCF_VERSION:-0.1.0}"
+SCF_VERSION="${SCF_VERSION:-0.1.1}"
 SCF_IMAGE_REGISTRY="${SCF_IMAGE_REGISTRY:-ghcr.io/quintinbotes/swarm-code-factory}"
 
 command -v syft >/dev/null || {

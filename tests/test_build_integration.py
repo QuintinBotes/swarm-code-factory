@@ -31,7 +31,7 @@ from scf_contracts.env import getenv
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = REPO_ROOT / "deploy" / "docker-compose.yml"
 SBOM_DIR = REPO_ROOT / "deploy" / "sbom"
-SCF_VERSION = getenv("SCF_VERSION", "0.1.0")
+SCF_VERSION = getenv("SCF_VERSION", "0.1.1")
 IMAGE_REGISTRY = getenv("SCF_IMAGE_REGISTRY", "ghcr.io/quintinbotes/swarm-code-factory")
 PROJECT = "forge-prod-smoke"
 # As in smoke.sh: `down -v` must not remove the volume and network of another stack.

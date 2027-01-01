@@ -68,7 +68,7 @@ from scf_policy.verification import (
     static_gate_check,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = [
     "MERGE_ACTIONS",

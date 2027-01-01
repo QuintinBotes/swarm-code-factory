@@ -1,6 +1,6 @@
 [project]
 name = "scf-auth"
-version = "0.1.0"
+version = "0.1.1"
 description = "Pure auth & secrets crypto core for Swarm Code Factory (F37): envelope vault, platform keys, session JWT, flat RBAC, secret redaction."
 readme = "README.md"
 requires-python = ">=3.14"

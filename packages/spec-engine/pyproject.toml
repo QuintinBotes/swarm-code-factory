@@ -1,6 +1,6 @@
 [project]
 name = "scf-spec"
-version = "0.1.0"
+version = "0.1.1"
 description = "Spec-driven development lifecycle, manifest, and gating engine."
 readme = "README.md"
 requires-python = ">=3.14"

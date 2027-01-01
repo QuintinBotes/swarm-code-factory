@@ -10,6 +10,6 @@ from scf_risk.errors import RiskDeEscalationError
 from scf_risk.evaluation import evaluate
 from scf_risk.requirements import requirements_for
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 __all__ = ["RiskDeEscalationError", "derive", "estimate", "evaluate", "requirements_for"]

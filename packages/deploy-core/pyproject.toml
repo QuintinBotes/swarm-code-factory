@@ -1,6 +1,6 @@
 [project]
 name = "scf-deploy"
-version = "0.1.0"
+version = "0.1.1"
 description = "Deployment gates, environment promotion, and the deployment state machine for Swarm Code Factory (F31)."
 readme = "README.md"
 requires-python = ">=3.14"

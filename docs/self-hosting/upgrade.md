@@ -361,8 +361,8 @@ Four loggers kept the project's old name and are renamed: a log filter or alert 
 ## Tested upgrade path
 
 The oldest version from which a direct upgrade is tested is **the previous
-release**, one version back. 0.1.0 is the first release, so no upgrade from a
-release is tested before it; the first tested path is from 0.1.0 to the next one. Upgrade across several releases one release at a time.
+release**, one version back. 0.1.1 is the first published release. The upgrade to it from the
+unpublished 0.1.0 is tested too. Upgrade across several releases one release at a time.
 
 `deploy/scripts/upgrade-test.sh` runs this page on a populated stack: it starts
 the previous release (the newest `v*` tag), seeds a board with tasks, a decided

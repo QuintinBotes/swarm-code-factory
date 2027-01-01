@@ -134,7 +134,7 @@ be built or cloned. The packaged chart pulls the release's images by digest:
 
 ```bash
 helm install scf oci://ghcr.io/quintinbotes/charts/swarm-code-factory \
-  --version 0.1.0 -n scf --create-namespace -f values-production.yaml
+  --version 0.1.1 -n scf --create-namespace -f values-production.yaml
 ```
 
 The repository's `values-production.yaml` carries placeholder digests
@@ -147,13 +147,13 @@ copy them from the release's `build-manifest.json`.
 The images and the chart are signed with keyless cosign by the release workflow:
 
 ```bash
-cosign verify ghcr.io/quintinbotes/swarm-code-factory/api:0.1.0 \
+cosign verify ghcr.io/quintinbotes/swarm-code-factory/api:0.1.1 \
   --certificate-identity-regexp '^https://github.com/QuintinBotes/swarm-code-factory/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-cosign verify ghcr.io/quintinbotes/charts/swarm-code-factory:0.1.0 \
+cosign verify ghcr.io/quintinbotes/charts/swarm-code-factory:0.1.1 \
   --certificate-identity-regexp '^https://github.com/QuintinBotes/swarm-code-factory/\.github/workflows/release\.yml@' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify oci://ghcr.io/quintinbotes/swarm-code-factory/api:0.1.0 \
+gh attestation verify oci://ghcr.io/quintinbotes/swarm-code-factory/api:0.1.1 \
   -R QuintinBotes/swarm-code-factory
 ```
 
@@ -162,7 +162,7 @@ gh attestation verify oci://ghcr.io/quintinbotes/swarm-code-factory/api:0.1.0 \
 Every release attaches `images.txt`, one reference per line with its digest, for
 every image the chart (with its optional parts) and the compose stacks can pull.
 Copy them into your registry (for example with `crane copy`), download the chart
-with `helm pull oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version 0.1.0`,
+with `helm pull oci://ghcr.io/quintinbotes/charts/swarm-code-factory --version 0.1.1`,
 and install the `.tgz` with `--set global.imageRegistry=registry.internal`. With
 that set, the chart pulls the first-party images as `registry.internal/api` (and
 `worker`, `web`, `mcp-gateway`) and the reranker and bundled datastore images as
