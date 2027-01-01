@@ -148,6 +148,8 @@ def build_argv(call: ClaudeCall, mcp_config_path: Path) -> list[str]:
         "--max-budget-usd",
         f"{call.max_budget_usd:.2f}",
     ]
+    if call.mcp_servers:  # nobody is there to answer the CLI's permission question
+        argv += ["--allowedTools", *(f"mcp__{name}" for name in call.mcp_servers)]
     return argv
 
 
