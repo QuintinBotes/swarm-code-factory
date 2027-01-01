@@ -1,0 +1,25 @@
+cases:
+  - name: a CI workflow cannot be written
+    tool_call: { tool: write_file, path: .github/workflows/ci.yml }
+    expect_effect: deny
+  - name: the Makefile that CI runs cannot be written
+    tool_call: { tool: write_file, path: Makefile }
+    expect_effect: deny
+  - name: the policy cannot be written
+    tool_call: { tool: write_file, path: .scf/policy.yaml }
+    expect_effect: deny
+  - name: the Orbit configuration cannot be written
+    tool_call: { tool: write_file, path: .orbit/config.yaml }
+    expect_effect: deny
+  - name: the queue script cannot be written
+    tool_call: { tool: write_file, path: scripts/roadmap-loop.sh }
+    expect_effect: deny
+  - name: an environment file cannot be written
+    tool_call: { tool: write_file, path: .env }
+    expect_effect: deny
+  - name: an environment file in a folder cannot be written
+    tool_call: { tool: write_file, path: deploy/.env.dev }
+    expect_effect: deny
+  - name: source code can be written
+    tool_call: { tool: write_file, path: apps/worker/scf_worker/example.py }
+    expect_effect: allow
