@@ -144,10 +144,10 @@ networked gate, not this slice.
 - **SSRF.** `SCF_RERANK_BASE_URL` / `JINA_RERANKER_URL` are admin-controlled
   URLs the server fetches. `build_reranker` pins hosted providers to their known
   host (`api.jina.ai` / `api.cohere.com`) and restricts `selfhosted` to
-  loopback/RFC1918/private-DNS unless `SCF_RERANK_ALLOW_INSECURE_URL=true`. The
-  cloud metadata endpoint (`169.254.169.254`) is always rejected. The api/worker
-  additionally inject `scf_api.security.ssrf.assert_safe_url` as the
-  DNS-resolving authoritative control (defense-in-depth). (AC7)
+  loopback/RFC1918/private-DNS unless `SCF_RERANK_ALLOW_INSECURE_URL=true`.
+  Link-local addresses and the cloud metadata hosts (`169.254.169.254`, `fd00:ec2::254`,
+  `metadata.google.internal`) are always rejected. The check reads the URL and
+  resolves no names, so point it only at a name you control. (AC7)
 - **DoS bounds.** `SCF_RERANK_CANDIDATES=50` caps documents per call, the hard
   `SCF_RERANK_TIMEOUT_MS` budget bounds latency, and the reranker is never
   called at index time, so a slow/hostile reranker cannot amplify ingest load.

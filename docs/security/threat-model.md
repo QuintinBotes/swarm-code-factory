@@ -72,7 +72,7 @@ operator's trust decision); pentest should fuzz tool-arg injection (**PT-04**).
 
 | STRIDE | Threat | Control |
 |---|---|---|
-| **I/E** | Admin/member sets an embedder/reranker/MCP/OAuth URL to `169.254.169.254`, loopback, or an internal host → metadata theft / internal port scan | `assert_safe_url` rejects metadata, loopback, RFC1918, link-local, ULA, `0.0.0.0`, and non-http(s) schemes; injected (DI) into the leaf HTTP clients ✅ (`ssrf-guard`). `SCF_OUTBOUND_ALLOWLIST` / `SCF_SSRF_ALLOW_PRIVATE` for intentional internal hosts (metadata stays blocked even then). |
+| **I/E** | Admin/member sets an embedder/reranker/MCP/OAuth URL to `169.254.169.254`, loopback, or an internal host → metadata theft / internal port scan | `assert_safe_url` rejects metadata, loopback, RFC1918, link-local, ULA, `0.0.0.0`, and non-http(s) schemes; injected (DI) into the leaf HTTP clients ✅ (`ssrf-guard`). The reranker has its own check at build time: metadata and link-local are always refused, and a public self-hosted host needs `SCF_RERANK_ALLOW_INSECURE_URL`. `SCF_OUTBOUND_ALLOWLIST` / `SCF_SSRF_ALLOW_PRIVATE` for intentional internal hosts (metadata stays blocked even then). |
 | **I** | DNS-rebinding to slip past the check | Guard resolves and classifies **every** A/AAAA answer, fails closed on resolve error. |
 
 **Residual:** the guard validates at construction/config time; time-of-check/

@@ -7,8 +7,8 @@ config field into an internal port scanner or credential exfiltrator.
 
 :func:`assert_safe_url` is the single guard. It is applied at the API/service
 layer and *injected* into the leaf HTTP clients (``scf_knowledge`` embeddings
-and reranker take an optional ``url_validator`` callable) so the pure packages
-never import ``scf_api``.
+take an optional ``url_validator`` callable) so the pure packages never import
+``scf_api``. The reranker has its own check, in ``scf_knowledge.reranker``.
 
 This guard is defense-in-depth: the compose/helm network segmentation remains
 the primary control (see ``docs/self-hosting/security.md``).

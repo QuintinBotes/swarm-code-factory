@@ -46,7 +46,6 @@ import ipaddress
 import os
 import threading
 import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -177,7 +176,6 @@ class JinaRerankerClient:
         timeout_ms: int | None = None,
         provider: str = "jina",
         client: httpx.Client | None = None,
-        url_validator: Callable[[str], object] | None = None,
     ) -> None:
         self._model = model
         self._api_key = api_key
@@ -188,12 +186,6 @@ class JinaRerankerClient:
         self.provider = provider
         self._client = client
         self._owns_client = client is None
-        # HARD-09 SSRF seam: the api/worker inject scf_api.security.ssrf.
-        # assert_safe_url here so an admin-configured base_url can never target
-        # the cloud metadata service or internal hosts. Default: no validation
-        # (backwards compatible; this package stays decoupled from scf_api).
-        if url_validator is not None:
-            url_validator(self._url)
 
     @property
     def model(self) -> str:
@@ -405,14 +397,27 @@ _OFF_PROVIDERS = frozenset({"", "none", "off"})
 _TRUE = frozenset({"1", "true", "yes", "on"})
 
 
+#: Cloud metadata endpoints, refused whatever the settings say.
+_METADATA_HOSTS = frozenset({"metadata.google.internal", "fd00:ec2::254"})
+
+
+def _is_metadata_host(host: str) -> bool:
+    host = host.rstrip(".")
+    if host in _METADATA_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (getattr(ip, "ipv4_mapped", None) or ip).is_link_local
+
+
 def _is_private_host(host: str) -> bool:
     """True iff ``host`` is loopback / RFC1918-private / a private-DNS name.
 
-    A conservative, network-free classification (no DNS resolution) used only by
-    the self-hosted SSRF guard so ``build_reranker`` is testable offline. Cloud
-    metadata (link-local ``169.254.0.0/16``) is *never* private here. The real
-    :func:`scf_api.security.ssrf.assert_safe_url` (injected as ``url_validator``
-    by the api/worker) remains the authoritative, DNS-resolving control.
+    A conservative, network-free classification (no DNS resolution), so
+    ``build_reranker`` is testable offline. Link-local addresses are *never*
+    private here.
     """
     candidate = host.strip().lower()
     try:
@@ -444,6 +449,11 @@ def _guard_base_url(provider: str, base_url: str, *, allow_insecure: bool) -> No
     # selfhosted
     if not host:
         raise ValueError("selfhosted reranker base_url must include a host")
+    if _is_metadata_host(host):
+        raise ValueError(
+            f"selfhosted reranker base_url targets a link-local or cloud metadata host {host!r}: "
+            "refused (SSRF guard)"
+        )
     if allow_insecure:
         return
     if not _is_private_host(host):
@@ -487,7 +497,6 @@ def build_reranker(
     api_key: str | None = None,
     timeout_ms: int = DEFAULT_RERANK_TIMEOUT_MS,
     allow_insecure_url: bool = False,
-    url_validator: Callable[[str], object] | None = None,
 ) -> RerankerClient | None:
     """Return the configured reranker (``None`` — rerank off — by default).
 
@@ -529,7 +538,6 @@ def build_reranker(
         path=resolved_path,
         timeout_ms=timeout_ms,
         provider=key,
-        url_validator=url_validator,
     )
     return GracefulReranker(inner, timeout_ms=timeout_ms)
 
@@ -553,7 +561,6 @@ def build_reranker_from_settings(
     base_url = getattr(settings, "rerank_base_url", None) or None
     timeout_ms = int(getattr(settings, "rerank_timeout_ms", DEFAULT_RERANK_TIMEOUT_MS))
     allow_insecure = bool(getattr(settings, "rerank_allow_insecure_url", False))
-    url_validator = getattr(settings, "rerank_url_validator", None)
 
     if provider == "selfhosted" and not base_url:
         base_url = os.environ.get("JINA_RERANKER_URL") or None
@@ -566,5 +573,4 @@ def build_reranker_from_settings(
         api_key=api_key,
         timeout_ms=timeout_ms,
         allow_insecure_url=allow_insecure,
-        url_validator=url_validator if callable(url_validator) else None,
     )

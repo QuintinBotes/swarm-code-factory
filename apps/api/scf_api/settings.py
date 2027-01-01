@@ -427,7 +427,7 @@ class Settings(BaseSettings):
     # default so a dev/test instance stays ready without live backends; set true
     # in production so /health/ready reflects real dependency health.
     readiness_require_deps: bool = False
-    # SSRF guard for admin-configured outbound URLs (embedder/reranker/MCP).
+    # SSRF guard for admin-configured outbound URLs (embedder/MCP).
     # ``ssrf_allow_private`` opts self-hosted deployments into their own
     # private-network endpoints (loopback + metadata stay blocked);
     # ``outbound_allowlist`` names exact hostnames always permitted.
