@@ -19,6 +19,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -72,7 +73,30 @@ def sandbox(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
         yield prepared
 
 
-def _private_values(settings: Any, folder: Path) -> tuple[Path, dict[str, str]]:
+@pytest.fixture(scope="module")
+def bridge(sandbox: Any, tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, str]]:
+    """What makes the install use this machine's ``claude`` and ``codex``, when asked to."""
+    if not driver.local_cli():
+        yield {}
+        return
+    with driver.cli_bridge(tmp_path_factory.mktemp("bridge") / "bridge.log") as given:
+        yield given
+
+
+def _bridge_egress(node: str, bridge: dict[str, str]) -> dict[str, Any]:
+    """Lets a run pod reach the bridge, on the address the cluster has for this machine."""
+    url = urlsplit(bridge["SCF_CLI_BRIDGE_URL"])
+    found = _run([DOCKER, "exec", node, "getent", "ahostsv4", str(url.hostname)])
+    assert found.returncode == 0, f"{url.hostname}: {found.stderr}"
+    return {
+        "to": [{"ipBlock": {"cidr": f"{found.stdout.split()[0]}/32"}}],
+        "ports": [{"protocol": "TCP", "port": url.port}],
+    }
+
+
+def _private_values(
+    settings: Any, folder: Path, bridge: dict[str, str], node: str
+) -> tuple[Path, dict[str, str]]:
     """The install's secrets, in a file only this user can read: argv is public."""
     made = {
         name: secrets.token_hex(32)
@@ -91,10 +115,14 @@ def _private_values(settings: Any, folder: Path) -> tuple[Path, dict[str, str]]:
         "ANTHROPIC_API_KEY": settings.anthropic_key,
         "OPENAI_API_KEY": settings.openai_key,
         "SCF_AGENT_RUN_TOKEN_BUDGET": str(driver.TOKEN_BUDGET),
+        **bridge,
     }
+    values: dict[str, Any] = {"secrets": {"data": data}}
+    if bridge:
+        values["runs"] = {"egress": {"model": [_bridge_egress(node, bridge)]}}
     path = folder / "values.yaml"
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        yaml.safe_dump({"secrets": {"data": data}}, file)
+        yaml.safe_dump(values, file)
     return path, made
 
 
@@ -111,13 +139,14 @@ def _diagnose(ctx: str, artifacts: Any) -> None:
 
 def test_an_issue_becomes_a_pull_request_on_kind(
     sandbox: Any,
+    bridge: dict[str, str],
     cluster: str,  # noqa: F811
     tmp_path: Path,
 ) -> None:
     settings, tag, artifacts = sandbox
     ctx, name = cluster, cluster.removeprefix("kind-")
-    values, made = _private_values(settings, tmp_path)
-    artifacts.known |= made
+    values, made = _private_values(settings, tmp_path, bridge, f"{name}-control-plane")
+    artifacts.known |= made | {k: v for k, v in bridge.items() if k.endswith("_TOKEN")}
     try:
         directory = ["mkdir", "-p", "-m", "0777", NODE_DIR]
         node = _run([DOCKER, "exec", f"{name}-control-plane", *directory])
@@ -133,6 +162,14 @@ def test_an_issue_becomes_a_pull_request_on_kind(
         assert installed.returncode == 0, output
         _apply(ctx, _worktree_claim(SANDBOX_NAMESPACE))
         with _api_url(ctx) as base:
-            driver.issue_to_pull_request(base, _admin_token(ctx), settings, tag, artifacts)
+            driver.issue_to_pull_request(
+                base,
+                _admin_token(ctx),
+                settings,
+                tag,
+                artifacts,
+                # A call through a CLI takes up to a minute or so.
+                wait_seconds=60 * 60 if driver.local_cli() else 20 * 60,
+            )
     finally:
         _diagnose(ctx, artifacts)
