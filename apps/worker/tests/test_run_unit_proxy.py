@@ -24,11 +24,12 @@ from scf_agent.sandbox import SandboxSettings
 from scf_agent.sandbox.container import SANDBOX_LABEL, ContainerSandboxProvider
 from scf_agent.sandbox.gvisor import GvisorSandboxProvider
 from scf_agent.sandbox.microvm import MicroVMSandboxProvider
+from scf_agent.sandbox.settings import DEFAULT_IMAGE_PYTHON
 from scf_contracts import SandboxKind, SandboxNetwork, SandboxResourceLimits, SandboxSpec
 from scf_worker.docker_executor import RUN_UNIT_LABEL
 from scf_worker.run_unit_proxy import Decision, UnitPolicy, handle
 
-IMAGE = "ghcr.io/quintinbotes/swarm-code-factory/sandbox-python:0.1.0"
+IMAGE = DEFAULT_IMAGE_PYTHON
 SETTINGS = SandboxSettings(worktree_volume="scf_repos", docker_host="tcp://127.0.0.1:1")
 #: The calling unit's run and workspace, and its address on the run units' network.
 RUN = uuid.UUID("00000000-0000-0000-0000-0000000002f0")
