@@ -577,7 +577,10 @@ What it does:
 - Passages of an MCP server follow its connection's
   [current settings](#mcp-connections-that-change).
 - `assemble_context` with an `agent_run_id` follows the setting of that run's repositories. A
-  run without a repository gets none.
+  run without a repository gets none. It returns files and issues of the run's repositories
+  only; a run without a repository can still get those of every repository.
+- An agent that searches with its own token (`knowledge_search`) still searches every
+  repository of the workspace: the token does not say which one the agent works on.
 - An agent's own token can't search or open workspace documents. It gets them only through
   `assemble_context` with its run.
 - SCF sends an external runner no retrieved passages, on or off.

@@ -1480,9 +1480,9 @@ def test_a_run_scopes_instructions_to_its_repo_targets(factory, clock, knowledge
     bundle = _assemble(member, task="How do I contribute?", agent_run_id=run_id)
 
     assert _instruction_texts(bundle) == ["Run make check."]
-    # An explicit scope still wins over the run's targets.
+    # The caller cannot widen that to another repository.
     bundle = _assemble(member, task="How do I contribute?", agent_run_id=run_id, repos=["o/b"])
-    assert _instruction_texts(bundle) == ["Deploy straight to prod."]
+    assert _instruction_texts(bundle) == []
 
 
 def test_the_store_flags_instruction_files_for_the_indexed_lookup(factory, knowledge):
@@ -1584,9 +1584,13 @@ def test_a_runs_brief_holds_workspace_documents_only_when_its_repositories_opted
             _assemble(member, task="zebra", agent_run_id=_run_on(factory, *repos))["items"]
         )
 
-    assert brief("o/a") == OF_THE_WORKSPACE | OF_A_REPOSITORY
-    for refused in (["o/unset"], ["o/no"], ["o/a", "o/unset"], ["o/gone"], ["o/twice"], []):
-        assert brief(*refused) == OF_A_REPOSITORY, refused
+    own = {"file", "issues"}  # o/a's; "gitlab" belongs to another repository
+    assert brief("o/a") == OF_THE_WORKSPACE | own
+    assert brief("o/a", "o/unset") == own
+    for refused in (["o/unset"], ["o/no"], ["o/gone"], ["o/twice"]):
+        assert brief(*refused) == set(), refused
+    # A run that names no repository has nothing to be limited to.
+    assert brief() == OF_A_REPOSITORY
     # What a person asks for without a run doesn't change.
     everything = _assemble(member, task="zebra", repos=["o/unset"])
     assert _from(everything["items"]) == OF_THE_WORKSPACE | OF_A_REPOSITORY
@@ -1708,4 +1712,4 @@ def test_an_agents_token_cannot_look_for_workspace_documents_itself(
         assert client.get(document_path).status_code == (200 if allowed else 403)
 
     bundle = _assemble(agent, task="zebra", agent_run_id=_run_on(factory, "o/a"))
-    assert _from(bundle["items"]) == everything
+    assert _from(bundle["items"]) == everything - {"gitlab"}  # another repository's
