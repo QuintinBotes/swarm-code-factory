@@ -20,7 +20,9 @@ tests:
     set:
       image.pullPolicy: Never
     asserts:
-      - equal: {path: spec.template.spec.containers[0].imagePullPolicy, value: IfNotPresent}
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: IfNotPresent
         documentIndex: 1
   - it: renders a claim, one dev-server Deployment and a Service
     template: templates/temporal-dev.yaml
