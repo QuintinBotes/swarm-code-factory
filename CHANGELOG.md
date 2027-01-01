@@ -108,4 +108,5 @@ Not published. The tag and its images exist, but the release page was never made
 - **Uploaded JSON-LD vocabularies** are read with one JSON reader, also for deeply nested files.
 - **A run's context comes from its own repositories.** `assemble_context` for a run no longer
   returns files and issues of other repositories in the workspace.
+- **Helm: the evaluation Temporal gets its image** also when `image.pullPolicy` is `Never`.
 - **Red text and buttons** have enough contrast in both themes.
