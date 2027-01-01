@@ -390,6 +390,14 @@ def _refusals(scf: Api, connection: str) -> str:
     return f"SCF refused the issue: {why}" if why else "SCF recorded no refusal"
 
 
+def _approve_scenarios(scf: Api, task_id: str) -> None:
+    """Approve the drafted held-out scenarios: a gate waits until each is decided."""
+    path = f"/tasks/{task_id}/held-out-scenarios"
+    for row in scf.call("GET", path):
+        if row["state"] == "draft":
+            scf.call("POST", f"{path}/{row['id']}/approve")
+
+
 def _pull_request_gate(scf: Api, run_id: str, seconds: float, gates: list[str]) -> dict[str, Any]:
     """Approve each gate before the pull request; returns the one that waits on it."""
     state = "unknown"
@@ -402,6 +410,7 @@ def _pull_request_gate(scf: Api, run_id: str, seconds: float, gates: list[str]) 
                 return dict(gate)
             if gate["gate_type"] not in EARLY_GATES:
                 raise ScenarioError(f"the run waits at a {gate['gate_type']} gate")
+            _approve_scenarios(scf, gate["task_id"])
             scf.call("POST", f"/approvals/{gate['id']}/decision", {"decision": "approve"})
             gates.append(gate["gate_type"])
         run = scf.poll(f"/workflow/runs/{run_id}")

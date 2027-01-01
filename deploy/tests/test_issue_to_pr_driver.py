@@ -34,7 +34,9 @@ REPO = "octo/sandbox"
 TAG = "scf-e2e-kind-0a1b2c3d"
 RUN = str(uuid.uuid4())
 ATTEMPT = str(uuid.uuid4())
-IDS = {name: str(uuid.uuid4()) for name in ("repository", "project", "connection", "secret")}
+IDS = {
+    name: str(uuid.uuid4()) for name in ("repository", "project", "connection", "secret", "task")
+}
 BRANCH = f"scf/octo-sandbox-7/run-{uuid.UUID(RUN).hex[:12]}"
 ADMIN = "scf_admin-key-for-the-test"
 PEM = (
@@ -131,6 +133,7 @@ class FakeSCF:
         self.ready = True
         self.dispatched = True
         self.sandbox_kind = "container"
+        self.scenarios = [{"id": str(uuid.uuid4()), "state": s} for s in ("draft", "rejected")]
 
     def _check(self, request: httpx.Request) -> None:
         method, path = request.method.lower(), request.url.path
@@ -189,9 +192,19 @@ class FakeSCF:
                 self.github.deliver_pull_request()
             if self.gates[0] in ("coding", "failed"):
                 return []
-            gate = {"id": str(uuid.uuid4()), "gate_type": self.gates[0], "workflow_run_id": RUN}
+            gate = {
+                "id": str(uuid.uuid4()),
+                "gate_type": self.gates[0],
+                "workflow_run_id": RUN,
+                "task_id": IDS["task"],
+            }
             return [gate, {**gate, "workflow_run_id": str(uuid.uuid4())}]
+        if path == f"/tasks/{IDS['task']}/held-out-scenarios":
+            return self.scenarios
+        if path == f"/tasks/{IDS['task']}/held-out-scenarios/{self.scenarios[0]['id']}/approve":
+            self.scenarios[0]["state"] = "approved"
         if path.endswith("/decision"):
+            assert all(row["state"] != "draft" for row in self.scenarios)
             self.gates.pop(0)
         if path == f"/workflow/runs/{RUN}":
             state = {"pr": "awaiting_review", "failed": "failed"}.get(self.gates[0], "coding")
