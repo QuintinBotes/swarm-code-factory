@@ -97,7 +97,8 @@ def cli_bridge(log: Path) -> Iterator[dict[str, str]]:
         port = free.getsockname()[1]
     token = secrets.token_urlsafe(32)
     shared = {"SCF_CLI_BRIDGE_TOKEN": token, "SCF_LOCAL_CLI_PREFERENCE": "claude,codex"}
-    passed = ("PATH", "HOME", "USER", "TMPDIR")
+    # The last two name the folder of a sign-in that is not in the home folder.
+    passed = ("PATH", "HOME", "USER", "TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
     own = {name: os.environ[name] for name in passed if name in os.environ}
     with log.open("w") as out:
         bridge = subprocess.Popen(
