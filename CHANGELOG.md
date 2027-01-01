@@ -106,3 +106,6 @@ Not published. The tag and its images exist, but the release page was never made
 - **Helm: the worker autoscaler signs in to Redis.** It could not before, so workers did not
   scale with Redis authentication on.
 - **Uploaded JSON-LD vocabularies** are read with one JSON reader, also for deeply nested files.
+- **A run's context comes from its own repositories.** `assemble_context` for a run no longer
+  returns files and issues of other repositories in the workspace.
+- **Red text and buttons** have enough contrast in both themes.
