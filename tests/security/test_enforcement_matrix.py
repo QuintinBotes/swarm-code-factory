@@ -12,6 +12,7 @@ is asserted in sync with the YAML (regenerate with
 
 from __future__ import annotations
 
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -67,6 +68,16 @@ def test_every_offline_row_has_a_check_and_vice_versa() -> None:
 def test_control(row: dict[str, Any]) -> None:
     """Assert one enforcement-matrix control on the wired path."""
     OFFLINE_CHECKS[row["check"]]()
+
+
+def test_the_tenant_matrix_ignores_the_machines_github_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The live GitHub gate's settings once sent the matrix's made-up repository to GitHub."""
+    from tenant_matrix import tenants
+
+    monkeypatch.setenv("SCF_GITHUB_APP_ID", "1")
+    with tenants():
+        assert "SCF_GITHUB_APP_ID" not in os.environ
+    assert os.environ["SCF_GITHUB_APP_ID"] == "1"
 
 
 def test_evidence_doc_is_in_sync() -> None:

@@ -1890,6 +1890,9 @@ def tenants() -> Iterator[Tenants]:
             mock.patch("scf_api.auth.service._default_service", None),
             mock.patch("scf_api.observability.service._default_service", None),
         ):
+            # The live GitHub gate's settings would send this app's lookups to the real server.
+            for name in [n for n in os.environ if n.startswith("SCF_GITHUB_")]:
+                del os.environ[name]
             _clear_cached_services()
             try:
                 app = create_app(Settings())
