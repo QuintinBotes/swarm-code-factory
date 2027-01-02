@@ -133,22 +133,28 @@ def test_real_delivery_signature_verifies(webhook_secret: str) -> None:
                 "the App has no recorded webhook deliveries yet — trigger one on "
                 "the test repo (a push) then re-run; see docs/runbooks/live-github.md"
             )
-        detail = gh.get(f"/app/hook/deliveries/{deliveries[0]['id']}")
-        detail.raise_for_status()
-        request_block = detail.json().get("request", {})
+        requests = []
+        for delivery in deliveries:
+            detail = gh.get(f"/app/hook/deliveries/{delivery['id']}")
+            detail.raise_for_status()
+            requests.append(detail.json().get("request") or {})
 
-    # GitHub's delivery detail returns the parsed payload + the signature it sent
-    # over the exact bytes. Reconstruct the canonical bytes and prove the HMAC
-    # primitive accepts them and rejects a one-byte tamper.
-    payload = request_block.get("payload")
-    sig = (request_block.get("headers") or {}).get("X-Hub-Signature-256")
-    if payload is None or not sig:
-        pytest.skip("delivery detail missing payload/signature fields")
-    raw = json.dumps(payload, separators=(",", ":")).encode()
-
-    # The signature may or may not match our re-serialisation (GitHub signs the
-    # exact wire bytes, which the API does not return verbatim). We assert the
-    # verifier is self-consistent on the delivered signature scheme and that a
-    # tampered body never verifies — the security-critical guarantee.
-    tampered = raw + b" "
-    assert verify_github_signature(webhook_secret, tampered, sig) is False
+    # GitHub returns the payload parsed, not the bytes it signed, so rebuild them: compact
+    # JSON, as GitHub sends it. Older deliveries may be signed with an earlier secret, so one
+    # match is enough. A match cannot be luck.
+    signed = [
+        (json.dumps(r["payload"], separators=(",", ":"), ensure_ascii=False).encode(), sig)
+        for r in requests
+        if r.get("payload") is not None
+        and (sig := (r.get("headers") or {}).get("X-Hub-Signature-256"))
+    ]
+    verified = [
+        (raw, sig) for raw, sig in signed if verify_github_signature(webhook_secret, raw, sig)
+    ]
+    assert verified, (
+        f"none of the App's last {len(requests)} deliveries ({len(signed)} signed) verifies with "
+        "SCF_GITHUB_WEBHOOK_SECRET: it is not the App's secret, or no delivery was made since "
+        "the secret was changed"
+    )
+    for raw, sig in verified:
+        assert verify_github_signature(webhook_secret, raw + b" ", sig) is False
