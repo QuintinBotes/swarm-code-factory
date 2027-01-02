@@ -115,6 +115,10 @@ Expected evidence to capture for G-GH:
 `GET /app/hook/deliveries`. If the App has **no** deliveries yet, push any commit
 to the test repo (or open/close the smoke PR) to generate one, then re-run.
 
+It passes only when one of the last 10 deliveries verifies with `SCF_GITHUB_WEBHOOK_SECRET`. After
+you change the App's webhook secret, make a new delivery first: the older ones are signed with the
+old secret.
+
 **Route-shape note (foundation-conforming deviation):** the as-built
 `POST /integration/github/webhooks` route (F03) verifies the `X-Hub-Signature-256`
 HMAC and then parses SCF's `WebhookEvent` envelope — it is not a raw-GitHub
