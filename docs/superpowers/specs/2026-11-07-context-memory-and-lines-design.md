@@ -66,13 +66,16 @@ named entities and decisions from them into `forge_world`. A code-symbol index m
 The benchmark (`ctxbench`) keeps lore's published method (asks, judge, scoring); its harness,
 prompts and rubric are SCF's own. Revised on 2026-11-17 (#199): the lore suite is replaced by SCF's,
 and #303 deletes it with its GitHub recorder.
-- **Bar.** Measure first (owner decision of 2026-11-15): the score is reported as a measurement with
-  no pass bar, and #249 sets the bar from the first baseline. The 0.86 figure is not carried over.
-  Hallucination stays at most 7% and p50 context at most 17.8k tokens.
+- **Bar.** Set from SCF's own first baseline (#249, confirmed by the owner on 2027-01-02): a score of
+  at least 0.95 and a p50 of at most 60,000 tokens per ask, counted over all its turns. The baseline
+  was 0.9833 and 49,552 tokens, from one run. These replace the bar and the token figure of §2.4.
+  Hallucination stays at most 7%. `docs/CTXBENCH_RESULTS.md` holds the baseline and its limits.
 - **Asker and judge.** Each ask is a fresh Claude Code `--print` run (sonnet, medium effort, no
   built-in tools, only forge's MCP server with a read-only key), three asks per question; an Opus
   judge without tools grades correct / partial / wrong / don't-know with lore's scoring. A run whose
   MCP server is unreachable or whose retrieval legs are missing or degraded is invalid, never scored.
+  So is one with a tool error, unless the agent named a source wrongly or called a tool that does
+  not exist: a user's agent does that too, and its answer is scored.
 - **Corpus.** Committed with the suite (`benchmarks/ctxbench-scf/1.0.0/corpus.jsonl`) and frozen by
   its own hash: the repository files, commits, issues and pull requests of Quayline, an invented
   berth-booking project, about 450 chunks once ingested. Build refuses a corpus that does not match
@@ -84,7 +87,7 @@ and #303 deletes it with its GitHub recorder.
 - **CI.** A deterministic, model-free proxy (does `assemble_context` return the gold evidence?) runs
   in the default test suite against a committed baseline: a lost hit or a p50 rise over 10% fails
   it, and a missing retrieval leg is an error with no score. Its assembled context is capped at 8k
-  tokens, so the 17.8k ceiling bounds the live lane. The live run is invoked by hand, never in CI.
+  tokens, so the 17.8k ceiling of §2.4 never binds it. The live run is invoked by hand, never in CI.
 - **Scope.** Knowledge only in v1 (no extracted world facts). BM25 stays in-repo with a
   deterministic tie-break; the embedder default stays ADR-0018's; a reranker becomes a default only
   if it measurably helps within the token bar.

@@ -1,18 +1,18 @@
 """Gates over a live summary or a proxy result: exit 0 pass, 1 fail, 2 invalid.
 
 The live score is held to one committed bar, ``live-bar.json`` beside this file
-(:func:`load_score_bar`), stored with the baseline it was derived from. Until the
-owner has confirmed one (#249) there is no file and no live run passes; a bar
-from another question set or corpus has to be set again. Hallucination and p50
-tokens keep spec J's figures: at most 5.6% (:data:`ACCEPTANCE`) or 7%
-(:data:`FLOOR`), and 17.8k. The figures are compared as they are, never rounded
-to the published precision. A run also fails when its score falls more than
-``noise`` (0.05) below a given baseline run. The proxy fails when
+(:func:`load_score_bar`), stored with the baseline it was derived from (#249).
+Without the file no live run passes; a bar from another question set or corpus
+has to be set again. Hallucination keeps spec J's figures: at most 5.6%
+(:data:`ACCEPTANCE`) or 7% (:data:`FLOOR`). The median ask may use at most
+:data:`TOKENS_P50_CEILING` tokens, set from the same baseline. The figures are
+compared as they are, never rounded to the published precision. A run also fails
+when its score falls more than ``noise`` (0.05) below a given baseline run. The proxy fails when
 any question's evidence hit goes from true to false, or when p50 bundle tokens
 rise more than 10% over the baseline; a baseline from another bank or corpus
-is invalid. It also holds p50 to :data:`TOKENS_P50_CEILING`, but a proxy bundle
-is assembled within an 8,000-token budget and cannot reach it: in practice the
-ceiling bounds the live lane, and here it only matters if that budget is raised.
+is invalid. It also holds p50 to :data:`PROXY_TOKENS_P50_CEILING`, but a proxy
+bundle is assembled within an 8,000-token budget and cannot reach it: it only
+matters if that budget is raised.
 
 An invalid run is never a pass: a run with invalid asks, one that does not
 cover every question of the bank with :data:`ASKS_PER_QUESTION` asks, or a
@@ -31,6 +31,7 @@ __all__ = [
     "ACCEPTANCE",
     "ASKS_PER_QUESTION",
     "FLOOR",
+    "PROXY_TOKENS_P50_CEILING",
     "TOKENS_P50_CEILING",
     "Bar",
     "GateResult",
@@ -41,8 +42,11 @@ __all__ = [
 ]
 
 ASKS_PER_QUESTION = 3
-#: Spec J §2.4's ceiling on the median context size, for both lanes.
-TOKENS_P50_CEILING = 17_800
+#: The live lane's ceiling on the median ask: every token the agent used, over all its turns
+#: (owner decision on #249, from a baseline of 49,552).
+TOKENS_P50_CEILING = 60_000
+#: Spec J §2.4's ceiling on the median context size, for one assembled bundle.
+PROXY_TOKENS_P50_CEILING = 17_800
 
 
 @dataclass(frozen=True)
@@ -162,8 +166,10 @@ def gate_proxy(
     if result.get("kind") != "ctxbench-proxy" or not result.get("hits"):
         return GateResult("invalid", ("not a ctxbench proxy result",))
     failures = []
-    if result["tokens_p50"] > TOKENS_P50_CEILING:
-        failures.append(f"p50 bundle tokens {result['tokens_p50']} above {TOKENS_P50_CEILING}")
+    if result["tokens_p50"] > PROXY_TOKENS_P50_CEILING:
+        failures.append(
+            f"p50 bundle tokens {result['tokens_p50']} above {PROXY_TOKENS_P50_CEILING}"
+        )
     if baseline is None:
         return _verdict(failures)
     if baseline.get("content_hash") != result.get("content_hash"):

@@ -1,0 +1,10 @@
+{
+  "min_score": 0.95,
+  "baseline_score": 0.9833,
+  "baseline_runs": 1,
+  "content_hash": "sha256:bdcb8ce30d5827b29b3fa63f77a86443ee9ab6aac95766e2a9f889ad48152c50",
+  "corpus_hash": "sha256:ba44b1e91cf5b2ebad2cfdb015819e20a5a22fcf18daeec7e75b9b5fa9950a66",
+  "commit": "ed10f2142a2ff6aa6bc80976caf8d2f74317a2de",
+  "model": "claude-sonnet-5-5",
+  "date": "2027-01-01"
+}
