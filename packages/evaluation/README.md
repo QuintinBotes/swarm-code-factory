@@ -57,12 +57,13 @@ are asked against committed beside them and both frozen by hash
   question's evidence, and how large is the bundle? It runs in the default test
   suite against the committed `proxy-baseline.json` and fails on a lost hit or
   a p50 rise over 10%. Its bundles are capped at 8,000 tokens, so spec J's
-  17,800-token ceiling bounds the live lane, not this one. Baseline, after the
+  17,800-token ceiling never binds it. Baseline, after the
   suite was hardened once before it was frozen: recall 0.9821, p50 2,086 tokens.
 - **Live** (by hand, needs `ANTHROPIC_API_KEY`, or the
   `CLAUDE_CODE_OAUTH_TOKEN` that `claude setup-token` makes for a Claude
-  subscription): Claude Code answers through SCF's MCP server and an Opus judge grades the answers. The score is a
-  measurement with no pass bar yet (#249); hallucination is held to 7%.
+  subscription): Claude Code answers through SCF's MCP server and an Opus judge grades the answers. A run passes
+  with a score of at least 0.95, at most 7% hallucinated answers and a p50 of at most 60,000
+  tokens per ask. Baseline, one run with BM25 only: 0.9833, 0% and 49,552 tokens.
 
 Results and how to reproduce them: [`docs/CTXBENCH_RESULTS.md`](../../docs/CTXBENCH_RESULTS.md).
 

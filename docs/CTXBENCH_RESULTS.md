@@ -23,8 +23,7 @@ a regression gate over this corpus, not a measure of answer quality. The default
 fails when a question that hit in the baseline misses, or when the p50 bundle size rises more than
 10% over the baseline's. A missing retrieval leg is an error, never a score. The gate and the test
 also check spec J's 17,800-token p50 ceiling, but a proxy bundle is assembled within its
-8,000-token budget and can never reach it: that ceiling bounds the live lane, where an agent may
-gather more context than one bundle.
+8,000-token budget and can never reach it. The live lane has a ceiling of its own, below.
 
 The baseline, `proxy-baseline.json`, was taken with `scf-cli ctxbench proxy` after the suite was
 hardened (see [Hardening before the freeze](#hardening-before-the-freeze)):
@@ -116,19 +115,68 @@ scf-cli ctxbench gate proxy-result.json \
   --baseline packages/evaluation/scf_eval/benchmarks/ctxbench-scf/1.0.0/proxy-baseline.json
 ```
 
-## Live lane: the baseline for #249
+## Live lane: the baseline and the pass bar (#249)
 
-No live baseline exists yet: the live lane (`scf-cli ctxbench run`, `grade`, `report`) has not been
-run on `ctxbench-scf` with credentials. It runs only when invoked by hand, never in CI, and refuses
-without `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. The second comes from
-`claude setup-token` and uses a Claude subscription, not API credit; the costs in the run's record
-are then what the API would have charged. When it is run, record here the score and the hallucination rate with
-the agent and judge models, the date and the number of runs; `report` writes the full tables to the
-run directory.
+In the live lane (`scf-cli ctxbench run`, `grade`, `report`, `gate`) Claude Code answers each
+question through SCF's MCP server and another model grades the answer. It runs only when invoked by
+hand, never in CI, and refuses without `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`. The second
+comes from `claude setup-token` and uses a Claude subscription, not API credit; the costs in the
+run's record are then what the API would have charged.
 
-The pass bar for the score is not set: #249 sets it from this baseline, once the owner has confirmed
-the number. Until then `scf-cli ctxbench gate` answers "invalid" for every live run, never "pass".
-The bar goes in `packages/evaluation/scf_eval/ctxbench/live-bar.json` with `min_score`,
-`baseline_score`, `baseline_runs`, `content_hash`, `corpus_hash`, `commit`, `model` and `date`. A
-run on another question set or corpus is refused until the bar is set again.
-Hallucination is held to at most 7% and the p50 context to at most 17,800 tokens (spec J §2.4).
+### The baseline
+
+One run on 2027-01-01, at commit `ed10f2142`, of the question set and corpus above: 60 questions,
+each asked three times. The agent was `claude-sonnet-5-5` at medium effort, the judge
+`claude-opus-5-5`. Retrieval was BM25 only, without an embedder or a reranker, on Postgres.
+
+| | |
+|---|---|
+| Score | **0.9833** (each of the three rounds alone: 0.9833) |
+| Hallucinated answers | **0%** |
+| Tokens per ask, over all its turns, p50 / p95 | **49,552** / 142,129 |
+| The judge's agreement with itself | 0.9833 (the first ask of each question, graded twice) |
+| Cost per ask at API prices, mean | $0.06 |
+
+| Category | Score |
+|---|---|
+| decision | 0.97 |
+| requirement | 1.00 |
+| code-location | 1.00 |
+| history | 0.94 |
+| tracker | 1.00 |
+| learned | 0.97 |
+| temporal | 1.00 |
+| unanswerable | 1.00 |
+
+`scf-hist-06` was partly right all three times. `scf-dec-03`, `scf-dec-08` and `scf-learn-05` were
+partly right once.
+
+### The pass bar
+
+| | A run passes when | How it was chosen |
+|---|---|---|
+| Score | 0.95 or more | 0.033 under the baseline: two of the 60 questions may be lost completely |
+| Hallucinated answers | 7% or less | Spec J's figure, unchanged |
+| Tokens per ask, p50 | 60,000 or less | About a fifth over the baseline |
+
+The score bar is `packages/evaluation/scf_eval/ctxbench/live-bar.json`, with the baseline it came
+from. `gate` refuses a run on another question set or corpus until the bar is set again.
+
+Spec J's 17,800-token ceiling was another system's figure for the context it gathered. Here the
+count is every token the agent used over all its turns, and the cheapest of the 180 asks took
+25,372, so no run could have met it.
+
+### What to know about these numbers
+
+- **The rules were set after the results were seen.** The owner confirmed the bar, the token
+  ceiling and the next point on 2027-01-02, with this run's figures in view.
+- **An agent's own mistake no longer makes an ask invalid.** Under the first rule four of the 180
+  asks did not count: in three the agent named a knowledge source wrongly, in one it called a tool
+  that does not exist, and each time it went on to answer. Those answers were then graded, and all
+  four were correct. Without them the score was the same, 0.9833. Any other tool error still makes
+  an ask invalid.
+- **15 of the 180 answers are second attempts.** The first rule asked again after any problem, and
+  only the last attempt is kept, so why the first ones were refused is not on record.
+- **It is one run.** How much the score moves from run to run is not known, and a score just under
+  the bar may be chance. Run it again before you act on one.
+- **It measures BM25 alone.** A server with an embedder or a reranker may score differently.

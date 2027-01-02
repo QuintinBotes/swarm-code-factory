@@ -17,7 +17,8 @@ stream-json output is kept as the transcript and parsed for the final text,
 token usage, cost, the MCP servers' status, the tool calls and the retrieval
 envelopes the forge tools report. A stream event of the wrong shape is a
 parse warning, and a forge tool that reports an error is a tool error: both
-make the ask invalid.
+make the ask invalid, unless the tool error is the agent's own mistake
+(:func:`ask_problems`).
 """
 
 from __future__ import annotations
@@ -66,6 +67,12 @@ SCF_TOOL_PREFIX = f"mcp__{SCF_SERVER}__"
 # shortcut: names read from the installed CLI's (2.1.319) strings, never seen in a live
 # stream; recheck them when the CLI is upgraded.
 GUARD_STOPS = frozenset({"error_max_budget_usd", "error_max_turns"})
+#: SCF's refusals of a source name that the agent got wrong. Not every in-band error is the
+#: agent's: one can also carry a server's 503, so this names them one by one.
+WRONG_SOURCE = (
+    "knowledge source not found",
+    "several knowledge sources match this name or uri",
+)
 
 
 @dataclass(frozen=True)
@@ -348,6 +355,14 @@ def run_claude(
     )
 
 
+def _agent_mistake(error: str, tools: Sequence[str]) -> bool:
+    """Whether a tool error is a wrong source name, or a tool that was never offered."""
+    name, _, text = error.partition(": ")
+    if "No such tool available" in text:
+        return bool(tools) and name not in tools
+    return any(refusal in text for refusal in WRONG_SOURCE)
+
+
 def ask_problems(
     result: ClaudeResult,
     *,
@@ -359,13 +374,19 @@ def ask_problems(
 
     The forge arm needs the forge server connected and only forge's tools; the
     ``none`` arm (and the judge) needs no MCP server and no tool at all. A
-    forge tool error or a malformed stream event makes the ask invalid. Every
+    forge tool error or a malformed stream event makes the ask invalid, but not
+    the agent's own mistake (owner decision, #249): a user's agent makes those
+    too, and its answer is scored like any other. Every
     retrieval envelope must report the configured legs and reranker, and
     never a reranker ``fallback``.
     """
     problems = [result.error] if result.error else []
     problems += [f"parse warning: {warning}" for warning in result.warnings]
-    problems += [f"forge tool error: {error}" for error in result.tool_errors]
+    problems += [
+        f"forge tool error: {error}"
+        for error in result.tool_errors
+        if not _agent_mistake(error, result.tools)
+    ]
     stray = [t for t in result.tools if not (expect_forge and t.startswith(SCF_TOOL_PREFIX))]
     if stray:
         problems.append(f"unexpected tools {stray}")

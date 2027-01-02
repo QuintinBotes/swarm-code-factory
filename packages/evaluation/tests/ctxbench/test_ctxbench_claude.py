@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -149,6 +150,34 @@ def test_a_forge_tool_error_makes_an_ask_invalid(tmp_path: Path) -> None:
     assert parse_stream(lines)["tool_errors"] == [
         'mcp__forge__search_knowledge: {"error": "no such workspace"}'
     ]
+
+
+@pytest.mark.parametrize(
+    ("error", "valid"),
+    [
+        ('mcp__forge__knowledge_document: {"error": "knowledge source not found"}', True),
+        (
+            'mcp__forge__knowledge_document: {"error": "several knowledge sources match this name'
+            ' or uri; pass the source id"}',
+            True,
+        ),
+        ("mcp__forge__answer: Error: No such tool available: mcp__forge__answer", True),
+        # a tool that was offered and is gone: the server's fault
+        (
+            "mcp__forge__assemble_context: Error: No such tool available:"
+            " mcp__forge__assemble_context",
+            False,
+        ),
+        ('mcp__forge__world_search: {"error": "no model provider is configured"}', False),
+        ("mcp__forge__knowledge_document: Error: HTTP 502 Bad Gateway", False),
+    ],
+)
+def test_only_the_agents_own_mistake_leaves_an_ask_valid(
+    tmp_path: Path, error: str, valid: bool
+) -> None:
+    result = replace(_run(tmp_path, _scf("Question: q")), tool_errors=(error,))
+    expected = [] if valid else [f"forge tool error: {error}"]
+    assert ask_problems(result, expect_forge=True) == expected
 
 
 def test_the_none_arm_with_a_server_and_a_rerank_mismatch_are_invalid(tmp_path: Path) -> None:

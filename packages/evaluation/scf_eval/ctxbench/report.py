@@ -4,7 +4,7 @@ Both hold ids, verdicts, numbers and what the run was taken on (the
 question-set and corpus hashes, the commit, the lane and the embedder), never
 answer text or judge reasons (those stay in the private run store), so they
 can be published as CI artifacts and committed. The report names the score bar
-once one is set (#249), and spec J's hallucination ceiling.
+(#249) and spec J's hallucination ceiling.
 """
 
 from __future__ import annotations

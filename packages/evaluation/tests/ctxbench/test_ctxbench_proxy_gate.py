@@ -9,7 +9,15 @@ from typing import Any
 import pytest
 
 from scf_eval.ctxbench.bank import load_bank
-from scf_eval.ctxbench.gate import ACCEPTANCE, FLOOR, Bar, GateResult, ScoreBar, gate_proxy
+from scf_eval.ctxbench.gate import (
+    ACCEPTANCE,
+    FLOOR,
+    Bar,
+    GateResult,
+    ScoreBar,
+    gate_proxy,
+    load_score_bar,
+)
 from scf_eval.ctxbench.gate import gate_live as _gate_live
 from scf_eval.ctxbench.proxy import ProxyError, evidence_matches, proxy_json, run_proxy
 
@@ -149,6 +157,13 @@ def test_gate_live_compares_the_score_unrounded(half_points: int, exit_code: int
     assert gate_live(_live(half_points / 180, 0.0, 17_000)).exit_code == exit_code
 
 
+def test_the_committed_bar_belongs_to_the_shipped_suite() -> None:
+    bar = load_score_bar()
+    assert bar is not None
+    assert (bar.content_hash, bar.corpus_hash) == (BANK.content_hash, BANK.manifest["corpus_hash"])
+    assert bar.min_score < bar.baseline_score <= 1
+
+
 def test_gate_live_passes_nothing_without_a_bar_for_this_bank_and_corpus() -> None:
     good = _live(1.0, 0.0, 17_000)
     assert "no score bar" in gate_live(good, score_bar=None).reasons[0]
@@ -161,13 +176,13 @@ def test_gate_live_passes_nothing_without_a_bar_for_this_bank_and_corpus() -> No
 @pytest.mark.parametrize(
     ("hallucination", "p50", "bar", "exit_code"),
     [
-        (5 / 90, 17_800, ACCEPTANCE, 0),  # 5.56% is under 5.6%
+        (5 / 90, 60_000, ACCEPTANCE, 0),  # 5.56% is under 5.6%
         (0.0564, 17_000, ACCEPTANCE, 1),  # rounds to 5.6%, and is over it
         (6 / 90, 17_000, ACCEPTANCE, 1),
-        (6 / 90, 17_800, FLOOR, 0),
+        (6 / 90, 60_000, FLOOR, 0),
         (0.0704, 17_000, FLOOR, 1),  # rounds to 7.0%, and is over it
-        (0.0, 17_801, FLOOR, 1),
-        (0.0, 17_801, ACCEPTANCE, 1),
+        (0.0, 60_001, FLOOR, 1),
+        (0.0, 60_001, ACCEPTANCE, 1),
     ],
 )
 def test_gate_live_hallucination_and_token_limits(
@@ -177,7 +192,7 @@ def test_gate_live_hallucination_and_token_limits(
 
 
 def test_gate_live_floor_baseline_and_invalid() -> None:
-    floor_miss = gate_live(_live(0.79, 0.08, 18_000), bar=FLOOR)
+    floor_miss = gate_live(_live(0.79, 0.08, 61_000), bar=FLOOR)
     assert floor_miss.exit_code == 1
     assert len(floor_miss.reasons) == 3
     regressed = gate_live(_live(0.88, 0.05, 17_000), baseline=_live(0.94, 0.05, 17_000))
